@@ -12,7 +12,6 @@
 
 GET_/api/artifacts [].group                               X-03 NEW: artifacts overview groups and kinds (web/sheets/all-artifacts.js) have no ISSUES row
 GET_/api/artifacts [].kind                                X-03 NEW: artifacts overview groups and kinds (web/sheets/all-artifacts.js) have no ISSUES row
-GET_/api/c/*/branches (decode)                            X-03 NEW: BranchesResponse.changed is a bool, the server sends a count of changed files: the branch picker cannot load (fix in P:types, WP-03)
 GET_/api/c/*/browser viewport                             X-13 browser viewport fit
 GET_/api/fs drives                                        P-185 folder picker Windows drives
 GET_/api/running/board sessions[].prompt                  P-193 running board search (session prompt)
@@ -30,6 +29,3 @@ GET_/api/x/gallery/index hidden                           P-237 gallery index so
 GET_/api/x/updates/status packages                        P-186 updates sheet (package list)
 sse:browser viewport                                      X-13 browser viewport fit
 sse:sessions [].worktreeAutoReleaseDisqualified           P-018 automatic worktree clean-up
-sse:view artifactsEnded                                   P-275 view fields (WP-03 + WP-10)
-sse:view decisions                                        P-275 view fields (WP-03 + WP-10)
-sse:view linkedPeers                                      P-275 view fields (WP-03 + WP-10)

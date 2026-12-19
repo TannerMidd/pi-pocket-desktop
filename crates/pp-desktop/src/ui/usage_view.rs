@@ -201,6 +201,18 @@ pub fn window_used_share(win: &UsageWindow) -> Option<f32> {
     Some((used as f32) / 100.0)
 }
 
+/// First `" · "`-separated segment of a window's `detail` text (e.g. `"$9.25 left"` from
+/// `"$9.25 left · available"`), matching `window.detail.split(" · ")[0]` in `web/usage.js` and
+/// `web/sheets/usage.js`. Returns `None` when `detail` is absent or blank.
+pub fn window_detail_short(win: &UsageWindow) -> Option<&str> {
+    let detail = win.detail.as_deref()?.trim();
+    if detail.is_empty() {
+        return None;
+    }
+    let short = detail.split(" · ").next().unwrap_or(detail).trim();
+    if short.is_empty() { None } else { Some(short) }
+}
+
 fn hold_active(until: u64, now_ms: u64) -> bool {
     if now_ms == 0 {
         until > 0
@@ -424,25 +436,8 @@ pub fn usage_summary(view: &ProviderUsageView<'_>, now_ms: u64) -> Option<UsageS
 
     if matches!(view.state, ProviderUsageState::Low | ProviderUsageState::Ok)
         && let Some(win) = view.window
-        && let Some(pct) = window_percent_used(win)
     {
         let tag = win.tag.trim();
-        let text = if tag.is_empty() {
-            format!("{pct} used")
-        } else {
-            format!("{tag} {pct} used")
-        };
-        let reset = match win.reset_at {
-            Some(r) if now_ms > 0 && r > now_ms => {
-                format!(". It resets in {}", in_words(r - now_ms))
-            }
-            _ => String::new(),
-        };
-        let low = if view.state == ProviderUsageState::Low {
-            "low, "
-        } else {
-            ""
-        };
         let label = if !win.label.trim().is_empty() {
             win.label.trim().to_ascii_lowercase()
         } else if !tag.is_empty() {
@@ -450,10 +445,42 @@ pub fn usage_summary(view: &ProviderUsageView<'_>, now_ms: u64) -> Option<UsageS
         } else {
             "window".to_string()
         };
-        return Some(UsageSummary {
-            text,
-            aria: format!("{name} usage: {low}{pct} used in the {label}{reset}."),
-        });
+
+        if let Some(pct) = window_percent_used(win) {
+            let text = if tag.is_empty() {
+                format!("{pct} used")
+            } else {
+                format!("{tag} {pct} used")
+            };
+            let reset = match win.reset_at {
+                Some(r) if now_ms > 0 && r > now_ms => {
+                    format!(". It resets in {}", in_words(r - now_ms))
+                }
+                _ => String::new(),
+            };
+            let low = if view.state == ProviderUsageState::Low {
+                "low, "
+            } else {
+                ""
+            };
+            return Some(UsageSummary {
+                text,
+                aria: format!("{name} usage: {low}{pct} used in the {label}{reset}."),
+            });
+        }
+
+        if let Some(detail) = win
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            let short = window_detail_short(win).unwrap_or(detail);
+            return Some(UsageSummary {
+                text: short.to_string(),
+                aria: format!("{name} usage: {label}, {detail}."),
+            });
+        }
     }
 
     None
@@ -695,5 +722,139 @@ mod tests {
         let reset_view = provider_view(&sub_reset, now, None);
         assert_eq!(reset_view.state, ProviderUsageState::Reset);
         assert!(can_show_in_status_line(&reset_view, now));
+    }
+
+    #[test]
+    fn detail_only_windows_deepseek_ok_limited_and_percent_plan_detail() {
+        let now = 1_797_500_000_000;
+
+        // 1) DeepSeek prepaid balance (ok, detail-only, no `left`).
+        let deepseek_ok_win = UsageWindow {
+            id: "balance".into(),
+            tag: "".into(),
+            label: "Prepaid balance".into(),
+            left: None,
+            tiny: None,
+            detail: Some("$9.25 left · available".into()),
+            reset_at: None,
+            model: None,
+            state: "ok".into(),
+        };
+        let deepseek_ok = UsageProvider {
+            id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            kind: "key".into(),
+            status: "reported".into(),
+            as_of: Some(now),
+            refreshable: Some(true),
+            windows: vec![deepseek_ok_win.clone()],
+            ..Default::default()
+        };
+        assert_eq!(window_percent_used(&deepseek_ok_win), None);
+        assert_eq!(window_used_share(&deepseek_ok_win), None);
+        assert_eq!(window_detail_short(&deepseek_ok_win), Some("$9.25 left"));
+        assert_eq!(
+            tightest_window(&deepseek_ok, now, Some("deepseek-chat")).map(|w| w.id.as_str()),
+            Some("balance")
+        );
+        let ok_view = provider_view(&deepseek_ok, now, Some("deepseek-chat"));
+        assert_eq!(ok_view.state, ProviderUsageState::Ok);
+        assert_eq!(
+            usage_summary(&ok_view, now),
+            Some(UsageSummary {
+                text: "$9.25 left".into(),
+                aria: "DeepSeek usage: prepaid balance, $9.25 left · available.".into(),
+            })
+        );
+        assert!(can_show_in_status_line(&ok_view, now));
+        assert_eq!(model_row_words(&ok_view, now), "$9.25 left");
+
+        // 2) DeepSeek CNY breakdown detail-only window matches server v0.36.4 test.
+        let mut deepseek_cny = deepseek_ok.clone();
+        deepseek_cny.windows[0].detail =
+            Some("¥12.50 left · ¥10.00 topped up, ¥2.50 granted".into());
+        let cny_view = provider_view(&deepseek_cny, now, Some("deepseek-chat"));
+        assert_eq!(
+            usage_summary(&cny_view, now),
+            Some(UsageSummary {
+                text: "¥12.50 left".into(),
+                aria: "DeepSeek usage: prepaid balance, ¥12.50 left · ¥10.00 topped up, ¥2.50 granted.".into(),
+            })
+        );
+
+        // 3) DeepSeek depleted balance (limited, detail-only, no `left` or `resetAt`).
+        let deepseek_limited = UsageProvider {
+            id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            kind: "key".into(),
+            status: "reported".into(),
+            as_of: Some(now),
+            refreshable: Some(true),
+            windows: vec![UsageWindow {
+                id: "balance".into(),
+                tag: "".into(),
+                label: "Prepaid balance".into(),
+                left: None,
+                tiny: None,
+                detail: Some("$0.00 left · not enough for calls".into()),
+                reset_at: None,
+                model: None,
+                state: "limited".into(),
+            }],
+            ..Default::default()
+        };
+        let limited_view = provider_view(&deepseek_limited, now, Some("deepseek-chat"));
+        assert_eq!(limited_view.state, ProviderUsageState::Limited);
+        assert_eq!(limited_view.until, None);
+        assert_eq!(
+            usage_summary(&limited_view, now),
+            Some(UsageSummary {
+                text: "Limited".into(),
+                aria: "DeepSeek usage: limit reached.".into(),
+            })
+        );
+        assert!(can_show_in_status_line(&limited_view, now));
+        assert_eq!(model_row_words(&limited_view, now), "Limited");
+
+        // 4) Open window with neither `left` nor `detail` stays summary-less ("limits open").
+        let open_no_detail = UsageProvider {
+            id: "other".into(),
+            name: "Other".into(),
+            kind: "key".into(),
+            status: "reported".into(),
+            windows: vec![win("5h", "5h", None, "ok", Some(now + 60_000))],
+            ..Default::default()
+        };
+        let open_view = provider_view(&open_no_detail, now, None);
+        assert_eq!(open_view.state, ProviderUsageState::Ok);
+        assert_eq!(open_view.window.map(|w| w.id.as_str()), Some("5h"));
+        assert_eq!(usage_summary(&open_view, now), None);
+        assert!(!can_show_in_status_line(&open_view, now));
+        assert_eq!(model_row_words(&open_view, now), "limits open");
+
+        // 5) Percent window with plan `detail` (Grok / Z.ai) still reports percent, and
+        // tightest_window prefers a percent window over a no-left window.
+        let mut grok_win = win("7d", "7d", Some(82), "ok", Some(now + 5 * 86_400_000));
+        grok_win.label = "Weekly window".into();
+        grok_win.detail = Some("SuperGrok · Grok Build 0%".into());
+        let grok = UsageProvider {
+            id: "xai".into(),
+            name: "xAI".into(),
+            kind: "subscription".into(),
+            status: "reported".into(),
+            as_of: Some(now),
+            refreshable: Some(true),
+            windows: vec![deepseek_ok_win, grok_win],
+            ..Default::default()
+        };
+        let grok_view = provider_view(&grok, now, Some("grok-4"));
+        assert_eq!(grok_view.window.map(|w| w.id.as_str()), Some("7d"));
+        assert_eq!(
+            usage_summary(&grok_view, now),
+            Some(UsageSummary {
+                text: "7d 18% used".into(),
+                aria: "xAI usage: 18% used in the weekly window. It resets in 5 d.".into(),
+            })
+        );
     }
 }

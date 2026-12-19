@@ -15,8 +15,8 @@ use crate::ui::icons;
 use crate::ui::usage_view::{
     ProviderUsageState, ProviderUsageView, WindowState, ago_words, in_words, model_hold_words,
     provider_display_name, provider_kind_label, provider_view, refresh_error_fallback,
-    silent_provider_note, sort_provider_views, usage_server_now_ms, window_percent_used,
-    window_state, window_used_share,
+    silent_provider_note, sort_provider_views, usage_server_now_ms, window_detail_short,
+    window_percent_used, window_state, window_used_share,
 };
 use crate::worker::BackendCommand;
 
@@ -1622,10 +1622,15 @@ fn render_usage_window_row(
         WindowState::Ok => (t.text, t.brand),
     };
 
+    let pct = window_percent_used(win);
+    let has_percent = pct.is_some();
+
     let right_text = if stale {
         "—".to_string()
-    } else if let Some(pct) = window_percent_used(win) {
+    } else if let Some(pct) = pct {
         format!("{pct} used")
+    } else if let Some(short) = window_detail_short(win) {
+        short.to_string()
     } else {
         "—".to_string()
     };
@@ -1644,7 +1649,7 @@ fn render_usage_window_row(
                 .truncate(),
         );
 
-    if !win.tag.trim().is_empty() && win.tag != title {
+    if has_percent && !win.tag.trim().is_empty() && win.tag != title {
         label_row = label_row.child(badge_pill(&win.tag, t.muted, t.card, k, t));
     }
     if let Some(model) = win.model.as_deref()
@@ -1683,7 +1688,15 @@ fn render_usage_window_row(
 
     if let Some(used_share) = window_used_share(win) {
         let frac = if stale { 0.0 } else { used_share };
-        item = item.child(progress_bar(frac, 6.0, bar_color, t));
+        item = item.child(
+            progress_bar(frac, 6.0, bar_color, t)
+                .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id)),
+        );
+    } else if stale {
+        item = item.child(
+            progress_bar(0.0, 6.0, bar_color, t)
+                .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id)),
+        );
     }
 
     let detail = win.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
@@ -2748,6 +2761,187 @@ mod b212e_tests {
                 .iter()
                 .any(|t| t == "Couldn’t check right now · showing last known usage"),
             "transport error must surface inline; got {texts3:?}"
+        );
+    }
+
+    #[test]
+    fn detail_only_deepseek_and_percent_windows_render_in_usage_sheet() {
+        let now = 1_797_500_000_000u64;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.id = "u-owner".into();
+        st.app.user.role = "owner".into();
+        st.now_secs = 10.0;
+        st.app.active_session = Some(101);
+        st.app.rooms.entry(101).or_default().agent.model = Some(pp_protocol::types::ModelRef {
+            provider: "deepseek".into(),
+            model_id: "deepseek-chat".into(),
+        });
+        st.app.active_modal = Some(ActiveModal::UsageSpend);
+
+        let snap_ok: pp_protocol::types::UsageSnapshot = serde_json::from_value(json!({
+            "at": now,
+            "providers": [
+                {
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "kind": "key",
+                    "status": "reported",
+                    "asOf": now,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "balance",
+                            "tag": "bal",
+                            "label": "Prepaid balance",
+                            "detail": "$9.25 left · available",
+                            "state": "ok"
+                        }
+                    ]
+                },
+                {
+                    "id": "xai",
+                    "name": "xAI",
+                    "kind": "subscription",
+                    "status": "reported",
+                    "asOf": now,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "7d",
+                            "tag": "7d",
+                            "label": "Weekly window",
+                            "left": 82,
+                            "detail": "SuperGrok · Grok Build 0%",
+                            "resetAt": now + 5 * 86_400_000,
+                            "state": "ok"
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("deepseek ok + xai percent snapshot");
+        st.app.usage_snapshot = Some(snap_ok);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(10.0);
+
+        let texts = collect_texts(&rt);
+        for expected in [
+            "DeepSeek",
+            "Prepaid balance",
+            "$9.25 left",
+            "$9.25 left · available",
+            "xAI",
+            "Weekly window",
+            "7d",
+            "18% used",
+            "SuperGrok · Grok Build 0% · Resets in 5 d",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == expected),
+                "usage sheet must show {expected:?}; got {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|t| t == "—"),
+            "detail-only balance window must not print em-dash fallback; got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "bal"),
+            "detail-only window must not render a tag badge; got {texts:?}"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("usage-win-bar-deepseek-0-balance")),
+            "detail-only balance window must not render a progress bar"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("usage-win-bar-xai-0-7d")),
+            "normal percent window must still render its progress bar"
+        );
+        assert_no_horizontal_overflow(&rt, "usage-spend-panel", "deepseek ok usage sheet 1280x800");
+
+        // Now update DeepSeek to depleted (limited) prepaid balance.
+        let snap_limited: pp_protocol::types::UsageSnapshot = serde_json::from_value(json!({
+            "at": now + 1_000,
+            "providers": [
+                {
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "kind": "key",
+                    "status": "reported",
+                    "asOf": now + 1_000,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "balance",
+                            "tag": "",
+                            "label": "Prepaid balance",
+                            "detail": "$0.00 left · not enough for calls",
+                            "state": "limited"
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("deepseek limited snapshot");
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(
+                snap_limited,
+            )));
+        });
+        rt.frame(11.0);
+
+        let limited_texts = collect_texts(&rt);
+        for expected in [
+            "DeepSeek",
+            "Limited",
+            "Prepaid balance",
+            "$0.00 left",
+            "$0.00 left · not enough for calls",
+        ] {
+            assert!(
+                limited_texts.iter().any(|t| t == expected),
+                "limited DeepSeek sheet must show {expected:?}; got {limited_texts:?}"
+            );
+        }
+        assert!(
+            !limited_texts
+                .iter()
+                .any(|t| t == "—" || t.contains("% used")),
+            "limited DeepSeek row must not show em-dash or percent; got {limited_texts:?}"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("usage-win-bar-deepseek-0-balance")),
+            "limited detail-only window must not render a progress bar"
+        );
+        let bad_a11y: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::LabelInNameMismatch
+                )
+            })
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("usage-")))
+            .collect();
+        assert!(
+            bad_a11y.is_empty(),
+            "DeepSeek usage controls must have zero a11y issues: {bad_a11y:#?}"
         );
     }
 }

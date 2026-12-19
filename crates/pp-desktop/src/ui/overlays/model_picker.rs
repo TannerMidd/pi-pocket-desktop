@@ -2231,6 +2231,148 @@ mod b225a_tests {
     }
 
     #[test]
+    fn detail_only_deepseek_ok_limited_and_percent_usage_row_in_picker() {
+        let now = 1_797_500_000_000u64;
+        let (mut st, _rx) = base_picker_state(
+            vec![
+                model(
+                    "deepseek",
+                    "deepseek-chat",
+                    "DeepSeek Chat",
+                    false,
+                    &["off"],
+                    Some(false),
+                    None,
+                ),
+                model(
+                    "xai",
+                    "grok-4",
+                    "Grok 4",
+                    true,
+                    &["off", "high"],
+                    Some(false),
+                    None,
+                ),
+            ],
+            ("deepseek", "deepseek-chat"),
+            "off",
+        );
+
+        // 1) DeepSeek ok (detail-only): shows "$9.25 left" without a progress meter.
+        st.app.usage_snapshot = Some(UsageSnapshot {
+            at: now,
+            providers: vec![
+                UsageProvider {
+                    id: "deepseek".into(),
+                    name: "DeepSeek".into(),
+                    kind: "key".into(),
+                    status: "reported".into(),
+                    as_of: Some(now),
+                    refreshable: Some(true),
+                    windows: vec![UsageWindow {
+                        id: "balance".into(),
+                        tag: "".into(),
+                        label: "Prepaid balance".into(),
+                        left: None,
+                        tiny: None,
+                        detail: Some("$9.25 left · available".into()),
+                        reset_at: None,
+                        model: None,
+                        state: "ok".into(),
+                    }],
+                    ..Default::default()
+                },
+                UsageProvider {
+                    id: "xai".into(),
+                    name: "xAI".into(),
+                    kind: "subscription".into(),
+                    status: "reported".into(),
+                    as_of: Some(now),
+                    refreshable: Some(true),
+                    windows: vec![UsageWindow {
+                        id: "7d".into(),
+                        tag: "7d".into(),
+                        label: "Weekly window".into(),
+                        left: Some(82),
+                        tiny: None,
+                        detail: Some("SuperGrok".into()),
+                        reset_at: Some(now + 5 * 86_400_000),
+                        model: None,
+                        state: "ok".into(),
+                    }],
+                    ..Default::default()
+                },
+            ],
+        });
+
+        let mut rt = run(st, VIEW);
+        let ok_texts = texts_under_key(&rt, "model-picker-usage-row");
+        assert!(
+            ok_texts.iter().any(|t| t == "DeepSeek"),
+            "picker usage row must show DeepSeek; got {ok_texts:?}"
+        );
+        assert!(
+            ok_texts.iter().any(|t| t == "$9.25 left"),
+            "picker usage row must show '$9.25 left'; got {ok_texts:?}"
+        );
+        assert!(
+            find_by_key(&rt, "model-picker-usage-meter").is_none(),
+            "detail-only usage row must not render a meter bar"
+        );
+        assert_no_horizontal_overflow(&rt, "model-picker-panel", "deepseek ok picker usage row");
+        let a11y_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("model-picker-usage-row"))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "DeepSeek ok picker usage row a11y: {a11y_issues:#?}"
+        );
+
+        // 2) DeepSeek limited (detail-only): shows "Limited" without a meter bar.
+        rt.update(|s, _| {
+            if let Some(snap) = s.app.usage_snapshot.as_mut()
+                && let Some(ds) = snap.providers.iter_mut().find(|p| p.id == "deepseek")
+            {
+                ds.windows[0].detail = Some("$0.00 left · not enough for calls".into());
+                ds.windows[0].state = "limited".into();
+            }
+        });
+        rt.frame(2.0);
+        let limited_texts = texts_under_key(&rt, "model-picker-usage-row");
+        assert!(
+            limited_texts.iter().any(|t| t == "Limited"),
+            "limited DeepSeek picker row must show 'Limited'; got {limited_texts:?}"
+        );
+        assert!(
+            find_by_key(&rt, "model-picker-usage-meter").is_none(),
+            "limited DeepSeek picker row must not render a meter bar"
+        );
+
+        // 3) Switching active session model to xAI (normal percent window + plan detail) shows
+        //    "7d 18% used" AND renders the meter bar.
+        rt.update(|s, _| {
+            if let Some(room) = s.app.active_room_mut() {
+                room.agent.model = Some(ModelRef {
+                    provider: "xai".into(),
+                    model_id: "grok-4".into(),
+                });
+            }
+        });
+        rt.frame(3.0);
+        let xai_texts = texts_under_key(&rt, "model-picker-usage-row");
+        assert!(
+            xai_texts.iter().any(|t| t == "7d 18% used"),
+            "percent picker row must show '7d 18% used'; got {xai_texts:?}"
+        );
+        assert!(
+            find_by_key(&rt, "model-picker-usage-meter").is_some(),
+            "normal percent picker row must render a meter bar"
+        );
+    }
+
+    #[test]
     fn b225a_p160_providers_link_and_x06_favorites_filter_and_keyboard_a11y() {
         let (st, mut rx) = base_picker_state(
             vec![

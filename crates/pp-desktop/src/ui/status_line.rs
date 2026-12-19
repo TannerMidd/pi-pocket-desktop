@@ -1351,8 +1351,6 @@ fn usage_status_pill(
     }
 
     let win = view.window?;
-    let pct = window_percent_used(win)?;
-    let tag = win.tag.trim();
     let is_low = view.state == ProviderUsageState::Low;
 
     let (fg, bg, border, icon, style) = if is_low {
@@ -1374,12 +1372,17 @@ fn usage_status_pill(
     };
 
     let low_prefix = if is_low { "Low " } else { "" };
-    let shown = if form.short(Short::Used) {
-        format!("{low_prefix}{pct}")
-    } else if form.short(Short::Window) || tag.is_empty() {
-        format!("{low_prefix}{pct} used")
+    let shown = if let Some(pct) = window_percent_used(win) {
+        let tag = win.tag.trim();
+        if form.short(Short::Used) {
+            format!("{low_prefix}{pct}")
+        } else if form.short(Short::Window) || tag.is_empty() {
+            format!("{low_prefix}{pct} used")
+        } else {
+            format!("{low_prefix}{tag} {pct} used")
+        }
     } else {
-        format!("{low_prefix}{tag} {pct} used")
+        format!("{low_prefix}{}", sum.text)
     };
 
     Some(
@@ -3562,6 +3565,175 @@ mod tests {
                 .iter()
                 .any(|e| e.key.as_deref() == Some("status-usage-pill")),
             "non-refreshable no-data provider must not show status-usage-pill"
+        );
+    }
+
+    #[test]
+    fn detail_only_usage_pill_renders_deepseek_ok_limited_and_percent_window() {
+        let now = 1_797_500_000_000u64;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.active_session = Some(101);
+        st.app.connection = ConnectionStatus::Connected {
+            url: format!("http://{HOST}"),
+        };
+        st.app.rooms.entry(101).or_default().agent.model = Some(pp_protocol::types::ModelRef {
+            provider: "deepseek".into(),
+            model_id: "deepseek-chat".into(),
+        });
+
+        // 1) DeepSeek ok prepaid balance (detail-only, no percent/tag).
+        st.app.usage_snapshot = Some(
+            from_value(json!({
+                "at": now,
+                "providers": [
+                    {
+                        "id": "deepseek",
+                        "name": "DeepSeek",
+                        "kind": "key",
+                        "status": "reported",
+                        "asOf": now,
+                        "refreshable": true,
+                        "windows": [
+                            {
+                                "id": "balance",
+                                "tag": "",
+                                "label": "Prepaid balance",
+                                "detail": "$9.25 left · available",
+                                "state": "ok"
+                            }
+                        ]
+                    },
+                    {
+                        "id": "xai",
+                        "name": "xAI",
+                        "kind": "subscription",
+                        "status": "reported",
+                        "asOf": now,
+                        "refreshable": true,
+                        "windows": [
+                            {
+                                "id": "7d",
+                                "tag": "7d",
+                                "label": "Weekly window",
+                                "left": 82,
+                                "detail": "SuperGrok",
+                                "resetAt": now + 5 * 86_400_000,
+                                "state": "ok"
+                            }
+                        ]
+                    }
+                ]
+            }))
+            .expect("deepseek ok snapshot"),
+        );
+
+        let mut rt = run(st, line_only, (1400.0, 120.0));
+        let pill = live(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("status-usage-pill"))
+            .expect("DeepSeek detail-only balance must render status-usage-pill");
+        assert_eq!(pill.role, "button");
+        assert_eq!(
+            pill.accessible_name.as_deref(),
+            Some("$9.25 left: DeepSeek usage: prepaid balance, $9.25 left · available.")
+        );
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("$9.25 left")),
+            "DeepSeek ok status pill must display '$9.25 left', got {:?}",
+            live(&rt)
+                .iter()
+                .filter_map(|e| e.text.as_deref())
+                .collect::<Vec<_>>()
+        );
+        let bad_a11y: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("status-usage-pill"))
+            .collect();
+        assert!(bad_a11y.is_empty(), "DeepSeek ok pill a11y: {bad_a11y:#?}");
+
+        // 2) DeepSeek limited prepaid balance.
+        rt.update(|s, _| {
+            s.app.usage_snapshot = Some(
+                from_value(json!({
+                    "at": now + 1_000,
+                    "providers": [
+                        {
+                            "id": "deepseek",
+                            "name": "DeepSeek",
+                            "kind": "key",
+                            "status": "reported",
+                            "asOf": now + 1_000,
+                            "refreshable": true,
+                            "windows": [
+                                {
+                                    "id": "balance",
+                                    "tag": "",
+                                    "label": "Prepaid balance",
+                                    "detail": "$0.00 left · not enough for calls",
+                                    "state": "limited"
+                                }
+                            ]
+                        },
+                        {
+                            "id": "xai",
+                            "name": "xAI",
+                            "kind": "subscription",
+                            "status": "reported",
+                            "asOf": now + 1_000,
+                            "refreshable": true,
+                            "windows": [
+                                {
+                                    "id": "7d",
+                                    "tag": "7d",
+                                    "label": "Weekly window",
+                                    "left": 82,
+                                    "detail": "SuperGrok",
+                                    "resetAt": now + 5 * 86_400_000,
+                                    "state": "ok"
+                                }
+                            ]
+                        }
+                    ]
+                }))
+                .expect("deepseek limited snapshot"),
+            );
+        });
+        rt.frame(2.0);
+        let limited_pill = live(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("status-usage-pill"))
+            .expect("DeepSeek limited balance must render status-usage-pill");
+        assert_eq!(
+            limited_pill.accessible_name.as_deref(),
+            Some("Limited: DeepSeek usage: limit reached.")
+        );
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Limited")),
+            "DeepSeek limited status pill must display 'Limited'"
+        );
+
+        // 3) Switching to a provider with a normal percent window still shows tag + percent.
+        rt.update(|s, _| {
+            s.app.rooms.entry(101).or_default().agent.model = Some(pp_protocol::types::ModelRef {
+                provider: "xai".into(),
+                model_id: "grok-4".into(),
+            });
+        });
+        rt.frame(3.0);
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("7d 18% used")),
+            "normal percent window must still render '7d 18% used'"
         );
     }
 }
