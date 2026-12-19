@@ -797,6 +797,24 @@ mod tests {
                 .any(|n| n.message.contains("[my-ext] Synced!"))
         );
 
+        // A `status` ext event is kept per module for screens that read it (P-151).
+        apply_server_event(
+            &mut state,
+            ServerEvent::ExtEvent(ExtSseEvent {
+                module: "hush".into(),
+                event: "status".into(),
+                data: json!({ "state": "missing", "tier": "lite" }),
+            }),
+        );
+        assert_eq!(
+            state
+                .ext_statuses
+                .get("hush")
+                .and_then(|v| v.get("state"))
+                .and_then(|v| v.as_str()),
+            Some("missing")
+        );
+
         // Room parity loaders: Memory, Background, Browser
         apply_server_event(
             &mut state,

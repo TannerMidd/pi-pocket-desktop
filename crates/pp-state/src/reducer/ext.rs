@@ -58,8 +58,13 @@ pub(super) fn apply_ext_event(state: &mut AppState, ext: ExtSseEvent) {
                 format!("Extension {} {}", ext.module, ext.event),
             );
         }
-        "status" if ext.module == "updates" => {
-            if let Ok(status) = serde_json::from_value::<UpdatesStatus>(ext.data.clone()) {
+        "status" => {
+            state
+                .ext_statuses
+                .insert(ext.module.clone(), ext.data.clone());
+            if ext.module == "updates"
+                && let Ok(status) = serde_json::from_value::<UpdatesStatus>(ext.data.clone())
+            {
                 state.updates_status = Some(Box::new(status));
             }
         }

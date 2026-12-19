@@ -1,5 +1,6 @@
 mod capabilities;
 mod discover;
+mod hush;
 mod inspector;
 mod installed;
 mod settings_form;
@@ -19,6 +20,8 @@ use self::widgets::{badge_pill, secondary_icon_button};
 use self::discover::render_discover_tab;
 use self::installed::render_installed_tab;
 use self::updates::render_updates_tab;
+
+pub(crate) use self::hush::{HushSheetState, open_hush_sheet, render_hush_modal};
 
 /// Full-parity 960×640 Extensions Manager, Dynamic Extension Settings Schema Editor,
 /// Lancet Guard Installer, and Community Extension Gallery Hub modal card.

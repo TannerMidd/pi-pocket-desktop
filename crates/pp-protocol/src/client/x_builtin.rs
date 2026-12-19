@@ -342,6 +342,12 @@ struct SchedulePurgeBody {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct HushTierBody<'a> {
+    tier: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct HushListenBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     stream: Option<&'a str>,
@@ -476,6 +482,15 @@ impl PocketClient {
     /// DELETE `/api/x/hush/setup`: removes the models and the runtime.
     pub async fn hush_remove(&self) -> Result<HushStatus, ProtocolError> {
         self.delete_json("/api/x/hush/setup").await
+    }
+
+    /// PUT `/api/extension-settings/hush`: chooses the Hush tier (`lite` or `accurate`).
+    pub async fn hush_set_tier(
+        &self,
+        tier: &str,
+    ) -> Result<ExtensionSettingsSchema, ProtocolError> {
+        self.put_json("/api/extension-settings/hush", &HushTierBody { tier })
+            .await
     }
 
     /// POST `/api/x/hush/listen`: one piece of a dictation (base64 PCM). `stream` is `None` for the first piece.
@@ -786,6 +801,67 @@ mod tests {
             .unwrap()
             .assert_call("DELETE", "/api/x/hush/setup", None);
         assert_eq!(status.model.state, "missing");
+    }
+
+    #[tokio::test]
+    async fn hush_setup_reports_400_unavailable_detail() {
+        let (client, handle) = mock_with(
+            "400 Bad Request",
+            "application/json",
+            br#"{ "error": "Hush needs an ONNX runtime build for this platform." }"#.to_vec(),
+        )
+        .await;
+        let err = client.hush_setup().await.unwrap_err();
+        handle
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/x/hush/setup", Some(json!({})));
+        assert!(
+            matches!(
+                &err,
+                ProtocolError::Api { status: 400, message }
+                    if message == "Hush needs an ONNX runtime build for this platform."
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hush_remove_reports_409_while_installing() {
+        let (client, handle) = mock_with(
+            "409 Conflict",
+            "application/json",
+            br#"{ "error": "Setup is under way." }"#.to_vec(),
+        )
+        .await;
+        let err = client.hush_remove().await.unwrap_err();
+        handle
+            .await
+            .unwrap()
+            .assert_call("DELETE", "/api/x/hush/setup", None);
+        assert!(
+            matches!(
+                &err,
+                ProtocolError::Api { status: 409, message } if message == "Setup is under way."
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hush_set_tier_puts_tier_setting() {
+        let (client, handle) = mock(
+            r#"{ "fields": [{ "name": "tier", "label": "Model", "type": "choice" }],
+                 "values": { "tier": "accurate" }, "set": ["tier"] }"#,
+        )
+        .await;
+        let schema = client.hush_set_tier("accurate").await.unwrap();
+        handle.await.unwrap().assert_call(
+            "PUT",
+            "/api/extension-settings/hush",
+            Some(json!({ "tier": "accurate" })),
+        );
+        assert_eq!(schema.values.get("tier"), Some(&json!("accurate")));
     }
 
     #[tokio::test]

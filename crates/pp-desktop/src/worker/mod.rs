@@ -18,6 +18,7 @@ mod cmd_conversation;
 mod cmd_design;
 mod cmd_extensions;
 mod cmd_goal;
+mod cmd_hush;
 mod cmd_hooks;
 mod cmd_limits;
 mod cmd_memory;

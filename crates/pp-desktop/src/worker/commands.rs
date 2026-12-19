@@ -587,6 +587,15 @@ pub enum BackendCommand {
         id: String,
         request: Box<pp_protocol::types::GondolinApplyRequest>,
     },
+    // ── lane: extensions.hush ────────────────────────────────────────
+    //    extensions.hush: add new items at the end of this lane.
+    // ── end of extensions.hush lane header ──
+    LoadHushStatus,
+    HushSetup,
+    HushRemove,
+    HushSetTier {
+        tier: String,
+    },
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -1130,6 +1139,11 @@ impl BackendCommand {
             | Self::ResetSandbox { .. }
             | Self::DeleteSandbox { .. }
             | Self::ApplySandbox { .. } => false,
+            // ── lane: extensions.hush ────────────────────────────────────────
+            //    extensions.hush: add new items at the end of this lane.
+            // ── end of extensions.hush lane header ──
+            Self::LoadHushStatus => true,
+            Self::HushSetup | Self::HushRemove | Self::HushSetTier { .. } => false,
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
@@ -1694,6 +1708,13 @@ pub enum BackendEvent {
     },
     SandboxApplyFailed {
         id: String,
+        error: String,
+    },
+    // ── lane: extensions.hush ────────────────────────────────────────
+    //    extensions.hush: add new items at the end of this lane.
+    // ── end of extensions.hush lane header ──
+    HushStatusLoaded(Box<pp_protocol::types::HushStatus>),
+    HushFailed {
         error: String,
     },
     // ── lane: design ──────────────────────────────────────────────────
