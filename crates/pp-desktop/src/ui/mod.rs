@@ -84,8 +84,56 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
     h.finish()
 }
 
+/// Height of the macOS custom titlebar band (`Titlebar::new(MAC_TITLEBAR_HEIGHT)`):
+/// AppKit's slim 28 pt titlebar with the 14 pt traffic lights centered vertically at `y = 7`.
+pub const MAC_TITLEBAR_HEIGHT: f32 = 28.0;
+
+/// Resolved geometry of the macOS top titlebar band for one frame, or `None` when no band
+/// should be drawn (Linux/Windows, macOS full screen, or zero chrome insets).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MacTitlebarBand {
+    pub(crate) height: f32,
+    pub(crate) leading: f32,
+    pub(crate) trailing: f32,
+}
+
+/// Computes the top titlebar band reserved above `root-workspace`.
+///
+/// - On Linux and Windows (`is_macos == false`), always returns `None` so native window frames
+///   and the existing root layout are completely untouched.
+/// - In macOS full screen (`is_full_screen == true`), returns `None` so the band collapses while
+///   AppKit detaches the traffic lights into the auto-hiding full-screen menu bar.
+/// - In macOS windowed mode, uses `insets.height` (or [`MAC_TITLEBAR_HEIGHT`] if leading/trailing
+///   traffic-light insets are reported with a zero height), and collapses when all insets are 0.
+pub(crate) fn mac_titlebar_band(
+    is_macos: bool,
+    is_full_screen: bool,
+    insets: rune::ChromeInsets,
+) -> Option<MacTitlebarBand> {
+    if !is_macos || is_full_screen {
+        return None;
+    }
+    let has_lights = insets.leading > 0.0 || insets.trailing > 0.0;
+    let height = if insets.height > 0.0 {
+        insets.height
+    } else if has_lights {
+        MAC_TITLEBAR_HEIGHT
+    } else {
+        return None;
+    };
+    Some(MacTitlebarBand {
+        height,
+        leading: insets.leading.max(0.0),
+        trailing: insets.trailing.max(0.0),
+    })
+}
+
 /// Root view of Pi Pocket Desktop (`AppSpec::view`).
 pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+    render_root_for_platform(s, cx, cfg!(target_os = "macos"))
+}
+
+fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_macos: bool) -> El {
     crate::theme_kit::follow_system_scheme(cx);
     working_mark::follow_motion(s.app.motion);
     let k = build_kit_cached_for_state(s);
@@ -95,7 +143,17 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     // The view reads the window width (not the height) to place the inspector.
     let window_w = cx.window_width();
     let tiled = s.app.tiling;
+    let titlebar_band = if is_macos {
+        mac_titlebar_band(true, cx.is_full_screen(), cx.chrome_insets())
+    } else {
+        None
+    };
     let root_pad = if tiled { ROOT_PAD } else { 0.0 };
+    let root_top_pad = if tiled && titlebar_band.is_none() {
+        ROOT_PAD
+    } else {
+        0.0
+    };
     let root_gap = if tiled { ROOT_GAP } else { 0.0 };
 
     // Desktop theme wallpaper behind tiled window gaps (`web/theme.js` `--wallpaper`, P-054).
@@ -120,9 +178,10 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         .on_focus_within_change(note_workspace_focus)
         .on_selection_change(composer::note_quote_selection)
         .w_full()
-        .h_full()
         .min_h(0.0)
-        .padding(root_pad)
+        .px(root_pad)
+        .pt(root_top_pad)
+        .pb(root_pad)
         .gap(root_gap)
         .fill(if wallpaper_img.is_some() {
             rune::Color::TRANSPARENT
@@ -495,8 +554,37 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         overlay_layer.push(topbar::render_notices(s, &k));
     }
     if let Some(guide) = s.active_resize {
-        overlay_layer.push(render_resize_guide_overlay(guide, &k, &t));
+        let guide_top = titlebar_band.map_or(ROOT_PAD, |b| b.height + root_top_pad);
+        overlay_layer.push(render_resize_guide_overlay_at(guide, guide_top, &k, &t));
     }
+    let root_surface = if is_macos {
+        // Keep `root-workspace` under a stable frame parent on macOS so entering or leaving
+        // full screen collapses `mac-titlebar-band` without remounting the workspace tree.
+        let mut frame = col()
+            .key("root-window-frame")
+            .w_full()
+            .h_full()
+            .min_h(0.0);
+        if let Some(band) = titlebar_band {
+            let titlebar = row()
+                .key("mac-titlebar-band")
+                .w_full()
+                .h(band.height)
+                .min_h(band.height)
+                .pl(band.leading)
+                .pr(band.trailing)
+                .fill(if wallpaper_img.is_some() {
+                    rune::Color::TRANSPARENT
+                } else {
+                    t.desk
+                })
+                .window_drag();
+            frame = frame.child(titlebar);
+        }
+        frame.child(workspace.grow(1.0))
+    } else {
+        workspace.h_full()
+    };
     let root_content = if let Some(img) = wallpaper_img {
         el().key("root-backdrop")
             .w_full()
@@ -511,9 +599,9 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                     .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
                     .a11y_hidden(),
             )
-            .child(workspace)
+            .child(root_surface)
     } else {
-        workspace
+        root_surface
     };
     rune_kit::root(root_content, overlay_layer)
         .on_focus_within_change(note_window_focus)
@@ -789,7 +877,17 @@ fn resize_gutter(
 /// Lightweight GPU-composited resize guide overlay rendered during active gutter drag.
 /// Intentionally has no pointer handlers or `.hit()` so dragging remains uninterrupted
 /// while workspace panes stay completely un-relayouted at 240fps.
+#[cfg_attr(not(test), allow(dead_code))]
 fn render_resize_guide_overlay(guide: ActiveResizeGuide, k: &Kit, t: &PocketTokens) -> El {
+    render_resize_guide_overlay_at(guide, ROOT_PAD, k, t)
+}
+
+fn render_resize_guide_overlay_at(
+    guide: ActiveResizeGuide,
+    top_pad: f32,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let pill = el()
         .key("resize-guide-pill")
         .px(8.0)
@@ -812,7 +910,8 @@ fn render_resize_guide_overlay(guide: ActiveResizeGuide, k: &Kit, t: &PocketToke
             .w_full()
             .h_full()
             .pr(8.0)
-            .py(8.0)
+            .pt(top_pad)
+            .pb(8.0)
             .a11y_hidden()
             .child(el().grow(1.0))
             .child(accent_line)
@@ -833,7 +932,8 @@ fn render_resize_guide_overlay(guide: ActiveResizeGuide, k: &Kit, t: &PocketToke
             .w_full()
             .h_full()
             .pl(SIDEBAR_GUIDE_LEFT_OFFSET)
-            .py(8.0)
+            .pt(top_pad)
+            .pb(8.0)
             .a11y_hidden()
             .child(
                 col()
@@ -1794,5 +1894,245 @@ mod tests {
                 .any(|e| !e.exiting && e.key.as_deref() == Some("desktop-wallpaper")),
             "untiled mode must hide desktop-wallpaper"
         );
+    }
+
+    fn rects_intersect(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+    }
+
+    fn render_root_macos(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+        render_root_for_platform(s, cx, true)
+    }
+
+    fn render_root_non_macos(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+        render_root_for_platform(s, cx, false)
+    }
+
+    #[test]
+    fn mac_titlebar_band_resolves_platform_fullscreen_and_insets() {
+        let mac_ltr = rune::ChromeInsets::new(68.0, 0.0, MAC_TITLEBAR_HEIGHT);
+        let mac_rtl = rune::ChromeInsets::new(0.0, 76.0, MAC_TITLEBAR_HEIGHT);
+        let leading_only = rune::ChromeInsets::new(68.0, 0.0, 0.0);
+        let zero = rune::ChromeInsets::default();
+
+        // Linux and Windows never reserve a custom titlebar band, even with non-zero insets.
+        assert_eq!(mac_titlebar_band(false, false, zero), None);
+        assert_eq!(mac_titlebar_band(false, false, mac_ltr), None);
+        assert_eq!(mac_titlebar_band(false, true, mac_ltr), None);
+
+        // macOS windowed reserves the reported band height and traffic-light leading/trailing insets.
+        assert_eq!(
+            mac_titlebar_band(true, false, mac_ltr),
+            Some(MacTitlebarBand {
+                height: MAC_TITLEBAR_HEIGHT,
+                leading: 68.0,
+                trailing: 0.0,
+            })
+        );
+        assert_eq!(
+            mac_titlebar_band(true, false, mac_rtl),
+            Some(MacTitlebarBand {
+                height: MAC_TITLEBAR_HEIGHT,
+                leading: 0.0,
+                trailing: 76.0,
+            })
+        );
+        assert_eq!(
+            mac_titlebar_band(true, false, leading_only),
+            Some(MacTitlebarBand {
+                height: MAC_TITLEBAR_HEIGHT,
+                leading: 68.0,
+                trailing: 0.0,
+            })
+        );
+
+        // macOS full screen collapses the band even while Rune keeps Titlebar::height() in insets.
+        assert_eq!(
+            mac_titlebar_band(
+                true,
+                true,
+                rune::ChromeInsets::new(0.0, 0.0, MAC_TITLEBAR_HEIGHT)
+            ),
+            None
+        );
+        assert_eq!(mac_titlebar_band(true, true, mac_ltr), None);
+
+        // Zero insets (e.g., plain headless Runtime::new) leave the band collapsed.
+        assert_eq!(mac_titlebar_band(true, false, zero), None);
+    }
+
+    #[test]
+    fn mac_titlebar_clears_traffic_lights_drags_and_collapses_in_fullscreen() {
+        let viewport = (1280.0, 800.0);
+        let insets = rune::ChromeInsets::new(68.0, 0.0, MAC_TITLEBAR_HEIGHT);
+        let traffic_lights = [0.0, 0.0, insets.leading, insets.height];
+
+        for tiled in [true, false] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.tiling = tiled;
+            assert!(
+                st.app.active_session.is_some(),
+                "chat scene starts with an active session"
+            );
+
+            let mut rt = Runtime::new(st, render_root_macos, viewport, Env::new(true, 1.0));
+            rt.set_chrome_insets(insets);
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.25);
+            }
+
+            assert!(
+                rt.duplicate_keys().is_empty(),
+                "tiled={tiled}: duplicate keys: {:?}",
+                rt.duplicate_keys()
+            );
+
+            let band = rect_of(&rt, "mac-titlebar-band");
+            assert!(
+                band[0].abs() < 0.5
+                    && band[1].abs() < 0.5
+                    && (band[2] - viewport.0).abs() < 0.5
+                    && (band[3] - MAC_TITLEBAR_HEIGHT).abs() < 0.5,
+                "tiled={tiled}: mac-titlebar-band must span top {MAC_TITLEBAR_HEIGHT} pt, got {band:?}"
+            );
+
+            let ws = rect_of(&rt, "root-workspace");
+            assert!(
+                (ws[1] - MAC_TITLEBAR_HEIGHT).abs() < 0.5
+                    && (ws[1] + ws[3] - viewport.1).abs() < 0.5,
+                "tiled={tiled}: root-workspace {ws:?} must fill below the {MAC_TITLEBAR_HEIGHT} pt band"
+            );
+
+            let brand = rect_of(&rt, "rail-brand-home");
+            assert!(
+                !rects_intersect(brand, traffic_lights),
+                "tiled={tiled}: rail-brand-home {brand:?} must not intersect macOS traffic lights {traffic_lights:?}"
+            );
+            assert!(
+                brand[1] >= MAC_TITLEBAR_HEIGHT - 0.5,
+                "tiled={tiled}: rail-brand-home {brand:?} must sit below titlebar band ({MAC_TITLEBAR_HEIGHT} pt)"
+            );
+
+            let main = rect_of(&rt, "main-pane");
+            assert!(
+                main[1] >= MAC_TITLEBAR_HEIGHT - 0.5 && main[1] + main[3] <= viewport.1 + 0.5,
+                "tiled={tiled}: main-pane {main:?} must stay inside window below titlebar"
+            );
+
+            let overflows: Vec<String> = horizontal_overflows(&rt)
+                .into_iter()
+                .filter(|o| o.within("root-workspace"))
+                .map(|o| o.to_string())
+                .collect();
+            assert!(
+                overflows.is_empty(),
+                "tiled={tiled}: horizontal overflows under mac titlebar:\n{}",
+                overflows.join("\n")
+            );
+
+            let titlebar_a11y: Vec<_> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| {
+                    matches!(
+                        i.key.as_deref(),
+                        Some("mac-titlebar-band" | "root-window-frame" | "rail-brand-home")
+                    )
+                })
+                .collect();
+            assert!(
+                titlebar_a11y.is_empty(),
+                "tiled={tiled}: mac titlebar introduced a11y audit issues: {titlebar_a11y:?}"
+            );
+
+            // Dragging inside the top band initiates a native window drag.
+            let drag_x = insets.leading + 120.0;
+            let drag_y = MAC_TITLEBAR_HEIGHT * 0.5;
+            rt.pointer_move(drag_x, drag_y);
+            rt.pointer_down(drag_x, drag_y);
+            rt.pointer_move(drag_x + 12.0, drag_y);
+            assert_eq!(
+                rt.take_titlebar_action(),
+                Some(rune::TitlebarAction::Drag),
+                "tiled={tiled}: dragging mac-titlebar-band must request TitlebarAction::Drag"
+            );
+            rt.pointer_up(drag_x + 12.0, drag_y);
+            rt.frame(1.25);
+
+            // Clicking the top-left brand logo below the band keeps its press and does not drag.
+            let bx = brand[0] + brand[2] * 0.5;
+            let by = brand[1] + brand[3] * 0.5;
+            rt.pointer_move(bx, by);
+            rt.pointer_down(bx, by);
+            assert_eq!(
+                rt.take_titlebar_action(),
+                None,
+                "tiled={tiled}: pressing rail-brand-home must not trigger window drag"
+            );
+            rt.pointer_up(bx, by);
+            rt.frame(1.5);
+            assert!(
+                rt.state.app.active_session.is_none(),
+                "tiled={tiled}: clicking rail-brand-home must still navigate Home"
+            );
+
+            // Entering full screen collapses the band even if Rune still reports Titlebar::height.
+            rt.set_full_screen(true);
+            rt.set_chrome_insets(rune::ChromeInsets::new(0.0, 0.0, MAC_TITLEBAR_HEIGHT));
+            rt.frame(1.75);
+            assert!(
+                !has_key(&rt, "mac-titlebar-band"),
+                "tiled={tiled}: mac-titlebar-band must collapse in full screen"
+            );
+            let ws_fs = rect_of(&rt, "root-workspace");
+            assert!(
+                ws_fs[1].abs() < 0.5 && (ws_fs[3] - viewport.1).abs() < 0.5,
+                "tiled={tiled}: full-screen root-workspace {ws_fs:?} must reclaim full height"
+            );
+
+            // Leaving full screen restores the band and keeps the brand logo clear again.
+            rt.set_full_screen(false);
+            rt.set_chrome_insets(insets);
+            rt.frame(2.0);
+            assert!(
+                has_key(&rt, "mac-titlebar-band"),
+                "tiled={tiled}: leaving full screen must restore mac-titlebar-band"
+            );
+            let brand_after = rect_of(&rt, "rail-brand-home");
+            assert!(
+                !rects_intersect(brand_after, traffic_lights),
+                "tiled={tiled}: after leaving full screen rail-brand-home {brand_after:?} must stay clear"
+            );
+        }
+
+        // Non-macOS (Linux/Windows): layout is unchanged even if chrome insets are injected.
+        for tiled in [true, false] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.tiling = tiled;
+            let mut rt = Runtime::new(st, render_root_non_macos, viewport, Env::new(true, 1.0));
+            rt.set_chrome_insets(insets);
+            rt.frame(0.0);
+            assert!(
+                !has_key(&rt, "mac-titlebar-band"),
+                "non-macOS tiled={tiled}: must never render mac-titlebar-band"
+            );
+            assert!(
+                !has_key(&rt, "root-window-frame"),
+                "non-macOS tiled={tiled}: must keep root-workspace unwrapped"
+            );
+            let ws = rect_of(&rt, "root-workspace");
+            assert!(
+                ws[1].abs() < 0.5 && (ws[3] - viewport.1).abs() < 0.5,
+                "non-macOS tiled={tiled}: root-workspace {ws:?} must fill full window"
+            );
+            let nav = rect_of(&rt, "nav-window");
+            let expected_y = if tiled { ROOT_PAD } else { 0.0 };
+            assert!(
+                (nav[1] - expected_y).abs() < 0.5,
+                "non-macOS tiled={tiled}: nav-window y must stay {expected_y}, got {nav:?}"
+            );
+        }
     }
 }

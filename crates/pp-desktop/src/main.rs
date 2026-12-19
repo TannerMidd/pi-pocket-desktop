@@ -316,6 +316,8 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     };
 
     let app = App::new(spec);
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(rune::Titlebar::new(ui::MAC_TITLEBAR_HEIGHT));
     let handle: AppHandle<DesktopState> = app.handle();
     let wake_handle = handle.clone();
     let notify_handle = handle.clone();
