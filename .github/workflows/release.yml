@@ -50,6 +50,9 @@ jobs:
         with:
           key: release-linux-x64
           cache-on-failure: false
+          # A tag run restores the main-branch cache but does not save its own: a later tag
+          # cannot read a cache that a tag run saved, and it fills the 10 GB repository limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # All downloads first, with a time limit and retries, so a stalled fetch fails in minutes.
       - name: Fetch the dependencies (crates and Rune)
@@ -183,6 +186,9 @@ jobs:
         with:
           key: release-macos-${{ matrix.arch }}
           cache-on-failure: false
+          # A tag run restores the main-branch cache but does not save its own: a later tag
+          # cannot read a cache that a tag run saved, and it fills the 10 GB repository limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # All downloads first, with a time limit and retries, so a stalled fetch fails in minutes.
       - name: Fetch the dependencies (crates and Rune)
@@ -274,6 +280,9 @@ jobs:
         with:
           key: release-windows-x64
           cache-on-failure: false
+          # A tag run restores the main-branch cache but does not save its own: a later tag
+          # cannot read a cache that a tag run saved, and it fills the 10 GB repository limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # All downloads first, with a time limit and retries, so a stalled fetch fails in minutes.
       - name: Fetch the dependencies (crates and Rune)
