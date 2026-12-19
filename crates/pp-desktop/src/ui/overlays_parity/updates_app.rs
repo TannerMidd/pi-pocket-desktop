@@ -333,7 +333,7 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
 mod tests {
     use rune::{Env, Runtime};
 
-    use crate::app_state::{DesktopState, Overlay};
+    use crate::app_state::DesktopState;
     use crate::text_flow::check::assert_no_horizontal_overflow;
     use crate::updater::{AppUpdateState, ManualSteps, Release, UpdateResult};
     use crate::worker::{BackendCommand, BackendEvent, LaunchConfig};
