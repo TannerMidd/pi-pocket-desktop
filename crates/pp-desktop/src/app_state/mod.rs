@@ -1422,6 +1422,7 @@ impl DesktopState {
         self.app.sidebar_folded = prefs.sidebar_folded;
         self.app.fold_activity = prefs.fold_activity;
         self.app.motion = prefs.motion;
+        self.app.tool_calls = prefs.tool_calls;
         self.app.folded_lessons = prefs.folded_lessons;
         self.app.wait_for_updates = prefs.wait_for_updates;
         // ── lane: extensions.ui ───────────────────────────────────────────
@@ -1693,6 +1694,7 @@ impl DesktopState {
             sidebar_folded: self.app.sidebar_folded,
             fold_activity: self.app.fold_activity,
             motion: self.app.motion,
+            tool_calls: self.app.tool_calls,
             folded_lessons: self.app.folded_lessons,
             wait_for_updates: self.app.wait_for_updates,
             // ── lane: extensions.ui ───────────────────────────────────────────

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use pp_protocol::types::{ClientEntry, ConversationId};
-use pp_state::RoomState;
+use pp_state::{RoomState, ToolCallsPref};
 use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -191,7 +191,7 @@ pub(crate) fn render_pending_shells_rows(
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
-    if pending.is_empty() {
+    if pending.is_empty() || s.app.tool_calls == ToolCallsPref::OnlyWhenFinished {
         return None;
     }
 
@@ -456,12 +456,14 @@ pub(crate) fn render_shell_or_command_entry(
             by,
             name,
             context,
+            task_id,
             truncated,
             ..
         } => Some(render_shell_card(
             s,
             conv_id,
             *id,
+            *task_id,
             command,
             output,
             status,
@@ -508,6 +510,7 @@ pub(crate) fn render_shell_card(
     s: &DesktopState,
     conv_id: ConversationId,
     id: u64,
+    task_id: Option<u64>,
     command: &str,
     output: &str,
     status: &str,
@@ -522,7 +525,9 @@ pub(crate) fn render_shell_card(
 ) -> El {
     let (meta, failed) = shell_meta_line(name, by, status, code, context);
     let expand_key = shell_expand_key(conv_id, id);
-    let open = s.app.expanded_tools.contains(&expand_key);
+    let default_open = s.app.tool_calls == ToolCallsPref::StayOpen
+        && task_id.is_some_and(|tid| s.transcript_motion.should_stay_open_shell(pane_key, tid));
+    let open = default_open ^ s.app.expanded_tools.contains(&expand_key);
     let formatted_cmd = format_shell_command(command);
     render_output_card(
         OutputCardSpec {
@@ -725,11 +730,8 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
                     t,
                 )
                 .on_press(move |st: &mut DesktopState| {
-                    let next_open = !open;
-                    if next_open {
+                    if !st.app.expanded_tools.remove(&expand_key) {
                         st.app.expanded_tools.insert(expand_key.clone());
-                    } else {
-                        st.app.expanded_tools.remove(&expand_key);
                     }
                 }),
             );

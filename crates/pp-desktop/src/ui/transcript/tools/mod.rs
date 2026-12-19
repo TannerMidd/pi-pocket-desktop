@@ -8,7 +8,7 @@ mod outcome;
 mod toolbar;
 
 use pp_protocol::types::{ClientBlock, ClientEntry, ClientToolSlot, ConversationId};
-use pp_state::RoomState;
+use pp_state::{RoomState, ToolCallsPref};
 use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::{FocusRingMetrics, Kit, headless};
 use serde_json::Value;
@@ -311,13 +311,18 @@ pub(crate) fn render_tool_card(
         })
         .or_else(|| live_slot.and_then(|slot| slot.details.as_ref()));
 
-    // Keep completed `ask` answers & errors & running tools open by default
+    // Keep completed `ask` answers, errors, running tools, and (under `ToolCallsPref::StayOpen`)
+    // tools that ran live during this visit open by default until the user folds them.
+    let step_key = motion::tool_step_key(entry_id, item_idx, call_id);
+    let stay_open = s.app.tool_calls == ToolCallsPref::StayOpen
+        && s.transcript_motion
+            .should_stay_open_call(pane_key, call_id, &step_key);
     let has_ask_answers = lower == "ask"
         && details
             .and_then(|d| d.get("answers"))
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty());
-    let default_open = is_error || is_running || has_ask_answers;
+    let default_open = is_error || is_running || has_ask_answers || stay_open;
     let is_open = default_open ^ s.app.expanded_tools.contains(&toggle_key);
 
     let (icon, icon_color) = tool_icon(name, t);

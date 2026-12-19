@@ -7,7 +7,7 @@ use pp_protocol::types::{
     ApprovalRequest, ClientBlock, ClientEntry, ClientToolSlot, ConversationHeader, ServerEvent,
     ViewPayload,
 };
-use pp_state::{MotionPref, ThinkingMode};
+use pp_state::{MotionPref, ThinkingMode, ToolCallsPref};
 use rune::{Cx, El, Env, Runtime};
 use serde_json::json;
 
@@ -1624,4 +1624,613 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
         moving_keys(&rt_red)
     );
     assert_eq!(rt_red.next_wake(), None);
+}
+
+#[test]
+fn transcript_motion_tool_calls_stay_open_preserves_output_and_suppresses_handoff_fade() {
+    use std::sync::mpsc;
+
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let spec = rune::AppSpec {
+        poll: Some(crate::poll),
+        ..rune::AppSpec::new(
+            "tool-calls-stay-open",
+            (1200.0, 900.0),
+            || unreachable!(),
+            crate::ui::render_root,
+        )
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut st = DesktopState::new_with_demo(None, Some(ev_rx), false);
+        st.app.motion = MotionPref::Auto;
+        // Even with `fold_activity = true`, StayOpen (the default) keeps finished live-run tools
+        // and their enclosing group expanded until the user folds them.
+        assert_eq!(st.app.tool_calls, ToolCallsPref::StayOpen);
+        st.app.fold_activity = true;
+        st.app.active_session = Some(101);
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: true,
+                order: Some(vec![1]),
+                order_from: None,
+                entries: vec![user_entry(1, "Run cargo test")],
+                ..ViewPayload::default()
+            },
+        ))));
+        st
+    });
+    let mut rt = app.headless_runtime((1200.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.45);
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
+
+    // 1. Live tool slot streams multi-line output while running.
+    let output_lines = "running 8 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\ntest d ... ok\ntest result: ok";
+    ev_tx
+        .send(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: false,
+                live: pp_protocol::types::ClientLiveUpdate {
+                    busy: true,
+                    tools: vec![ClientToolSlot {
+                        call_id: "call-stay".into(),
+                        task_id: None,
+                        name: "bash".into(),
+                        status: "running".into(),
+                        output: Some(output_lines.into()),
+                        details: None,
+                    }],
+                    ..pp_protocol::types::ClientLiveUpdate::default()
+                },
+                ..ViewPayload::default()
+            },
+        ))))
+        .unwrap();
+    rt.frame(0.0);
+    rt.frame(0.40);
+    rt.frame(DT_60HZ);
+    let live_h = presented_of(&rt, "primary-lt-call-stay").0[3];
+    assert!(
+        live_h > 90.0,
+        "running live tool slot should show streamed output: live_h={live_h}"
+    );
+
+    // 2. Tool finishes: live slot clears and Assistant + ToolResult commit via unprompted View.
+    // Under StayOpen, the enclosing group AND finished tool card stay expanded with full output
+    // and suppress the fade-from-0 entrance on hand-off.
+    ev_tx
+        .send(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: false,
+                order: Some(vec![2, 3]),
+                order_from: Some(1),
+                entries: vec![
+                    assistant_entry(
+                        2,
+                        vec![tool_call_block("call-stay", "bash", "cargo test")],
+                        "toolUse",
+                    ),
+                    tool_result_entry(3, "call-stay", "bash", output_lines),
+                ],
+                live: pp_protocol::types::ClientLiveUpdate {
+                    busy: false,
+                    tools: vec![],
+                    ..pp_protocol::types::ClientLiveUpdate::default()
+                },
+                ..ViewPayload::default()
+            },
+        ))))
+        .unwrap();
+    rt.frame(0.0);
+
+    let card_key = "primary-tc-2-0-call-stay";
+    let (card_rect, card_op) = presented_of(&rt, card_key);
+    assert!(
+        (card_op - 1.0).abs() < 1e-3,
+        "StayOpen hand-off must suppress entrance fade-from-0 on finished card, got op={card_op}"
+    );
+    assert!(
+        card_rect[3] > 90.0,
+        "StayOpen finished card must stay expanded with output (no collapse at hand-off): h={}",
+        card_rect[3]
+    );
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("test result: ok"))),
+        "StayOpen finished card must keep tool output visible"
+    );
+
+    // 3. User can manually click the header to fold it cleanly.
+    let hdr_r = rect_of(&rt, "primary-tc-2-0-call-stay-hdr");
+    let (cx, cy) = (hdr_r[0] + hdr_r[2] / 2.0, hdr_r[1] + hdr_r[3] / 2.0);
+    rt.pointer_move(cx, cy);
+    rt.frame(DT_60HZ);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    for _ in 0..55 {
+        rt.frame(DT_60HZ);
+    }
+    let folded_h = presented_of(&rt, card_key).0[3];
+    assert!(
+        folded_h + 40.0 < card_rect[3],
+        "clicking StayOpen card header must fold it: expanded={} folded={folded_h}",
+        card_rect[3]
+    );
+    assert!(!rt.animating());
+    assert_eq!(rt.next_wake(), None);
+}
+
+#[test]
+fn transcript_motion_tool_calls_fold_when_finished_glides_collapse_smoothly() {
+    use std::sync::mpsc;
+
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let spec = rune::AppSpec {
+        poll: Some(crate::poll),
+        ..rune::AppSpec::new(
+            "tool-calls-fold",
+            (1200.0, 900.0),
+            || unreachable!(),
+            crate::ui::render_root,
+        )
+    };
+    let output_lines =
+        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10";
+    let app = rune::App::new(spec).init(move || {
+        let mut st = DesktopState::new_with_demo(None, Some(ev_rx), false);
+        st.app.motion = MotionPref::Auto;
+        st.app.tool_calls = ToolCallsPref::FoldWhenFinished;
+        st.app.fold_activity = false;
+        st.app.active_session = Some(101);
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: true,
+                order: Some(vec![1, 2]),
+                order_from: None,
+                entries: vec![
+                    user_entry(1, "Run check"),
+                    assistant_entry(
+                        2,
+                        vec![tool_call_block("call-fold-run", "bash", "cargo check")],
+                        "toolUse",
+                    ),
+                ],
+                live: pp_protocol::types::ClientLiveUpdate {
+                    busy: true,
+                    tools: vec![ClientToolSlot {
+                        call_id: "call-fold-run".into(),
+                        task_id: None,
+                        name: "bash".into(),
+                        status: "running".into(),
+                        output: Some(output_lines.into()),
+                        details: None,
+                    }],
+                    ..pp_protocol::types::ClientLiveUpdate::default()
+                },
+                ..ViewPayload::default()
+            },
+        ))));
+        st
+    });
+    let mut rt = app.headless_runtime((1200.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.45);
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
+
+    let card_key = "primary-tc-2-0-call-fold-run";
+    let running_h = presented_of(&rt, card_key).0[3];
+    assert!(
+        running_h > 100.0,
+        "running tool card must be expanded while streaming: running_h={running_h}"
+    );
+
+    // Finish the tool via unprompted server event (`Commit::Unprompted`): height must glide down
+    // smoothly rather than snapping to collapsed height in 1 frame.
+    ev_tx
+        .send(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: false,
+                order: Some(vec![3]),
+                order_from: Some(2),
+                entries: vec![tool_result_entry(3, "call-fold-run", "bash", output_lines)],
+                live: pp_protocol::types::ClientLiveUpdate {
+                    busy: false,
+                    tools: vec![],
+                    ..pp_protocol::types::ClientLiveUpdate::default()
+                },
+                ..ViewPayload::default()
+            },
+        ))))
+        .unwrap();
+    rt.frame(0.0);
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
+    let mid_h = presented_of(&rt, card_key).0[3];
+    for _ in 0..55 {
+        rt.frame(DT_60HZ);
+    }
+    let folded_h = presented_of(&rt, card_key).0[3];
+
+    assert!(
+        folded_h + 40.0 < running_h,
+        "FoldWhenFinished must collapse tool card on finish: running={running_h} folded={folded_h}"
+    );
+    assert!(
+        mid_h > folded_h + 5.0 && mid_h < running_h - 5.0,
+        "FoldWhenFinished collapse must glide smoothly rather than snap in 1 frame: running={running_h} mid={mid_h} folded={folded_h}"
+    );
+    assert!(!rt.animating());
+    assert_eq!(rt.next_wake(), None);
+
+    // Reduced motion under FoldWhenFinished lands collapsed immediately with zero wakes.
+    let mut st_red = clean_room_state(vec![
+        user_entry(1, "Run check"),
+        assistant_entry(
+            2,
+            vec![tool_call_block("call-fold-red", "bash", "cargo check")],
+            "toolUse",
+        ),
+    ]);
+    st_red.app.motion = MotionPref::Reduced;
+    st_red.app.tool_calls = ToolCallsPref::FoldWhenFinished;
+    st_red.app.rooms.get_mut(&101).unwrap().live.busy = true;
+    st_red
+        .app
+        .rooms
+        .get_mut(&101)
+        .unwrap()
+        .live
+        .tools
+        .push(ClientToolSlot {
+            call_id: "call-fold-red".into(),
+            task_id: None,
+            name: "bash".into(),
+            status: "running".into(),
+            output: Some(output_lines.into()),
+            details: None,
+        });
+    let mut rt_red = Runtime::new(
+        st_red,
+        crate::ui::render_root,
+        (1200.0, 900.0),
+        Env::new(true, 1.0),
+    );
+    rt_red.frame(0.0);
+    let red_open_h = presented_of(&rt_red, "primary-tc-2-0-call-fold-red").0[3];
+    rt_red.update(|st, tx| {
+        tx.instant();
+        let room = st.app.rooms.get_mut(&101).unwrap();
+        room.live.busy = false;
+        room.live.tools.clear();
+        room.entries.insert(
+            3,
+            tool_result_entry(3, "call-fold-red", "bash", output_lines),
+        );
+        room.order.push(3);
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+    });
+    rt_red.frame(0.0);
+    let red_closed_h = presented_of(&rt_red, "primary-tc-2-0-call-fold-red").0[3];
+    assert!(
+        red_closed_h + 40.0 < red_open_h,
+        "Reduced FoldWhenFinished must land collapsed on frame 0: open={red_open_h} closed={red_closed_h}"
+    );
+    assert!(!rt_red.animating());
+    assert_eq!(rt_red.next_wake(), None);
+}
+
+#[test]
+fn transcript_motion_tool_calls_only_when_finished_hides_live_then_reveals_folded_step() {
+    use std::sync::mpsc;
+
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let spec = rune::AppSpec {
+        poll: Some(crate::poll),
+        ..rune::AppSpec::new(
+            "tool-calls-only-finished",
+            (1200.0, 900.0),
+            || unreachable!(),
+            crate::ui::render_root,
+        )
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut st = DesktopState::new_with_demo(None, Some(ev_rx), false);
+        st.app.motion = MotionPref::Auto;
+        st.app.tool_calls = ToolCallsPref::OnlyWhenFinished;
+        st.app.fold_activity = false;
+        st.app.active_session = Some(101);
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: true,
+                order: Some(vec![1]),
+                order_from: None,
+                entries: vec![user_entry(1, "Inspect repo")],
+                ..ViewPayload::default()
+            },
+        ))));
+        st
+    });
+    let mut rt = app.headless_runtime((1200.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.45);
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
+
+    // 1. Tool starts running (live slot + live_blocks ToolCall + running ActivityItem::Tool):
+    // NO tool output slot or running tool card is drawn, while the Working live tail IS shown.
+    ev_tx
+        .send(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: false,
+                order: Some(vec![2]),
+                order_from: Some(1),
+                entries: vec![assistant_entry(
+                    2,
+                    vec![tool_call_block("call-only", "bash", "git status")],
+                    "toolUse",
+                )],
+                live: pp_protocol::types::ClientLiveUpdate {
+                    busy: true,
+                    tools: vec![
+                        ClientToolSlot {
+                            call_id: "call-only".into(),
+                            task_id: None,
+                            name: "bash".into(),
+                            status: "running".into(),
+                            output: Some("streaming output hidden".into()),
+                            details: None,
+                        },
+                        ClientToolSlot {
+                            call_id: "call-unpaired".into(),
+                            task_id: None,
+                            name: "bash".into(),
+                            status: "running".into(),
+                            output: Some("also hidden".into()),
+                            details: None,
+                        },
+                    ],
+                    ..pp_protocol::types::ClientLiveUpdate::default()
+                },
+                ..ViewPayload::default()
+            },
+        ))))
+        .unwrap();
+    rt.frame(0.0);
+    rt.frame(DT_60HZ);
+
+    assert!(
+        rt.presented("primary-lt-call-unpaired").is_none(),
+        "OnlyWhenFinished must hide unpaired live tool slots while running"
+    );
+    assert!(
+        rt.presented("primary-tc-2-0-call-only").is_none(),
+        "OnlyWhenFinished must hide running tool cards while running"
+    );
+    assert!(
+        rt.presented("primary-liveline").is_some(),
+        "OnlyWhenFinished must keep the run's Working indicator visible"
+    );
+
+    // 2. Tool finishes: finalized folded step appears smoothly via entrance Sequence.
+    ev_tx
+        .send(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: false,
+                order: Some(vec![3]),
+                order_from: Some(2),
+                entries: vec![tool_result_entry(
+                    3,
+                    "call-only",
+                    "bash",
+                    "On branch main\nnothing to commit\nline 3\nline 4\nline 5",
+                )],
+                live: pp_protocol::types::ClientLiveUpdate {
+                    busy: false,
+                    tools: vec![],
+                    ..pp_protocol::types::ClientLiveUpdate::default()
+                },
+                ..ViewPayload::default()
+            },
+        ))))
+        .unwrap();
+    rt.frame(0.0);
+
+    let grp_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| {
+            (!e.exiting)
+                .then_some(e.key?)
+                .filter(|k| k.starts_with("primary-seg-grp-"))
+        })
+        .expect("finished activity group must now appear");
+    let (_, grp_op0) = presented_of(&rt, &grp_key);
+    assert!(
+        grp_op0 < 0.1,
+        "OnlyWhenFinished finalized group must enter smoothly from opacity 0, got {grp_op0}"
+    );
+    for _ in 0..5 {
+        rt.frame(0.015);
+    }
+    let (grp_r_mid, grp_op_mid) = presented_of(&rt, &grp_key);
+    assert!(
+        grp_op_mid > 0.25 && grp_op_mid < 0.95,
+        "OnlyWhenFinished finalized group at 75 ms must be mid-flight, got {grp_op_mid}"
+    );
+    assert!(drawn_layer_opacity_near(&rt, grp_r_mid).is_some());
+
+    rt.frame(0.30);
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
+    let (card_rect, card_op) = presented_of(&rt, "primary-tc-2-0-call-only");
+    assert!((card_op - 1.0).abs() < 1e-3);
+    assert!(
+        card_rect[3] < 60.0,
+        "OnlyWhenFinished finalized step must appear folded (one-line height): h={}",
+        card_rect[3]
+    );
+    assert!(!rt.animating());
+    assert_eq!(rt.next_wake(), None);
+}
+
+#[test]
+fn transcript_motion_pending_shells_follow_tool_calls_pref() {
+    let long_output = (1..=20)
+        .map(|n| format!("line-{n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let run_shell_case = |mode: ToolCallsPref, task_id: u64| {
+        let mut st = clean_room_state(vec![user_entry(1, "Run shell")]);
+        st.app.tool_calls = mode;
+        let mut rt = mount_settled(st, (1200.0, 900.0));
+
+        // Start a pending `!` shell row.
+        rt.update(|st, tx| {
+            tx.instant();
+            let room = st.app.rooms.get_mut(&101).unwrap();
+            room.live.busy = true;
+            room.live.tools.push(ClientToolSlot {
+                call_id: format!("sh-{task_id}"),
+                task_id: Some(task_id),
+                name: "pocket.shell".into(),
+                status: "running".into(),
+                output: Some("line-01\nline-02".into()),
+                details: Some(json!({ "command": "seq 1 20" })),
+            });
+        });
+        rt.frame(0.0);
+        rt.frame(0.35);
+        rt.frame(DT_60HZ);
+        let pend_key = format!("primary-sh-pend-{task_id}");
+        let pend_visible = rt.presented(&pend_key).is_some();
+
+        // Finish the shell command.
+        let out_clone = long_output.clone();
+        rt.update(move |st, tx| {
+            tx.instant();
+            let room = st.app.rooms.get_mut(&101).unwrap();
+            room.live.busy = false;
+            room.live.tools.clear();
+            let entry = ClientEntry::Shell {
+                id: 2,
+                command: "seq 1 20".into(),
+                output: out_clone,
+                status: "done".into(),
+                code: Some(0),
+                by: None,
+                name: Some("You".into()),
+                context: Some(true),
+                task_id: Some(task_id),
+                truncated: Some(false),
+            };
+            room.entries.insert(2, entry);
+            room.order.push(2);
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        rt.frame(0.0);
+        let op0 = presented_of(&rt, "primary-entry-2").1;
+        rt.frame(0.35);
+        rt.frame(DT_60HZ);
+        rt.frame(DT_60HZ);
+        let has_line_01 = rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("line-01")));
+        let has_show_less = rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Show less"));
+        (pend_visible, op0, has_line_01, has_show_less)
+    };
+
+    // 1. StayOpen: pending shell visible while running; hand-off keeps full output open and
+    // suppresses entrance fade-from-0.
+    let (pend_stay, op0_stay, line01_stay, show_less_stay) =
+        run_shell_case(ToolCallsPref::StayOpen, 77);
+    assert!(
+        pend_stay,
+        "StayOpen must show pending shell row while running"
+    );
+    assert!(
+        (op0_stay - 1.0).abs() < 1e-3,
+        "StayOpen shell hand-off must suppress entrance fade-from-0, got {op0_stay}"
+    );
+    assert!(
+        line01_stay && show_less_stay,
+        "StayOpen finished shell must stay expanded with full output until user folds it"
+    );
+
+    // 2. FoldWhenFinished: pending shell visible while running; finishes folded to last 12 lines.
+    let (pend_fold, _op0_fold, line01_fold, show_less_fold) =
+        run_shell_case(ToolCallsPref::FoldWhenFinished, 78);
+    assert!(
+        pend_fold,
+        "FoldWhenFinished must show pending shell row while running"
+    );
+    assert!(
+        !line01_fold && !show_less_fold,
+        "FoldWhenFinished finished shell must fold back to the compact preview"
+    );
+
+    // 3. OnlyWhenFinished: pending shell hidden while running; finished shell enters smoothly
+    // from opacity 0 in its folded preview state.
+    let (pend_only, op0_only, line01_only, _show_less_only) =
+        run_shell_case(ToolCallsPref::OnlyWhenFinished, 79);
+    assert!(
+        !pend_only,
+        "OnlyWhenFinished must hide pending shell row while running"
+    );
+    assert!(
+        op0_only < 0.1,
+        "OnlyWhenFinished finished shell must enter smoothly from opacity 0, got {op0_only}"
+    );
+    assert!(
+        !line01_only,
+        "OnlyWhenFinished finished shell must appear in its folded state"
+    );
 }

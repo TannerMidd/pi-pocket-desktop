@@ -364,6 +364,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
         pane_key,
         &pending_shells,
         run_failure.is_some(),
+        s.app.tool_calls,
     );
     let pending_shells_el =
         shell::render_pending_shells_rows(s, room, &pending_shells, pane_key, k, &t);
@@ -456,6 +457,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                     artifacts_sig,
                     theme_key,
                     motion::is_reduced(s),
+                    s.app.tool_calls,
                 ),
                 outside_sig,
             );
@@ -806,6 +808,7 @@ fn render_transcript_segments_col(
         &parts,
         skip_count,
         scroll_ratio,
+        s.app.tool_calls,
     );
     let reduced_motion = motion::is_reduced(s);
     let context_anchor = earlier_anchor(room);
@@ -1027,6 +1030,14 @@ fn render_transcript_segments_col(
                 let arrival = s
                     .transcript_motion
                     .segment_arrival(pane_key, &motion::entry_item_key(eid));
+                let stay_open_shell = matches!(
+                    entry,
+                    ClientEntry::Shell {
+                        task_id: Some(tid),
+                        ..
+                    } if s.app.tool_calls == pp_state::ToolCallsPref::StayOpen
+                        && s.transcript_motion.should_stay_open_shell(pane_key, *tid)
+                );
                 let memo_ver = (
                     (
                         conv_id,
@@ -1047,6 +1058,8 @@ fn render_transcript_segments_col(
                         theme_key,
                         arrival,
                         reduced_motion,
+                        s.app.tool_calls,
+                        stay_open_shell,
                     ),
                 );
                 seg_col = push_seg(
@@ -1221,6 +1234,9 @@ fn render_transcript_segments_col(
                 has_error,
                 has_running,
             }) => {
+                if motion::activity_group_all_hidden(room, s.app.tool_calls, items) {
+                    continue;
+                }
                 let toggle_key = format!("{conv_id}:{id}");
                 let group_open = s.app.expanded_groups.contains(&toggle_key);
                 let has_inline_surface = !room.surfaces.is_empty()
@@ -1273,6 +1289,23 @@ fn render_transcript_segments_col(
                     // A live group's time ticks each second of the turn (P-089, X-127).
                     let group_second =
                         live_second.filter(|_| activity_group_is_live(items, *has_running));
+                    let stay_open_group = s.app.tool_calls == pp_state::ToolCallsPref::StayOpen
+                        && items.iter().enumerate().any(|(idx, item)| match item {
+                            ActivityItem::Tool {
+                                entry_id, call_id, ..
+                            } => {
+                                let sk = motion::tool_step_key(*entry_id, idx, call_id);
+                                s.transcript_motion
+                                    .should_stay_open_call(pane_key, call_id, &sk)
+                            }
+                            _ => false,
+                        });
+                    let visible_item_count = items
+                        .iter()
+                        .filter(|item| {
+                            !motion::is_hidden_running_tool(room, s.app.tool_calls, item)
+                        })
+                        .count();
                     let memo_ver = (
                         (
                             conv_id,
@@ -1293,6 +1326,9 @@ fn render_transcript_segments_col(
                             group_second,
                             group_arrival,
                             reduced_motion,
+                            s.app.tool_calls,
+                            stay_open_group,
+                            visible_item_count,
                         ),
                     );
                     seg_col = push_seg(

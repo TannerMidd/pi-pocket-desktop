@@ -18,6 +18,11 @@
 //!   so long sessions never pay O(n) per-frame cost. Already-visible rows on reconnect/sync and
 //!   streaming deltas keep their stable element key and identical [`Sequence`] spec, so Rune's
 //!   `LoopTrack` never restarts or flickers.
+//! - **Tool calls mode (`ToolCallsPref`)**: tracks live-run tool calls and pending `!` shells so
+//!   `StayOpen` carries live height/content into the finished card with no collapse or fade blink,
+//!   `FoldWhenFinished` smoothly glides the collapse even on unprompted server commits, and
+//!   `OnlyWhenFinished` hides running tool/shell rows until completion and then reveals the folded
+//!   step smoothly.
 //! - **Motion preference**: follows `App::motion` (`Auto` -> OS reduced motion, `Full` -> always
 //!   animate, `Reduced` -> final state immediately with no track and no wake).
 
@@ -25,7 +30,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ClientBlock, ClientEntry, ConversationId};
-use pp_state::{ActivityItem, MotionPref, RoomState, TranscriptPart, TranscriptSegment};
+use pp_state::{
+    ActivityItem, MotionPref, RoomState, ToolCallsPref, TranscriptPart, TranscriptSegment,
+};
 use rune::{Beat, Easing, El, GrowthSpec, Sequence, Spring, StreamEdge, Transition, edge};
 
 use crate::app_state::DesktopState;
@@ -123,6 +130,52 @@ pub(crate) const fn tool_card_growth() -> GrowthSpec {
     }
 }
 
+/// Whether `item` is an actively running tool step that should be hidden under
+/// [`ToolCallsPref::OnlyWhenFinished`] (approvals always remain visible so the user can respond).
+pub(crate) fn is_hidden_running_tool(
+    room: &RoomState,
+    tool_calls: ToolCallsPref,
+    item: &ActivityItem<'_>,
+) -> bool {
+    if tool_calls != ToolCallsPref::OnlyWhenFinished {
+        return false;
+    }
+    let ActivityItem::Tool {
+        call_id,
+        result,
+        live_slot,
+        is_running,
+        ..
+    } = item
+    else {
+        return false;
+    };
+    if !*is_running || result.is_some() {
+        return false;
+    }
+    let waiting_approval = (!call_id.is_empty()
+        && room
+            .approvals
+            .iter()
+            .any(|a| a.call_id.as_deref() == Some(*call_id)))
+        || live_slot.is_some_and(|sl| sl.status.eq_ignore_ascii_case("waiting_approval"));
+    !waiting_approval
+}
+
+/// Whether every item in an `ActivityGroup` is currently hidden under
+/// [`ToolCallsPref::OnlyWhenFinished`].
+pub(crate) fn activity_group_all_hidden(
+    room: &RoomState,
+    tool_calls: ToolCallsPref,
+    items: &[ActivityItem<'_>],
+) -> bool {
+    tool_calls == ToolCallsPref::OnlyWhenFinished
+        && !items.is_empty()
+        && items
+            .iter()
+            .all(|item| is_hidden_running_tool(room, tool_calls, item))
+}
+
 /// Entrance profile for a transcript item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum EntranceKind {
@@ -162,7 +215,7 @@ impl Arrival {
     }
 }
 
-/// Per-pane tracking of seen and entering transcript items.
+/// Per-pane tracking of seen, entering, live-run, and collapsing transcript items.
 #[derive(Debug, Default)]
 struct PaneMotion {
     conv_id: ConversationId,
@@ -173,7 +226,11 @@ struct PaneMotion {
     had_live_text: bool,
     just_finished_live_text: bool,
     seen_live_calls: HashSet<String>,
+    /// Call IDs and fallback step keys that ran live in this pane visit (used by `StayOpen`).
+    ran_live_calls: HashSet<String>,
     seen_pending_shells: HashSet<u64>,
+    /// Pending shell `task_id`s that ran live in this pane visit (used by `StayOpen`).
+    ran_pending_shells: HashSet<u64>,
     live_batch: u8,
 }
 
@@ -187,7 +244,9 @@ impl PaneMotion {
         self.had_live_text = false;
         self.just_finished_live_text = false;
         self.seen_live_calls.clear();
+        self.ran_live_calls.clear();
         self.seen_pending_shells.clear();
+        self.ran_pending_shells.clear();
         self.live_batch = 0;
     }
 
@@ -245,8 +304,10 @@ impl TranscriptMotionState {
         pane_key: &str,
         pending_shells: &[PendingShellRow],
         has_run_failure: bool,
+        tool_calls: ToolCallsPref,
     ) {
         let conv_id = room.header.id;
+        let hide_running_tools = tool_calls == ToolCallsPref::OnlyWhenFinished;
         let mut panes = self.panes.borrow_mut();
         let mut fresh_pane = false;
         let slot = panes.entry(pane_key.to_string()).or_insert_with(|| {
@@ -269,7 +330,7 @@ impl TranscriptMotionState {
                 0
             };
 
-        // Collect all live/outer item keys currently present on this frame.
+        // Collect all live/outer item keys currently visible on this frame.
         let mut current_live: Vec<(String, EntranceKind)> = Vec::new();
         let mut has_live_text = false;
         let mut paired_calls: HashSet<&str> = HashSet::new();
@@ -295,10 +356,14 @@ impl TranscriptMotionState {
                     current_live.push((format!("live-text:{idx}"), EntranceKind::Item));
                 }
                 ClientBlock::ToolCall { id, .. } => {
+                    if hide_running_tools {
+                        continue;
+                    }
                     let in_slots = room.live.tools.iter().any(|sl| sl.call_id == *id);
                     if !in_slots {
                         if !id.is_empty() {
                             slot.seen_live_calls.insert(id.clone());
+                            slot.ran_live_calls.insert(id.clone());
                         }
                         let key = if id.is_empty() {
                             format!("live-tc:{idx}")
@@ -322,18 +387,25 @@ impl TranscriptMotionState {
             if is_shell {
                 continue;
             }
+            if hide_running_tools && !tool_slot.status.eq_ignore_ascii_case("waiting_approval") {
+                continue;
+            }
             let sid = if tool_slot.call_id.is_empty() {
                 format!("slot-{idx}")
             } else {
                 slot.seen_live_calls.insert(tool_slot.call_id.clone());
+                slot.ran_live_calls.insert(tool_slot.call_id.clone());
                 tool_slot.call_id.clone()
             };
             current_live.push((format!("live-slot:{sid}"), EntranceKind::Step));
         }
 
-        for ps in pending_shells {
-            slot.seen_pending_shells.insert(ps.task_id);
-            current_live.push((format!("pend-shell:{}", ps.task_id), EntranceKind::Step));
+        if !hide_running_tools {
+            for ps in pending_shells {
+                slot.seen_pending_shells.insert(ps.task_id);
+                slot.ran_pending_shells.insert(ps.task_id);
+                current_live.push((format!("pend-shell:{}", ps.task_id), EntranceKind::Step));
+            }
         }
 
         for (sid, sv) in &room.surfaces {
@@ -389,6 +461,7 @@ impl TranscriptMotionState {
     ///
     /// `scroll_ratio` is `Some(0.0..=1.0)` when opening/switching to a session with a saved
     /// scrolled-up reading place, or `None` when opening at the bottom (default).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn sync_segments(
         &self,
         room: &RoomState,
@@ -397,6 +470,7 @@ impl TranscriptMotionState {
         parts: &[TranscriptPart<'_>],
         skip_count: usize,
         scroll_ratio: Option<f32>,
+        tool_calls: ToolCallsPref,
     ) {
         let conv_id = room.header.id;
         let mut panes = self.panes.borrow_mut();
@@ -411,6 +485,7 @@ impl TranscriptMotionState {
         }
 
         let is_initial_open = slot.seen_segments.is_empty();
+        let suppress_live_handoff_fade = tool_calls == ToolCallsPref::StayOpen;
 
         // Pass 1: collect newly unseen top-level rows (pre-compaction history rows + active parts)
         // in visual top-to-bottom order so bulk opens/switches/page-ins only animate the visible
@@ -438,7 +513,9 @@ impl TranscriptMotionState {
                     if !slot.seen_segments.insert(key.clone()) {
                         continue;
                     }
-                    // Suppress fade-from-0 when a pending `!` shell turns into its finished entry.
+                    // Suppress fade-from-0 when a pending `!` shell turns into its finished entry
+                    // (in `OnlyWhenFinished` pending shells were never shown, so finished shells
+                    // enter smoothly).
                     let handed_off_shell = matches!(
                         entry,
                         ClientEntry::Shell {
@@ -446,7 +523,7 @@ impl TranscriptMotionState {
                             ..
                         } if slot.seen_pending_shells.remove(tid)
                     );
-                    if handed_off_shell {
+                    if handed_off_shell && tool_calls != ToolCallsPref::OnlyWhenFinished {
                         continue;
                     }
                     // Suppress fade-from-0 when streaming live text hands off to a finalized reply.
@@ -475,11 +552,16 @@ impl TranscriptMotionState {
                     candidate_rows.push((key, EntranceKind::Item));
                 }
                 TranscriptPart::Segment(TranscriptSegment::ActivityGroup { id, items, .. }) => {
+                    if activity_group_all_hidden(room, tool_calls, items) {
+                        continue;
+                    }
                     let grp_key = group_item_key(id);
                     if slot.seen_segments.insert(grp_key.clone()) {
-                        // If every tool call in this brand-new group was already rendered as a
-                        // live tool slot/call, skip re-fading the group container.
-                        let all_from_live = !items.is_empty()
+                        // In `StayOpen`, when every tool call in a brand-new group was already
+                        // rendered as a live tool slot/call, carry it straight into the open card
+                        // with zero fade-from-0 blink.
+                        let all_from_live = suppress_live_handoff_fade
+                            && !items.is_empty()
                             && items.iter().all(|item| match item {
                                 ActivityItem::Tool { call_id, .. } => {
                                     !call_id.is_empty() && slot.seen_live_calls.contains(*call_id)
@@ -519,11 +601,17 @@ impl TranscriptMotionState {
             else {
                 continue;
             };
+            if activity_group_all_hidden(room, tool_calls, items) {
+                continue;
+            }
             let grp_key = group_item_key(id);
             let group_animated = animated_groups.contains(&grp_key);
             let group_was_bulk_skipped = candidate_group_keys.contains(&grp_key) && !group_animated;
 
             for (item_idx, item) in items.iter().enumerate() {
+                if is_hidden_running_tool(room, tool_calls, item) {
+                    continue;
+                }
                 let (step_key, live_call_id) = match item {
                     ActivityItem::Thinking {
                         entry_id,
@@ -531,11 +619,20 @@ impl TranscriptMotionState {
                         ..
                     } => (thinking_step_key(*entry_id, *block_index), None),
                     ActivityItem::Tool {
-                        entry_id, call_id, ..
-                    } => (
-                        tool_step_key(*entry_id, item_idx, call_id),
-                        (!call_id.is_empty()).then_some(*call_id),
-                    ),
+                        entry_id,
+                        call_id,
+                        is_running,
+                        ..
+                    } => {
+                        let sk = tool_step_key(*entry_id, item_idx, call_id);
+                        if *is_running && tool_calls != ToolCallsPref::OnlyWhenFinished {
+                            slot.ran_live_calls.insert(sk.clone());
+                            if !call_id.is_empty() {
+                                slot.ran_live_calls.insert((*call_id).to_string());
+                            }
+                        }
+                        (sk, (!call_id.is_empty()).then_some(*call_id))
+                    }
                     ActivityItem::OrphanToolResult { entry } => (orphan_tool_key(entry.id()), None),
                 };
 
@@ -545,7 +642,7 @@ impl TranscriptMotionState {
                 {
                     let handed_off =
                         live_call_id.is_some_and(|cid| slot.seen_live_calls.remove(cid));
-                    if !handed_off {
+                    if !(handed_off && suppress_live_handoff_fade) {
                         step_candidates.push((step_key, EntranceKind::Step));
                     }
                 } else if let Some(cid) = live_call_id {
@@ -596,6 +693,66 @@ impl TranscriptMotionState {
 
         // Never carry a live-text handoff suppression past the frame whose segments were synced.
         slot.just_finished_live_text = false;
+    }
+
+    /// Whether a tool step ran live during this pane visit and should stay expanded on finish
+    /// under [`ToolCallsPref::StayOpen`].
+    pub(crate) fn should_stay_open_call(
+        &self,
+        pane_key: &str,
+        call_id: &str,
+        step_key: &str,
+    ) -> bool {
+        self.panes.borrow().get(pane_key).is_some_and(|slot| {
+            (!call_id.is_empty() && slot.ran_live_calls.contains(call_id))
+                || slot.ran_live_calls.contains(step_key)
+        })
+    }
+
+    /// Whether a `!` shell entry ran as a pending shell row during this pane visit and should stay
+    /// expanded on finish under [`ToolCallsPref::StayOpen`].
+    pub(crate) fn should_stay_open_shell(&self, pane_key: &str, task_id: u64) -> bool {
+        self.panes
+            .borrow()
+            .get(pane_key)
+            .is_some_and(|slot| slot.ran_pending_shells.contains(&task_id))
+    }
+
+    /// Counts actively running tool calls in `room` (both unpaired `live.tools` slots and
+    /// committed `ToolCall` blocks whose `ToolResult` has not arrived yet while the room is busy).
+    pub(crate) fn active_running_tool_count(room: &RoomState) -> usize {
+        let mut finished_call_ids: HashSet<&str> = HashSet::new();
+        for entry in room.entries.values() {
+            if let ClientEntry::ToolResult { call_id, .. } = entry
+                && !call_id.is_empty()
+            {
+                finished_call_ids.insert(call_id.as_str());
+            }
+        }
+        let mut running = 0usize;
+        if room.live.busy {
+            for entry in room.entries.values() {
+                if let ClientEntry::Assistant { blocks, .. } = entry {
+                    for b in blocks {
+                        if let ClientBlock::ToolCall { id, .. } = b
+                            && (id.is_empty() || !finished_call_ids.contains(id.as_str()))
+                        {
+                            running += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for slot in &room.live.tools {
+            let done = matches!(
+                slot.status.trim().to_ascii_lowercase().as_str(),
+                "done" | "ok" | "completed" | "error" | "failed" | "stopped"
+            );
+            if !done {
+                running += 1;
+            }
+        }
+        running
     }
 
     /// Looks up the arrival spec for a segment/step/inline-card item key, if it is animated.

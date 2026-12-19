@@ -2,7 +2,7 @@ mod summary;
 mod thinking;
 
 use pp_protocol::types::ClientEntry;
-use pp_state::{ActivityItem, FoldedLessons, RoomState, ThinkingMode};
+use pp_state::{ActivityItem, FoldedLessons, RoomState, ThinkingMode, ToolCallsPref};
 use rune::{Cursor, El, col, el, row, text};
 use rune_kit::{Kit, headless};
 use serde_json::Value;
@@ -72,10 +72,52 @@ pub(crate) fn render_activity_group(
     }
 
     let toggle_key = format!("{}:{group_id}", room.header.id);
-    let default_open = !s.app.fold_activity || has_running || has_error;
+    let stay_open_group = s.app.tool_calls == ToolCallsPref::StayOpen
+        && items.iter().enumerate().any(|(idx, item)| match item {
+            ActivityItem::Tool {
+                entry_id, call_id, ..
+            } => {
+                let sk = motion::tool_step_key(*entry_id, idx, call_id);
+                s.transcript_motion
+                    .should_stay_open_call(pane_key, call_id, &sk)
+            }
+            _ => false,
+        });
+    let visible_items: Vec<(usize, &ActivityItem<'_>)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !motion::is_hidden_running_tool(room, s.app.tool_calls, item))
+        .collect();
+    let visible_has_running = if s.app.tool_calls == ToolCallsPref::OnlyWhenFinished {
+        visible_items.iter().any(|(_, item)| {
+            matches!(
+                item,
+                ActivityItem::Tool {
+                    is_running: true,
+                    ..
+                }
+            )
+        })
+    } else {
+        has_running
+    };
+    let visible_total_tools = if s.app.tool_calls == ToolCallsPref::OnlyWhenFinished {
+        visible_items
+            .iter()
+            .filter(|(_, item)| {
+                matches!(
+                    item,
+                    ActivityItem::Tool { .. } | ActivityItem::OrphanToolResult { .. }
+                )
+            })
+            .count()
+    } else {
+        total_tools
+    };
+    let default_open = !s.app.fold_activity || visible_has_running || has_error || stay_open_group;
     let is_expanded = default_open ^ s.app.expanded_groups.contains(&toggle_key);
 
-    let status_icon = if has_running {
+    let status_icon = if visible_has_running {
         el().key(format!("{pane_key}-ag-{seg_idx}-{group_id}-icon"))
             .size(7.0, 7.0)
             .radius(3.5)
@@ -91,9 +133,15 @@ pub(crate) fn render_activity_group(
             .a11y_hidden()
     };
 
-    let summary_text = format_activity_summary(items, total_tools, s.app.thinking_mode);
-    let is_live = activity_group_is_live(items, has_running);
-    let group_time = format_group_duration(s, room, items, is_live);
+    let summary_items: Vec<ActivityItem<'_>> =
+        visible_items.iter().map(|(_, item)| (*item).clone()).collect();
+    let summary_text = format_activity_summary(
+        &summary_items,
+        visible_total_tools,
+        s.app.thinking_mode,
+    );
+    let is_live = activity_group_is_live(&summary_items, visible_has_running);
+    let group_time = format_group_duration(s, room, &summary_items, is_live);
 
     // Pending lessons saved/changed/forgotten in this folded group (`web/transcript-activity.js`
     // `lessonAt`, `web/sheets/memory.js` `FoldedLessons`, P-055).
@@ -186,7 +234,7 @@ pub(crate) fn render_activity_group(
             1.0,
             if has_error {
                 mix(t.hair, t.err, 0.45)
-            } else if has_running {
+            } else if visible_has_running {
                 mix(t.hair, t.brand, 0.45)
             } else {
                 t.hair
@@ -359,7 +407,7 @@ pub(crate) fn render_activity_group(
             .border_sides([0.0, 0.0, 0.0, 2.0], t.hair_strong);
 
         let mut rendered_any = false;
-        for (item_idx, item) in items.iter().enumerate() {
+        for &(item_idx, item) in &visible_items {
             match item {
                 ActivityItem::Thinking {
                     entry_id,
@@ -464,7 +512,11 @@ pub(crate) fn render_activity_group(
 
         if rendered_any {
             rail_wrap = rail_wrap.child(rail);
+        } else {
+            rail_wrap = rail_wrap.h(0.0);
         }
+    } else {
+        rail_wrap = rail_wrap.h(0.0);
     }
     group_col = group_col.child(rail_wrap);
 

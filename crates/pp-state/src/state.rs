@@ -837,6 +837,8 @@ pub struct AppState {
     pub wallpaper: bool,
     /// Motion preference for animated working marks (P-054).
     pub motion: crate::prefs::MotionPref,
+    /// How running and finished tool calls (and pending `!` shells) behave in the transcript.
+    pub tool_calls: crate::prefs::ToolCallsPref,
     /// Pending lessons in folded activity groups: card or badge (P-055).
     pub folded_lessons: crate::prefs::FoldedLessons,
     /// Wait for fresh updates before showing a cached session you return to (P-055).
@@ -1091,6 +1093,7 @@ impl Default for AppState {
             tiling: true,
             wallpaper: false,
             motion: crate::prefs::MotionPref::default(),
+            tool_calls: crate::prefs::ToolCallsPref::default(),
             folded_lessons: crate::prefs::FoldedLessons::default(),
             wait_for_updates: false,
             // ── lane: extensions.ui ───────────────────────────────────────────

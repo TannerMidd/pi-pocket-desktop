@@ -4,7 +4,7 @@ use pp_protocol::types::{
     ApprovalRequest, ClientBlock, ClientEntry, ClientToolSlot, LiveBlockItem, PersonSummary,
     SurfaceView, UserInfo,
 };
-use pp_state::{AppAction, RoomState, SendMode};
+use pp_state::{AppAction, RoomState, SendMode, ToolCallsPref};
 use rune::{Align, Color, El, TextStyle, Tx, WakeKey, col, el, row, text};
 use rune_kit::Kit;
 
@@ -56,6 +56,8 @@ pub(super) fn render_live_section(
             }
         }
     }
+
+    let hide_running_tools = s.app.tool_calls == ToolCallsPref::OnlyWhenFinished;
 
     for (idx, block) in room.live_blocks.iter().enumerate() {
         match block {
@@ -119,6 +121,9 @@ pub(super) fn render_live_section(
             ClientBlock::ToolCall {
                 id, name, args, ..
             } => {
+                if hide_running_tools {
+                    continue;
+                }
                 let already_in_slots = room.live.tools.iter().any(|slot| slot.call_id == *id);
                 if !already_in_slots {
                     let (icon, icon_color) = tool_icon(name, t);
@@ -178,6 +183,9 @@ pub(super) fn render_live_section(
         }
         // A `!` command's slot is its pending row (`shell::render_pending_shells`): draw it once.
         if is_shell_task_slot(slot) {
+            continue;
+        }
+        if hide_running_tools && !slot.status.eq_ignore_ascii_case("waiting_approval") {
             continue;
         }
         let slot_id = if slot.call_id.is_empty() {

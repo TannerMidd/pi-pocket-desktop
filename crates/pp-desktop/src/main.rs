@@ -99,7 +99,35 @@ impl PollTrace {
 fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     s.now_secs = now;
     let mut trace = PollTrace::default();
-    let mut changed = trace.note("drain_events", s.drain_events());
+    let fold_check_before = (s.app.tool_calls == pp_state::ToolCallsPref::FoldWhenFinished
+        && !crate::ui::transcript::motion::is_reduced(s))
+    .then(|| {
+        s.app.active_room().map(|room| {
+            (
+                room.header.id,
+                crate::ui::transcript::motion::TranscriptMotionState::active_running_tool_count(
+                    room,
+                ),
+            )
+        })
+    })
+    .flatten();
+    let drained = s.drain_events();
+    let mut changed = trace.note("drain_events", drained);
+    if drained
+        && let Some((prev_cid, prev_running)) = fold_check_before
+        && prev_running > 0
+        && s.app.active_room().is_some_and(|room| {
+            room.header.id == prev_cid
+                && crate::ui::transcript::motion::TranscriptMotionState::active_running_tool_count(
+                    room,
+                ) < prev_running
+        })
+    {
+        // Let Rune's `fold_glide` smoothly collapse the just-finished tool card / activity group
+        // even though the completion arrived on an unprompted server commit.
+        tx.animated();
+    }
     changed |= trace.note("tick_notices", s.tick_notices(now, tx));
     changed |= trace.note("tick_revert_pending", s.tick_revert_pending(now, tx));
     changed |= trace.note("tick_queue_interrupt", s.tick_queue_interrupt(now, tx));
