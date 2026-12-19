@@ -90,10 +90,7 @@ impl PresentationModes {
     }
 
     pub fn get(&self, kind: &str) -> Option<&String> {
-        self.entries
-            .iter()
-            .find(|(k, _)| k == kind)
-            .map(|(_, v)| v)
+        self.entries.iter().find(|(k, _)| k == kind).map(|(_, v)| v)
     }
 
     pub fn contains_key(&self, kind: &str) -> bool {
@@ -440,6 +437,106 @@ where
         .unwrap_or_default())
 }
 
+/// How pending lessons display when their activity group is folded
+/// (`web/sheets/appearance.js` `foldedLessons`, P-055).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FoldedLessons {
+    #[default]
+    Card,
+    Badge,
+}
+
+impl FoldedLessons {
+    pub const ALL: &'static [FoldedLessons] = &[FoldedLessons::Card, FoldedLessons::Badge];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Card => "card",
+            Self::Badge => "badge",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Card => "Card",
+            Self::Badge => "Badge",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "card" => Some(Self::Card),
+            "badge" => Some(Self::Badge),
+            _ => None,
+        }
+    }
+}
+
+fn deserialize_folded_lessons<'de, D>(deserializer: D) -> Result<FoldedLessons, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(FoldedLessons::from_id)
+        .unwrap_or_default())
+}
+
+/// Native animation motion preference (`web/theme.js` `motion`, P-054).
+/// `Auto` follows the system's reduced-motion setting; `Full` always animates working marks;
+/// `Reduced` holds them still.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MotionPref {
+    #[default]
+    Auto,
+    Full,
+    Reduced,
+}
+
+impl MotionPref {
+    pub const ALL: &'static [MotionPref] =
+        &[MotionPref::Auto, MotionPref::Full, MotionPref::Reduced];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Full => "full",
+            Self::Reduced => "reduced",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Full => "Full",
+            Self::Reduced => "Reduced",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "full" | "fluid" => Some(Self::Full),
+            "reduced" => Some(Self::Reduced),
+            _ => None,
+        }
+    }
+}
+
+fn deserialize_motion_pref<'de, D>(deserializer: D) -> Result<MotionPref, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(MotionPref::from_id)
+        .unwrap_or_default())
+}
+
 /// Per-device OS notification settings (`web/notify.js`, P-165, owner decision A6).
 /// Every switch defaults to `true`, matching `pi-pocket/src/server/push.ts` `DEFAULT_PREFS`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -633,6 +730,30 @@ pub struct LocalPrefs {
     /// Hidden status line slot ids (`web/slots.js` `layout.status.hidden`, P-116).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub status_hidden: BTreeSet<String>,
+    /// Tiled windows look: pane gaps, rounded corners, and active border (`web/theme.js` `tiling`, P-054).
+    #[serde(default = "default_true")]
+    pub tiling: bool,
+    /// Show the desktop theme's wallpaper behind tiled window gaps (`web/theme.js` `wallpaper`, P-054).
+    #[serde(default)]
+    pub wallpaper: bool,
+    /// Show the numbered session tabs strip above the chat (`web/theme.js` `sessionTabs`, P-054).
+    #[serde(default)]
+    pub show_session_tabs: bool,
+    /// Fold the session sidebar down to the places rail (`web/theme.js` `sidebar`, P-054).
+    #[serde(default)]
+    pub sidebar_folded: bool,
+    /// Keep activity groups collapsed by default (`web/theme.js` `foldActivity`, P-054).
+    #[serde(default = "default_true")]
+    pub fold_activity: bool,
+    /// Motion preference for animated working marks (`web/theme.js` `motion`, P-054).
+    #[serde(default, deserialize_with = "deserialize_motion_pref")]
+    pub motion: MotionPref,
+    /// Pending lessons in folded activity groups: card or badge (`web/theme.js` `foldedLessons`, P-055).
+    #[serde(default, deserialize_with = "deserialize_folded_lessons")]
+    pub folded_lessons: FoldedLessons,
+    /// Wait for fresh updates before showing a cached session you return to (`web/theme.js` `waitForUpdates`, P-055).
+    #[serde(default)]
+    pub wait_for_updates: bool,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -778,6 +899,14 @@ impl Default for LocalPrefs {
             quote_style: QuoteStyle::default(),
             status_order: Vec::new(),
             status_hidden: BTreeSet::new(),
+            tiling: true,
+            wallpaper: false,
+            show_session_tabs: false,
+            sidebar_folded: false,
+            fold_activity: true,
+            motion: MotionPref::default(),
+            folded_lessons: FoldedLessons::default(),
+            wait_for_updates: false,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1242,8 +1371,14 @@ mod tests {
             prefs.push_sent_history(format!("prompt {i}"));
         }
         assert_eq!(prefs.sent_history.len(), MAX_SENT_HISTORY);
-        assert_eq!(prefs.sent_history.first().map(String::as_str), Some("prompt 20"));
-        assert_eq!(prefs.sent_history.last().map(String::as_str), Some("prompt 119"));
+        assert_eq!(
+            prefs.sent_history.first().map(String::as_str),
+            Some("prompt 20")
+        );
+        assert_eq!(
+            prefs.sent_history.last().map(String::as_str),
+            Some("prompt 119")
+        );
 
         prefs.save_to(&path).expect("save should succeed");
         let loaded = LocalPrefs::load_from(&path);
@@ -1388,13 +1523,19 @@ mod tests {
         .unwrap();
 
         let loaded = LocalPrefs::load_from(&path);
-        assert_eq!(loaded.theme_id, "gruvbox", "an old file must not reset to defaults");
+        assert_eq!(
+            loaded.theme_id, "gruvbox",
+            "an old file must not reset to defaults"
+        );
         assert_eq!(loaded.pinned_sessions, vec![3]);
         assert_eq!(loaded.drafts.get(&7).map(String::as_str), Some("old draft"));
         assert_eq!(loaded.sent_history, vec!["old prompt".to_string()]);
         assert!(loaded.scopes.is_empty());
         assert_eq!(loaded.diff_layout, None);
-        assert!(!dir.join("prefs.json.bak").exists(), "an old file is not corrupt");
+        assert!(
+            !dir.join("prefs.json.bak").exists(),
+            "an old file is not corrupt"
+        );
 
         // The new fields round-trip, and a scope whose key could carry a token is never written.
         let mut prefs = loaded;
@@ -1517,7 +1658,9 @@ mod tests {
             pinned_sessions: vec![30, 10, 20, 10],
             ..LocalPrefs::default()
         };
-        prefs.scope_mut("http://127.0.0.1:4001", "alice").pinned_sessions = vec![103, 101, 102, 101];
+        prefs
+            .scope_mut("http://127.0.0.1:4001", "alice")
+            .pinned_sessions = vec![103, 101, 102, 101];
         prefs
             .scope_mut("http://127.0.0.1:4001/?token=SECRET", "alice")
             .pinned_sessions = vec![999];
@@ -1569,7 +1712,10 @@ mod tests {
         fs::write(&path, json).unwrap();
 
         let loaded = LocalPrefs::load_from(&path);
-        assert!(!dir.join("prefs.json.bak").exists(), "valid json must not be treated as corrupt");
+        assert!(
+            !dir.join("prefs.json.bak").exists(),
+            "valid json must not be treated as corrupt"
+        );
         assert_eq!(
             loaded.presentation_mode.len(),
             256,
@@ -1616,7 +1762,11 @@ mod tests {
             let mode = modes[i % modes.len()];
             mixed.push(format!(r#""x.keep.k{i:03}":"{mode}""#));
         }
-        fs::write(&path, format!(r#"{{"presentationMode":{{{}}}}}"#, mixed.join(","))).unwrap();
+        fs::write(
+            &path,
+            format!(r#"{{"presentationMode":{{{}}}}}"#, mixed.join(",")),
+        )
+        .unwrap();
 
         let loaded_mixed = LocalPrefs::load_from(&path);
         assert!(
@@ -1640,12 +1790,19 @@ mod tests {
         }
         dup.push(r#""x.dup.k255":"bogus""#.to_string());
         dup.push(r#""x.dup.k000":"hidden""#.to_string());
-        fs::write(&path, format!(r#"{{"presentationMode":{{{}}}}}"#, dup.join(","))).unwrap();
+        fs::write(
+            &path,
+            format!(r#"{{"presentationMode":{{{}}}}}"#, dup.join(",")),
+        )
+        .unwrap();
 
         let loaded_dup = LocalPrefs::load_from(&path);
         assert_eq!(loaded_dup.presentation_mode.len(), 256);
         assert_eq!(
-            loaded_dup.presentation_mode.get("x.dup.k000").map(String::as_str),
+            loaded_dup
+                .presentation_mode
+                .get("x.dup.k000")
+                .map(String::as_str),
             Some("hidden"),
             "key updated at the end must be kept as newest with its updated mode"
         );
@@ -1666,7 +1823,9 @@ mod tests {
 
         // 5. save_to also strips invalid modes and bounds to 256 entries.
         let mut dirty = LocalPrefs::default();
-        dirty.presentation_mode.insert("x.bad.save".into(), "slides".into());
+        dirty
+            .presentation_mode
+            .insert("x.bad.save".into(), "slides".into());
         for i in 0..265usize {
             dirty
                 .presentation_mode
@@ -1675,7 +1834,9 @@ mod tests {
         dirty.save_to(&path).expect("save should succeed");
         let raw: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).expect("saved json parses");
-        let saved_map = raw["presentationMode"].as_object().expect("presentationMode object");
+        let saved_map = raw["presentationMode"]
+            .as_object()
+            .expect("presentationMode object");
         assert_eq!(saved_map.len(), 256);
         assert!(!saved_map.contains_key("x.bad.save"));
 
@@ -1715,7 +1876,10 @@ mod tests {
                 serde_json::from_slice(&fs::read(&path).unwrap()).expect("saved json parses");
             assert_eq!(raw["quoteReply"], serde_json::Value::Bool(false));
             assert_eq!(raw["askPipQuote"], serde_json::Value::Bool(false));
-            assert_eq!(raw["quoteStyle"], serde_json::Value::String(style.id().into()));
+            assert_eq!(
+                raw["quoteStyle"],
+                serde_json::Value::String(style.id().into())
+            );
 
             let loaded = LocalPrefs::load_from(&path);
             assert!(!loaded.quote_reply);
@@ -1761,7 +1925,9 @@ mod tests {
             .get("notify")
             .and_then(|v| v.as_object())
             .expect("B2-21c: LocalPrefs must have a `notify` object (P-165)");
-        for key in ["enabled", "done", "approval", "limit", "stalled", "mention", "chat"] {
+        for key in [
+            "enabled", "done", "approval", "limit", "stalled", "mention", "chat",
+        ] {
             assert_eq!(
                 notify.get(key),
                 Some(&serde_json::Value::Bool(true)),
@@ -1931,6 +2097,75 @@ mod tests {
             raw.get("composerHidden"),
             Some(&serde_json::json!(["core:history"]))
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn par6_p054_p055_appearance_prefs_roundtrip_and_lenient_defaults() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-par6-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        // Defaults match web defaults.
+        let defaults = LocalPrefs::default();
+        assert!(defaults.tiling);
+        assert!(!defaults.wallpaper);
+        assert!(!defaults.show_session_tabs);
+        assert!(!defaults.sidebar_folded);
+        assert!(defaults.fold_activity);
+        assert_eq!(defaults.motion, MotionPref::Auto);
+        assert_eq!(defaults.folded_lessons, FoldedLessons::Card);
+        assert!(!defaults.wait_for_updates);
+
+        // Old JSON missing new fields falls back to defaults cleanly.
+        fs::write(&path, r#"{"themeId":"pocket-dark"}"#).unwrap();
+        let from_old = LocalPrefs::load_from(&path);
+        assert!(from_old.tiling);
+        assert!(!from_old.wallpaper);
+        assert!(!from_old.show_session_tabs);
+        assert!(!from_old.sidebar_folded);
+        assert!(from_old.fold_activity);
+        assert_eq!(from_old.motion, MotionPref::Auto);
+        assert_eq!(from_old.folded_lessons, FoldedLessons::Card);
+        assert!(!from_old.wait_for_updates);
+
+        // Full roundtrip with non-default values.
+        let custom = LocalPrefs {
+            tiling: false,
+            wallpaper: true,
+            show_session_tabs: true,
+            sidebar_folded: true,
+            fold_activity: false,
+            motion: MotionPref::Reduced,
+            folded_lessons: FoldedLessons::Badge,
+            wait_for_updates: true,
+            ..LocalPrefs::default()
+        };
+        custom.save_to(&path).expect("save par6 prefs");
+        let loaded = LocalPrefs::load_from(&path);
+        assert!(!loaded.tiling);
+        assert!(loaded.wallpaper);
+        assert!(loaded.show_session_tabs);
+        assert!(loaded.sidebar_folded);
+        assert!(!loaded.fold_activity);
+        assert_eq!(loaded.motion, MotionPref::Reduced);
+        assert_eq!(loaded.folded_lessons, FoldedLessons::Badge);
+        assert!(loaded.wait_for_updates);
+
+        // Web "fluid" maps to Full; unknown enum values fall back to defaults without corrupting file.
+        fs::write(
+            &path,
+            r#"{"motion":"fluid","foldedLessons":"unknown-mode"}"#,
+        )
+        .unwrap();
+        let lenient = LocalPrefs::load_from(&path);
+        assert_eq!(lenient.motion, MotionPref::Full);
+        assert_eq!(lenient.folded_lessons, FoldedLessons::Card);
+
+        fs::write(&path, r#"{"motion":"bogus"}"#).unwrap();
+        let unknown = LocalPrefs::load_from(&path);
+        assert_eq!(unknown.motion, MotionPref::Auto);
 
         let _ = fs::remove_dir_all(&dir);
     }

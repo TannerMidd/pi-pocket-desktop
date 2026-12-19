@@ -3,9 +3,7 @@ mod status_items;
 mod themes;
 mod toggles;
 
-use pp_state::{
-    PALETTES, ThemeLook,
-};
+use pp_state::{PALETTES, ThemeLook};
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
@@ -15,11 +13,11 @@ use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_toggle;
 
-use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, badge_pill};
-use self::palettes::render_palette_grid;
 pub(crate) use self::palettes::launcher_swatch;
+use self::palettes::render_palette_grid;
 pub(crate) use self::themes::ThemeUiState;
-use self::toggles::{render_layout_controls, render_quote_controls};
+use self::toggles::{render_conversation_controls, render_layout_controls, render_quote_controls};
+use super::widgets::{badge_pill, close_active_modal, modal_header_with_icon, push_modal};
 
 // ---------------------------------------------------------------------------
 // Appearance & Themes Modal
@@ -66,14 +64,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
             .gap(4.0)
             .radius(t.r_card)
             .fill(if active { t.brand_soft } else { t.card })
-            .border(
-                1.0,
-                if active {
-                    t.brand.alpha(0.55)
-                } else {
-                    t.hair
-                },
-            )
+            .border(1.0, if active { t.brand.alpha(0.55) } else { t.hair })
             .hover_fill(if active { t.brand_soft } else { k.c.hover })
             .child(
                 row()
@@ -141,14 +132,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 .gap(4.0)
                 .radius(t.r_card)
                 .fill(if active { t.brand_soft } else { t.card })
-                .border(
-                    1.0,
-                    if active {
-                        t.brand.alpha(0.55)
-                    } else {
-                        t.hair
-                    },
-                )
+                .border(1.0, if active { t.brand.alpha(0.55) } else { t.hair })
                 .hover_fill(if active { t.brand_soft } else { k.c.hover })
                 .child(
                     row()
@@ -191,8 +175,8 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
     }
 
     let palette_grid = render_palette_grid(s, is_desktop_theme, desktop_name, k, t);
-    let (density_ctrl, width_ctrl, thinking_ctrl, font_size_row, tabs_toggle, fold_toggle) =
-        render_layout_controls(s, k, t);
+    let layout_controls = render_layout_controls(s, k, t);
+    let conversation_controls = render_conversation_controls(s, k, t);
     let quote_controls = render_quote_controls(s, k, t);
 
     let body = col()
@@ -231,21 +215,27 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
         )
         .child(
             col()
+                .key("appearance-layout-section")
                 .w_full()
                 .gap(10.0)
                 .pt(4.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
                 .child(
-                    text("LAYOUT & READING")
+                    text("LAYOUT & MOTION")
                         .font(k.ty.small_medium)
                         .color(t.faint),
                 )
-                .child(density_ctrl)
-                .child(width_ctrl)
-                .child(thinking_ctrl)
-                .child(font_size_row)
-                .child(tabs_toggle)
-                .child(fold_toggle),
+                .children(layout_controls),
+        )
+        .child(
+            col()
+                .key("appearance-conversation-section")
+                .w_full()
+                .gap(10.0)
+                .pt(4.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .child(text("CONVERSATION").font(k.ty.small_medium).color(t.faint))
+                .children(conversation_controls),
         )
         .child(
             col()
@@ -264,21 +254,17 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
         )
         .child(self::status_items::render_status_items_section(s, k, t));
 
-    let card = col()
-        .w_full()
-        .min_h(0.0)
-        .child(header)
-        .child(
-            col()
-                .key("appearance-scroll")
-                .w_full()
-                .h(540.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body)
-                .pocket_scroll_bar(k),
-        );
+    let card = col().w_full().min_h(0.0).child(header).child(
+        col()
+            .key("appearance-scroll")
+            .w_full()
+            .h(540.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(body)
+            .pocket_scroll_bar(k),
+    );
 
     push_modal(
         overlays,
@@ -341,7 +327,12 @@ mod t75_tests {
     }
 
     fn run(st: DesktopState) -> Runtime<DesktopState> {
-        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
         for step in 0..4 {
             rt.frame(f64::from(step) * 0.5);
         }
@@ -514,8 +505,14 @@ mod t75_tests {
             .iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some("look-card-lantern"))
             .expect("look-card-lantern exists");
-        assert_eq!(pocket.role, "button", "look-card-pocket must have role button");
-        assert_eq!(lantern.role, "button", "look-card-lantern must have role button");
+        assert_eq!(
+            pocket.role, "button",
+            "look-card-pocket must have role button"
+        );
+        assert_eq!(
+            lantern.role, "button",
+            "look-card-lantern must have role button"
+        );
         assert!(pocket.focusable, "look-card-pocket must be Tab-focusable");
         assert!(lantern.focusable, "look-card-lantern must be Tab-focusable");
         let pocket_name = pocket
@@ -575,7 +572,12 @@ mod t80_tests {
     }
 
     fn run(st: DesktopState) -> Runtime<DesktopState> {
-        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
         for step in 0..4 {
             rt.frame(f64::from(step) * 0.5);
         }
@@ -633,8 +635,14 @@ mod t80_tests {
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some("look-card-gallery-look"))
             .expect("X-181: stylesheet-only theme must appear as a look choice (`look-card-gallery-look`)");
-        assert_eq!(card.role, "button", "look-card-gallery-look must have role button");
-        assert!(card.focusable, "look-card-gallery-look must be Tab-focusable");
+        assert_eq!(
+            card.role, "button",
+            "look-card-gallery-look must have role button"
+        );
+        assert!(
+            card.focusable,
+            "look-card-gallery-look must be Tab-focusable"
+        );
         let name = card
             .accessible_name
             .as_deref()
@@ -654,9 +662,18 @@ mod t80_tests {
             "X-181: stylesheet-only look keeps the active palette"
         );
         let applied = PocketTheme::from_state(&rt.state);
-        assert_eq!(applied.spec.bg, 0x112233, "X-181: stylesheet `--o-bg` must apply");
-        assert_eq!(applied.spec.accent, 0xff6600, "X-181: stylesheet `--o-accent` must apply");
-        assert_eq!(applied.spec.fg, 0xd4be98, "X-181: non-overridden tokens stay from Gruvbox");
+        assert_eq!(
+            applied.spec.bg, 0x112233,
+            "X-181: stylesheet `--o-bg` must apply"
+        );
+        assert_eq!(
+            applied.spec.accent, 0xff6600,
+            "X-181: stylesheet `--o-accent` must apply"
+        );
+        assert_eq!(
+            applied.spec.fg, 0xd4be98,
+            "X-181: non-overridden tokens stay from Gruvbox"
+        );
         let fonts = ThemeFonts::from_state(&rt.state);
         assert_eq!(fonts.sans, "Inter");
         assert_eq!(fonts.mono, "Iosevka, IBM Plex Mono");
@@ -788,7 +805,8 @@ mod t80_tests {
         // DesktopState -> LocalPrefs -> JSON -> DesktopState round-trip preserves all 3 fields.
         let snapshot = rt.state.to_local_prefs();
         let json = serde_json::to_vec(&snapshot).expect("serialize prefs");
-        let parsed: pp_state::LocalPrefs = serde_json::from_slice(&json).expect("deserialize prefs");
+        let parsed: pp_state::LocalPrefs =
+            serde_json::from_slice(&json).expect("deserialize prefs");
         let mut hydrated = DesktopState::default();
         hydrated.hydrate_from_prefs(parsed);
         assert!(!hydrated.app.quote_reply);
@@ -1080,20 +1098,68 @@ mod b3_29d_tests {
         assert_no_horizontal_overflow(&rt, "appearance-scroll", "B3-29d appearance status items");
 
         let expected_controls = [
-            ("appearance-status-toggle-core-context", "Context in the status line", false),
+            (
+                "appearance-status-toggle-core-context",
+                "Context in the status line",
+                false,
+            ),
             ("appearance-status-up-core-context", "Move Context up", true),
-            ("appearance-status-down-core-context", "Move Context down", false),
-            ("appearance-status-toggle-core-here", "People here in the status line", false),
-            ("appearance-status-up-core-here", "Move People here up", false),
-            ("appearance-status-down-core-here", "Move People here down", true),
-            ("appearance-status-toggle-core-speed", "Reply speed in the status line", false),
-            ("appearance-status-up-core-speed", "Move Reply speed up", true),
-            ("appearance-status-toggle-core-cache", "Cache in the status line", false),
-            ("appearance-status-toggle-core-spend", "Spend in the status line", false),
+            (
+                "appearance-status-down-core-context",
+                "Move Context down",
+                false,
+            ),
+            (
+                "appearance-status-toggle-core-here",
+                "People here in the status line",
+                false,
+            ),
+            (
+                "appearance-status-up-core-here",
+                "Move People here up",
+                false,
+            ),
+            (
+                "appearance-status-down-core-here",
+                "Move People here down",
+                true,
+            ),
+            (
+                "appearance-status-toggle-core-speed",
+                "Reply speed in the status line",
+                false,
+            ),
+            (
+                "appearance-status-up-core-speed",
+                "Move Reply speed up",
+                true,
+            ),
+            (
+                "appearance-status-toggle-core-cache",
+                "Cache in the status line",
+                false,
+            ),
+            (
+                "appearance-status-toggle-core-spend",
+                "Spend in the status line",
+                false,
+            ),
             ("appearance-status-up-core-spend", "Move Spend up", false),
-            ("appearance-status-down-core-spend", "Move Spend down", false),
-            ("appearance-status-toggle-desktop-help", "Keyboard shortcuts in the status line", false),
-            ("appearance-status-down-desktop-help", "Move Keyboard shortcuts down", true),
+            (
+                "appearance-status-down-core-spend",
+                "Move Spend down",
+                false,
+            ),
+            (
+                "appearance-status-toggle-desktop-help",
+                "Keyboard shortcuts in the status line",
+                false,
+            ),
+            (
+                "appearance-status-down-desktop-help",
+                "Move Keyboard shortcuts down",
+                true,
+            ),
         ];
 
         let els = rt.elements();
@@ -1139,7 +1205,12 @@ mod b3_29d_tests {
         }
 
         // Keyboard Tab + Space on Cache toggle hides Cache and reveals Reset (which also passes audit).
-        tab_to(&mut rt, "appearance-status-toggle-core-cache", &mut clock, ring_color);
+        tab_to(
+            &mut rt,
+            "appearance-status-toggle-core-cache",
+            &mut clock,
+            ring_color,
+        );
         press_key(&mut rt, Key::Text(" ".into()), &mut clock);
         clock += 0.25;
         rt.frame(clock);
@@ -1175,7 +1246,9 @@ mod b3_29d_tests {
             .a11y_audit()
             .into_iter()
             .filter(|i| {
-                i.key.as_deref().is_some_and(|k| k.starts_with("appearance-status-"))
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("appearance-status-"))
                     && matches!(
                         i.rule,
                         A11yAuditRule::UnnamedControl
@@ -1209,4 +1282,3 @@ mod b3_29d_tests {
         scenario_appearance_status_items_audit_and_keyboard();
     }
 }
-

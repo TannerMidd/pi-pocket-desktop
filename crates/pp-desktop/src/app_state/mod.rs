@@ -32,26 +32,26 @@ mod notices;
 mod prefs_saver;
 mod sessions;
 mod slash;
-mod viewer;
 #[cfg(test)]
 mod tests;
+mod viewer;
 
+use agy::format_agy_diff_value;
 pub use agy::{AgyRunViewerState, merge_agy_steps_response};
+#[cfg(test)]
+pub(crate) use composer::broken_pastes;
 pub use composer::{
     ComposerInputState, PipQuote, ReplySelection, SendingMessage, SessionAttachments,
 };
-#[cfg(test)]
-pub(crate) use composer::broken_pastes;
 pub(crate) use composer::{
     mentions_files, restored_attachment_preview_key, restored_image_upload_path,
 };
-use agy::format_agy_diff_value;
 pub use design::{
     DesignBackdrop, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
     design_mode_name_error, design_token_raw_text,
 };
-pub use sessions::FindState;
 pub(crate) use sessions::FIND_FULL_READS_LIMIT;
+pub use sessions::FindState;
 
 fn normalized_peek_ids(ids: &[ConversationId]) -> Vec<ConversationId> {
     let mut out = ids.to_vec();
@@ -67,10 +67,7 @@ pub fn has_extension_named(extensions: &[String], base: &str) -> bool {
     let pocket_prefixed = format!("pocket-{base_lower}");
     let dash_suffix = format!("-{base_lower}");
     extensions.iter().any(|raw| {
-        let name = raw
-            .strip_suffix(".ts")
-            .unwrap_or(raw)
-            .to_ascii_lowercase();
+        let name = raw.strip_suffix(".ts").unwrap_or(raw).to_ascii_lowercase();
         name == base_lower || name == pocket_prefixed || name.ends_with(&dash_suffix)
     })
 }
@@ -174,6 +171,23 @@ pub struct ArtifactViewerState {
     pub share_follow_newest: bool,
 }
 
+/// Snapshot of a session's list summary when the user last viewed or left it (web `view-cache.js`
+/// `seenOf`, P-055).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RoomSeenSnapshot {
+    pub updated_at: u64,
+    pub ended_at: Option<u64>,
+    pub busy: bool,
+}
+
+/// Tracks kept-room update snapshots and whether the active session is waiting for fresh updates
+/// before displaying a cached transcript (Appearance "Wait for updates", P-055).
+#[derive(Default, Debug)]
+pub(crate) struct SessionHoldState {
+    pub seen_snapshots: HashMap<ConversationId, RoomSeenSnapshot>,
+    pub holding: Option<ConversationId>,
+}
+
 /// Desktop overlays extending `pp_state::ActiveModal` for full web parity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
@@ -196,7 +210,6 @@ pub enum Overlay {
     Worktree,
     HistorySearch,
     Trust,
-
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
@@ -614,7 +627,8 @@ pub struct DesktopState {
     pub live_retry_inflight: HashSet<ConversationId>,
     /// Per-conversation turn-exit hand-off state `(active_user_id, Option<(ending_user_id, started_frame_secs)>)` (P-083).
     #[allow(clippy::type_complexity)]
-    pub live_turn_exit: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, Option<(u64, f64)>)>>,
+    pub live_turn_exit:
+        std::cell::RefCell<HashMap<ConversationId, (Option<u64>, Option<(u64, f64)>)>>,
     /// A `Resync` was sent and no new connection (`hello`) came since (ST-08): later misfits of
     /// the old stream ask for no second one.
     pub(crate) live_resync_asked: bool,
@@ -731,6 +745,8 @@ pub struct DesktopState {
     // ── end of appearance lane header ──
     /// The server themes section of Appearance (P-051, X-35), on the heap.
     pub(crate) theme_ui: Box<crate::ui::overlays::appearance::ThemeUiState>,
+    /// Kept-room update snapshots and hold state for Appearance's "Wait for updates" (P-055).
+    pub(crate) session_hold: Box<SessionHoldState>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -1122,6 +1138,7 @@ impl DesktopState {
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
             theme_ui: Box::default(),
+            session_hold: Box::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1266,7 +1283,8 @@ impl DesktopState {
         // ── lane: composer.input ──────────────────────────────────────────
         //    composer.input: add new items at the end of this lane.
         // ── end of composer.input lane header ──
-        self.composer_input.load_legacy_drafts(self.app.drafts.clone());
+        self.composer_input
+            .load_legacy_drafts(self.app.drafts.clone());
         // ── lane: composer.slash ──────────────────────────────────────────
         //    composer.slash: add new items at the end of this lane.
         // ── end of composer.slash lane header ──
@@ -1323,6 +1341,14 @@ impl DesktopState {
         self.app.status_hidden = prefs.status_hidden;
         self.show_hidden_folders = prefs.show_hidden_folders;
         self.always_default_folder = prefs.always_default_folder;
+        self.app.tiling = prefs.tiling;
+        self.app.wallpaper = prefs.wallpaper;
+        self.app.show_session_tabs = prefs.show_session_tabs;
+        self.app.sidebar_folded = prefs.sidebar_folded;
+        self.app.fold_activity = prefs.fold_activity;
+        self.app.motion = prefs.motion;
+        self.app.folded_lessons = prefs.folded_lessons;
+        self.app.wait_for_updates = prefs.wait_for_updates;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -1586,6 +1612,14 @@ impl DesktopState {
             ask_other_drafts: self.ask_drafts_for_prefs().1,
             session_inspector_tabs: self.inspector_tabs_for_prefs(),
             rail_pins: self.rail_pins.clone(),
+            tiling: self.app.tiling,
+            wallpaper: self.app.wallpaper,
+            show_session_tabs: self.app.show_session_tabs,
+            sidebar_folded: self.app.sidebar_folded,
+            fold_activity: self.app.fold_activity,
+            motion: self.app.motion,
+            folded_lessons: self.app.folded_lessons,
+            wait_for_updates: self.app.wait_for_updates,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1655,9 +1689,7 @@ impl DesktopState {
     pub fn select_theme_id(&mut self, theme_id: impl Into<String>) {
         let id = theme_id.into();
         let is_desktop = id == "desktop";
-        if !is_desktop
-            && let Some((idx, _)) = palette_by_id(&id)
-        {
+        if !is_desktop && let Some((idx, _)) = palette_by_id(&id) {
             self.app.palette_index = idx;
         }
         self.theme_id = id;
@@ -1681,6 +1713,10 @@ impl DesktopState {
         let theme = PocketTheme::from_state(self);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         theme.stamp.hash(&mut hasher);
+        self.app.tiling.hash(&mut hasher);
+        self.app.wallpaper.hash(&mut hasher);
+        self.app.motion.hash(&mut hasher);
+        self.app.folded_lessons.hash(&mut hasher);
         if let Some((id, until)) = &self.code_copied
             && self.now_secs < *until
         {
@@ -2063,17 +2099,20 @@ impl DesktopState {
                 }
                 self.app.push_notice(
                     "info",
-                    if *allow { "Approval allowed" } else { "Approval denied" },
+                    if *allow {
+                        "Approval allowed"
+                    } else {
+                        "Approval denied"
+                    },
                 );
             }
             AppAction::SubscribePeeks(ids) => {
-                self.last_peeks_sent = if ids.is_empty()
-                    && self.app.inspector != pp_state::InspectorTab::Peeks
-                {
-                    None
-                } else {
-                    Some(normalized_peek_ids(ids))
-                };
+                self.last_peeks_sent =
+                    if ids.is_empty() && self.app.inspector != pp_state::InspectorTab::Peeks {
+                        None
+                    } else {
+                        Some(normalized_peek_ids(ids))
+                    };
             }
             AppAction::ViewFile { id, .. } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
@@ -2251,7 +2290,11 @@ impl DesktopState {
                 }
                 self.app.push_notice(
                     "info",
-                    if *allow { "Approved command" } else { "Denied command" },
+                    if *allow {
+                        "Approved command"
+                    } else {
+                        "Denied command"
+                    },
                 );
             }
             AppAction::SetPlan { id, on } => {
@@ -2333,7 +2376,8 @@ impl DesktopState {
             }
             AppAction::TogglePin { id, entry_id } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
-                    if let Some(pos) = room.pins.iter().position(|p| p.entry_id == Some(*entry_id)) {
+                    if let Some(pos) = room.pins.iter().position(|p| p.entry_id == Some(*entry_id))
+                    {
                         room.pins.remove(pos);
                     } else {
                         room.pins.push(pp_protocol::types::PinItem {
@@ -2345,7 +2389,11 @@ impl DesktopState {
                     }
                 }
             }
-            AppAction::ToggleReaction { id, entry_id, emoji } => {
+            AppAction::ToggleReaction {
+                id,
+                entry_id,
+                emoji,
+            } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
                     let key = entry_id.to_string();
                     let by_emoji = room.reactions.entry(key).or_default();
@@ -2393,7 +2441,8 @@ impl DesktopState {
                 self.app.server_url = url.clone();
                 self.app.server_token = token.clone();
                 self.app.pending_connect_token = None;
-                self.app.push_notice("warning", "Network worker inactive in demo mode");
+                self.app
+                    .push_notice("warning", "Network worker inactive in demo mode");
             }
             AppAction::ViewFile { id, .. } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
@@ -2522,7 +2571,9 @@ impl DesktopState {
             .as_deref()
             .and_then(|k| self.app.server_meta.model_auto_compact_at.get(k))
             .copied();
-        let text = existing.map(pp_state::format_token_count).unwrap_or_default();
+        let text = existing
+            .map(pp_state::format_token_count)
+            .unwrap_or_default();
         self.auto_compact_edit.replace_text(&text);
     }
 

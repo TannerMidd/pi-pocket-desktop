@@ -535,6 +535,10 @@ pub enum BackendCommand {
     DeleteTheme {
         theme_id: String,
     },
+    /// GET `/api/theme/wallpaper`: fetches the desktop theme's wallpaper image (P-054).
+    FetchThemeWallpaper {
+        stamp: String,
+    },
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -739,7 +743,9 @@ pub enum BackendCommand {
     CancelConnect,
     /// The app quits (CONN-FIX-7b): the worker stops every server process tree that this app
     /// started, then sets `done`. A server that the app found running stays.
-    StopServersForQuit { done: super::QuitSignal },
+    StopServersForQuit {
+        done: super::QuitSignal,
+    },
 }
 
 /// Classifies an [`AppAction`] as passive/background (`true`) vs. user-initiated (`false`).
@@ -754,8 +760,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         //    sessions.list: add new items at the end of this lane.
         // ── end of sessions.list lane header ──
         AppAction::BrowseFs { .. } => true,
-        AppAction::SwitchSession(_)
-        | AppAction::CreateSession { .. } => false,
+        AppAction::SwitchSession(_) | AppAction::CreateSession { .. } => false,
         // ── lane: sessions.actions ────────────────────────────────────────
         //    sessions.actions: add new items at the end of this lane.
         // ── end of sessions.actions lane header ──
@@ -768,8 +773,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: conversation ────────────────────────────────────────────
         //    conversation: add new items at the end of this lane.
         // ── end of conversation lane header ──
-        AppAction::LoadBranches(_)
-        | AppAction::LoadPrompts(_) => true,
+        AppAction::LoadBranches(_) | AppAction::LoadPrompts(_) => true,
         AppAction::Configure { .. }
         | AppAction::SetPlan { .. }
         | AppAction::ApprovePlan(_)
@@ -782,8 +786,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: composer.send ───────────────────────────────────────────
         //    composer.send: add new items at the end of this lane.
         // ── end of composer.send lane header ──
-        AppAction::Submit { .. }
-        | AppAction::RunShell { .. } => false,
+        AppAction::Submit { .. } | AppAction::RunShell { .. } => false,
         // ── lane: composer.queue ──────────────────────────────────────────
         //    composer.queue: add new items at the end of this lane.
         // ── end of composer.queue lane header ──
@@ -813,8 +816,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: transcript.live ─────────────────────────────────────────
         //    transcript.live: add new items at the end of this lane.
         // ── end of transcript.live lane header ──
-        AppAction::Abort(_)
-        | AppAction::TurnsAction { .. } => false,
+        AppAction::Abort(_) | AppAction::TurnsAction { .. } => false,
         // ── lane: settings.providers ──────────────────────────────────────
         //    settings.providers: add new items at the end of this lane.
         // ── end of settings.providers lane header ──
@@ -837,10 +839,8 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.
         // ── end of settings.usage lane header ──
-        AppAction::LoadUsage
-        | AppAction::LoadSpend => true,
-        AppAction::RefreshUsage(_)
-        | AppAction::SetSessionBudget { .. } => false,
+        AppAction::LoadUsage | AppAction::LoadSpend => true,
+        AppAction::RefreshUsage(_) | AppAction::SetSessionBudget { .. } => false,
         // ── lane: tools.memory_schedules ──────────────────────────────────
         //    tools.memory_schedules: add new items at the end of this lane.
         // ── end of tools.memory_schedules lane header ──
@@ -871,21 +871,17 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: boards.team ─────────────────────────────────────────────
         //    boards.team: add new items at the end of this lane.
         // ── end of boards.team lane header ──
-        AppAction::SubscribePeeks(_)
-        | AppAction::LoadSubagentsBoard => true,
+        AppAction::SubscribePeeks(_) | AppAction::LoadSubagentsBoard => true,
         // ── lane: panels.changes ──────────────────────────────────────────
         //    panels.changes: add new items at the end of this lane.
         // ── end of panels.changes lane header ──
-        AppAction::LoadChanges(_)
-        | AppAction::LoadDiff { .. } => true,
+        AppAction::LoadChanges(_) | AppAction::LoadDiff { .. } => true,
         AppAction::RevertChange { .. } => false,
         // ── lane: panels.files_browser ────────────────────────────────────
         //    panels.files_browser: add new items at the end of this lane.
         // ── end of panels.files_browser lane header ──
-        AppAction::LoadFiles(_)
-        | AppAction::LoadBrowser(_) => true,
-        AppAction::ViewFile { .. }
-        | AppAction::BrowserAction { .. } => false,
+        AppAction::LoadFiles(_) | AppAction::LoadBrowser(_) => true,
+        AppAction::ViewFile { .. } | AppAction::BrowserAction { .. } => false,
         // ── lane: people ──────────────────────────────────────────────────
         //    people: add new items at the end of this lane.
         // ── end of people lane header ──
@@ -899,8 +895,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
-        AppAction::LoadExtensions
-        | AppAction::LoadExtensionSettings(_) => true,
+        AppAction::LoadExtensions | AppAction::LoadExtensionSettings(_) => true,
         AppAction::SetExtensionEnabled { .. }
         | AppAction::ReloadExtension(_)
         | AppAction::SaveExtensionSettings { .. }
@@ -937,8 +932,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: protocol ────────────────────────────────────────────────
         //    protocol: add new items at the end of this lane.
         // ── end of protocol lane header ──
-        AppAction::Connect { .. }
-        | AppAction::SpawnLocalServer => false,
+        AppAction::Connect { .. } | AppAction::SpawnLocalServer => false,
     }
 }
 
@@ -983,9 +977,7 @@ impl BackendCommand {
             | Self::LoadEarlierContext { .. }
             | Self::LoadFullEntry { .. }
             | Self::LoadTrust { .. } => true,
-            Self::ExportMarkdown { .. }
-            | Self::StopShell { .. }
-            | Self::SetTrust { .. } => false,
+            Self::ExportMarkdown { .. } | Self::StopShell { .. } | Self::SetTrust { .. } => false,
             // ── lane: composer.send ───────────────────────────────────────────
             //    composer.send: add new items at the end of this lane.
             // ── end of composer.send lane header ──
@@ -1045,12 +1037,10 @@ impl BackendCommand {
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
             Self::LoadUpdatesStatus => true,
-            Self::CheckUpdates
-            | Self::ApplyUpdates { .. }
-            | Self::UpdateManagedServer => false,
-            Self::SetAppUpdateChecks { .. } | Self::CheckAppUpdate | Self::ApplyAppUpdate { .. } => {
-                false
-            }
+            Self::CheckUpdates | Self::ApplyUpdates { .. } | Self::UpdateManagedServer => false,
+            Self::SetAppUpdateChecks { .. }
+            | Self::CheckAppUpdate
+            | Self::ApplyAppUpdate { .. } => false,
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
@@ -1058,9 +1048,9 @@ impl BackendCommand {
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
-            Self::AddSchedule { .. }
-            | Self::UpdateSchedule { .. }
-            | Self::EditMemory { .. } => false,
+            Self::AddSchedule { .. } | Self::UpdateSchedule { .. } | Self::EditMemory { .. } => {
+                false
+            }
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
@@ -1077,10 +1067,8 @@ impl BackendCommand {
             // ── lane: boards.team ─────────────────────────────────────────────
             //    boards.team: add new items at the end of this lane.
             // ── end of boards.team lane header ──
-            Self::SubscribeSubagents { .. }
-            | Self::LoadSubagentsBoard => true,
-            Self::DismissSubagent { .. }
-            | Self::SetSubagentHidden { .. } => false,
+            Self::SubscribeSubagents { .. } | Self::LoadSubagentsBoard => true,
+            Self::DismissSubagent { .. } | Self::SetSubagentHidden { .. } => false,
             Self::StopWorkerBackgroundJobs { .. } => false,
             // ── lane: panels.changes ──────────────────────────────────────────
             //    panels.changes: add new items at the end of this lane.
@@ -1111,9 +1099,10 @@ impl BackendCommand {
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
-            Self::LoadDesktopTheme
-            | Self::SetDesktopThemePolling { .. } => true,
-            Self::LoadServerThemes | Self::LoadThemeStylesheets { .. } => true,
+            Self::LoadDesktopTheme | Self::SetDesktopThemePolling { .. } => true,
+            Self::LoadServerThemes
+            | Self::LoadThemeStylesheets { .. }
+            | Self::FetchThemeWallpaper { .. } => true,
             Self::SetThemeDefault { .. }
             | Self::DuplicateTheme { .. }
             | Self::SetThemeFonts { .. }
@@ -1176,8 +1165,7 @@ impl BackendCommand {
             | Self::StopAgyPolling
             | Self::LoadAgyDiff { .. }
             | Self::LoadAgyRawOutput { .. } => true,
-            Self::StopAgyRun { .. }
-            | Self::SteerAgyRun { .. } => false,
+            Self::StopAgyRun { .. } | Self::SteerAgyRun { .. } => false,
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
@@ -1893,7 +1881,9 @@ pub enum BackendEvent {
     },
     /// The local start that the person asked for did not give a server that answers: why, in
     /// words for a person. A working connection stays (X-161).
-    LocalStartFailed { reason: String },
+    LocalStartFailed {
+        reason: String,
+    },
 }
 
 /// What a `SaveDesignSystem` command saves (P-226).

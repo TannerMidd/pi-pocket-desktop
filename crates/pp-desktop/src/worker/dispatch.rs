@@ -35,16 +35,8 @@ pub(crate) async fn execute_command(
             emit_srv(super::tag_server_notice(ev, &origin));
         })
     };
-    if let Err(err) = handle_command(
-        client,
-        conn_id,
-        seq,
-        bg_attempt_ids,
-        cmd,
-        emit,
-        &tagged_srv,
-    )
-    .await
+    if let Err(err) =
+        handle_command(client, conn_id, seq, bg_attempt_ids, cmd, emit, &tagged_srv).await
     {
         if passive {
             warn!("Passive backend command failed: {err}");
@@ -305,8 +297,7 @@ async fn handle_command(
         //    panels.files_browser: add new items at the end of this lane.
         // ── end of panels.files_browser lane header ──
         // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
-        BackendCommand::StartBrowserFrames { .. }
-        | BackendCommand::StopBrowserFrames => {}
+        BackendCommand::StartBrowserFrames { .. } | BackendCommand::StopBrowserFrames => {}
         cmd @ (BackendCommand::SendBrowserInput { .. }
         | BackendCommand::FetchFileImage { .. }
         | BackendCommand::DownloadSessionFile { .. }
@@ -346,7 +337,8 @@ async fn handle_command(
         | BackendCommand::DuplicateTheme { .. }
         | BackendCommand::SetThemeFonts { .. }
         | BackendCommand::EditThemeWithPi { .. }
-        | BackendCommand::DeleteTheme { .. }) => {
+        | BackendCommand::DeleteTheme { .. }
+        | BackendCommand::FetchThemeWallpaper { .. }) => {
             super::cmd_themes::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: extensions.ui ───────────────────────────────────────────
@@ -422,8 +414,7 @@ async fn handle_command(
             cmd_agy::handle(client, emit, emit_srv, cmd).await?;
         }
         // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
-        BackendCommand::StartAgyPolling { .. }
-        | BackendCommand::StopAgyPolling => {}
+        BackendCommand::StartAgyPolling { .. } | BackendCommand::StopAgyPolling => {}
         // ── lane: pip_voice ───────────────────────────────────────────────
         //    pip_voice: add new items at the end of this lane.
         // ── end of pip_voice lane header ──

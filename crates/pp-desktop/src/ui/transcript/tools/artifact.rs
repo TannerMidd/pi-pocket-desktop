@@ -92,7 +92,7 @@ fn request_artifact_content_once(
     });
 }
 
-fn request_memory_once(s: &DesktopState, conv_id: ConversationId) {
+pub(crate) fn request_memory_once(s: &DesktopState, conv_id: ConversationId) {
     if s.app.demo_mode {
         return;
     }
@@ -444,6 +444,30 @@ where
         .build()
 }
 
+pub(crate) fn memory_extension_enabled(s: &DesktopState, room: &RoomState) -> bool {
+    room.memory.is_some() || has_extension_named(&s.app.server_meta.extensions, "pocket-memory")
+}
+
+/// Renders one waiting lesson card for a folded activity group (`FoldedLessons::Card`, P-055).
+/// Returns `None` if memory is not loaded yet or the lesson is no longer pending / proposed.
+pub(crate) fn render_folded_waiting_lesson_card(
+    s: &DesktopState,
+    room: &RoomState,
+    lesson_id: &str,
+    card_key: String,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
+    let mem = room.memory.as_ref()?;
+    let lesson = mem.lessons.iter().find(|each| each.id == lesson_id)?;
+    if !lesson.pending && lesson.proposal.is_none() {
+        return None;
+    }
+    Some(render_waiting_lesson_card(
+        s, room, mem, lesson, card_key, k, t,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_memory_lesson_card(
     s: &DesktopState,
@@ -461,9 +485,7 @@ fn render_memory_lesson_card(
         .filter(|id| !id.is_empty())?;
 
     let conv_id = room.header.id;
-    let memory_enabled = room.memory.is_some()
-        || has_extension_named(&s.app.server_meta.extensions, "pocket-memory");
-    if !memory_enabled {
+    if !memory_extension_enabled(s, room) {
         return None;
     }
 
@@ -472,9 +494,8 @@ fn render_memory_lesson_card(
         return None;
     };
 
-    let is_owner = mem.owner
-        && (s.app.user.role.is_empty() || s.app.user.role.eq_ignore_ascii_case("owner"));
-    let pending_all = mem.pending_all.unwrap_or(false);
+    let is_owner =
+        mem.owner && (s.app.user.role.is_empty() || s.app.user.role.eq_ignore_ascii_case("owner"));
     let card_key = format!("{pane_key}-tc-{stable_id}-lesson");
 
     let Some(lesson) = mem.lessons.iter().find(|each| each.id == lesson_id) else {
@@ -524,7 +545,8 @@ fn render_memory_lesson_card(
             );
 
         return Some(
-            col().key(card_key.clone())
+            col()
+                .key(card_key.clone())
                 .w_full()
                 .min_w(0.0)
                 .px(10.0)
@@ -545,6 +567,27 @@ fn render_memory_lesson_card(
                 ),
         );
     }
+
+    Some(render_waiting_lesson_card(
+        s, room, mem, lesson, card_key, k, t,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_waiting_lesson_card(
+    s: &DesktopState,
+    room: &RoomState,
+    mem: &pp_protocol::types::MemoryView,
+    lesson: &MemoryLesson,
+    card_key: String,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let conv_id = room.header.id;
+    let is_owner =
+        mem.owner && (s.app.user.role.is_empty() || s.app.user.role.eq_ignore_ascii_case("owner"));
+    let pending_all = mem.pending_all.unwrap_or(false);
+    let reach = lesson_reach(lesson);
 
     // Waiting lesson (new pending lesson, proposed edit, or proposed forget).
     let forgets = !lesson.pending && lesson.proposal.as_ref().and_then(|p| p.forget) == Some(true);
@@ -601,7 +644,8 @@ fn render_memory_lesson_card(
             .and_then(|p| p.text.as_deref())
             .unwrap_or(&lesson.text);
         card = card.child(
-            col().key(format!("{card_key}-diff"))
+            col()
+                .key(format!("{card_key}-diff"))
                 .w_full()
                 .min_w(0.0)
                 .gap(4.0)
@@ -654,10 +698,7 @@ fn render_memory_lesson_card(
         } else if forgets {
             (None, Some(true))
         } else {
-            (
-                lesson.proposal.as_ref().and_then(|p| p.text.clone()),
-                None,
-            )
+            (lesson.proposal.as_ref().and_then(|p| p.text.clone()), None)
         };
 
         let lid_approve = lesson.id.clone();
@@ -727,7 +768,7 @@ fn render_memory_lesson_card(
         );
     }
 
-    Some(card)
+    card
 }
 
 fn render_browser_watch(
@@ -812,8 +853,9 @@ pub(super) fn render_step_extras(
 
     if is_artifact_call(lower)
         && let Some(det) = details
-        && let Some(art_els) =
-            render_artifact_extras(s, room, entry_id, call_id, stable_id, args, det, pane_key, k, t)
+        && let Some(art_els) = render_artifact_extras(
+            s, room, entry_id, call_id, stable_id, args, det, pane_key, k, t,
+        )
     {
         children.extend(art_els);
     }
@@ -853,7 +895,9 @@ mod tests {
         SessionArtifact,
     };
     use pp_state::{AppAction, InspectorTab, ThinkingMode};
-    use rune::{A11yAuditRule, Color, ElementInfo, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use rune::{
+        A11yAuditRule, Color, ElementInfo, Env, Key, KeyEvent, Mods, PaintCommand, Runtime,
+    };
     use serde_json::json;
     use tokio::sync::mpsc as tokio_mpsc;
 
@@ -981,11 +1025,7 @@ mod tests {
             && (a.a - b.a).abs() < 1e-3
     }
 
-    fn has_kit_focus_ring(
-        rt: &mut Runtime<DesktopState>,
-        clock: f64,
-        ring_color: Color,
-    ) -> bool {
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
         let snap = rt.frame_snapshot(clock);
         snap.snapshot.commands.iter().any(|cmd| {
             matches!(
@@ -1002,11 +1042,7 @@ mod tests {
         })
     }
 
-    fn tab_until_key(
-        rt: &mut Runtime<DesktopState>,
-        target_key: &str,
-        clock: &mut f64,
-    ) -> bool {
+    fn tab_until_key(rt: &mut Runtime<DesktopState>, target_key: &str, clock: &mut f64) -> bool {
         for _ in 0..120 {
             key_press(rt, Key::Tab, clock);
             if rt.presented_focus_key() == Some(target_key) {
@@ -1454,7 +1490,9 @@ mod tests {
         st_prop.app.demo_mode = false;
         let mut rt_prop = run(st_prop, (960.0, 700.0));
         let els_p = rt_prop.elements();
-        assert!(find_by_text_contains(&els_p, "Run clippy with -D warnings before commit.").is_some());
+        assert!(
+            find_by_text_contains(&els_p, "Run clippy with -D warnings before commit.").is_some()
+        );
         let prop_approve = find_by_key_suffix(&els_p, "-lesson-approve").expect("approve");
         press_at(
             &mut rt_prop,
@@ -1632,7 +1670,11 @@ mod tests {
         let (tx_auto, mut rx_auto) = tokio_mpsc::unbounded_channel();
         st_auto.cmd_tx = Some(tx_auto);
         st_auto.app.demo_mode = false;
-        st_auto.app.server_meta.extensions.push("pocket-memory".into());
+        st_auto
+            .app
+            .server_meta
+            .extensions
+            .push("pocket-memory".into());
         let _rt_auto = run(st_auto, (960.0, 700.0));
         let mut loads = 0usize;
         while let Ok(cmd) = rx_auto.try_recv() {

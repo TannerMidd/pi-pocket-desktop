@@ -1,41 +1,191 @@
 use pp_state::{
-    ColumnWidth, Density, QuoteStyle, ThinkingMode,
+    ColumnWidth, Density, FoldedLessons, InspectorTab, MotionPref, QuoteStyle, ThinkingMode,
 };
-use rune::{Color, El, col, el, row, text};
-use rune_kit::Kit;
+use rune::{Color, Cursor, El, col, el, row, text};
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
-use crate::ui::sheets_settings::widgets::sheet_toggle;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
 use super::super::widgets::secondary_button;
 
-pub(super) fn render_layout_controls(
-    s: &DesktopState,
-    k: &Kit,
-    t: &PocketTokens,
-) -> (El, El, El, El, El, El) {
-    // 3. Layout & Reading Controls (all persist prefs on change)
-    let density_ctrl = segmented_row(
-        "Density",
+pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
+    let mut rows = Vec::new();
+
+    rows.push(keyed_toggle_setting_row(
+        "appearance-tiling",
+        "Tiled windows",
+        "Wide screens: pane gaps and active border",
+        s.app.tiling,
+        false,
         k,
         t,
-        Density::ALL.iter().copied().map(|d| {
-            let active = s.app.density == d;
+        |st: &mut DesktopState| {
+            st.app.tiling = !st.app.tiling;
+            st.save_prefs();
+        },
+    ));
+
+    rows.push(keyed_toggle_setting_row(
+        "appearance-peeks",
+        "Peek tiles",
+        "Active sessions beside this one (Alt+P)",
+        s.app.inspector == InspectorTab::Peeks,
+        false,
+        k,
+        t,
+        |st: &mut DesktopState| {
+            st.open_inspector(InspectorTab::Peeks);
+        },
+    ));
+
+    if s.app.desktop_theme.as_ref().is_some_and(|dt| dt.wallpaper) {
+        let disabled = !s.app.tiling || s.theme_id != "desktop";
+        rows.push(keyed_toggle_setting_row(
+            "appearance-wallpaper",
+            "Desktop wallpaper",
+            "Requires Tiled windows and Desktop colors",
+            s.app.wallpaper,
+            disabled,
+            k,
+            t,
+            |st: &mut DesktopState| {
+                st.app.wallpaper = !st.app.wallpaper;
+                st.save_prefs();
+            },
+        ));
+    }
+
+    rows.push(keyed_segmented_setting_row(
+        "appearance-switch-sessions",
+        "Switch sessions with",
+        Some("Tabs shows the first 9 sessions above the chat and folds the sidebar"),
+        k,
+        t,
+        [
             (
-                d.label(),
+                "appearance-switch-sidebar",
+                "Sidebar",
+                !s.app.show_session_tabs,
+                Box::new(|st: &mut DesktopState| {
+                    if st.app.show_session_tabs {
+                        st.app.show_session_tabs = false;
+                        st.app.sidebar_folded = false;
+                        st.save_prefs();
+                    }
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            ),
+            (
+                "appearance-switch-tabs",
+                "Tabs",
+                s.app.show_session_tabs,
+                Box::new(|st: &mut DesktopState| {
+                    if !st.app.show_session_tabs {
+                        st.app.show_session_tabs = true;
+                        st.app.sidebar_folded = true;
+                        st.save_prefs();
+                    }
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            ),
+        ],
+    ));
+
+    rows.push(keyed_segmented_setting_row(
+        "appearance-sidebar-mode",
+        "Sidebar",
+        None,
+        k,
+        t,
+        [
+            (
+                "appearance-sidebar-open",
+                "Open",
+                !s.app.sidebar_folded,
+                Box::new(|st: &mut DesktopState| {
+                    st.app.sidebar_folded = false;
+                    st.save_prefs();
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            ),
+            (
+                "appearance-sidebar-folded",
+                "Folded",
+                s.app.sidebar_folded,
+                Box::new(|st: &mut DesktopState| {
+                    st.app.sidebar_folded = true;
+                    st.save_prefs();
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            ),
+        ],
+    ));
+
+    rows.push(keyed_segmented_setting_row(
+        "appearance-motion",
+        "Motion",
+        Some("Auto follows your system setting"),
+        k,
+        t,
+        MotionPref::ALL.iter().copied().map(|mode| {
+            let active = s.app.motion == mode;
+            let key = match mode {
+                MotionPref::Auto => "appearance-motion-auto",
+                MotionPref::Full => "appearance-motion-full",
+                MotionPref::Reduced => "appearance-motion-reduced",
+            };
+            (
+                key,
+                mode.label(),
                 active,
                 Box::new(move |st: &mut DesktopState| {
-                    st.app.density = d;
+                    st.app.motion = mode;
                     st.save_prefs();
                 }) as Box<dyn Fn(&mut DesktopState)>,
             )
         }),
+    ));
+
+    rows.push(
+        row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(12.0)
+            .child(text("Font Size").font(k.ty.ui_medium).color(t.text))
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(secondary_button("−", k, t, |st: &mut DesktopState| {
+                        st.app.font_size = (st.app.font_size - 1.0).clamp(11.0, 20.0);
+                        st.save_prefs();
+                    }))
+                    .child(
+                        el().w(54.0)
+                            .py(4.0)
+                            .center()
+                            .radius(t.r_control)
+                            .fill(t.well)
+                            .border(1.0, t.hair)
+                            .child(
+                                text(format!("{:.0}px", s.app.font_size))
+                                    .font(k.ty.mono)
+                                    .color(t.text),
+                            ),
+                    )
+                    .child(secondary_button("+", k, t, |st: &mut DesktopState| {
+                        st.app.font_size = (st.app.font_size + 1.0).clamp(11.0, 20.0);
+                        st.save_prefs();
+                    }))
+                    .child(secondary_button("Reset", k, t, |st: &mut DesktopState| {
+                        st.app.font_size = 14.0;
+                        st.save_prefs();
+                    })),
+            ),
     );
 
-    let width_ctrl = segmented_row(
+    rows.push(segmented_row(
         "Column Width",
         k,
         t,
@@ -50,9 +200,35 @@ pub(super) fn render_layout_controls(
                 }) as Box<dyn Fn(&mut DesktopState)>,
             )
         }),
-    );
+    ));
 
-    let thinking_ctrl = segmented_row(
+    rows.push(segmented_row(
+        "Density",
+        k,
+        t,
+        Density::ALL.iter().copied().map(|d| {
+            let active = s.app.density == d;
+            (
+                d.label(),
+                active,
+                Box::new(move |st: &mut DesktopState| {
+                    st.app.density = d;
+                    st.save_prefs();
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            )
+        }),
+    ));
+
+    rows
+}
+
+/// Conversation reading controls matching the web Appearance sheet
+/// (`web/sheets/appearance.js:858-969`, P-055): Show thinking, Keep activity folded,
+/// Lessons in folded activity (when Memory is enabled), and Wait for updates.
+pub(super) fn render_conversation_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
+    let mut rows = Vec::new();
+
+    rows.push(segmented_row(
         "Thinking",
         k,
         t,
@@ -67,70 +243,76 @@ pub(super) fn render_layout_controls(
                 }) as Box<dyn Fn(&mut DesktopState)>,
             )
         }),
-    );
+    ));
 
-    let font_size_row = row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(12.0)
-        .child(text("Font Size").font(k.ty.ui_medium).color(t.text))
-        .child(
-            row()
-                .gap(6.0)
-                .items_center()
-                .child(secondary_button("−", k, t, |st: &mut DesktopState| {
-                    st.app.font_size = (st.app.font_size - 1.0).clamp(11.0, 20.0);
-                    st.save_prefs();
-                }))
-                .child(
-                    el().w(54.0)
-                        .py(4.0)
-                        .center()
-                        .radius(t.r_control)
-                        .fill(t.well)
-                        .border(1.0, t.hair)
-                        .child(
-                            text(format!("{:.0}px", s.app.font_size))
-                                .font(k.ty.mono)
-                                .color(t.text),
-                        ),
-                )
-                .child(secondary_button("+", k, t, |st: &mut DesktopState| {
-                    st.app.font_size = (st.app.font_size + 1.0).clamp(11.0, 20.0);
-                    st.save_prefs();
-                }))
-                .child(secondary_button("Reset", k, t, |st: &mut DesktopState| {
-                    st.app.font_size = 14.0;
-                    st.save_prefs();
-                })),
-        );
-
-    let tabs_toggle = toggle_setting_row(
-        "Session Tabs",
-        "Show the open session tab strip across the top of the workspace",
-        s.app.show_session_tabs,
-        k,
-        t,
-        |st: &mut DesktopState| {
-            st.app.show_session_tabs = !st.app.show_session_tabs;
-            st.save_prefs();
-        },
-    );
-
-    let fold_toggle = toggle_setting_row(
-        "Fold Activity",
-        "Group consecutive thinking and tool calls into compact collapsible rows",
+    rows.push(keyed_toggle_setting_row(
+        "appearance-fold-activity",
+        "Keep activity folded",
+        "Keep thinking and tool calls collapsed, even while running",
         s.app.fold_activity,
+        false,
         k,
         t,
         |st: &mut DesktopState| {
             st.app.fold_activity = !st.app.fold_activity;
             st.save_prefs();
         },
-    );
+    ));
 
-    (density_ctrl, width_ctrl, thinking_ctrl, font_size_row, tabs_toggle, fold_toggle)
+    let memory_available = s
+        .app
+        .server_meta
+        .extensions
+        .iter()
+        .any(|ext| ext.eq_ignore_ascii_case("pocket-memory"))
+        || s.app
+            .active_room()
+            .is_some_and(|room| room.memory.is_some());
+
+    if memory_available {
+        rows.push(keyed_segmented_setting_row(
+            "appearance-folded-lessons",
+            "Lessons in folded activity",
+            Some("Pending lessons: show Approve card or count badge"),
+            k,
+            t,
+            FoldedLessons::ALL.iter().copied().map(|mode| {
+                let active = s.app.folded_lessons == mode;
+                let key = match mode {
+                    FoldedLessons::Card => "appearance-folded-lessons-card",
+                    FoldedLessons::Badge => "appearance-folded-lessons-badge",
+                };
+                (
+                    key,
+                    mode.label(),
+                    active,
+                    Box::new(move |st: &mut DesktopState| {
+                        st.app.folded_lessons = mode;
+                        st.save_prefs();
+                    }) as Box<dyn Fn(&mut DesktopState)>,
+                )
+            }),
+        ));
+    }
+
+    rows.push(keyed_toggle_setting_row(
+        "appearance-wait-for-updates",
+        "Wait for updates",
+        "Wait for fresh updates before showing a session you return to",
+        s.app.wait_for_updates,
+        false,
+        k,
+        t,
+        |st: &mut DesktopState| {
+            st.app.wait_for_updates = !st.app.wait_for_updates;
+            if !st.app.wait_for_updates {
+                st.session_hold.holding = None;
+            }
+            st.save_prefs();
+        },
+    ));
+
+    rows
 }
 
 /// Quote controls matching the web Appearance sheet (`web/sheets/appearance.js:917-959`, X-291):
@@ -143,6 +325,7 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
         "Reply to a passage",
         "Show a Reply button when selecting text in Pi's replies",
         s.app.quote_reply,
+        false,
         k,
         t,
         |st: &mut DesktopState| {
@@ -238,6 +421,7 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
             "Ask PiP about a passage",
             "Show a PiP button when selecting text in Pi's replies",
             s.app.ask_pip_quote,
+            false,
             k,
             t,
             |st: &mut DesktopState| {
@@ -250,11 +434,13 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
     rows
 }
 
+#[allow(clippy::too_many_arguments)]
 fn keyed_toggle_setting_row(
     key: &'static str,
     title: &'static str,
     desc: &'static str,
     on: bool,
+    disabled: bool,
     k: &Kit,
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
@@ -269,16 +455,17 @@ fn keyed_toggle_setting_row(
         .fill(if on { t.brand_fill } else { t.well })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
         .child(if on { el().grow(1.0) } else { el() })
-        .child(
-            el().size(14.0, 14.0)
-                .radius(t.r_pill)
-                .fill(if on { t.brand_fill_ink } else { t.muted }),
-        );
+        .child(el().size(14.0, 14.0).radius(t.r_pill).fill(if on {
+            t.brand_fill_ink
+        } else {
+            t.muted
+        }));
 
-    let content = row()
+    let mut content = row()
         .key(key)
         .w_full()
         .min_w(0.0)
+        .min_h(24.0)
         .px(10.0)
         .py(8.0)
         .gap(12.0)
@@ -286,18 +473,122 @@ fn keyed_toggle_setting_row(
         .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair)
-        .hover_fill(k.c.hover)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text(title).font(k.ty.ui_medium).color(t.text).flow())
-                .child(text(desc).font(k.ty.small).color(t.muted).flow().a11y_hidden()),
+                .child(
+                    text(title)
+                        .font(k.ty.ui_medium)
+                        .color(if disabled { t.muted } else { t.text })
+                        .flow(),
+                )
+                .child(
+                    text(desc)
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow()
+                        .a11y_hidden(),
+                ),
         )
         .child(track.a11y_hidden());
 
-    sheet_toggle(content, title, Some(desc), on, k, on_toggle)
+    if !disabled {
+        content = content.hover_fill(k.c.hover);
+    } else {
+        content = content.opacity(0.6);
+    }
+
+    let content = kit_focus_ring(
+        if disabled {
+            content.hit()
+        } else {
+            content.cursor(Cursor::Pointer).hit()
+        },
+        k,
+    );
+    headless::Toggle::new(on, content)
+        .label(title)
+        .description(desc)
+        .disabled(disabled)
+        .press_on_return(true)
+        .on_toggle(on_toggle)
+        .build()
+}
+
+fn keyed_segmented_setting_row<'a>(
+    row_key: &'static str,
+    title: &'static str,
+    desc: Option<&'static str>,
+    k: &Kit,
+    t: &PocketTokens,
+    options: impl IntoIterator<Item = (&'static str, &'a str, bool, Box<dyn Fn(&mut DesktopState)>)>,
+) -> El {
+    let mut group = row()
+        .padding(3.0)
+        .gap(3.0)
+        .radius(t.r_control)
+        .fill(t.well)
+        .border(1.0, t.hair);
+
+    for (opt_key, opt_label, active, on_press) in options {
+        let pill = row()
+            .key(opt_key)
+            .min_w(24.0)
+            .min_h(24.0)
+            .px(10.0)
+            .py(4.0)
+            .items_center()
+            .justify_center()
+            .radius(t.r_row)
+            .fill(if active {
+                t.card_raised
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(
+                1.0,
+                if active {
+                    t.hair_strong
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .hover_fill(if active { t.card_raised } else { k.c.hover })
+            .child(text(opt_label).font(k.ty.small_medium).color(if active {
+                t.text
+            } else {
+                t.muted
+            }));
+        group = group.child(sheet_toggle(
+            pill,
+            opt_label,
+            None,
+            active,
+            k,
+            move |st: &mut DesktopState| on_press(st),
+        ));
+    }
+
+    let mut label_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(text(title).font(k.ty.ui_medium).color(t.text).flow());
+    if let Some(detail) = desc {
+        label_col = label_col.child(text(detail).font(k.ty.small).color(t.muted).flow());
+    }
+
+    row()
+        .key(row_key)
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(label_col)
+        .child(group)
 }
 
 fn segmented_row<'a>(
@@ -336,11 +627,11 @@ fn segmented_row<'a>(
                 },
             )
             .hover_fill(if active { t.card_raised } else { k.c.hover })
-            .child(
-                text(opt_label)
-                    .font(k.ty.small_medium)
-                    .color(if active { t.text } else { t.muted }),
-            );
+            .child(text(opt_label).font(k.ty.small_medium).color(if active {
+                t.text
+            } else {
+                t.muted
+            }));
         group = group.child(sheet_toggle(
             pill,
             opt_label,
@@ -358,52 +649,6 @@ fn segmented_row<'a>(
         .gap(12.0)
         .child(text(label).font(k.ty.ui_medium).color(t.text))
         .child(group)
-}
-
-fn toggle_setting_row(
-    title: &str,
-    desc: &str,
-    on: bool,
-    k: &Kit,
-    t: &PocketTokens,
-    on_toggle: impl Fn(&mut DesktopState) + 'static,
-) -> El {
-    let track = row()
-        .w(36.0)
-        .h(20.0)
-        .px(2.0)
-        .items_center()
-        .justify_start()
-        .radius(t.r_pill)
-        .fill(if on { t.brand_fill } else { t.well })
-        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(if on { el().grow(1.0) } else { el() })
-        .child(
-            el().size(14.0, 14.0)
-                .radius(t.r_pill)
-                .fill(if on { t.brand_fill_ink } else { t.muted }),
-        );
-
-    let content = row()
-        .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(12.0)
-        .items_center()
-        .radius(t.r_card)
-        .fill(t.card)
-        .border(1.0, t.hair)
-        .hover_fill(k.c.hover)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(text(title).font(k.ty.ui_medium).color(t.text))
-                .child(text(desc).font(k.ty.small).color(t.muted).wrap().a11y_hidden()),
-        )
-        .child(track.a11y_hidden());
-    sheet_toggle(content, title, Some(desc), on, k, on_toggle)
 }
 
 #[cfg(test)]
@@ -547,7 +792,12 @@ mod a11y19_tests {
         }
 
         // Keyboard activation: Space on Separate selects QuoteStyle::Separate; Return on Ask PiP toggles it.
-        tab_to(&mut rt, "appearance-quote-style-separate", &mut clock, ring_color);
+        tab_to(
+            &mut rt,
+            "appearance-quote-style-separate",
+            &mut clock,
+            ring_color,
+        );
         press_key(&mut rt, Key::Text(" ".into()), &mut clock);
         assert_eq!(
             rt.state.app.quote_style,
@@ -563,5 +813,191 @@ mod a11y19_tests {
             "X-309: Return on `appearance-ask-pip-quote` must toggle ask_pip_quote"
         );
     }
-}
 
+    #[test]
+    fn par6_p054_p055_appearance_controls_audit_and_interactions() {
+        use pp_state::{FoldedLessons, InspectorTab, MotionPref};
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.server_meta.extensions = vec!["pocket-memory".into()];
+        st.theme_id = "desktop".into();
+        st.app.desktop_theme = Some(pp_protocol::types::DesktopTheme {
+            name: "Omarchy".into(),
+            colors: std::collections::HashMap::new(),
+            wallpaper: true,
+            stamp: "s1".into(),
+        });
+        st.app.active_modal = Some(ActiveModal::Appearance);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..3 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        assert_no_horizontal_overflow(&rt, "appearance-modal", "PAR-6 appearance modal");
+        assert_no_horizontal_overflow(&rt, "appearance-scroll", "PAR-6 appearance scroll");
+
+        let controls = [
+            ("appearance-tiling", "Tiled windows"),
+            ("appearance-peeks", "Peek tiles"),
+            ("appearance-wallpaper", "Desktop wallpaper"),
+            ("appearance-switch-sidebar", "Sidebar"),
+            ("appearance-switch-tabs", "Tabs"),
+            ("appearance-sidebar-open", "Open"),
+            ("appearance-sidebar-folded", "Folded"),
+            ("appearance-motion-auto", "Auto"),
+            ("appearance-motion-full", "Full"),
+            ("appearance-motion-reduced", "Reduced"),
+            ("appearance-fold-activity", "Keep activity folded"),
+            ("appearance-folded-lessons-card", "Card"),
+            ("appearance-folded-lessons-badge", "Badge"),
+            ("appearance-wait-for-updates", "Wait for updates"),
+        ];
+        for (key, prefix) in controls {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("PAR-6: missing `{key}`"));
+            assert_eq!(el.role, "button", "PAR-6: `{key}` must expose role button");
+            assert!(el.focusable, "PAR-6: `{key}` must be focusable");
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "PAR-6: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+                el.target[2],
+                el.target[3]
+            );
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert!(
+                name.starts_with(prefix),
+                "PAR-6: `{key}` name {name:?} must start with {prefix:?}"
+            );
+            let bad: Vec<String> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| {
+                    i.key.as_deref() == Some(key)
+                        && matches!(
+                            i.rule,
+                            A11yAuditRule::UnnamedControl
+                                | A11yAuditRule::LabelInNameMismatch
+                                | A11yAuditRule::SmallTarget
+                                | A11yAuditRule::FocusRoleMismatch
+                        )
+                })
+                .map(|i| format!("{i:?}"))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "PAR-6: `{key}` must have zero a11y audit issues, got {bad:#?}"
+            );
+        }
+
+        // Scroll inside appearance-scroll and verify click interactions persist to LocalPrefs.
+        let scroll_to = |rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64| {
+            let scroller = crate::text_flow::check::rect_of(rt, "appearance-scroll");
+            let cx = scroller[0] + scroller[2] * 0.5;
+            let cy = scroller[1] + scroller[3] * 0.5;
+            for _ in 0..40 {
+                let target = crate::text_flow::check::rect_of(rt, key);
+                if target[1] >= scroller[1] + 4.0
+                    && target[1] + target[3] <= scroller[1] + scroller[3] - 4.0
+                {
+                    break;
+                }
+                let dy = if target[1] < scroller[1] + 4.0 {
+                    180.0
+                } else {
+                    -180.0
+                };
+                rt.wheel(cx, cy, dy);
+                *clock += 0.25;
+                rt.frame(*clock);
+            }
+        };
+
+        scroll_to(&mut rt, "appearance-wallpaper", &mut clock);
+        rt.click("appearance-wallpaper");
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(
+            rt.state.app.wallpaper,
+            "wallpaper toggles on when tiled + desktop"
+        );
+
+        scroll_to(&mut rt, "appearance-tiling", &mut clock);
+        rt.click("appearance-tiling");
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(!rt.state.app.tiling, "tiling toggles off");
+
+        // Disabled wallpaper toggle ignores clicks when tiling is off.
+        scroll_to(&mut rt, "appearance-wallpaper", &mut clock);
+        rt.click("appearance-wallpaper");
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(
+            rt.state.app.wallpaper,
+            "wallpaper toggle must be disabled when tiling is off"
+        );
+
+        scroll_to(&mut rt, "appearance-peeks", &mut clock);
+        rt.click("appearance-peeks");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.inspector, InspectorTab::Peeks);
+
+        scroll_to(&mut rt, "appearance-switch-tabs", &mut clock);
+        rt.click("appearance-switch-tabs");
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(rt.state.app.show_session_tabs);
+        assert!(rt.state.app.sidebar_folded);
+
+        scroll_to(&mut rt, "appearance-sidebar-open", &mut clock);
+        rt.click("appearance-sidebar-open");
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(!rt.state.app.sidebar_folded);
+
+        scroll_to(&mut rt, "appearance-motion-reduced", &mut clock);
+        rt.click("appearance-motion-reduced");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.motion, MotionPref::Reduced);
+
+        scroll_to(&mut rt, "appearance-folded-lessons-badge", &mut clock);
+        rt.click("appearance-folded-lessons-badge");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.folded_lessons, FoldedLessons::Badge);
+
+        scroll_to(&mut rt, "appearance-wait-for-updates", &mut clock);
+        rt.click("appearance-wait-for-updates");
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(rt.state.app.wait_for_updates);
+
+        let saved = rt.state.to_local_prefs();
+        assert!(!saved.tiling);
+        assert!(saved.wallpaper);
+        assert!(saved.show_session_tabs);
+        assert!(!saved.sidebar_folded);
+        assert_eq!(saved.motion, MotionPref::Reduced);
+        assert_eq!(saved.folded_lessons, FoldedLessons::Badge);
+        assert!(saved.wait_for_updates);
+    }
+}

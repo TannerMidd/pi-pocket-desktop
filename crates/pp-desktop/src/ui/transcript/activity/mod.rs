@@ -1,11 +1,11 @@
 mod summary;
 mod thinking;
 
-
 use pp_protocol::types::ClientEntry;
-use pp_state::{ActivityItem, RoomState, ThinkingMode};
+use pp_state::{ActivityItem, FoldedLessons, RoomState, ThinkingMode};
 use rune::{Cursor, El, col, el, row, text};
 use rune_kit::{Kit, headless};
+use serde_json::Value;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
@@ -13,14 +13,17 @@ use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
-use super::{TranscriptMetrics, activity_group_is_live};
-use super::inline_artifact::{
-    InlineArtifactRef, published as published_inline_artifact, render_inline_artifact_card,
-};
-use super::tools::{is_clipped_value, render_standalone_tool_result, render_tool_card};
 use self::summary::{format_activity_summary, format_group_duration};
 pub(crate) use self::thinking::render_thinking_item;
 use self::thinking::render_thinking_line;
+use super::inline_artifact::{
+    InlineArtifactRef, published as published_inline_artifact, render_inline_artifact_card,
+};
+use super::tools::{
+    is_clipped_value, memory_extension_enabled, render_folded_waiting_lesson_card,
+    render_standalone_tool_result, render_tool_card, request_memory_once,
+};
+use super::{TranscriptMetrics, activity_group_is_live};
 
 // ---------------------------------------------------------------------------
 // Activity Groups & Rich Tool Cards
@@ -90,10 +93,73 @@ pub(crate) fn render_activity_group(
     let summary_text = format_activity_summary(items, total_tools, s.app.thinking_mode);
     let is_live = activity_group_is_live(items, has_running);
     let group_time = format_group_duration(s, room, items, is_live);
-    let hdr_label = match &group_time {
+
+    // Pending lessons saved/changed/forgotten in this folded group (`web/transcript-activity.js`
+    // `lessonAt`, `web/sheets/memory.js` `FoldedLessons`, P-055).
+    let mut waiting_lesson_ids: Vec<&str> = Vec::new();
+    if !is_expanded && memory_extension_enabled(s, room) {
+        let mut seen_ids: Vec<&str> = Vec::new();
+        for item in items {
+            if let ActivityItem::Tool {
+                name,
+                result,
+                live_slot,
+                ..
+            } = item
+                && *name == "memory"
+            {
+                let res_details = result.and_then(|entry| match entry {
+                    ClientEntry::ToolResult { details, .. } => details.as_ref(),
+                    _ => None,
+                });
+                let slot_details = live_slot.and_then(|slot| slot.details.as_ref());
+                let lesson_id = res_details
+                    .or(slot_details)
+                    .and_then(|d| d.get("lesson"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
+                if let Some(lid) = lesson_id
+                    && !seen_ids.contains(&lid)
+                {
+                    seen_ids.push(lid);
+                }
+            }
+        }
+        if !seen_ids.is_empty() {
+            if let Some(mem) = room.memory.as_ref() {
+                for lid in seen_ids {
+                    if mem
+                        .lessons
+                        .iter()
+                        .any(|each| each.id == lid && (each.pending || each.proposal.is_some()))
+                    {
+                        waiting_lesson_ids.push(lid);
+                    }
+                }
+            } else {
+                request_memory_once(s, room.header.id);
+            }
+        }
+    }
+    let lesson_badge_text = (!waiting_lesson_ids.is_empty()
+        && s.app.folded_lessons == FoldedLessons::Badge)
+        .then(|| {
+            let n = waiting_lesson_ids.len();
+            if n == 1 {
+                "1 lesson waits".to_string()
+            } else {
+                format!("{n} lessons wait")
+            }
+        });
+
+    let mut hdr_label = match &group_time {
         Some(dur) => format!("{summary_text} {dur}"),
         None => summary_text.clone(),
     };
+    if let Some(badge) = &lesson_badge_text {
+        hdr_label.push_str(&format!(" · {badge}"));
+    }
     let chevron_icon = if is_expanded {
         &icons::CHEVRON_DOWN
     } else {
@@ -135,6 +201,22 @@ pub(crate) fn render_activity_group(
                 .truncate(),
         );
 
+    if let Some(badge) = lesson_badge_text {
+        header_pill = header_pill.child(
+            row()
+                .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-lessons-badge"))
+                .items_center()
+                .gap(5.0)
+                .px(7.0)
+                .py(1.5)
+                .radius(t.r_pill)
+                .fill(t.warn_soft)
+                .a11y_hidden()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(t.warn))
+                .child(text(badge).font(k.ty.small_medium).color(t.warn)),
+        );
+    }
+
     if let Some(dur) = group_time {
         header_pill = header_pill.child(
             text(dur)
@@ -150,19 +232,17 @@ pub(crate) fn render_activity_group(
             .a11y_hidden(),
     );
 
-    let header_pill = headless::Button::new(kit_focus_ring(
-        header_pill.cursor(Cursor::Pointer).hit(),
-        k,
-    ))
-    .label(hdr_label)
-    .expanded(is_expanded)
-    .press_on_return(true)
-    .on_press(move |state: &mut DesktopState| {
-        if !state.app.expanded_groups.remove(&toggle_key_press) {
-            state.app.expanded_groups.insert(toggle_key_press.clone());
-        }
-    })
-    .build();
+    let header_pill =
+        headless::Button::new(kit_focus_ring(header_pill.cursor(Cursor::Pointer).hit(), k))
+            .label(hdr_label)
+            .expanded(is_expanded)
+            .press_on_return(true)
+            .on_press(move |state: &mut DesktopState| {
+                if !state.app.expanded_groups.remove(&toggle_key_press) {
+                    state.app.expanded_groups.insert(toggle_key_press.clone());
+                }
+            })
+            .build();
 
     // Render inline `ui` Pocket Surfaces and `artifact` (`inline: true`) cards directly at their
     // tool-call anchor (matching Web `InlineRow`), even when surrounding tool activity is folded.
@@ -223,6 +303,21 @@ pub(crate) fn render_activity_group(
                 ));
             }
         }
+    }
+
+    if !waiting_lesson_ids.is_empty() && s.app.folded_lessons == FoldedLessons::Card {
+        let mut lessons_col = col()
+            .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-lessons"))
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0);
+        for lid in &waiting_lesson_ids {
+            let card_key = format!("{pane_key}-ag-{seg_idx}-{group_id}-lesson-{lid}");
+            if let Some(card) = render_folded_waiting_lesson_card(s, room, lid, card_key, k, t) {
+                lessons_col = lessons_col.child(card);
+            }
+        }
+        group_col = group_col.child(lessons_col);
     }
 
     if is_expanded {
@@ -378,5 +473,272 @@ fn render_lone_thought(
     match line {
         Some(line) => group.child(line),
         None => group,
+    }
+}
+
+#[cfg(test)]
+mod par6_p055_tests {
+    use pp_protocol::types::{
+        ClientBlock, ClientEntry, ConversationHeader, MemoryLesson, MemoryView, ServerEvent,
+        SessionListItem, ViewPayload,
+    };
+    use pp_state::{AppAction, ConnectionStatus, FoldedLessons, RoomState};
+    use rune::{Env, Runtime};
+    use serde_json::json;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use crate::app_state::DesktopState;
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    fn state_with_folded_memory_lesson() -> (
+        DesktopState,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        let (tx, rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        st.app.server_meta.extensions = vec!["pocket-memory".into()];
+        st.app.user.role = "owner".into();
+        st.app.fold_activity = true;
+        st.app.folded_lessons = FoldedLessons::Card;
+
+        let mut room = RoomState::default();
+        room.header.id = 55;
+        room.header.title = "Memory test".into();
+        room.memory = Some(MemoryView {
+            owner: true,
+            project: None,
+            lessons: vec![MemoryLesson {
+                id: "les-1".into(),
+                text: "Always check load average before cargo.".into(),
+                scope: "project".into(),
+                project_name: Some("ppd".into()),
+                pending: true,
+                proposal: None,
+                ..MemoryLesson::default()
+            }],
+            ..MemoryView::default()
+        });
+        let call_entry = ClientEntry::Assistant {
+            id: 1,
+            at: Some(1000),
+            blocks: vec![ClientBlock::ToolCall {
+                id: "tc-mem-1".into(),
+                name: "memory".into(),
+                args: json!({"action": "save"}),
+                clipped: None,
+                partial: None,
+            }],
+            model: None,
+            provider: None,
+            stop_reason: None,
+            error: None,
+            partial: None,
+        };
+        let res_entry = ClientEntry::ToolResult {
+            id: 2,
+            at: Some(1005),
+            call_id: "tc-mem-1".into(),
+            name: "memory".into(),
+            text: "Saved pending lesson.".into(),
+            is_error: false,
+            details: Some(json!({"lesson": "les-1"})),
+            clipped: None,
+            images: None,
+            partial: None,
+        };
+        room.order = vec![1, 2];
+        room.entries.insert(1, call_entry);
+        room.entries.insert(2, res_entry);
+        st.app.rooms.insert(55, room);
+        st.app.active_session = Some(55);
+        (st, rx)
+    }
+
+    #[test]
+    fn par6_p055_folded_lessons_card_and_badge() {
+        let (st, mut rx) = state_with_folded_memory_lesson();
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+
+        // Card mode: waiting lesson card with Approve/Discard renders under folded activity group.
+        let approve_key = rt
+            .elements()
+            .into_iter()
+            .find_map(|e| {
+                (!e.exiting)
+                    .then_some(e.key)
+                    .flatten()
+                    .filter(|k| k.ends_with("-lesson-les-1-approve"))
+            })
+            .expect("FoldedLessons::Card must render Approve button under folded group");
+        assert!(
+            !rt.elements().iter().any(|e| !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.ends_with("-lessons-badge"))),
+            "Card mode must not render count badge"
+        );
+
+        // Clicking Approve dispatches AppAction::ApproveMemory.
+        rt.click(&approve_key);
+        rt.frame(0.25);
+        let mut approved = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                BackendCommand::App(AppAction::ApproveMemory { id: 55, ref lesson_id, .. })
+                if lesson_id == "les-1"
+            ) {
+                approved = true;
+            }
+        }
+        assert!(
+            approved,
+            "Approve button on folded lesson card must dispatch ApproveMemory"
+        );
+
+        // Badge mode: hides card and shows count badge on folded header pill.
+        rt.update(|s, _| {
+            s.app.folded_lessons = FoldedLessons::Badge;
+        });
+        rt.frame(0.5);
+        assert!(
+            rt.elements().iter().any(|e| !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.ends_with("-lessons-badge"))),
+            "FoldedLessons::Badge must render lessons-badge on folded header pill"
+        );
+        assert!(
+            !rt.elements().iter().any(|e| !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.ends_with("-lesson-les-1"))),
+            "FoldedLessons::Badge must not render inline card"
+        );
+        let hdr = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-hdr")))
+            .expect("folded header button present");
+        let hdr_name = hdr.accessible_name.or(hdr.label).unwrap_or_default();
+        assert!(
+            hdr_name.contains("1 lesson waits"),
+            "folded header accessible label must include badge text, got {hdr_name:?}"
+        );
+
+        // Once approved (pending=false), neither card nor badge shows when folded.
+        rt.update(|s, _| {
+            if let Some(mem) = s.app.rooms.get_mut(&55).and_then(|r| r.memory.as_mut()) {
+                mem.lessons[0].pending = false;
+            }
+            s.app.folded_lessons = FoldedLessons::Card;
+        });
+        rt.frame(0.75);
+        assert!(
+            !rt.elements().iter().any(|e| !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.ends_with("-lesson-les-1"))),
+            "approved lesson must disappear from folded activity group"
+        );
+    }
+
+    #[test]
+    fn par6_p055_wait_for_updates_holds_changed_session_until_view() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = ConnectionStatus::Connected {
+            url: "https://pocket.example.test".into(),
+        };
+        st.app.connection_id = Some("conn-1".into());
+        st.app.wait_for_updates = true;
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 1,
+                title: Some("Alpha".into()),
+                updated_at: 100,
+                ended_at: Some(90),
+                busy: false,
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 2,
+                title: Some("Beta".into()),
+                updated_at: 200,
+                ended_at: None,
+                busy: false,
+                ..SessionListItem::default()
+            },
+        ];
+        let mut r1 = RoomState::default();
+        r1.header.id = 1;
+        r1.header.title = "Alpha".into();
+        let mut r2 = RoomState::default();
+        r2.header.id = 2;
+        r2.header.title = "Beta".into();
+        st.app.rooms.insert(1, r1);
+        st.app.rooms.insert(2, r2);
+        st.app.active_session = Some(1);
+
+        // Leave session 1 -> records snapshot (updated_at=100).
+        st.select_session(2);
+        assert_eq!(st.session_hold.holding, None);
+
+        // Returning to session 1 with no changes shows it immediately without holding.
+        st.select_session(1);
+        assert_eq!(st.session_hold.holding, None);
+
+        // Leave session 1 again, then session 1 updates while away.
+        st.select_session(2);
+        st.app.sessions[0].updated_at = 250;
+
+        // Returning with wait_for_updates=true holds behind loading view until fresh View arrives.
+        st.select_session(1);
+        assert_eq!(st.session_hold.holding, Some(1));
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("primary-holding-updates-1")),
+            "holding session must render primary-holding-updates-1 loading view"
+        );
+
+        // Fresh ServerEvent::View clears hold and renders the room normally.
+        let view = ViewPayload {
+            conversation: ConversationHeader {
+                id: 1,
+                title: "Alpha".into(),
+                ..ConversationHeader::default()
+            },
+            ..ViewPayload::default()
+        };
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(view))));
+        });
+        assert_eq!(rt.state.session_hold.holding, None);
+        rt.frame(0.25);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("primary-holding-updates-1")),
+            "fresh View must clear holding loading view"
+        );
     }
 }

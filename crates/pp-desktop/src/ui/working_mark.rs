@@ -20,6 +20,7 @@
 use std::cell::Cell;
 use std::sync::LazyLock;
 
+use pp_state::MotionPref;
 use rune::{Color, Cycle, DotCycle, DotCycleDot, Easing, El, Shadow, col, el, row};
 
 use crate::theme_kit::PocketTokens;
@@ -27,6 +28,13 @@ use crate::theme_kit::PocketTokens;
 thread_local! {
     /// Whether this thread draws the marks still: their first step, with no cycle.
     static STILL: Cell<bool> = const { Cell::new(false) };
+    /// The app's Appearance motion setting, updated each frame in `ui::render_root` (P-054).
+    static MOTION_PREF: Cell<MotionPref> = const { Cell::new(MotionPref::Auto) };
+}
+
+/// Applies the user's Appearance motion setting for this frame (P-054).
+pub(crate) fn follow_motion(motion: MotionPref) {
+    MOTION_PREF.set(motion);
 }
 
 /// Makes this thread draw the marks still (`true`) or moving (`false`).
@@ -201,15 +209,22 @@ fn still_dots(dots: &'static [DotCycleDot; 1]) -> &'static [DotCycleDot] {
     })
 }
 
-/// `e` drawing `dots` in `color` at `fps`, or held at their first step in a still thread.
+/// `e` drawing `dots` in `color` at `fps`, respecting test stillness and the Appearance
+/// motion setting (`Auto` follows OS reduced-motion, `Full` always animates, `Reduced` holds still).
 fn animate(e: El, dots: &'static [DotCycleDot; 1], color: Color, fps: f32) -> El {
-    let dots: &'static [DotCycleDot] = if STILL.get() { still_dots(dots) } else { dots };
+    let motion = MOTION_PREF.get();
+    let (dots, essential): (&'static [DotCycleDot], bool) =
+        if STILL.get() || motion == MotionPref::Reduced {
+            (still_dots(dots), false)
+        } else {
+            (dots, motion == MotionPref::Full)
+        };
     e.dot_cycle(DotCycle {
         view: 1.0,
         color,
         fps,
         dots,
-        essential: false,
+        essential,
     })
 }
 
@@ -857,6 +872,52 @@ pub(crate) mod tests {
             rt.next_wake(),
             None,
             "a hidden window does not wake for a working mark"
+        );
+    }
+
+    #[test]
+    fn par6_p054_motion_pref_auto_full_and_reduced() {
+        // Reduced: still and no wake even when system reduced motion is off.
+        follow_motion(MotionPref::Reduced);
+        let mut rt_red = runtime(Some(WorkingKind::Quadrant), 8.0);
+        rt_red.set_system_reduced_motion(false);
+        rt_red.frame(0.0);
+        rt_red.frame(0.5);
+        assert!(
+            !rt_red.animating(),
+            "MotionPref::Reduced must hold working marks still"
+        );
+        assert_eq!(
+            rt_red.next_wake(),
+            None,
+            "MotionPref::Reduced must arm no wake"
+        );
+        assert_eq!(lit_step(&rt_red, "m"), Some(0));
+
+        // Full: animates and arms wakes even when system reduced motion is on.
+        follow_motion(MotionPref::Full);
+        let mut rt_full = runtime(Some(WorkingKind::Quadrant), 8.0);
+        rt_full.set_system_reduced_motion(true);
+        run_to(&mut rt_full, 0.5);
+        assert!(
+            rt_full.next_wake().is_some(),
+            "MotionPref::Full must keep arming wakes under system reduced motion"
+        );
+        assert_eq!(
+            lit_step(&rt_full, "m"),
+            Some(1),
+            "MotionPref::Full must advance quadrant steps under system reduced motion"
+        );
+
+        // Auto: follows system reduced motion.
+        follow_motion(MotionPref::Auto);
+        let mut rt_auto = runtime(Some(WorkingKind::Quadrant), 8.0);
+        rt_auto.set_system_reduced_motion(true);
+        rt_auto.frame(0.0);
+        assert_eq!(
+            rt_auto.next_wake(),
+            None,
+            "MotionPref::Auto must respect system reduced motion"
         );
     }
 }
