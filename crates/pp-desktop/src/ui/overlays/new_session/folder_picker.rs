@@ -11,7 +11,7 @@ use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use super::super::widgets::{
-    modal_header_with_icon, path_basename, push_modal, secondary_button,
+    checkbox_box, modal_header_with_icon, path_basename, push_modal, secondary_button,
 };
 use super::super::KEY_NEW_FOLDER;
 
@@ -40,7 +40,7 @@ pub(crate) fn open_change_folder(st: &mut DesktopState, conv_id: ConversationId)
     st.surface_text_edits.remove(KEY_NEW_FOLDER);
     st.dispatch(AppAction::BrowseFs {
         path: Some(initial),
-        hidden: false,
+        hidden: st.show_hidden_folders,
     });
 }
 
@@ -88,7 +88,7 @@ pub(crate) fn push_change_folder_modal(
             if !p.is_empty() {
                 st.dispatch(AppAction::BrowseFs {
                     path: Some(p),
-                    hidden: false,
+                    hidden: st.show_hidden_folders,
                 });
             }
         })
@@ -176,7 +176,7 @@ pub(crate) fn push_change_folder_modal(
             let p = st.new_session_cwd_edit.text.trim().to_string();
             st.dispatch(AppAction::BrowseFs {
                 path: (!p.is_empty()).then_some(p),
-                hidden: false,
+                hidden: st.show_hidden_folders,
             });
         },
     );
@@ -406,7 +406,7 @@ pub(super) fn append_folder_picker_sections(
                                 st.new_session_cwd_edit.replace_text(&fav_path);
                                 st.dispatch(AppAction::BrowseFs {
                                     path: Some(fav_path.clone()),
-                                    hidden: false,
+                                    hidden: st.show_hidden_folders,
                                 });
                                 maybe_reload_worktree_preview(st, &fav_path);
                             },
@@ -524,7 +524,7 @@ pub(super) fn append_folder_picker_sections(
                     st.new_session_cwd_edit.replace_text(&parent_path);
                     st.dispatch(AppAction::BrowseFs {
                         path: Some(parent_path.clone()),
-                        hidden: false,
+                        hidden: st.show_hidden_folders,
                     });
                     maybe_reload_worktree_preview(st, &parent_path);
                 },
@@ -595,7 +595,7 @@ pub(super) fn append_folder_picker_sections(
                                     st.new_session_cwd_edit.replace_text(&target_path);
                                     st.dispatch(AppAction::BrowseFs {
                                         path: Some(target_path.clone()),
-                                        hidden: false,
+                                        hidden: st.show_hidden_folders,
                                     });
                                     maybe_reload_worktree_preview(st, &target_path);
                                 },
@@ -642,6 +642,48 @@ pub(super) fn append_folder_picker_sections(
             }
         }
 
+        let hidden_now = s.show_hidden_folders;
+        let hidden_visual = row()
+            .key("folder-show-hidden")
+            .min_h(24.0)
+            .items_center()
+            .gap(7.0)
+            .px(4.0)
+            .py(2.0)
+            .radius(t.r_row)
+            .hover_fill(k.c.hover)
+            .help("Show hidden folders")
+            .child(checkbox_box(hidden_now, k, t).a11y_hidden())
+            .child(
+                text("Show hidden")
+                    .font(k.ty.small)
+                    .color(t.text)
+                    .a11y_hidden(),
+            );
+        let base_reload = base_dir.clone();
+        let show_hidden_toggle = sheet_toggle(
+            hidden_visual,
+            "Show hidden",
+            None,
+            hidden_now,
+            k,
+            move |st: &mut DesktopState| {
+                st.show_hidden_folders = !st.show_hidden_folders;
+                let hidden = st.show_hidden_folders;
+                st.save_prefs();
+                let path = st
+                    .app
+                    .fs_browse
+                    .as_ref()
+                    .map(|b| b.path.clone())
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| base_reload.clone());
+                st.dispatch(AppAction::BrowseFs {
+                    path: Some(path),
+                    hidden,
+                });
+            },
+        );
         form_body = form_body.child(
             col()
                 .w_full()
@@ -661,6 +703,7 @@ pub(super) fn append_folder_picker_sections(
                                 .truncate(),
                         ),
                 )
+                .child(show_hidden_toggle)
                 .child(
                     col()
                         .key("new-session-fs-scroll")
@@ -756,6 +799,44 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn p020_show_hidden_toggle_reloads_with_hidden() {
+        let (st, mut rx) = modal_state(false);
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        while rx.try_recv().is_ok() {}
+        rt.click("folder-show-hidden");
+        rt.frame(2.5);
+        assert!(rt.state.show_hidden_folders);
+        let mut saw_hidden = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::App(AppAction::BrowseFs { hidden, path }) = cmd {
+                assert_eq!(path.as_deref(), Some("/home/dev/shop-web"));
+                assert!(hidden, "toggle must request hidden folders");
+                saw_hidden = true;
+            }
+        }
+        assert!(saw_hidden, "toggle must reload the folder listing");
+        rt.click("folder-show-hidden");
+        rt.frame(3.0);
+        assert!(!rt.state.show_hidden_folders);
+        let mut saw_shown = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::App(AppAction::BrowseFs { hidden, .. }) = cmd {
+                assert!(!hidden, "toggle off must hide hidden folders again");
+                saw_shown = true;
+            }
+        }
+        assert!(saw_shown, "toggle off must reload the folder listing");
     }
 
     #[test]

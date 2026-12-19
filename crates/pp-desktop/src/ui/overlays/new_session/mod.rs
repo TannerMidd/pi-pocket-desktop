@@ -69,7 +69,7 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
             if !p.is_empty() {
                 st.dispatch(AppAction::BrowseFs {
                     path: Some(p.clone()),
-                    hidden: false,
+                    hidden: st.show_hidden_folders,
                 });
                 if st.app.new_session_worktree {
                     request_worktree_preview(st, &p);
@@ -135,7 +135,7 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         let p = effective_cwd(st);
         st.dispatch(AppAction::BrowseFs {
             path: (!p.is_empty()).then_some(p.clone()),
-            hidden: false,
+            hidden: st.show_hidden_folders,
         });
         if st.app.new_session_worktree && !p.is_empty() {
             request_worktree_preview(st, &p);

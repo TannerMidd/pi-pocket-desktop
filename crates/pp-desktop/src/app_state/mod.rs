@@ -322,6 +322,8 @@ pub struct DesktopState {
 
     // Rich parity overlays
     pub overlay: Option<Overlay>,
+    /// Show hidden folders in the folder picker (P-020).
+    pub show_hidden_folders: bool,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -814,6 +816,7 @@ impl DesktopState {
             presentation_mode: PresentationModes::new(),
             last_synced_palette_index: app.palette_index,
             overlay: None,
+            show_hidden_folders: false,
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -1267,6 +1270,7 @@ impl DesktopState {
         self.app.quote_style = prefs.quote_style;
         self.app.status_order = prefs.status_order;
         self.app.status_hidden = prefs.status_hidden;
+        self.show_hidden_folders = prefs.show_hidden_folders;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -1417,6 +1421,7 @@ impl DesktopState {
             quote_style: self.app.quote_style,
             status_order: self.app.status_order.clone(),
             status_hidden: self.app.status_hidden.clone(),
+            show_hidden_folders: self.show_hidden_folders,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──

@@ -526,6 +526,9 @@ pub struct LocalPrefs {
     /// Diff layout of the Changes panel: `auto`, `unified`, or `split` (X-93).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_layout: Option<String>,
+    /// Show hidden folders in the folder picker (`web/sheets/folder.js` `pocket.folderHidden`, P-020).
+    #[serde(default)]
+    pub show_hidden_folders: bool,
 
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
@@ -672,6 +675,7 @@ impl Default for LocalPrefs {
             access_mode: None,
             scopes: Vec::new(),
             diff_layout: None,
+            show_hidden_folders: false,
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
