@@ -157,6 +157,10 @@ pub(super) fn render_ask_card(
         );
     }
 
+    if !crate::ui::boards::can_steer(s) {
+        return card;
+    }
+
     let decline_id = approval.id.clone();
     let decline_visual = row()
         .key(format!("{pane_key}-ask-{aid}-decline"))
@@ -871,6 +875,25 @@ mod a11y4_tests {
     fn a11y4_ask_decline_and_form_buttons_are_tab_stops() {
         check_ask_decline_is_tab_stop_and_return_declines();
         check_ask_choices_and_submit_order_and_disabled();
+    }
+
+    #[test]
+    fn p110_viewer_cannot_see_ask_buttons() {
+        let (mut st, _rx) = ask_scene_state("u-jordan");
+        st.app.user.role = "viewer".into();
+        let rt = run(st, VIEW);
+        let keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .collect();
+        for key in ["primary-ask-ask-902-decline", "primary-ask-ask-902-submit"] {
+            assert!(
+                !keys.iter().any(|k| k == key),
+                "a viewer must not see the ask button `{key}`"
+            );
+        }
     }
 }
 
