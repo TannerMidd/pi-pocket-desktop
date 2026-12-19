@@ -92,6 +92,7 @@ pub(crate) fn live_memo_second(s: &DesktopState, room: &RoomState) -> Option<i64
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SavedScrollPlace {
     pub(crate) offset_y: f64,
+    pub(crate) scroll_ratio: f32,
     pub(crate) far_from_bottom: bool,
     pub(crate) transcript_limit: usize,
 }
@@ -141,6 +142,13 @@ impl TranscriptScrollPlaces {
             .is_some_and(|place| place.far_from_bottom)
     }
 
+    pub(crate) fn saved_scroll_ratio(&self, conv_id: ConversationId) -> Option<f32> {
+        self.saved
+            .get(&conv_id)
+            .filter(|place| place.far_from_bottom)
+            .map(|place| place.scroll_ratio)
+    }
+
     pub(crate) fn clear_saved_for(&mut self, conv_id: Option<ConversationId>) {
         if let Some(cid) = conv_id {
             self.saved.remove(&cid);
@@ -172,6 +180,11 @@ impl TranscriptScrollPlaces {
                 prev_id,
                 SavedScrollPlace {
                     offset_y: f64::from(offset_y),
+                    scroll_ratio: if max_y > 0.0 {
+                        (offset_y / max_y).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    },
                     far_from_bottom,
                     transcript_limit: self.drawn_limit.get(),
                 },
@@ -306,21 +319,31 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
         s.transcript_places.note_drawn(conv_id, s.transcript_limit);
     }
 
-    let mut content = col()
+    let mut outer_content = col()
         .key(format!("{pane_key}-col"))
         .w_full()
         .min_w(0.0)
         .px(metrics.pad_x)
         .pt(metrics.pad_y.max(16.0))
         .pb(metrics.pad_y)
-        .gap(metrics.turn_gap)
-        .mount_whole();
+        .transition(rune::Transition::none());
 
-    content = match s.app.column_width {
-        ColumnWidth::Comfortable => content.max_w(860.0),
-        ColumnWidth::Wide => content.max_w(1200.0),
-        ColumnWidth::Full => content,
+    outer_content = match s.app.column_width {
+        ColumnWidth::Comfortable => outer_content.max_w(860.0),
+        ColumnWidth::Wide => outer_content.max_w(1200.0),
+        ColumnWidth::Full => outer_content,
     };
+
+    // Scope session rows under a `conv_id`-keyed container so switching sessions unmounts the
+    // outgoing transcript cleanly with zero colliding layout reflow springs and mounts the
+    // incoming session cleanly while its visible rows play their entrance `Sequence`s.
+    let mut content = col()
+        .key(format!("{pane_key}-conv-{conv_id}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(metrics.turn_gap)
+        .transition(rune::Transition::none())
+        .mount_whole();
 
     if let Some(fork) = &room.header.forked_from {
         content = content.child(render_fork_banner(s, fork.id, pane_key, k, &t));
@@ -605,11 +628,16 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
     }
 
     if let Some(line) = live::render_live_tail(s, room, pane_key, k, &t) {
-        content = content.child(line);
+        content = content.child(motion::with_live_entrance(line, s, pane_key, "live-tail"));
     }
 
     // Gentle bottom breathing room above the composer.
-    content = content.child(el().key(format!("{pane_key}-bottom-pad")).h(14.0));
+    content = content.child(
+        el().key(format!("{pane_key}-bottom-pad"))
+            .h(14.0)
+            .transition(rune::Transition::none()),
+    );
+    let content = outer_content.child(content);
 
     let has_approvals = !room.approvals.is_empty();
     let approval_out_of_view = has_approvals && !approvals_in_view.unwrap_or(!far_from_bottom);
@@ -762,8 +790,23 @@ fn render_transcript_segments_col(
     let parts = loaded_parts(room);
     let total_segments = parts.len();
     let skip_count = total_segments.saturating_sub(s.transcript_limit);
-    s.transcript_motion
-        .sync_segments(room, pane_key, &parts, skip_count);
+    // History rows the active context has draw once, from the context (web `transcript.js:72-74`).
+    let history_rows: Vec<&ClientEntry> = room
+        .history_entries
+        .iter()
+        .filter(|entry| !room.entries.contains_key(&entry.id()))
+        .collect();
+    let scroll_ratio = (pane_key == "primary")
+        .then(|| s.transcript_places.saved_scroll_ratio(conv_id))
+        .flatten();
+    s.transcript_motion.sync_segments(
+        room,
+        pane_key,
+        &history_rows,
+        &parts,
+        skip_count,
+        scroll_ratio,
+    );
     let reduced_motion = motion::is_reduced(s);
     let context_anchor = earlier_anchor(room);
     let first_id = room.order.first().copied();
@@ -775,12 +818,6 @@ fn render_transcript_segments_col(
                 ClientEntry::Compaction { .. } | ClientEntry::Reset { .. }
             )
         });
-    // History rows the active context has draw once, from the context (web `transcript.js:72-74`).
-    let history_rows: Vec<&ClientEntry> = room
-        .history_entries
-        .iter()
-        .filter(|entry| !room.entries.contains_key(&entry.id()))
-        .collect();
     let history_before = if room.history_entries.is_empty() {
         first_id
     } else {
@@ -811,6 +848,7 @@ fn render_transcript_segments_col(
                 .key(format!("{pane_key}-show-earlier"))
                 .w_full()
                 .justify_center()
+                .transition(rune::Transition::none())
                 .child(
                     el().key(format!("{pane_key}-show-earlier-btn"))
                         .px(12.0)
@@ -860,18 +898,27 @@ fn render_transcript_segments_col(
             let img_sig = entry_image_state_sig(s, conv_id, hist_entry);
             let user_sig = matches!(hist_entry, ClientEntry::User { .. })
                 .then(|| user_entry_sig(s, room, eid, linked_sig, pres_sig));
+            let arrival = s
+                .transcript_motion
+                .segment_arrival(pane_key, &motion::entry_item_key(eid));
             let memo_ver = (
-                conv_id,
-                eid,
-                entry_rev,
-                is_highlighted,
-                s.app.expanded_tools.len(),
-                s.app.expanded_thoughts.len(),
-                img_sig,
-                user_sig,
-                pres_sig,
-                is_collab,
-                theme_key,
+                (
+                    conv_id,
+                    eid,
+                    entry_rev,
+                    is_highlighted,
+                    s.app.expanded_tools.len(),
+                    s.app.expanded_thoughts.len(),
+                ),
+                (
+                    img_sig,
+                    user_sig,
+                    pres_sig,
+                    is_collab,
+                    theme_key,
+                    arrival,
+                    reduced_motion,
+                ),
             );
             seg_col = push_seg(
                 seg_col,
@@ -898,13 +945,20 @@ fn render_transcript_segments_col(
                         format!("{pane_key}-hist-hl-{eid}"),
                         t,
                     );
-                    col().w_full().min_w(0.0).child(
+                    let row_el = motion::apply_entrance(
                         col()
                             .key(format!("{pane_key}-entry-{eid}"))
                             .w_full()
                             .min_w(0.0)
                             .child(wrapped),
-                    )
+                        s,
+                        arrival,
+                    );
+                    col()
+                        .w_full()
+                        .min_w(0.0)
+                        .transition(rune::Transition::none())
+                        .child(row_el)
                 }),
             );
         }
@@ -2073,6 +2127,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
         .w_full()
         .py(48.0)
         .items_center()
+        .transition(rune::Transition::none())
         .child(
             col()
                 .key(format!("{pane_key}-empty-card"))

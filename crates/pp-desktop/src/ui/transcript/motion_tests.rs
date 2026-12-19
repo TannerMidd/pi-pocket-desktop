@@ -108,6 +108,9 @@ fn clean_room_state(entries: Vec<ClientEntry>) -> DesktopState {
 fn mount_settled(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
     let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
     rt.frame(0.0);
+    // Advance past initial-open entrance duration + max stagger + pixel_snap landing.
+    rt.frame(0.45);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     rt
 }
@@ -161,7 +164,7 @@ fn presented_of(rt: &Runtime<DesktopState>, key: &str) -> ([f32; 4], f32) {
 }
 
 #[test]
-fn transcript_motion_initial_history_draws_final_state_with_no_wake() {
+fn transcript_motion_session_open_and_switch_enter_smoothly_with_bounded_cost() {
     let mut st = clean_room_state(vec![
         user_entry(1, "Run the checks."),
         assistant_entry(
@@ -195,6 +198,7 @@ fn transcript_motion_initial_history_draws_final_state_with_no_wake() {
     );
     rt.frame(0.0);
 
+    // 1. Opening a populated session starts visible rows at entrance pose (opacity ~0, shifted down).
     for key in [
         "primary-entry-1",
         "primary-entry-4",
@@ -204,27 +208,143 @@ fn transcript_motion_initial_history_draws_final_state_with_no_wake() {
         let info = elem_info(&rt, key);
         let (rect, opacity) = presented_of(&rt, key);
         assert!(
-            (opacity - 1.0).abs() < 1e-3,
-            "initial history `{key}` must draw at opacity 1.0, got {opacity}"
+            opacity < 0.1,
+            "session-open `{key}` must start near opacity 0, got {opacity}"
         );
         assert!(
-            (rect[1] - info.target[1]).abs() < 0.5,
-            "initial history `{key}` must have zero vertical offset: presented={} target={}",
+            rect[1] > info.target[1] + 5.0,
+            "session-open `{key}` must start offset downward: presented={} target={}",
             rect[1],
             info.target[1]
         );
+    }
+    assert!(rt.animating(), "session open must animate visible rows");
+
+    // Mid-flight (~90 ms): drawn opacity & vertical offset are strictly between start and final.
+    for _ in 0..6 {
+        rt.frame(0.015);
+    }
+    let (mid_r, mid_op) = presented_of(&rt, "primary-entry-1");
+    let mid_dy = mid_r[1] - expected_screen_y(&rt, "primary-entry-1");
+    assert!(
+        mid_op > 0.30 && mid_op < 0.95,
+        "session-open first row at 90 ms must be mid-flight, got op={mid_op}"
+    );
+    assert!(
+        mid_dy > 1.0 && mid_dy < 14.0,
+        "session-open first row at 90 ms must still be rising, got dy={mid_dy}"
+    );
+    assert!(
+        drawn_layer_opacity_near(&rt, mid_r).is_some(),
+        "mid-flight session-open row must emit an isolating Layer instance"
+    );
+
+    // Past duration + max stagger: all rows land at final pose and arm zero wakes.
+    rt.frame(0.35);
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
+    for key in [
+        "primary-entry-1",
+        "primary-entry-4",
+        "primary-entry-5",
+        "primary-appr-appr-init",
+    ] {
+        let (rect, opacity) = presented_of(&rt, key);
+        let want_y = expected_screen_y(&rt, key);
         assert!(
-            !info.moving,
-            "initial history `{key}` must not be moving on frame 0"
+            (opacity - 1.0).abs() < 1e-3,
+            "settled `{key}` must reach opacity 1.0, got {opacity}"
+        );
+        assert!(
+            (rect[1] - want_y).abs() < 0.5,
+            "settled `{key}` must land at target y: presented={} want_y={want_y}",
+            rect[1]
         );
     }
-    // One follow-up frame drains any initial offscreen text-shaping work (`TEXT_FILL`).
+    assert!(
+        !rt.animating(),
+        "session open must stop animating once settled (wake={:?}, moving={:?})",
+        rt.next_wake(),
+        moving_keys(&rt)
+    );
+    assert_eq!(
+        rt.next_wake(),
+        None,
+        "settled session open must arm no wake"
+    );
+
+    // 2. Switching to another session mounts a clean `primary-conv-{id}` subtree whose visible
+    // rows enter smoothly with zero colliding reflow springs from the outgoing session.
+    rt.update(|st, _| {
+        st.app.active_session = Some(102);
+    });
+    rt.frame(0.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("primary-conv-102")),
+        "switched session must mount under its own conv-scoped container"
+    );
+    assert!(
+        rt.animating(),
+        "switching to a populated session must animate its visible rows"
+    );
+    // Advance past entrance duration + max stagger AND interactive topbar/sidebar switch springs.
+    rt.frame(0.85);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     assert!(
         !rt.animating(),
-        "initial history must not animate on opening a session"
+        "session switch must settle cleanly (wake={:?}, moving={:?})",
+        rt.next_wake(),
+        moving_keys(&rt)
     );
-    assert_eq!(rt.next_wake(), None, "initial history must arm no wake");
+    assert_eq!(rt.next_wake(), None);
+
+    // 3. Large history (30 rows): only the trailing VISIBLE_ENTRANCE_WINDOW (12) rows attach
+    // entrance Sequences, keeping per-frame work O(visible) rather than O(n).
+    let mut big_entries = Vec::new();
+    for i in 1..=30u64 {
+        big_entries.push(user_entry(i, &format!("Historical turn number {i}")));
+    }
+    let st_big = clean_room_state(big_entries);
+    let mut rt_big = Runtime::new(
+        st_big,
+        crate::ui::render_root,
+        (1200.0, 900.0),
+        Env::new(true, 1.0),
+    );
+    rt_big.frame(0.0);
+    let animated_count = (1..=30u64)
+        .filter(|id| {
+            rt_big
+                .state
+                .transcript_motion
+                .segment_arrival("primary", &super::motion::entry_item_key(*id))
+                .is_some()
+        })
+        .count();
+    assert_eq!(
+        animated_count,
+        super::motion::VISIBLE_ENTRANCE_WINDOW,
+        "large session open must cap entrance tracks to VISIBLE_ENTRANCE_WINDOW"
+    );
+    assert!(
+        rt_big
+            .state
+            .transcript_motion
+            .segment_arrival("primary", &super::motion::entry_item_key(1))
+            .is_none(),
+        "offscreen early row #1 must not waste a Sequence track on bottom-open"
+    );
+    assert!(
+        rt_big
+            .state
+            .transcript_motion
+            .segment_arrival("primary", &super::motion::entry_item_key(30))
+            .is_some(),
+        "visible bottom row #30 must animate in on session open"
+    );
 }
 
 #[test]
@@ -260,11 +380,11 @@ fn transcript_motion_new_items_enter_smoothly_and_stop_waking_when_settled() {
     );
     assert!(rt.animating(), "runtime must animate during item entrance");
 
-    // 2. Mid-flight check (~50 ms): ease-out front-loads progress (> linear 0.25).
-    rt.frame(0.05);
+    // 2. Mid-flight check (~70 ms): ease-out front-loads progress cleanly.
+    rt.frame(0.07);
     let (rect_mid, op_mid) = presented_of(&rt, "primary-entry-3");
     assert!(
-        op_mid > 0.35 && op_mid < 0.99,
+        op_mid > 0.35 && op_mid < 0.95,
         "mid-entrance opacity should ease out cleanly, got {op_mid}"
     );
     assert!(
@@ -275,8 +395,9 @@ fn transcript_motion_new_items_enter_smoothly_and_stop_waking_when_settled() {
         info0.target[1]
     );
 
-    // 3. Past entrance duration (200 ms): reaches final pose and arms no wake.
-    rt.frame(0.20);
+    // 3. Past entrance duration (260 ms): reaches final pose and arms no wake.
+    rt.frame(0.22);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     let info_end = elem_info(&rt, "primary-entry-3");
     let (rect_end, op_end) = presented_of(&rt, "primary-entry-3");
@@ -342,8 +463,9 @@ fn transcript_motion_new_items_enter_smoothly_and_stop_waking_when_settled() {
         "earlier settled item must not restart when new items arrive, got {old_op}"
     );
 
-    // Advance past duration + max stagger (180 ms + 72 ms).
-    rt.frame(0.30);
+    // Advance past duration + max stagger (240 ms + 140 ms).
+    rt.frame(0.42);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     for key in [
         "primary-entry-4",
@@ -391,10 +513,10 @@ fn transcript_motion_streaming_updates_and_handoff_never_restart_entrance() {
     );
 
     // Advance partway, then deliver several streaming text deltas.
-    rt.frame(0.06);
+    rt.frame(0.08);
     let (_, mut prev_op) = presented_of(&rt, "primary-live-0-row");
     assert!(
-        prev_op > 0.4,
+        prev_op > 0.35,
         "streaming block should progress smoothly, got {prev_op}"
     );
 
@@ -408,7 +530,7 @@ fn transcript_motion_streaming_updates_and_handoff_never_restart_entrance() {
             let room = st.app.rooms.get_mut(&101).unwrap();
             room.live_blocks = vec![text_block(chunk)];
         });
-        rt.frame(0.04);
+        rt.frame(0.06);
         let (_, cur_op) = presented_of(&rt, "primary-live-0-row");
         assert!(
             cur_op + 1e-3 >= prev_op,
@@ -460,7 +582,8 @@ fn transcript_motion_streaming_updates_and_handoff_never_restart_entrance() {
         room.entries_rev = room.entries_rev.wrapping_add(1);
     });
     rt.frame(0.0);
-    rt.frame(0.25);
+    rt.frame(0.35);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     assert!(
         !rt.animating(),
@@ -487,11 +610,26 @@ fn transcript_motion_streaming_updates_and_handoff_never_restart_entrance() {
 
 #[test]
 fn transcript_motion_respects_reduced_auto_and_full_preferences() {
-    // 1. MotionPref::Reduced (even when OS reduced motion is false): final state immediately, no wake.
+    // 1. MotionPref::Reduced (even when OS reduced motion is false): final state immediately, no wake
+    // on initial session open, session switch, AND new arrivals.
     let mut st_red = clean_room_state(vec![user_entry(1, "History")]);
     st_red.app.motion = MotionPref::Reduced;
-    let mut rt_red = mount_settled(st_red, (1200.0, 900.0));
+    let mut rt_red = Runtime::new(
+        st_red,
+        crate::ui::render_root,
+        (1200.0, 900.0),
+        Env::new(true, 1.0),
+    );
     rt_red.set_system_reduced_motion(false);
+    rt_red.frame(0.0);
+    assert!(
+        (presented_of(&rt_red, "primary-entry-1").1 - 1.0).abs() < 1e-3,
+        "Reduced must draw session-open history at opacity 1.0 on frame 0"
+    );
+    rt_red.frame(DT_60HZ);
+    assert!(!rt_red.animating(), "Reduced session open must not animate");
+    assert_eq!(rt_red.next_wake(), None);
+
     append_entry(&mut rt_red, user_entry(2, "Instant under Reduced"));
     rt_red.frame(0.0);
     let info_red = elem_info(&rt_red, "primary-entry-2");
@@ -518,6 +656,10 @@ fn transcript_motion_respects_reduced_auto_and_full_preferences() {
     );
     rt_auto.set_system_reduced_motion(true);
     rt_auto.frame(0.0);
+    assert!(
+        (presented_of(&rt_auto, "primary-entry-1").1 - 1.0).abs() < 1e-3,
+        "Auto + OS Reduced must draw initial open at opacity 1.0"
+    );
     append_entry(
         &mut rt_auto,
         user_entry(2, "Instant under Auto + OS Reduced"),
@@ -542,6 +684,9 @@ fn transcript_motion_respects_reduced_auto_and_full_preferences() {
     );
     rt_full.set_system_reduced_motion(true);
     rt_full.frame(0.0);
+    rt_full.frame(0.45);
+    rt_full.frame(DT_60HZ);
+    rt_full.frame(DT_60HZ);
     append_entry(&mut rt_full, user_entry(2, "Animated under Full"));
     rt_full.frame(0.0);
     let (_, op_full0) = presented_of(&rt_full, "primary-entry-2");
@@ -550,7 +695,9 @@ fn transcript_motion_respects_reduced_auto_and_full_preferences() {
         "Full must animate even under OS reduced motion, got {op_full0}"
     );
     assert!(rt_full.animating());
-    rt_full.frame(0.25);
+    rt_full.frame(0.32);
+    rt_full.frame(DT_60HZ);
+    rt_full.frame(DT_60HZ);
     let (_, op_full1) = presented_of(&rt_full, "primary-entry-2");
     assert!((op_full1 - 1.0).abs() < 1e-3);
     assert!(!rt_full.animating());
@@ -558,8 +705,8 @@ fn transcript_motion_respects_reduced_auto_and_full_preferences() {
 }
 
 #[test]
-fn transcript_motion_skips_reconnect_reload_session_switch_and_earlier_history() {
-    // 1. Empty stub -> initial full View snapshot must not animate.
+fn transcript_motion_history_hydration_paging_and_reconnect_sync() {
+    // 1. Empty stub -> initial full View snapshot cascades visible rows smoothly into view.
     let st = clean_room_state(vec![]);
     let mut rt = mount_settled(st, (1200.0, 900.0));
     rt.update(|st, tx| {
@@ -583,19 +730,34 @@ fn transcript_motion_skips_reconnect_reload_session_switch_and_earlier_history()
         ))));
     });
     rt.frame(0.0);
+    assert!(
+        presented_of(&rt, "primary-entry-10").1 < 0.1,
+        "initial full View hydration must enter smoothly from opacity 0"
+    );
+    assert!(
+        presented_of(&rt, "primary-entry-11").1 < 0.1,
+        "second hydrated row must enter smoothly from opacity 0"
+    );
+    assert!(rt.animating());
+    for _ in 0..6 {
+        rt.frame(0.015);
+    }
+    let (r10_mid, op10_mid) = presented_of(&rt, "primary-entry-10");
+    assert!(
+        op10_mid > 0.30 && op10_mid < 0.95,
+        "hydrated row at 90 ms must be mid-flight, got {op10_mid}"
+    );
+    assert!(drawn_layer_opacity_near(&rt, r10_mid).is_some());
+    rt.frame(0.35);
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
     assert!((presented_of(&rt, "primary-entry-10").1 - 1.0).abs() < 1e-3);
     assert!((presented_of(&rt, "primary-entry-11").1 - 1.0).abs() < 1e-3);
-    assert!(elem_info(&rt, "primary-entry-10").loop_phase.is_none());
-    assert!(elem_info(&rt, "primary-entry-11").loop_phase.is_none());
-    rt.frame(DT_60HZ);
-    assert!(
-        !rt.animating(),
-        "initial full snapshot must not animate (wake={:?}, moving={:?})",
-        rt.next_wake(),
-        moving_keys(&rt)
-    );
+    assert!(!rt.animating());
+    assert_eq!(rt.next_wake(), None);
 
-    // 2. Reconnect / full reload with additional offline messages must not animate.
+    // 2. Reconnect / full reload for the SAME session: already-seen rows 10 & 11 stay rock-steady
+    // (no flicker), while newly arrived offline row 12 enters smoothly.
     rt.update(|st, tx| {
         tx.instant();
         st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
@@ -614,50 +776,65 @@ fn transcript_motion_skips_reconnect_reload_session_switch_and_earlier_history()
         ))));
     });
     rt.frame(0.0);
-    assert!((presented_of(&rt, "primary-entry-12").1 - 1.0).abs() < 1e-3);
-    assert!(elem_info(&rt, "primary-entry-12").loop_phase.is_none());
+    assert!(
+        (presented_of(&rt, "primary-entry-10").1 - 1.0).abs() < 1e-3,
+        "already-visible row 10 must not re-fade on reconnect sync"
+    );
+    assert!(
+        (presented_of(&rt, "primary-entry-11").1 - 1.0).abs() < 1e-3,
+        "already-visible row 11 must not re-fade on reconnect sync"
+    );
+    assert!(
+        presented_of(&rt, "primary-entry-12").1 < 0.1,
+        "newly discovered row 12 on reconnect must enter smoothly"
+    );
+    rt.frame(0.35);
     rt.frame(DT_60HZ);
-    assert!(!rt.animating(), "full view reconnect must not animate");
+    rt.frame(DT_60HZ);
+    assert!((presented_of(&rt, "primary-entry-12").1 - 1.0).abs() < 1e-3);
+    assert!(!rt.animating());
 
-    // 3. Prepending earlier history entries (id < baseline_max_entry_id) must not animate.
+    // 3. Prepending earlier active-context history AND pre-compaction history_entries both enter
+    // smoothly with drawn intermediate opacity and settle with zero wakes.
     rt.update(|st, tx| {
         tx.instant();
         let room = st.app.rooms.get_mut(&101).unwrap();
         let older = user_entry(5, "Earlier context row");
         room.entries.insert(5, older);
         room.order.insert(0, 5);
+        room.history_entries
+            .push(user_entry(2, "Pre-compaction archived row"));
         room.entries_rev = room.entries_rev.wrapping_add(1);
     });
     rt.frame(0.0);
+    assert!(
+        presented_of(&rt, "primary-entry-5").1 < 0.1,
+        "paged-in earlier context row must enter smoothly"
+    );
+    assert!(
+        presented_of(&rt, "primary-entry-2").1 < 0.1,
+        "loaded pre-compaction history row must enter smoothly"
+    );
+    for _ in 0..6 {
+        rt.frame(0.015);
+    }
+    let (_, op5_mid) = presented_of(&rt, "primary-entry-5");
+    let (_, op2_mid) = presented_of(&rt, "primary-entry-2");
+    assert!(
+        op5_mid > 0.25 && op5_mid < 0.95,
+        "earlier context row at 90 ms must be mid-flight, got {op5_mid}"
+    );
+    assert!(
+        op2_mid > 0.25 && op2_mid < 0.95,
+        "pre-compaction history row at 90 ms must be mid-flight, got {op2_mid}"
+    );
+    rt.frame(0.35);
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
     assert!((presented_of(&rt, "primary-entry-5").1 - 1.0).abs() < 1e-3);
-    assert!(elem_info(&rt, "primary-entry-5").loop_phase.is_none());
-    rt.frame(DT_60HZ);
-    assert!(
-        !rt.animating(),
-        "prepended earlier history must not animate"
-    );
-
-    // 4. Switching sessions and returning must not animate history.
-    rt.update(|st, tx| {
-        tx.instant();
-        st.app.active_session = Some(102);
-    });
-    rt.frame(0.0);
-    rt.frame(DT_60HZ);
-    assert!(
-        !rt.animating(),
-        "switching to another session must not animate history"
-    );
-    rt.update(|st, tx| {
-        tx.instant();
-        st.app.active_session = Some(101);
-    });
-    rt.frame(0.0);
-    rt.frame(DT_60HZ);
-    assert!(
-        !rt.animating(),
-        "returning to an earlier session must not replay entrances"
-    );
+    assert!((presented_of(&rt, "primary-entry-2").1 - 1.0).abs() < 1e-3);
+    assert!(!rt.animating());
+    assert_eq!(rt.next_wake(), None);
 }
 
 #[test]
@@ -780,8 +957,8 @@ fn transcript_motion_tool_body_expands_smoothly_and_settles() {
     rt.frame(DT_60HZ);
 
     let mid_h = presented_of(&rt, card_key).0[3];
-    // Step past the critically damped spring's full settling tail (~0.75 s for a 180 ms spring).
-    for _ in 0..45 {
+    // Step past the critically damped spring's full settling tail (~0.85 s for a 200 ms spring).
+    for _ in 0..55 {
         rt.frame(DT_60HZ);
     }
     let expanded_h = presented_of(&rt, card_key).0[3];
@@ -818,6 +995,8 @@ fn transcript_motion_zero_view_rebuilds_during_animation_and_hidden_window_sleep
     ]);
     let mut rt = Runtime::new(st, counting_view, (1200.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    rt.frame(0.45);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
 
     // Append one new item and commit it (1 view rebuild for the state change).
@@ -828,7 +1007,7 @@ fn transcript_motion_zero_view_rebuilds_during_animation_and_hidden_window_sleep
 
     // Advance through the entire entrance at 60 Hz: opacity progresses 0 -> 1 with 0 view rebuilds.
     let mut saw_mid = false;
-    for _ in 0..16 {
+    for _ in 0..20 {
         rt.frame(DT_60HZ);
         let (_, op) = presented_of(&rt, "primary-entry-3");
         if op > 0.1 && op < 0.99 {
@@ -890,7 +1069,8 @@ fn transcript_motion_ask_card_inline_artifact_and_live_tool_output_growth() {
         slot_op0 < 0.1,
         "new live tool slot must start at entrance opacity, got {slot_op0}"
     );
-    rt.frame(0.25);
+    rt.frame(0.32);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     let collapsed_h = presented_of(&rt, slot_key).0[3];
 
@@ -906,7 +1086,7 @@ fn transcript_motion_ask_card_inline_artifact_and_live_tool_output_growth() {
     rt.frame(0.0);
     rt.frame(DT_60HZ);
     let mid_h = presented_of(&rt, slot_key).0[3];
-    for _ in 0..45 {
+    for _ in 0..55 {
         rt.frame(DT_60HZ);
     }
     let expanded_h = presented_of(&rt, slot_key).0[3];
@@ -996,10 +1176,69 @@ fn transcript_motion_ask_card_inline_artifact_and_live_tool_output_growth() {
         "new inline artifact must enter from opacity 0, got {iart_op0}"
     );
 
-    rt.frame(0.30);
+    rt.frame(0.35);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     assert!((presented_of(&rt, "primary-ask-ask-1").1 - 1.0).abs() < 1e-3);
     assert!((presented_of(&rt, "primary-iart-art-call-1").1 - 1.0).abs() < 1e-3);
+    assert!(!rt.animating());
+    assert_eq!(rt.next_wake(), None);
+}
+
+#[test]
+fn transcript_motion_activity_group_fold_glides_smoothly() {
+    let mut st = clean_room_state(vec![
+        user_entry(1, "Run tests"),
+        assistant_entry(
+            2,
+            vec![tool_call_block("call-fold", "bash", "cargo test")],
+            "toolUse",
+        ),
+        tool_result_entry(3, "call-fold", "bash", "test a ... ok\ntest b ... ok"),
+    ]);
+    st.app.fold_activity = true;
+    let mut rt = mount_settled(st, (1200.0, 900.0));
+    let grp_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| {
+            (!e.exiting)
+                .then_some(e.key?)
+                .filter(|k| k.starts_with("primary-seg-grp-"))
+        })
+        .expect("activity group element");
+    let hdr_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| {
+            (!e.exiting)
+                .then_some(e.key?)
+                .filter(|k| k.starts_with("primary-ag-") && k.ends_with("-hdr"))
+        })
+        .expect("activity group header pill");
+    let collapsed_h = presented_of(&rt, &grp_key).0[3];
+
+    // Click the activity group header pill to expand its tool rail smoothly.
+    let r = rect_of(&rt, &hdr_key);
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_move(cx, cy);
+    rt.frame(DT_60HZ);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(DT_60HZ);
+    let mid_h = presented_of(&rt, &grp_key).0[3];
+    for _ in 0..55 {
+        rt.frame(DT_60HZ);
+    }
+    let expanded_h = presented_of(&rt, &grp_key).0[3];
+    assert!(
+        expanded_h > collapsed_h + 30.0,
+        "activity group must expand when clicked: collapsed={collapsed_h} expanded={expanded_h}"
+    );
+    assert!(
+        mid_h > collapsed_h && mid_h < expanded_h,
+        "activity group fold should glide smoothly rather than snapping: collapsed={collapsed_h} mid={mid_h} expanded={expanded_h}"
+    );
     assert!(!rt.animating());
     assert_eq!(rt.next_wake(), None);
 }
@@ -1067,26 +1306,27 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
     });
     let mut rt = app.headless_runtime((1200.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    rt.frame(0.45);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     rt.frame(5.0); // idle gap before new traffic arrives
     assert!(!rt.animating());
     assert_eq!(rt.next_wake(), None);
 
-    // Ensure neither `primary-col` nor any ancestor of transcript items carries `instant_entrances`.
-    let primary_col_instant = rt
-        .core()
-        .tree
-        .nodes
-        .iter()
-        .find(|n| n.key.as_deref() == Some("primary-col"))
-        .expect("primary-col node")
-        .instant_entrances();
-    assert!(
-        !primary_col_instant,
-        "primary-col must not set instant_entrances() (use mount_whole() instead)"
-    );
+    // Ensure neither `primary-col` nor `primary-conv-101` carries `instant_entrances`.
+    for container in ["primary-col", "primary-conv-101"] {
+        let is_instant = rt
+            .core()
+            .tree
+            .nodes
+            .iter()
+            .find(|n| n.key.as_deref() == Some(container))
+            .unwrap_or_else(|| panic!("{container} node"))
+            .instant_entrances();
+        assert!(!is_instant, "{container} must not set instant_entrances()");
+    }
 
-    // Deliver a new user message through the real BackendEvent -> poll() path.
+    // Deliver a new user message through the real BackendEvent -> poll() path (Commit::Unprompted).
     ev_tx
         .send(BackendEvent::Server(ServerEvent::View(Box::new(
             ViewPayload {
@@ -1104,53 +1344,72 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
         ))))
         .unwrap();
 
-    // Frame 0: starts invisible and offset downward.
-    rt.frame(0.0);
+    // Drive frames through the SAME scheduling loop the real Wayland window uses
+    // (`FrameClock::advance_core` -> `split(gap, rt.animating)` -> `rt.frame_split` + redraw
+    // pacing while `animating || next_wake().is_some()`):
+    // Frame 0 wakes on `WakeEvent::App` (`poll` returns true) after a 5 s idle gap (`catch_up=0`,
+    // `dt=RESUME_STEP`); every subsequent frame runs ONLY because `animating || next_wake.is_some()`
+    // while `poll` returns false!
+    let mut animating = rt.frame_split(0.0, 0.0);
+
     let info0 = elem_info(&rt, "primary-entry-3");
     let (rect0, op0) = presented_of(&rt, "primary-entry-3");
     assert!(op0 < 0.05, "entry must start near opacity 0, got {op0}");
     assert!(
-        rect0[1] - info0.target[1] > 8.0,
+        rect0[1] - info0.target[1] > 10.0,
         "entry must start offset downward: rect_y={} target_y={}",
         rect0[1],
         info0.target[1]
     );
-    assert!(rt.animating());
-
-    // Advance 75 ms (within 60–90 ms): both `presented` AND the drawn isolating `Layer` in
-    // `rt.instances()` must be strictly between start and final pose.
-    for _ in 0..5 {
-        rt.frame(0.015);
-    }
-    let info_mid = elem_info(&rt, "primary-entry-3");
-    let (rect_mid, op_mid) = presented_of(&rt, "primary-entry-3");
-    let dy_mid = rect_mid[1] - info_mid.target[1];
-    let layer_alpha_mid = drawn_layer_opacity_near(&rt, rect_mid)
-        .expect("mid-entrance item must emit an isolating Layer instance in paint");
     assert!(
-        op_mid > 0.35 && op_mid < 0.90,
-        "at 75 ms effective opacity must be clearly mid-flight, got {op_mid}"
+        animating,
+        "frame_split must report animating=true to keep Wayland pacing active while Sequence runs"
+    );
+
+    let mut scheduled_frames = 0usize;
+    let mut mid_sample: Option<(f32, f32, f32)> = None;
+    while (animating || rt.next_wake().is_some()) && scheduled_frames < 40 {
+        // Every follow-up frame uses `frame_split(0.0, DT_60HZ)` driven strictly by
+        // `animating || next_wake.is_some()` (mirroring `WindowFrame::settle_window_frame` ->
+        // `evaluate_window_keep_active` -> `request_redraw()`).
+        animating = rt.frame_split(0.0, DT_60HZ);
+        scheduled_frames += 1;
+        if scheduled_frames == 5 {
+            // ~83 ms into the 260 ms entrance.
+            let info_mid = elem_info(&rt, "primary-entry-3");
+            let (rect_mid, op_mid) = presented_of(&rt, "primary-entry-3");
+            let dy_mid = rect_mid[1] - info_mid.target[1];
+            let layer_alpha_mid = drawn_layer_opacity_near(&rt, rect_mid)
+                .expect("mid-entrance item must emit an isolating Layer instance in paint");
+            mid_sample = Some((op_mid, layer_alpha_mid, dy_mid));
+        }
+    }
+    let (op_mid, layer_alpha_mid, dy_mid) = mid_sample.expect("must have stepped >= 5 frames");
+    assert!(
+        op_mid > 0.30 && op_mid < 0.90,
+        "at ~80 ms effective opacity must be clearly mid-flight, got {op_mid}"
     );
     assert!(
         (layer_alpha_mid - op_mid).abs() < 0.02,
         "drawn Layer fill[3] ({layer_alpha_mid}) must match presented opacity ({op_mid})"
     );
     assert!(
-        dy_mid > 1.5 && dy_mid < 9.0,
-        "at 75 ms drawn vertical offset must be strictly mid-flight, got dy={dy_mid}"
+        dy_mid > 2.0 && dy_mid < 12.0,
+        "at ~80 ms drawn vertical offset must be strictly mid-flight, got dy={dy_mid}"
     );
-
-    // Advance to 200 ms: reaches final pose (opacity 1.0, offset 0, no isolating layer).
-    rt.frame(0.125);
+    assert!(
+        (12..30).contains(&scheduled_frames),
+        "real scheduling loop should run ~16-19 frames at 60 Hz and then rest, ran {scheduled_frames}"
+    );
     let info_end = elem_info(&rt, "primary-entry-3");
     let (rect_end, op_end) = presented_of(&rt, "primary-entry-3");
     assert!(
         (op_end - 1.0).abs() < 1e-3,
-        "entry must reach opacity 1.0 by 200 ms, got {op_end}"
+        "entry must reach opacity 1.0 when loop rests, got {op_end}"
     );
     assert!(
         (rect_end[1] - info_end.target[1]).abs() < 0.5,
-        "entry must settle at target y by 200 ms: rect_y={} target_y={}",
+        "entry must settle at target y when loop rests: rect_y={} target_y={}",
         rect_end[1],
         info_end.target[1]
     );
@@ -1158,9 +1417,6 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
         drawn_layer_opacity_near(&rt, rect_end).is_none(),
         "settled item must not keep an isolating opacity layer"
     );
-    // Drain Rune's 1–2 frame sub-pixel landing glide (`pixel_snap`): then zero wakes remain.
-    rt.frame(DT_60HZ);
-    rt.frame(DT_60HZ);
     assert!(
         !rt.animating(),
         "must stop animating after settle (sources={:#x}, wake={:?}, moving={:?})",
@@ -1170,7 +1426,7 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
     );
     assert_eq!(rt.next_wake(), None);
 
-    // 2. Live tool slot via normal View update: visibly mid-flight at 75 ms, settled by 180–200 ms.
+    // 2. Live tool slot via normal View update: visibly mid-flight at 75 ms, settled by ~240 ms.
     ev_tx
         .send(BackendEvent::Server(ServerEvent::View(Box::new(
             ViewPayload {
@@ -1205,7 +1461,7 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
     let tc_layer_mid = drawn_layer_opacity_near(&rt, tc_rect_mid)
         .expect("mid-entrance live tool slot must emit an isolating Layer instance");
     assert!(
-        tc_op_mid > 0.35 && tc_op_mid < 0.90,
+        tc_op_mid > 0.30 && tc_op_mid < 0.90,
         "live tool slot at 75 ms must be mid-flight, got op={tc_op_mid}"
     );
     assert!(
@@ -1213,17 +1469,18 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
         "live tool drawn layer alpha ({tc_layer_mid}) must match presented ({tc_op_mid})"
     );
     assert!(
-        tc_dy_mid > 1.0 && tc_dy_mid < 7.0,
+        tc_dy_mid > 1.0 && tc_dy_mid < 8.0,
         "live tool slot at 75 ms must have visible upward travel remaining, got dy={tc_dy_mid}"
     );
-    rt.frame(0.115);
+    rt.frame(0.18);
+    rt.frame(DT_60HZ);
     rt.frame(DT_60HZ);
     let (tc_rect_end, tc_op_end) = presented_of(&rt, "primary-lt-tc-reg");
     assert!((tc_op_end - 1.0).abs() < 1e-3);
     assert!((tc_rect_end[1] - expected_screen_y(&rt, "primary-lt-tc-reg")).abs() < 0.5);
 
     // 3. Empty session opened via `View { full: true, order: [] }` -> first incoming message via
-    // `View { full: false }` must animate (this failed on `ed6c8ea` where op was 1.0 on frame 0).
+    // `View { full: false }` must animate cleanly with no ghost empty-state overlay.
     let (ev_tx_empty, ev_rx_empty) = mpsc::channel();
     let spec_empty = rune::AppSpec {
         poll: Some(crate::poll),
@@ -1274,6 +1531,13 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
         ))))
         .unwrap();
     rt_empty.frame(0.0);
+    assert!(
+        !rt_empty
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("primary-empty") && e.exiting),
+        "empty state must exit immediately without ghosting over the first message"
+    );
     let (_, empty_op0) = presented_of(&rt_empty, "primary-entry-1");
     assert!(
         empty_op0 < 0.05,
@@ -1284,14 +1548,14 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
     }
     let (empty_r_mid, empty_op_mid) = presented_of(&rt_empty, "primary-entry-1");
     assert!(
-        empty_op_mid > 0.35 && empty_op_mid < 0.90,
+        empty_op_mid > 0.30 && empty_op_mid < 0.90,
         "first message at 75 ms must be mid-flight, got {empty_op_mid}"
     );
     assert!(
         drawn_layer_opacity_near(&rt_empty, empty_r_mid).is_some(),
         "first message at 75 ms must draw through an isolating opacity layer"
     );
-    rt_empty.frame(0.130);
+    rt_empty.frame(0.22);
     assert!((presented_of(&rt_empty, "primary-entry-1").1 - 1.0).abs() < 1e-3);
     rt_empty.frame(DT_60HZ);
     rt_empty.frame(DT_60HZ);
@@ -1299,7 +1563,7 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
     assert_eq!(rt_empty.next_wake(), None);
 
     // 4. Interactive commit (`Commit::Animate`, no `tx.instant()`): no 300 ms `Transition::opacity`
-    // doubling on the item or its children — reaches full opacity 1.0 by 205 ms.
+    // doubling on the item or its children — reaches full opacity 1.0 by 265 ms.
     let mut rt_anim = mount_settled(
         clean_room_state(vec![user_entry(1, "Baseline")]),
         (1200.0, 900.0),
@@ -1317,19 +1581,19 @@ fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
     let (_, anim_op_mid) = presented_of(&rt_anim, "primary-entry-2");
     let (_, child_op_mid) = presented_of(&rt_anim, "primary-user-2-card");
     assert!(
-        anim_op_mid > 0.35 && anim_op_mid < 0.90,
+        anim_op_mid > 0.30 && anim_op_mid < 0.90,
         "interactive arrival at 75 ms must be mid-flight without doubled fade, got {anim_op_mid}"
     );
     assert!(
         (child_op_mid - anim_op_mid).abs() < 1e-3,
         "child card must not stack a second 300 ms opacity fade on top of Sequence: parent={anim_op_mid} child={child_op_mid}"
     );
-    rt_anim.frame(0.130);
+    rt_anim.frame(0.195);
     let (_, anim_op_end) = presented_of(&rt_anim, "primary-entry-2");
     let (_, child_op_end) = presented_of(&rt_anim, "primary-user-2-card");
     assert!(
         (anim_op_end - 1.0).abs() < 1e-3 && (child_op_end - 1.0).abs() < 1e-3,
-        "interactive arrival and child must reach opacity 1.0 by ~205 ms (no 300 ms implicit fade tail): parent={anim_op_end} child={child_op_end}"
+        "interactive arrival and child must reach opacity 1.0 by ~270 ms (no 300 ms implicit fade tail): parent={anim_op_end} child={child_op_end}"
     );
 
     // 5. Reduced motion on an interactive commit (`Commit::Animate`): lands at final pose on

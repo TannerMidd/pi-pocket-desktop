@@ -275,12 +275,15 @@ pub(crate) fn render_activity_group(
         }
     }
 
+    let reduced_motion = motion::is_reduced(s);
     let mut group_col = col()
         .key(format!("{pane_key}-seg-grp-{group_id}"))
         .w_full()
         .min_w(0.0)
-        .gap(metrics.block_gap)
         .child(header_pill);
+    if !reduced_motion {
+        group_col = group_col.growth(motion::tool_card_growth());
+    }
 
     for card in &inline_cards {
         match card {
@@ -291,7 +294,8 @@ pub(crate) fn render_activity_group(
                     surface,
                     pane_key,
                     k,
-                );
+                )
+                .mt(metrics.block_gap);
                 group_col = group_col.child(motion::with_segment_entrance(
                     surf_card,
                     s,
@@ -307,7 +311,8 @@ pub(crate) fn render_activity_group(
                     pane_key,
                     k,
                     t,
-                );
+                )
+                .mt(metrics.block_gap);
                 group_col = group_col.child(motion::with_segment_entrance(
                     art_card,
                     s,
@@ -323,6 +328,7 @@ pub(crate) fn render_activity_group(
             .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-lessons"))
             .w_full()
             .min_w(0.0)
+            .mt(metrics.block_gap)
             .gap(6.0);
         for lid in &waiting_lesson_ids {
             let card_key = format!("{pane_key}-ag-{seg_idx}-{group_id}-lesson-{lid}");
@@ -333,10 +339,19 @@ pub(crate) fn render_activity_group(
         group_col = group_col.child(lessons_col);
     }
 
+    let mut rail_wrap = col()
+        .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-rail-wrap"))
+        .w_full()
+        .min_w(0.0)
+        .transition(rune::Transition::none());
+    if !reduced_motion {
+        rail_wrap = rail_wrap.fold_glide(motion::TOOL_BODY_SPRING);
+    }
     if is_expanded {
         let mut rail = col()
             .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-rail"))
             .min_w(0.0)
+            .mt(metrics.block_gap)
             .ml(10.0)
             .pl(14.0)
             .py(2.0)
@@ -448,9 +463,10 @@ pub(crate) fn render_activity_group(
         }
 
         if rendered_any {
-            group_col = group_col.child(rail);
+            rail_wrap = rail_wrap.child(rail);
         }
     }
+    group_col = group_col.child(rail_wrap);
 
     group_col
 }

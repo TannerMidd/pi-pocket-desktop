@@ -1,7 +1,7 @@
 //! Transcript entrance and tool-body expansion motion.
 //!
-//! Uses Rune's renderer-owned one-shot [`Sequence`] tracks for new transcript item entrances and
-//! [`El::growth`] / [`El::fold_glide`] for smooth tool-body height transitions:
+//! Uses Rune's renderer-owned one-shot [`Sequence`] tracks for transcript item entrances and
+//! [`El::growth`] / [`El::fold_glide`] for smooth tool-body and activity-group height glides:
 //!
 //! - **Zero per-frame view rebuilds**: active entrance tracks step inside Rune's `Runtime::frame`
 //!   paint/scene pass (O(items animating)), never rebuilding `render_transcript_pane` or relayouting
@@ -9,19 +9,17 @@
 //!   Rune arms no further wake.
 //! - **Pinned-scroll stability**: entrances animate visual `opacity` and `translate` (`prop::OFFSET`)
 //!   without altering Taffy layout height, so `ScrollSpec { stick_bottom: true }` lands once on the
-//!   true layout bottom with no jitter or bounce. Tool-body height glides propagate through Rune's
-//!   nested growth deficits to `stick_bottom`.
-//! - **History and updates stay calm**: items present when a session opens, switches, reloads,
-//!   reconnects (`full_view_rev` changes), or pages earlier history (`entry_id < baseline_max_entry_id`)
-//!   never attach a [`Sequence`]. Streaming text deltas and status updates keep the same element key
-//!   and identical [`Sequence`] spec, so Rune's `LoopTrack` never restarts.
+//!   true layout bottom with no jitter or bounce. Tool-body and activity-group height glides
+//!   propagate through Rune's nested growth deficits to `stick_bottom`.
+//! - **Smooth timeline & bounded history cost**: session open, session switch, initial server
+//!   `View` hydration, paged-in earlier history, new arrivals, and streaming tool steps all enter
+//!   smoothly with a crisp fade + rise and capped stagger. Bulk loads (session open/switch or
+//!   paging 40 earlier rows) bound animated tracks to the visible window (`VISIBLE_ENTRANCE_WINDOW`)
+//!   so long sessions never pay O(n) per-frame cost. Already-visible rows on reconnect/sync and
+//!   streaming deltas keep their stable element key and identical [`Sequence`] spec, so Rune's
+//!   `LoopTrack` never restarts or flickers.
 //! - **Motion preference**: follows `App::motion` (`Auto` -> OS reduced motion, `Full` -> always
 //!   animate, `Reduced` -> final state immediately with no track and no wake).
-//!
-//! Timings and curves mirror Pi Pocket Web (`web/style.css:291,296,327,618,2295`):
-//! - `--ease-out`: `cubic-bezier(0.23, 1, 0.32, 1)` (`easeOutQuint`)
-//! - `--t-fade`: `175ms` (standard item entrance: `180 ms`, compact step: `160 ms`, user prompt: `200 ms`)
-//! - `--stagger`: `24ms` (bounded to at most 3 steps = `72 ms` for simultaneous arrivals)
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -35,50 +33,54 @@ use crate::app_state::DesktopState;
 use super::inline_artifact;
 use super::shell::PendingShellRow;
 
-/// Crisp native ease-out curve (`cubic-bezier(0.16, 0.50, 0.40, 1.0)`): starts briskly and
-/// decelerates smoothly across the full 180–200 ms entrance so both opacity and vertical rise
-/// remain clearly visible through 60–90 ms before settling cleanly with zero bounce.
-pub(crate) const WEB_EASE_OUT: Easing = Easing::cubic(0.16, 0.50, 0.40, 1.0);
+/// Smooth native ease-out curve (`cubic-bezier(0.16, 0.72, 0.30, 1.0)`): starts briskly and
+/// decelerates gently across the full 220–260 ms entrance so both opacity and vertical rise
+/// read clearly across 60 Hz and 120 Hz frames before settling cleanly with zero bounce.
+pub(crate) const WEB_EASE_OUT: Easing = Easing::cubic(0.16, 0.72, 0.30, 1.0);
 
-/// Duration of a standard transcript item entrance (seconds; web `--t-fade` is `175ms`).
-pub(crate) const ITEM_ENTER_SECS: f64 = 0.18;
+/// Duration of a standard transcript item entrance (seconds).
+pub(crate) const ITEM_ENTER_SECS: f64 = 0.24;
 
-/// Duration of a newly sent user prompt entrance (seconds; snappier native tuning of web `@keyframes sent`).
-pub(crate) const USER_ENTER_SECS: f64 = 0.20;
+/// Duration of a user prompt entrance (seconds).
+pub(crate) const USER_ENTER_SECS: f64 = 0.26;
 
 /// Duration of a compact tool/thinking step entrance (seconds).
-pub(crate) const STEP_ENTER_SECS: f64 = 0.18;
+pub(crate) const STEP_ENTER_SECS: f64 = 0.22;
 
-/// Stagger step between simultaneous arrivals in one frame (seconds; web `--stagger` is `24ms`).
-pub(crate) const STAGGER_SECS: f64 = 0.024;
+/// Stagger step between simultaneous arrivals in one frame (seconds).
+pub(crate) const STAGGER_SECS: f64 = 0.028;
 
-/// Maximum stagger index so a burst of arrivals stays brisk (`<= 72 ms` delay).
-const MAX_STAGGER_INDEX: u8 = 3;
+/// Maximum stagger index so a burst or session open cascades briskly (`<= 140 ms` delay).
+pub(crate) const MAX_STAGGER_INDEX: u8 = 5;
 
-/// Critically damped (bounce 0) spring for smooth tool-card body height expansion (seconds).
-pub(crate) const TOOL_BODY_SPRING: Spring = Spring::new(0.18, 0.0);
+/// Maximum number of top-level rows animated in a single bulk open / switch / history page-in
+/// batch, keeping per-frame work strictly O(visible) even on very long histories.
+pub(crate) const VISIBLE_ENTRANCE_WINDOW: usize = 12;
 
-/// Standard item entrance: opacity `0 -> 1` and subtle `+10 pt -> 0` rise (`web/style.css:618` `rise-in`).
+/// Critically damped (bounce 0) spring for smooth tool-card and activity-group height glides.
+pub(crate) const TOOL_BODY_SPRING: Spring = Spring::new(0.20, 0.0);
+
+/// Standard item entrance: opacity `0 -> 1` and `+14 pt -> 0` rise.
 const ITEM_ENTER_BEATS: &[Beat] = &[
-    Beat::new(0.0).opacity(0.0).translate(0.0, 10.0),
+    Beat::new(0.0).opacity(0.0).translate(0.0, 14.0),
     Beat::new(ITEM_ENTER_SECS)
         .opacity(1.0)
         .translate(0.0, 0.0)
         .easing(WEB_EASE_OUT),
 ];
 
-/// User prompt entrance: opacity `0 -> 1` and `+12 pt -> 0` tactile rise (`web/style.css:2295` `sent`).
+/// User prompt entrance: opacity `0 -> 1` and `+16 pt -> 0` tactile rise.
 const USER_ENTER_BEATS: &[Beat] = &[
-    Beat::new(0.0).opacity(0.0).translate(0.0, 12.0),
+    Beat::new(0.0).opacity(0.0).translate(0.0, 16.0),
     Beat::new(USER_ENTER_SECS)
         .opacity(1.0)
         .translate(0.0, 0.0)
         .easing(WEB_EASE_OUT),
 ];
 
-/// Compact step entrance: opacity `0 -> 1` and `+8 pt -> 0` rise.
+/// Compact step entrance: opacity `0 -> 1` and `+10 pt -> 0` rise.
 const STEP_ENTER_BEATS: &[Beat] = &[
-    Beat::new(0.0).opacity(0.0).translate(0.0, 8.0),
+    Beat::new(0.0).opacity(0.0).translate(0.0, 10.0),
     Beat::new(STEP_ENTER_SECS)
         .opacity(1.0)
         .translate(0.0, 0.0)
@@ -107,7 +109,8 @@ pub(crate) fn is_reduced(s: &DesktopState) -> bool {
     }
 }
 
-/// Growth spec for tool cards whose body expands smoothly without overshooting or text line-lag.
+/// Growth spec for tool cards and activity groups whose body expands smoothly without overshooting
+/// or text line-lag.
 pub(crate) const fn tool_card_growth() -> GrowthSpec {
     GrowthSpec {
         spring: TOOL_BODY_SPRING,
@@ -120,7 +123,7 @@ pub(crate) const fn tool_card_growth() -> GrowthSpec {
     }
 }
 
-/// Entrance profile for a newly arrived transcript item.
+/// Entrance profile for a transcript item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum EntranceKind {
     /// Assistant reply, activity group, approval, ask card, inline artifact, divider, surface, live text.
@@ -131,7 +134,7 @@ pub(crate) enum EntranceKind {
     Step,
 }
 
-/// Immutable arrival spec attached to a live-arrived item key for the current pane visit.
+/// Immutable arrival spec attached to an item key for the current pane visit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Arrival {
     pub(crate) kind: EntranceKind,
@@ -159,13 +162,10 @@ impl Arrival {
     }
 }
 
-/// Per-pane tracking of settled vs. live-arrived transcript items.
+/// Per-pane tracking of seen and entering transcript items.
 #[derive(Debug, Default)]
 struct PaneMotion {
     conv_id: ConversationId,
-    full_view_rev: u64,
-    segments_seeded: bool,
-    baseline_max_entry_id: u64,
     seen_segments: HashSet<String>,
     arrived_segments: HashMap<String, Arrival>,
     active_live: HashSet<String>,
@@ -174,15 +174,12 @@ struct PaneMotion {
     just_finished_live_text: bool,
     seen_live_calls: HashSet<String>,
     seen_pending_shells: HashSet<u64>,
-    frame_batch: u8,
+    live_batch: u8,
 }
 
 impl PaneMotion {
-    fn reset_for(&mut self, conv_id: ConversationId, full_view_rev: u64) {
+    fn reset_for(&mut self, conv_id: ConversationId) {
         self.conv_id = conv_id;
-        self.full_view_rev = full_view_rev;
-        self.segments_seeded = false;
-        self.baseline_max_entry_id = 0;
         self.seen_segments.clear();
         self.arrived_segments.clear();
         self.active_live.clear();
@@ -191,14 +188,36 @@ impl PaneMotion {
         self.just_finished_live_text = false;
         self.seen_live_calls.clear();
         self.seen_pending_shells.clear();
-        self.frame_batch = 0;
+        self.live_batch = 0;
     }
 
-    fn next_stagger(&mut self) -> u8 {
-        let idx = self.frame_batch.min(MAX_STAGGER_INDEX);
-        self.frame_batch = self.frame_batch.saturating_add(1);
+    fn next_live_stagger(&mut self) -> u8 {
+        let idx = self.live_batch.min(MAX_STAGGER_INDEX);
+        self.live_batch = self.live_batch.saturating_add(1);
         idx
     }
+}
+
+/// Computes the half-open slice `start..end` of up to `VISIBLE_ENTRANCE_WINDOW` indices to animate
+/// during a bulk open, session switch, or history page-in.
+fn visible_window_range(
+    len: usize,
+    is_initial_open: bool,
+    scroll_ratio: Option<f32>,
+) -> std::ops::Range<usize> {
+    if len <= VISIBLE_ENTRANCE_WINDOW {
+        return 0..len;
+    }
+    if is_initial_open && let Some(ratio) = scroll_ratio {
+        let clamped = ratio.clamp(0.0, 1.0);
+        let center = (clamped * (len.saturating_sub(1)) as f32).round() as usize;
+        let half = VISIBLE_ENTRANCE_WINDOW / 2;
+        let start = center
+            .saturating_sub(half)
+            .min(len - VISIBLE_ENTRANCE_WINDOW);
+        return start..(start + VISIBLE_ENTRANCE_WINDOW);
+    }
+    (len - VISIBLE_ENTRANCE_WINDOW)..len
 }
 
 /// Per-window transcript motion tracker stored behind a `Box` on [`DesktopState`].
@@ -213,12 +232,13 @@ impl TranscriptMotionState {
         self.panes.borrow_mut().clear();
     }
 
-    /// Drops tracking for an unmounted pane so returning later starts fresh with no replay.
+    /// Drops tracking for an unmounted pane so returning later starts fresh and animates cleanly.
     pub(crate) fn on_pane_unmount(&self, pane_key: &str) {
         self.panes.borrow_mut().remove(pane_key);
     }
 
-    /// Synchronizes pane baseline and live/outer item arrivals at the start of `render_transcript_pane`.
+    /// Synchronizes pane session identity and live/outer item arrivals at the start of
+    /// `render_transcript_pane`.
     pub(crate) fn begin_pane_frame(
         &self,
         room: &RoomState,
@@ -227,22 +247,27 @@ impl TranscriptMotionState {
         has_run_failure: bool,
     ) {
         let conv_id = room.header.id;
-        let full_view_rev = room.full_view_rev;
         let mut panes = self.panes.borrow_mut();
         let mut fresh_pane = false;
         let slot = panes.entry(pane_key.to_string()).or_insert_with(|| {
             fresh_pane = true;
             PaneMotion {
                 conv_id,
-                full_view_rev,
                 ..PaneMotion::default()
             }
         });
-        if !fresh_pane && (slot.conv_id != conv_id || slot.full_view_rev != full_view_rev) {
-            slot.reset_for(conv_id, full_view_rev);
+        if !fresh_pane && slot.conv_id != conv_id {
+            slot.reset_for(conv_id);
             fresh_pane = true;
         }
-        slot.frame_batch = 0;
+        // On a fresh session open with committed segments above, offset live tail items slightly so
+        // they cascade right behind the bottom rows instead of ahead of them.
+        slot.live_batch =
+            if fresh_pane && (!room.order.is_empty() || !room.history_entries.is_empty()) {
+                2
+            } else {
+                0
+            };
 
         // Collect all live/outer item keys currently present on this frame.
         let mut current_live: Vec<(String, EntranceKind)> = Vec::new();
@@ -325,35 +350,29 @@ impl TranscriptMotionState {
             current_live.push(("run-failure".to_string(), EntranceKind::Item));
         }
 
+        if room.live.busy || !room.live.compactions.is_empty() {
+            current_live.push(("live-tail".to_string(), EntranceKind::Step));
+        }
+
         if fresh_pane {
-            // An opened empty session renders `render_empty_state` instead of `sync_segments`;
-            // mark segments seeded at baseline 0 so the very first incoming message animates in
-            // (a later full View with loaded history bumps `full_view_rev` and re-seeds calmly).
-            if room.order.is_empty() && room.history_entries.is_empty() {
-                slot.segments_seeded = true;
-                slot.baseline_max_entry_id = 0;
-            }
             slot.had_live_text = has_live_text;
             slot.just_finished_live_text = false;
-            for (k, _) in current_live {
-                slot.active_live.insert(k);
+        } else {
+            // Detect live streaming text -> finalized Assistant entry hand-off so the finalized
+            // reply does not blink back to opacity 0 right after streaming finishes.
+            if slot.had_live_text && !has_live_text {
+                slot.just_finished_live_text = true;
+            } else if has_live_text {
+                slot.just_finished_live_text = false;
             }
-            return;
+            slot.had_live_text = has_live_text;
         }
-
-        // Detect live streaming text -> finalized Assistant entry hand-off so the finalized
-        // reply does not blink back to opacity 0 right after streaming finishes.
-        if slot.had_live_text && !has_live_text {
-            slot.just_finished_live_text = true;
-        } else if has_live_text {
-            slot.just_finished_live_text = false;
-        }
-        slot.had_live_text = has_live_text;
 
         let mut next_active: HashSet<String> = HashSet::with_capacity(current_live.len());
-        for (key, kind) in current_live {
-            if !slot.active_live.contains(&key) {
-                let stagger = slot.next_stagger();
+        let live_window = visible_window_range(current_live.len(), fresh_pane, None);
+        for (idx, (key, kind)) in current_live.into_iter().enumerate() {
+            if !slot.active_live.contains(&key) && live_window.contains(&idx) {
+                let stagger = slot.next_live_stagger();
                 slot.arrived_live
                     .insert(key.clone(), Arrival { kind, stagger });
             }
@@ -364,46 +383,59 @@ impl TranscriptMotionState {
         slot.active_live = next_active;
     }
 
-    /// Synchronizes segment, activity-group, tool-step, and inline-card arrivals inside
-    /// `render_transcript_segments_col` (called only when the memoized segment column rebuilds).
+    /// Synchronizes segment, history-row, activity-group, tool-step, and inline-card arrivals
+    /// inside `render_transcript_segments_col` (called only when the memoized segment column
+    /// rebuilds).
+    ///
+    /// `scroll_ratio` is `Some(0.0..=1.0)` when opening/switching to a session with a saved
+    /// scrolled-up reading place, or `None` when opening at the bottom (default).
     pub(crate) fn sync_segments(
         &self,
         room: &RoomState,
         pane_key: &str,
+        history_rows: &[&ClientEntry],
         parts: &[TranscriptPart<'_>],
         skip_count: usize,
+        scroll_ratio: Option<f32>,
     ) {
         let conv_id = room.header.id;
-        let full_view_rev = room.full_view_rev;
         let mut panes = self.panes.borrow_mut();
         let slot = panes
             .entry(pane_key.to_string())
             .or_insert_with(|| PaneMotion {
                 conv_id,
-                full_view_rev,
                 ..PaneMotion::default()
             });
-        if slot.conv_id != conv_id || slot.full_view_rev != full_view_rev {
-            slot.reset_for(conv_id, full_view_rev);
+        if slot.conv_id != conv_id {
+            slot.reset_for(conv_id);
         }
 
-        let seeding = !slot.segments_seeded;
-        if seeding {
-            slot.segments_seeded = true;
-            slot.baseline_max_entry_id = room.order.iter().copied().max().unwrap_or(0);
-        }
+        let is_initial_open = slot.seen_segments.is_empty();
 
-        let baseline = slot.baseline_max_entry_id;
+        // Pass 1: collect newly unseen top-level rows (pre-compaction history rows + active parts)
+        // in visual top-to-bottom order so bulk opens/switches/page-ins only animate the visible
+        // window (<= VISIBLE_ENTRANCE_WINDOW) instead of creating O(n) tracks.
+        let mut candidate_rows: Vec<(String, EntranceKind)> = Vec::new();
+        let mut candidate_group_keys: HashSet<String> = HashSet::new();
+
+        for hist_entry in history_rows {
+            let key = entry_item_key(hist_entry.id());
+            if !slot.seen_segments.insert(key.clone()) {
+                continue;
+            }
+            let kind = match hist_entry {
+                ClientEntry::User { .. } => EntranceKind::User,
+                ClientEntry::ToolResult { .. } => EntranceKind::Step,
+                _ => EntranceKind::Item,
+            };
+            candidate_rows.push((key, kind));
+        }
 
         for part in parts.iter().skip(skip_count) {
             match part {
                 TranscriptPart::Segment(TranscriptSegment::Entry(entry)) => {
-                    let eid = entry.id();
-                    let key = entry_item_key(eid);
+                    let key = entry_item_key(entry.id());
                     if !slot.seen_segments.insert(key.clone()) {
-                        continue;
-                    }
-                    if seeding || eid < baseline {
                         continue;
                     }
                     // Suppress fade-from-0 when a pending `!` shell turns into its finished entry.
@@ -429,38 +461,22 @@ impl TranscriptMotionState {
                         ClientEntry::ToolResult { .. } => EntranceKind::Step,
                         _ => EntranceKind::Item,
                     };
-                    let stagger = slot.next_stagger();
-                    slot.arrived_segments.insert(key, Arrival { kind, stagger });
+                    candidate_rows.push((key, kind));
                 }
                 TranscriptPart::Reply { entry, blocks } => {
-                    let eid = entry.id();
-                    let key = reply_item_key(eid, blocks.start);
+                    let key = reply_item_key(entry.id(), blocks.start);
                     if !slot.seen_segments.insert(key.clone()) {
-                        continue;
-                    }
-                    if seeding || eid < baseline {
                         continue;
                     }
                     if slot.just_finished_live_text {
                         slot.just_finished_live_text = false;
                         continue;
                     }
-                    let stagger = slot.next_stagger();
-                    slot.arrived_segments.insert(
-                        key,
-                        Arrival {
-                            kind: EntranceKind::Item,
-                            stagger,
-                        },
-                    );
+                    candidate_rows.push((key, EntranceKind::Item));
                 }
                 TranscriptPart::Segment(TranscriptSegment::ActivityGroup { id, items, .. }) => {
                     let grp_key = group_item_key(id);
-                    let group_entry_id = activity_group_max_entry_id(items);
-                    let group_is_new = slot.seen_segments.insert(grp_key.clone());
-
-                    let mut group_animated = false;
-                    if group_is_new && !seeding && group_entry_id >= baseline {
+                    if slot.seen_segments.insert(grp_key.clone()) {
                         // If every tool call in this brand-new group was already rendered as a
                         // live tool slot/call, skip re-fading the group container.
                         let all_from_live = !items.is_empty()
@@ -471,115 +487,118 @@ impl TranscriptMotionState {
                                 _ => false,
                             });
                         if !all_from_live {
-                            let stagger = slot.next_stagger();
-                            slot.arrived_segments.insert(
-                                grp_key,
-                                Arrival {
-                                    kind: EntranceKind::Item,
-                                    stagger,
-                                },
-                            );
-                            group_animated = true;
-                        }
-                    }
-
-                    // Track individual steps and inline cards inside the group. When the enclosing
-                    // group container is already animating in this frame, mark its initial steps
-                    // seen without nesting a second opacity/offset ramp inside it.
-                    for (item_idx, item) in items.iter().enumerate() {
-                        let (step_key, item_eid, live_call_id) = match item {
-                            ActivityItem::Thinking {
-                                entry_id,
-                                block_index,
-                                ..
-                            } => (thinking_step_key(*entry_id, *block_index), *entry_id, None),
-                            ActivityItem::Tool {
-                                entry_id, call_id, ..
-                            } => (
-                                tool_step_key(*entry_id, item_idx, call_id),
-                                *entry_id,
-                                (!call_id.is_empty()).then_some(*call_id),
-                            ),
-                            ActivityItem::OrphanToolResult { entry } => {
-                                (orphan_tool_key(entry.id()), entry.id(), None)
-                            }
-                        };
-
-                        if slot.seen_segments.insert(step_key.clone())
-                            && !seeding
-                            && !group_animated
-                            && item_eid >= baseline
-                        {
-                            let handed_off =
-                                live_call_id.is_some_and(|cid| slot.seen_live_calls.remove(cid));
-                            if !handed_off {
-                                let stagger = slot.next_stagger();
-                                slot.arrived_segments.insert(
-                                    step_key,
-                                    Arrival {
-                                        kind: EntranceKind::Step,
-                                        stagger,
-                                    },
-                                );
-                            }
-                        } else if let Some(cid) = live_call_id {
-                            slot.seen_live_calls.remove(cid);
-                        }
-
-                        if let Some(art) = inline_artifact::published(item) {
-                            let art_key = inline_artifact_key(&art.call_id);
-                            if slot.seen_segments.insert(art_key.clone())
-                                && !seeding
-                                && !group_animated
-                                && item_eid >= baseline
-                            {
-                                let stagger = slot.next_stagger();
-                                slot.arrived_segments.insert(
-                                    art_key,
-                                    Arrival {
-                                        kind: EntranceKind::Item,
-                                        stagger,
-                                    },
-                                );
-                            }
-                        } else if let ActivityItem::Tool {
-                            call_id,
-                            name,
-                            is_error,
-                            ..
-                        } = item
-                            && *name == "ui"
-                            && !*is_error
-                            && let Some(surface) = room
-                                .surfaces
-                                .values()
-                                .find(|sv| !sv.call_id.is_empty() && sv.call_id == *call_id)
-                        {
-                            let surf_key = inline_surface_key(&surface.id);
-                            if slot.seen_segments.insert(surf_key.clone())
-                                && !seeding
-                                && !group_animated
-                                && item_eid >= baseline
-                            {
-                                let stagger = slot.next_stagger();
-                                slot.arrived_segments.insert(
-                                    surf_key,
-                                    Arrival {
-                                        kind: EntranceKind::Item,
-                                        stagger,
-                                    },
-                                );
-                            }
+                            candidate_group_keys.insert(grp_key.clone());
+                            candidate_rows.push((grp_key, EntranceKind::Item));
                         }
                     }
                 }
             }
         }
+
+        let row_window = visible_window_range(candidate_rows.len(), is_initial_open, scroll_ratio);
+        let mut animated_groups: HashSet<String> = HashSet::new();
+        let mut batch: u8 = 0;
+        for (idx, (key, kind)) in candidate_rows.into_iter().enumerate() {
+            if !row_window.contains(&idx) {
+                continue;
+            }
+            if candidate_group_keys.contains(&key) {
+                animated_groups.insert(key.clone());
+            }
+            let stagger = batch.min(MAX_STAGGER_INDEX);
+            batch = batch.saturating_add(1);
+            slot.arrived_segments.insert(key, Arrival { kind, stagger });
+        }
+
+        // Pass 2: track individual steps and inline cards inside ActivityGroups. When the enclosing
+        // group container is already animating in this frame, mark its initial steps seen without
+        // nesting a second opacity/offset ramp inside it.
+        let mut step_candidates: Vec<(String, EntranceKind)> = Vec::new();
+        for part in parts.iter().skip(skip_count) {
+            let TranscriptPart::Segment(TranscriptSegment::ActivityGroup { id, items, .. }) = part
+            else {
+                continue;
+            };
+            let grp_key = group_item_key(id);
+            let group_animated = animated_groups.contains(&grp_key);
+            let group_was_bulk_skipped = candidate_group_keys.contains(&grp_key) && !group_animated;
+
+            for (item_idx, item) in items.iter().enumerate() {
+                let (step_key, live_call_id) = match item {
+                    ActivityItem::Thinking {
+                        entry_id,
+                        block_index,
+                        ..
+                    } => (thinking_step_key(*entry_id, *block_index), None),
+                    ActivityItem::Tool {
+                        entry_id, call_id, ..
+                    } => (
+                        tool_step_key(*entry_id, item_idx, call_id),
+                        (!call_id.is_empty()).then_some(*call_id),
+                    ),
+                    ActivityItem::OrphanToolResult { entry } => (orphan_tool_key(entry.id()), None),
+                };
+
+                if slot.seen_segments.insert(step_key.clone())
+                    && !group_animated
+                    && !group_was_bulk_skipped
+                {
+                    let handed_off =
+                        live_call_id.is_some_and(|cid| slot.seen_live_calls.remove(cid));
+                    if !handed_off {
+                        step_candidates.push((step_key, EntranceKind::Step));
+                    }
+                } else if let Some(cid) = live_call_id {
+                    slot.seen_live_calls.remove(cid);
+                }
+
+                if let Some(art) = inline_artifact::published(item) {
+                    let art_key = inline_artifact_key(&art.call_id);
+                    if slot.seen_segments.insert(art_key.clone())
+                        && !group_animated
+                        && !group_was_bulk_skipped
+                    {
+                        step_candidates.push((art_key, EntranceKind::Item));
+                    }
+                } else if let ActivityItem::Tool {
+                    call_id,
+                    name,
+                    is_error,
+                    ..
+                } = item
+                    && *name == "ui"
+                    && !*is_error
+                    && let Some(surface) = room
+                        .surfaces
+                        .values()
+                        .find(|sv| !sv.call_id.is_empty() && sv.call_id == *call_id)
+                {
+                    let surf_key = inline_surface_key(&surface.id);
+                    if slot.seen_segments.insert(surf_key.clone())
+                        && !group_animated
+                        && !group_was_bulk_skipped
+                    {
+                        step_candidates.push((surf_key, EntranceKind::Item));
+                    }
+                }
+            }
+        }
+
+        let step_window = visible_window_range(step_candidates.len(), false, None);
+        for (idx, (key, kind)) in step_candidates.into_iter().enumerate() {
+            if !step_window.contains(&idx) {
+                continue;
+            }
+            let stagger = batch.min(MAX_STAGGER_INDEX);
+            batch = batch.saturating_add(1);
+            slot.arrived_segments.insert(key, Arrival { kind, stagger });
+        }
+
         // Never carry a live-text handoff suppression past the frame whose segments were synced.
         slot.just_finished_live_text = false;
     }
 
-    /// Looks up the arrival spec for a segment/step/inline-card item key, if it arrived live.
+    /// Looks up the arrival spec for a segment/step/inline-card item key, if it is animated.
     pub(crate) fn segment_arrival(&self, pane_key: &str, item_key: &str) -> Option<Arrival> {
         self.panes
             .borrow()
@@ -587,27 +606,13 @@ impl TranscriptMotionState {
             .and_then(|slot| slot.arrived_segments.get(item_key).copied())
     }
 
-    /// Looks up the arrival spec for a live/outer item key, if it arrived live.
+    /// Looks up the arrival spec for a live/outer item key, if it is animated.
     pub(crate) fn live_arrival(&self, pane_key: &str, item_key: &str) -> Option<Arrival> {
         self.panes
             .borrow()
             .get(pane_key)
             .and_then(|slot| slot.arrived_live.get(item_key).copied())
     }
-}
-
-fn activity_group_max_entry_id(items: &[ActivityItem<'_>]) -> u64 {
-    items
-        .iter()
-        .map(|item| match item {
-            ActivityItem::Thinking { entry_id, .. } => *entry_id,
-            ActivityItem::Tool {
-                entry_id, result, ..
-            } => result.map_or(*entry_id, |r| (*entry_id).max(r.id())),
-            ActivityItem::OrphanToolResult { entry } => entry.id(),
-        })
-        .max()
-        .unwrap_or(0)
 }
 
 pub(crate) fn entry_item_key(eid: u64) -> String {
@@ -651,7 +656,7 @@ pub(crate) fn inline_surface_key(surface_id: &str) -> String {
 /// Always disables Rune's implicit default 300 ms `Transition::opacity()` (and 180 ms
 /// `REDUCED_FADE`) on the element and its mounting subtree via `Transition::none()` +
 /// `mount_whole()`, so our [`Sequence`] never doubles with an implicit fade and Reduced motion /
-/// settled items land immediately with zero wakes — while later nested entrances and tool-body
+/// offscreen items land immediately with zero wakes — while later nested entrances and tool-body
 /// growth inside the already-mounted element continue to animate normally.
 pub(crate) fn apply_entrance(el: El, s: &DesktopState, arrival: Option<Arrival>) -> El {
     let el = el.transition(Transition::none()).mount_whole();
