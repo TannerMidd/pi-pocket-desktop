@@ -1,3 +1,4 @@
+mod agy_defaults;
 mod capabilities;
 mod discover;
 mod inspector;
@@ -16,6 +17,7 @@ use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
 use self::widgets::{badge_pill, secondary_icon_button};
+pub use self::agy_defaults::render_agy_defaults_sheet;
 use self::discover::render_discover_tab;
 use self::installed::render_installed_tab;
 use self::updates::render_updates_tab;

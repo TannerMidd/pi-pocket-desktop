@@ -468,6 +468,14 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
             "Thresholds, defaults & workspace",
         );
     }
+    if access.is_owner && access.agy_available {
+        push_act(
+            &mut rows,
+            "agy-defaults",
+            "Antigravity defaults",
+            "Owner-wide model & guardrails",
+        );
+    }
     push_act(
         &mut rows,
         "extensions",
@@ -1746,5 +1754,15 @@ mod b223c_tests {
             issues.len()
         );
     }
+    #[test]
+    fn p229_antigravity_defaults_row_shows_for_owner_in_app_menu() {
+        let (st, _rx) = menu_state("owner", true);
+        let rt = run(st, VIEW);
+        assert!(
+            has_key(&rt, "smenu-act-agy-defaults"),
+            "P-229: owner app menu must list Antigravity defaults"
+        );
+    }
+
 }
 

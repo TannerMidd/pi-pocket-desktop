@@ -21,6 +21,7 @@ use crate::ui::overlays::{
 };
 
 use super::widgets::{truncate_chars, empty_state_box, modal_close_button, parity_modal_header_with_actions, icon_primary_button, trailing_icon_primary_button, icon_secondary_button, icon_danger_button};
+use crate::ui::sheets_extensions::render_agy_defaults_sheet;
 use super::{EDIT_PREFIX, close_parity_overlay};
 
 // ===========================================================================
@@ -32,6 +33,39 @@ fn is_agy_running(run: &AgyRunSummary) -> bool {
         run.status.to_ascii_lowercase().as_str(),
         "running" | "queued" | "pending" | "starting" | "active"
     ) || (run.ended_at.is_none() && run.outcome.is_empty() && run.status != "finished")
+}
+
+
+/// Owner-wide Antigravity defaults sheet (P-229): model and agent catalogs and guardrails.
+pub(super) fn push_agy_defaults(
+    overlays: &mut Vec<El>,
+    s: &DesktopState,
+    k: &Kit,
+    t: &PocketTokens,
+) {
+    let header = parity_modal_header_with_actions(
+        &icons::SPARKLE,
+        t.spark,
+        "Antigravity defaults",
+        Some("Owner-wide model, agent & guardrails"),
+        Vec::new(),
+        t,
+    );
+    let card = col()
+        .w_full()
+        .min_h(0.0)
+        .child(header)
+        .child(render_agy_defaults_sheet(s, k));
+    push_modal(
+        overlays,
+        "agy-defaults",
+        700.0,
+        660.0,
+        false,
+        t,
+        card,
+        close_parity_overlay,
+    );
 }
 
 pub(super) fn push_agy_runs(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {

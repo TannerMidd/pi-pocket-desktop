@@ -170,6 +170,7 @@ impl DesktopState {
                     });
                 }
             }
+            "agy-defaults" => self.open_overlay(Overlay::AgyDefaults),
             "appearance" => self.app.active_modal = Some(ActiveModal::Appearance),
             "connect" => {
                 self.open_connect_modal();

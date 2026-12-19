@@ -699,6 +699,10 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         run_id: String,
     },
+    /// GET `/api/x/antigravity/models` and `/agents` for the defaults sheet pickers (P-229).
+    LoadAgyCatalogs {
+        refresh: bool,
+    },
     StopAgyRun {
         conv_id: ConversationId,
         run_id: String,
@@ -1161,7 +1165,8 @@ impl BackendCommand {
             | Self::StartAgyPolling { .. }
             | Self::StopAgyPolling
             | Self::LoadAgyDiff { .. }
-            | Self::LoadAgyRawOutput { .. } => true,
+            | Self::LoadAgyRawOutput { .. }
+            | Self::LoadAgyCatalogs { .. } => true,
             Self::StopAgyRun { .. }
             | Self::SteerAgyRun { .. } => false,
             // ── lane: pip_voice ───────────────────────────────────────────────
@@ -1191,6 +1196,15 @@ pub enum BackendEvent {
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
     // ── end of sessions.list lane header ──
+    /// The Antigravity model and agent catalogs for the defaults sheet (P-229).
+    AgyCatalogsLoaded {
+        models: pp_protocol::types::AgyModelsResponse,
+        agents: pp_protocol::types::AgyAgentsResponse,
+    },
+    /// Loading the Antigravity catalogs failed (P-229).
+    AgyCatalogsFailed {
+        error: String,
+    },
     /// A Pi CLI session to look at before it is continued (P-027).
     PiSessionPreviewLoaded {
         path: String,

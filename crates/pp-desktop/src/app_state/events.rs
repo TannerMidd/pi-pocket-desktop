@@ -131,6 +131,7 @@ impl DesktopState {
                 apply_server_event(&mut self.app, sev);
                 if is_action_error {
                     self.notes_saving = None;
+                    self.agy_defaults.saving = false;
                 }
                 if pi_sessions_loaded {
                     self.ensure_pi_session_selection();
@@ -1515,6 +1516,12 @@ impl DesktopState {
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.
             // ── end of agy lane header ──
+            BackendEvent::AgyCatalogsLoaded { models, agents } => {
+                self.apply_agy_catalogs(models, agents);
+            }
+            BackendEvent::AgyCatalogsFailed { error } => {
+                self.agy_catalogs_failed(error);
+            }
             BackendEvent::AgyRunsStatus {
                 conv_id,
                 eligible,

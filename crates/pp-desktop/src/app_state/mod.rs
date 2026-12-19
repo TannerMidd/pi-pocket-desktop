@@ -52,7 +52,10 @@ pub struct PiSessionsUiState {
     pub error: Option<String>,
 }
 
-pub use agy::{AgyRunViewerState, merge_agy_steps_response};
+pub use agy::{
+    AGY_CUSTOM, AGY_SETTINGS_SLUG, AgyDefaultsState, AgyInvalidField, AgyRunViewerState,
+    agy_has_baked_effort, agy_model_groups, merge_agy_steps_response,
+};
 pub use composer::{
     ComposerInputState, PipQuote, ReplySelection, SendingMessage, SessionAttachments,
 };
@@ -206,6 +209,7 @@ pub enum Overlay {
     FilterTags,
     AgyRuns,
     AgyRunView,
+    AgyDefaults,
     AskSomeone,
     Updates,
     SessionCleanup,
@@ -388,6 +392,8 @@ pub struct DesktopState {
     pub artifact_viewer: Option<ArtifactViewerState>,
     pub artifact_contents: HashMap<String, String>,
     pub agy_run_viewer: Option<Box<AgyRunViewerState>>,
+    /// Owner-wide Antigravity defaults sheet state (P-229).
+    pub agy_defaults: Box<AgyDefaultsState>,
     pub agy_expanded_steps: HashSet<String>,
     pub agy_step_diffs: HashMap<String, String>,
     pub agy_stop_armed: bool,
@@ -873,6 +879,7 @@ impl DesktopState {
             artifact_viewer: None,
             artifact_contents: HashMap::new(),
             agy_run_viewer: None,
+            agy_defaults: Box::default(),
             agy_expanded_steps: HashSet::new(),
             agy_step_diffs: HashMap::new(),
             agy_stop_armed: false,
@@ -2209,6 +2216,11 @@ impl DesktopState {
                 self.overlay = None;
                 self.app.active_modal = Some(ActiveModal::Shortcuts);
             }
+            Overlay::AgyDefaults => {
+                self.app.active_modal = None;
+                self.overlay = Some(Overlay::AgyDefaults);
+                self.reset_agy_defaults_sheet();
+            }
             other => {
                 self.app.active_modal = None;
                 self.overlay = Some(other);
@@ -2249,6 +2261,9 @@ impl DesktopState {
                     .insert(edit_key, TextEdit::new(&val_str));
             }
             self.ext_setting_drafts.remove(slug);
+        }
+        if slug == AGY_SETTINGS_SLUG || slug == "pocket-antigravity" {
+            self.sync_agy_defaults_from_schema();
         }
     }
 

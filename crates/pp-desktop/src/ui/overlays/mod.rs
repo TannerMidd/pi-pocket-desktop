@@ -134,6 +134,13 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
         owner_only: false,
     },
     ParityActionSpec {
+        id: "agy-defaults",
+        title: "Antigravity defaults",
+        subtitle: "Owner-wide model, agent & guardrails",
+        badge: "Agy",
+        owner_only: true,
+    },
+    ParityActionSpec {
         id: "ask-someone",
         title: "Questions for Others",
         subtitle: "Manage external questions, links, and received answers",
@@ -915,6 +922,19 @@ mod scroll_tests {
                 "ContextInfo/ShortViewport",
             );
         }
+    }
+
+    #[test]
+    fn p229_antigravity_defaults_action_is_in_launcher_and_opens_sheet() {
+        let mut st = make_rich_state();
+        st.app.user.role = "owner".into();
+        let items = query_launcher_augmented(&st, ">antigravity defaults");
+        let item = items
+            .iter()
+            .find(|it| it.id == "action:agy-defaults")
+            .unwrap_or_else(|| panic!("expected Antigravity defaults in launcher: {items:?}"));
+        assert_eq!(item.title, "Antigravity defaults");
+        assert_eq!(item.badge, "Agy");
     }
 
     #[test]

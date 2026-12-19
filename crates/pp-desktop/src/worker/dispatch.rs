@@ -409,6 +409,7 @@ async fn handle_command(
         | BackendCommand::LoadAgySteps { .. }
         | BackendCommand::LoadAgyDiff { .. }
         | BackendCommand::LoadAgyRawOutput { .. }
+        | BackendCommand::LoadAgyCatalogs { .. }
         | BackendCommand::StopAgyRun { .. }
         | BackendCommand::SteerAgyRun { .. }) => {
             cmd_agy::handle(client, emit, emit_srv, cmd).await?;
