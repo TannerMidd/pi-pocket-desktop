@@ -291,18 +291,7 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
             move |st, tx| open_url(st, tx, &notes),
         ));
     } else if !u.busy() {
-        let label = if u.checking { "Checking…" } else { "Check now" };
-        actions = actions
-            .child(button(
-                "app-update-check",
-                Some(&icons::RELOAD),
-                label,
-                false,
-                k,
-                t,
-                |st, _| st.check_app_update_now(),
-            ))
-            .child(button(
+        actions = actions.child(button(
                 "app-update-releases",
                 Some(&icons::EXTERNAL),
                 "All releases",
@@ -344,7 +333,7 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
 mod tests {
     use rune::{Env, Runtime};
 
-    use crate::app_state::{DesktopState, Overlay};
+    use crate::app_state::DesktopState;
     use crate::text_flow::check::assert_no_horizontal_overflow;
     use crate::updater::{AppUpdateState, ManualSteps, Release, UpdateResult};
     use crate::worker::{BackendCommand, BackendEvent, LaunchConfig};
@@ -364,6 +353,12 @@ mod tests {
     /// The Updates screen with the app update state `u`.
     #[inline(never)]
     fn screen(u: AppUpdateState, busy_session: bool) -> (Runtime<DesktopState>, Rx) {
+        screen_as(u, busy_session, "owner")
+    }
+
+    /// The Updates screen for a person with `role`, opened as the menu opens it.
+    #[inline(never)]
+    fn screen_as(u: AppUpdateState, busy_session: bool, role: &str) -> (Runtime<DesktopState>, Rx) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cfg = LaunchConfig {
             url: None,
@@ -376,14 +371,16 @@ mod tests {
         };
         let mut rt = crate::build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
         rt.frame(0.0);
+        let role = role.to_string();
         rt.update(move |st, _| {
             st.cmd_tx = Some(tx);
             st.app.demo_mode = false;
             *st.app_update = u;
+            st.app.user.role = role;
             for sess in &mut st.app.sessions {
                 sess.busy = busy_session;
             }
-            st.open_overlay(Overlay::Updates);
+            st.run_named_action("updates");
         });
         for _ in 0..3 {
             rt.frame(0.1);
@@ -435,12 +432,15 @@ mod tests {
         assert!(!has_key(&rt, "app-update-apply"));
         assert_no_horizontal_overflow(&rt, "app-update", "up to date");
         drain(&mut rx);
-        click(&mut rt, "app-update-check");
+        click(&mut rt, "updates-check-now");
+        let cmds = drain(&mut rx);
         assert!(
-            drain(&mut rx)
-                .iter()
-                .any(|c| matches!(c, BackendCommand::CheckAppUpdate)),
-            "Check now asks the worker"
+            cmds.iter().any(|c| matches!(c, BackendCommand::CheckAppUpdate)),
+            "CU-01: the header's Check now checks the app: {cmds:?}"
+        );
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::CheckUpdates)),
+            "CU-01: and the server, for its owner: {cmds:?}"
         );
         assert!(rt.state.app_update.checking);
     }
@@ -590,5 +590,148 @@ mod tests {
         rt.frame(0.6);
         assert!(texts(&rt).contains("no connection"));
         assert_eq!(rt.state.app_update.progress, None);
+    }
+
+    /// The elements named "Check now" (or "Checking…", the same button while it works).
+    fn check_buttons(rt: &Runtime<DesktopState>) -> usize {
+        rt.elements()
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && matches!(e.label.as_deref(), Some("Check now" | "Checking…"))
+            })
+            .count()
+    }
+
+    #[inline(never)]
+    fn owner_check_buttons(u: AppUpdateState) -> usize {
+        let (rt, _rx) = screen(u, false);
+        check_buttons(&rt)
+    }
+
+    /// CU-01: the owner's screen has exactly 1 "Check now" in every state.
+    #[test]
+    fn upd_cu01_one_check_now_in_every_owner_state() {
+        let states = [
+            AppUpdateState::default(),
+            AppUpdateState {
+                checked: true,
+                ..AppUpdateState::default()
+            },
+            AppUpdateState {
+                checking: true,
+                ..AppUpdateState::default()
+            },
+            AppUpdateState {
+                checked: true,
+                latest: Some(release()),
+                ..AppUpdateState::default()
+            },
+            AppUpdateState {
+                latest: Some(release()),
+                progress: Some((1, Some(10))),
+                ..AppUpdateState::default()
+            },
+            AppUpdateState {
+                latest: Some(release()),
+                apply_error: Some("failed".into()),
+                ..AppUpdateState::default()
+            },
+            AppUpdateState {
+                latest: Some(release()),
+                manual: Some(ManualSteps {
+                    reason: "r".into(),
+                    command: Some("c".into()),
+                    url: release().notes_url,
+                }),
+                ..AppUpdateState::default()
+            },
+            AppUpdateState {
+                check_error: Some("Could not check".into()),
+                ..AppUpdateState::default()
+            },
+        ];
+        for (i, u) in states.into_iter().enumerate() {
+            assert_eq!(owner_check_buttons(u), 1, "state {i}");
+        }
+    }
+
+    /// CU-01: while "<version> is available" shows, the header still re-checks the app.
+    #[test]
+    fn upd_cu01_check_now_rechecks_the_app_when_an_update_shows() {
+        let (mut rt, mut rx) = screen(
+            AppUpdateState {
+                checked: true,
+                latest: Some(release()),
+                ..AppUpdateState::default()
+            },
+            false,
+        );
+        drain(&mut rx);
+        click(&mut rt, "updates-check-now");
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::CheckAppUpdate)),
+            "{cmds:?}"
+        );
+    }
+
+    /// CU-02: a person who is not the owner sees only this app's update; no server request.
+    #[test]
+    fn upd_cu02_non_owner_sees_only_the_app_section() {
+        let (mut rt, mut rx) = screen_as(
+            AppUpdateState {
+                checked: true,
+                ..AppUpdateState::default()
+            },
+            false,
+            "member",
+        );
+        let opened = drain(&mut rx);
+        assert!(
+            !opened
+                .iter()
+                .any(|c| matches!(c, BackendCommand::LoadUpdatesStatus | BackendCommand::CheckUpdates)),
+            "no server request for a non-owner: {opened:?}"
+        );
+        let all = texts(&rt);
+        assert!(all.contains("Update Pi Pocket Desktop"), "{all}");
+        assert!(has_key(&rt, "app-update"), "the app section");
+        assert!(all.contains("Up to date"), "{all}");
+        for server in ["Checking server update status", "Unknown extension route", "Update & Restart", "Loading update status"] {
+            assert!(!all.contains(server), "no server part ({server}): {all}");
+        }
+        assert!(!has_key(&rt, "updates-try-again"), "no server error card");
+        assert_eq!(check_buttons(&rt), 1);
+        assert_no_horizontal_overflow(&rt, "updates-modal", "non-owner screen");
+
+        click(&mut rt, "updates-check-now");
+        let cmds = drain(&mut rx);
+        assert!(cmds.iter().any(|c| matches!(c, BackendCommand::CheckAppUpdate)), "{cmds:?}");
+        assert!(
+            !cmds.iter().any(|c| matches!(c, BackendCommand::CheckUpdates)),
+            "the app check only: {cmds:?}"
+        );
+    }
+
+    /// CU-02: the remote case: a person on someone else's server updates their own app.
+    #[test]
+    fn upd_cu02_non_owner_can_start_the_app_update() {
+        let (mut rt, mut rx) = screen_as(
+            AppUpdateState {
+                checked: true,
+                latest: Some(release()),
+                ..AppUpdateState::default()
+            },
+            false,
+            "viewer",
+        );
+        drain(&mut rx);
+        click(&mut rt, "app-update-apply");
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::ApplyAppUpdate { .. })),
+            "{cmds:?}"
+        );
     }
 }

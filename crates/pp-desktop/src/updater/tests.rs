@@ -872,3 +872,46 @@ fn upd_seam_after_start_calls_each_platform_hook() {
     assert_eq!(after_start_on(&InstallKind::Other, &cache, true), None, "it shows once");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A refused download is deleted from the cache; a `Manual` outcome keeps the file for its steps.
+#[test]
+fn upd_fix1_refused_download_is_deleted_manual_keeps_it() {
+    let dir = test_dir("discard");
+    let app = dir.join("Pi_Pocket.AppImage");
+    let download = dir.join("download");
+    script(&app, "0.1.0");
+    script(&download, "0.1.5");
+    let err = wiring::apply_or_discard(
+        &InstallKind::AppImage { path: app.clone() },
+        &download,
+        &appimage_release("0.2.0"),
+    )
+    .expect_err("wrong version");
+    assert!(matches!(err, UpdateError::Io(_)), "{err:?}");
+    assert!(!download.exists(), "the refused file is deleted");
+    assert!(app.is_file(), "the app stays");
+
+    // A read-only folder gives `Manual`, whose steps use the file: it stays.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let app_dir = dir.join("ro");
+        std::fs::create_dir_all(&app_dir).expect("dir");
+        let app = app_dir.join("Pi_Pocket.AppImage");
+        script(&app, "0.1.0");
+        script(&download, "0.2.0");
+        std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(0o555)).expect("ro");
+        if std::fs::write(app_dir.join("probe"), b"x").is_err() {
+            let outcome = wiring::apply_or_discard(
+                &InstallKind::AppImage { path: app },
+                &download,
+                &appimage_release("0.2.0"),
+            )
+            .expect("manual");
+            assert!(matches!(outcome, ApplyOutcome::Manual { .. }), "{outcome:?}");
+            assert!(download.is_file(), "Manual keeps the file");
+        }
+        std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(0o755)).expect("rw");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

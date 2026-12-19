@@ -227,9 +227,23 @@ async fn download_and_apply(
     let file = super::download_verified(&asset, release, &cache, &progress).await?;
     emit(BackendEvent::AppUpdateInstalling);
     let release = release.clone();
-    tokio::task::spawn_blocking(move || super::apply(&kind, &file, &release))
+    tokio::task::spawn_blocking(move || apply_or_discard(&kind, &file, &release))
         .await
         .map_err(|e| UpdateError::Io(e.to_string()))?
+}
+
+/// Installs `file`; a refused file is deleted, so it never stays in the cache. `Manual` keeps it,
+/// because its steps use it.
+pub(super) fn apply_or_discard(
+    kind: &InstallKind,
+    file: &std::path::Path,
+    release: &Release,
+) -> Result<ApplyOutcome, UpdateError> {
+    let result = super::apply(kind, file, release);
+    if result.is_err() {
+        let _ = std::fs::remove_file(file);
+    }
+    result
 }
 
 /// The command for `cmd` that outlives the app: its own process group (Unix), no window
