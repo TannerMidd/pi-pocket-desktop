@@ -97,7 +97,7 @@ fetch_pinned() {
         return 0
     fi
     echo "==> Downloading $url" >&2
-    curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 \
+    curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 10 --proto '=https' --tlsv1.2 \
         -o "$file.part.$$" "$url"
     if ! echo "$sha  $file.part.$$" | sha256sum -c --status -; then
         rm -f "$file.part.$$"

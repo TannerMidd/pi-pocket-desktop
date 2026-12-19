@@ -216,7 +216,9 @@ jobs:
           cp assets/pi-pocket-desktop.svg "$STAGE/assets/"
           cp LICENSE THIRD-PARTY-NOTICES "$STAGE/"
           NODE_TGZ="node-v${NODE_VERSION}-darwin-${ARCH}.tar.gz"
-          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" -o "$NODE_TGZ"
+          # --retry-all-errors: also a failed DNS lookup (dry run 4: "Could not resolve host").
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 10 \
+            --proto '=https' --tlsv1.2 "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" -o "$NODE_TGZ"
           echo "${NODE_SHA}  ${NODE_TGZ}" | shasum -a 256 -c -
           tar -xzf "$NODE_TGZ" --strip-components=1 -C "$STAGE/node"
           rm -rf "$STAGE/node/include" "$STAGE/node/share/doc" "$NODE_TGZ"
@@ -296,7 +298,8 @@ jobs:
           Copy-Item "LICENSE", "THIRD-PARTY-NOTICES" "$stage\"
 
           $nodeZip = "node-v$($env:NODE_VERSION)-win-x64.zip"
-          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($env:NODE_VERSION)/$nodeZip" -OutFile $nodeZip
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($env:NODE_VERSION)/$nodeZip" -OutFile $nodeZip `
+            -MaximumRetryCount 5 -RetryIntervalSec 10
           $actual = (Get-FileHash -Algorithm SHA256 $nodeZip).Hash.ToLower()
           $expected = "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"
           if ($actual -ne $expected) { throw "Node SHA-256 mismatch: $actual != $expected" }
