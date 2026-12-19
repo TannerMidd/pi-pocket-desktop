@@ -485,25 +485,32 @@ where
 }
 
 /// Native animation motion preference (`web/theme.js` `motion`, P-054).
-/// `Auto` follows the system's reduced-motion setting; `Full` always animates working marks;
-/// `Reduced` holds them still.
+/// `Auto` follows the system's reduced-motion setting; `Full` always animates; `Fluid` adds
+/// spring motion with gentle overshoot (`damping 0.78`, matching web `--ease-spring`); `Reduced`
+/// holds motion still.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MotionPref {
     #[default]
     Auto,
     Full,
+    Fluid,
     Reduced,
 }
 
 impl MotionPref {
-    pub const ALL: &'static [MotionPref] =
-        &[MotionPref::Auto, MotionPref::Full, MotionPref::Reduced];
+    pub const ALL: &'static [MotionPref] = &[
+        MotionPref::Auto,
+        MotionPref::Full,
+        MotionPref::Fluid,
+        MotionPref::Reduced,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Full => "full",
+            Self::Fluid => "fluid",
             Self::Reduced => "reduced",
         }
     }
@@ -512,6 +519,7 @@ impl MotionPref {
         match self {
             Self::Auto => "Auto",
             Self::Full => "Full",
+            Self::Fluid => "Fluid",
             Self::Reduced => "Reduced",
         }
     }
@@ -519,7 +527,8 @@ impl MotionPref {
     pub fn from_id(id: &str) -> Option<Self> {
         match id.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
-            "full" | "fluid" => Some(Self::Full),
+            "full" => Some(Self::Full),
+            "fluid" => Some(Self::Fluid),
             "reduced" => Some(Self::Reduced),
             _ => None,
         }
@@ -535,6 +544,112 @@ where
         .as_str()
         .and_then(MotionPref::from_id)
         .unwrap_or_default())
+}
+
+/// Where PiP opens (`web/theme.js` `pip`, `web/sheets/appearance.js` "PiP"):
+/// `Floating` (default) opens a corner floating window over the app; `Board` opens PiP's own
+/// conversation in the session's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PipMode {
+    #[default]
+    Floating,
+    Board,
+}
+
+impl PipMode {
+    pub const ALL: &'static [PipMode] = &[PipMode::Floating, PipMode::Board];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Floating => "floating",
+            Self::Board => "board",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Floating => "Floating",
+            Self::Board => "Board",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "floating" => Some(Self::Floating),
+            "board" => Some(Self::Board),
+            _ => None,
+        }
+    }
+}
+
+fn deserialize_pip_mode<'de, D>(deserializer: D) -> Result<PipMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(PipMode::from_id)
+        .unwrap_or_default())
+}
+
+/// Local code/text ligatures preference (`web/style.css` `--ligatures: none`, `web/sheets/appearance.js`).
+/// `Theme` (default) follows the active server theme's `typography.ligatures` (off by default,
+/// matching web); `On` and `Off` override it locally for all active families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CodeLigaturesPref {
+    #[default]
+    Theme,
+    On,
+    Off,
+}
+
+impl CodeLigaturesPref {
+    pub const ALL: &'static [CodeLigaturesPref] = &[
+        CodeLigaturesPref::Theme,
+        CodeLigaturesPref::On,
+        CodeLigaturesPref::Off,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "Theme",
+            Self::On => "On",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "theme" | "auto" => Some(Self::Theme),
+            "on" | "true" | "contextual" | "normal" => Some(Self::On),
+            "off" | "false" | "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
+fn deserialize_code_ligatures_pref<'de, D>(deserializer: D) -> Result<CodeLigaturesPref, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Bool(true) => CodeLigaturesPref::On,
+        serde_json::Value::Bool(false) => CodeLigaturesPref::Off,
+        serde_json::Value::String(s) => CodeLigaturesPref::from_id(&s).unwrap_or_default(),
+        _ => CodeLigaturesPref::default(),
+    })
 }
 
 /// How running and finished tool calls (and pending `!` shell rows) behave in the transcript.
@@ -819,6 +934,18 @@ pub struct LocalPrefs {
     /// Wait for fresh updates before showing a cached session you return to (`web/theme.js` `waitForUpdates`, P-055).
     #[serde(default)]
     pub wait_for_updates: bool,
+    /// Where PiP opens: floating corner window or full conversation view (`web/theme.js` `pip`).
+    #[serde(default, deserialize_with = "deserialize_pip_mode")]
+    pub pip_mode: PipMode,
+    /// Local code ligatures preference: follow server theme (default, off) or override on/off.
+    #[serde(default, deserialize_with = "deserialize_code_ligatures_pref")]
+    pub code_ligatures: CodeLigaturesPref,
+    /// Remembered floating PiP size `(width, height)` in points (`web/pip-window.js`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pip_floating_size: Option<(f32, f32)>,
+    /// Remembered floating PiP drag offset `(dx, dy)` from the bottom-right anchor in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pip_floating_offset: Option<(f32, f32)>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -973,6 +1100,10 @@ impl Default for LocalPrefs {
             tool_calls: ToolCallsPref::default(),
             folded_lessons: FoldedLessons::default(),
             wait_for_updates: false,
+            pip_mode: PipMode::default(),
+            code_ligatures: CodeLigaturesPref::default(),
+            pip_floating_size: None,
+            pip_floating_offset: None,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1163,6 +1294,7 @@ impl LocalPrefs {
         prefs.trim_presentation_mode();
         prefs.trim_status_slots();
         prefs.trim_composer_slots();
+        prefs.trim_pip_geometry();
         prefs
     }
 
@@ -1383,6 +1515,25 @@ impl LocalPrefs {
             .take(MAX_STATUS_SLOTS)
             .map(str::to_string)
             .collect();
+    }
+
+    /// Sanitizes remembered floating PiP dimensions and drag offset on load.
+    fn trim_pip_geometry(&mut self) {
+        if let Some((w, h)) = self.pip_floating_size {
+            if !w.is_finite() || !h.is_finite() || w < 240.0 || h < 200.0 {
+                self.pip_floating_size = None;
+            } else {
+                self.pip_floating_size = Some((w.clamp(320.0, 800.0), h.clamp(260.0, 1200.0)));
+            }
+        }
+        if let Some((dx, dy)) = self.pip_floating_offset {
+            if !dx.is_finite() || !dy.is_finite() {
+                self.pip_floating_offset = None;
+            } else {
+                self.pip_floating_offset =
+                    Some((dx.clamp(-4000.0, 4000.0), dy.clamp(-4000.0, 4000.0)));
+            }
+        }
     }
 }
 
@@ -2251,21 +2402,56 @@ mod tests {
         let loaded_fold = LocalPrefs::load_from(&path);
         assert_eq!(loaded_fold.tool_calls, ToolCallsPref::FoldWhenFinished);
 
-        // Web "fluid" maps to Full; unknown enum values fall back to defaults without corrupting file.
+        // Web "fluid" maps to MotionPref::Fluid; unknown enum values fall back to defaults without corrupting file.
         fs::write(
             &path,
-            r#"{"motion":"fluid","toolCalls":"fold-when-finished","foldedLessons":"unknown-mode"}"#,
+            r#"{"motion":"fluid","toolCalls":"fold-when-finished","foldedLessons":"unknown-mode","pipMode":"board","codeLigatures":"on"}"#,
         )
         .unwrap();
         let lenient = LocalPrefs::load_from(&path);
-        assert_eq!(lenient.motion, MotionPref::Full);
+        assert_eq!(lenient.motion, MotionPref::Fluid);
         assert_eq!(lenient.tool_calls, ToolCallsPref::FoldWhenFinished);
         assert_eq!(lenient.folded_lessons, FoldedLessons::Card);
+        assert_eq!(lenient.pip_mode, PipMode::Board);
+        assert_eq!(lenient.code_ligatures, CodeLigaturesPref::On);
 
-        fs::write(&path, r#"{"motion":"bogus","toolCalls":"bogus"}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"motion":"bogus","toolCalls":"bogus","pipMode":"bogus","codeLigatures":"bogus"}"#,
+        )
+        .unwrap();
         let unknown = LocalPrefs::load_from(&path);
         assert_eq!(unknown.motion, MotionPref::Auto);
         assert_eq!(unknown.tool_calls, ToolCallsPref::StayOpen);
+        assert_eq!(unknown.pip_mode, PipMode::Floating);
+        assert_eq!(unknown.code_ligatures, CodeLigaturesPref::Theme);
+
+        // Floating PiP geometry & new appearance prefs roundtrip cleanly.
+        let alpha7 = LocalPrefs {
+            motion: MotionPref::Fluid,
+            pip_mode: PipMode::Board,
+            code_ligatures: CodeLigaturesPref::Off,
+            pip_floating_size: Some((520.0, 610.0)),
+            pip_floating_offset: Some((-40.0, -24.0)),
+            ..LocalPrefs::default()
+        };
+        alpha7.save_to(&path).expect("save alpha7 prefs");
+        let loaded_a7 = LocalPrefs::load_from(&path);
+        assert_eq!(loaded_a7.motion, MotionPref::Fluid);
+        assert_eq!(loaded_a7.pip_mode, PipMode::Board);
+        assert_eq!(loaded_a7.code_ligatures, CodeLigaturesPref::Off);
+        assert_eq!(loaded_a7.pip_floating_size, Some((520.0, 610.0)));
+        assert_eq!(loaded_a7.pip_floating_offset, Some((-40.0, -24.0)));
+
+        // Out-of-range floating PiP size is dropped rather than poisoning layout.
+        fs::write(
+            &path,
+            r#"{"pipFloatingSize":[10.0,20.0],"codeLigatures":true}"#,
+        )
+        .unwrap();
+        let sanitized = LocalPrefs::load_from(&path);
+        assert_eq!(sanitized.pip_floating_size, None);
+        assert_eq!(sanitized.code_ligatures, CodeLigaturesPref::On);
 
         let _ = fs::remove_dir_all(&dir);
     }

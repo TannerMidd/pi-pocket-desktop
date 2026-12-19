@@ -843,6 +843,10 @@ pub struct AppState {
     pub folded_lessons: crate::prefs::FoldedLessons,
     /// Wait for fresh updates before showing a cached session you return to (P-055).
     pub wait_for_updates: bool,
+    /// Where PiP opens: floating corner window or full conversation view (`LocalPrefs::pip_mode`).
+    pub pip_mode: crate::prefs::PipMode,
+    /// Local code ligatures preference (`LocalPrefs::code_ligatures`).
+    pub code_ligatures: crate::prefs::CodeLigaturesPref,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -1096,6 +1100,8 @@ impl Default for AppState {
             tool_calls: crate::prefs::ToolCallsPref::default(),
             folded_lessons: crate::prefs::FoldedLessons::default(),
             wait_for_updates: false,
+            pip_mode: crate::prefs::PipMode::default(),
+            code_ligatures: crate::prefs::CodeLigaturesPref::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──

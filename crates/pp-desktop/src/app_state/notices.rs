@@ -293,8 +293,8 @@ impl DesktopState {
                 },
             ),
             ClickTarget::Pip => {
-                if self.app.inspector != InspectorTab::Pip {
-                    self.open_inspector(InspectorTab::Pip);
+                if !self.is_pip_shown() {
+                    self.open_pip();
                 }
             }
             ClickTarget::Home => {}

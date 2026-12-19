@@ -286,7 +286,7 @@ fn render_live_tool_slot(
         .border(1.0, mix(t.hair, border_tint, 0.45))
         .clip_rounded(t.r_card);
     if animate_height {
-        card = card.growth(motion::tool_card_growth());
+        card = card.growth(motion::tool_card_growth_for(s));
     }
     card = card.child(header);
 

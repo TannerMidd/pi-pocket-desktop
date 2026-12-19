@@ -34,7 +34,7 @@ pub(crate) fn push_modal<F>(
             .a11y_hidden(),
     );
 
-    let panel = card
+    let mut panel = card
         .key(format!("{key}-panel"))
         .role("dialog")
         .w_full()
@@ -51,6 +51,9 @@ pub(crate) fn push_modal<F>(
         )
         .clip_rounded(t.r_window)
         .modal(true, on_dismiss);
+    if let Some(tr) = crate::ui::transcript::motion::modal_transition() {
+        panel = panel.transition(tr);
+    }
 
     let frame = col()
         .key(format!("{key}-frame"))

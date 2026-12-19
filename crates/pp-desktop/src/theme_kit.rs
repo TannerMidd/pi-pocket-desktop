@@ -3,8 +3,8 @@
 use std::cell::{Cell, RefCell};
 
 use pp_state::{
-    AccentHue, Palette, PaletteDef, ServerTheme, ThemeLook, palette_at, palette_by_id,
-    split_palette_id,
+    AccentHue, CodeLigaturesPref, Palette, PaletteDef, ServerTheme, ThemeLook, palette_at,
+    palette_by_id, split_palette_id,
 };
 use rune::{Color, Cx, El, HelpLook, TextStyle, Tx};
 use rune_kit::{
@@ -698,10 +698,15 @@ impl ThemeFonts {
     pub fn from_state(state: &DesktopState) -> Self {
         let (app_sans, app_mono) = rune_theme_opencode::FAMILIES;
         let set = fonts_theme(state).and_then(|theme| theme.typography.as_ref());
+        let ligatures = match state.app.code_ligatures {
+            CodeLigaturesPref::On => Some(true),
+            CodeLigaturesPref::Off => Some(false),
+            CodeLigaturesPref::Theme => Some(set.is_some_and(|set| set.ligatures)),
+        };
         Self {
             sans: family_stack(set.and_then(|set| set.sans.as_deref()), app_sans),
             mono: family_stack(set.and_then(|set| set.mono.as_deref()), app_mono),
-            ligatures: set.map(|set| set.ligatures),
+            ligatures,
         }
     }
 
@@ -2555,6 +2560,60 @@ mod t96_tests {
                 && inter_off.contains(&(*b"clig", 0))
                 && inter_off.contains(&(*b"dlig", 0)),
             "X-218: ligatures off must apply to active sans font Inter: {inter_off:?}"
+        );
+    }
+
+    #[test]
+    fn alpha7_code_ligatures_pref_defaults_off_and_overrides_theme() {
+        // 1. Offline / no server theme: default `CodeLigaturesPref::Theme` matches web `--ligatures: none`.
+        let mut st = DesktopState::default();
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        assert_eq!(st.app.code_ligatures, pp_state::CodeLigaturesPref::Theme);
+
+        let mut rt = run_runtime(st);
+        poll(&mut rt, 1.0);
+        let mono_default = rt.family_features("IBM Plex Mono").to_vec();
+        assert!(
+            mono_default.contains(&(*b"calt", 0)) && mono_default.contains(&(*b"liga", 0)),
+            "default code ligatures with no server theme must match web off: {mono_default:?}"
+        );
+
+        // 2. Local `On` enables ligatures even without a custom server theme.
+        rt.update(|s, _| s.app.code_ligatures = pp_state::CodeLigaturesPref::On);
+        poll(&mut rt, 2.0);
+        let mono_on = rt.family_features("IBM Plex Mono").to_vec();
+        assert!(
+            mono_on.contains(&(*b"calt", 1)) && mono_on.contains(&(*b"liga", 1)),
+            "CodeLigaturesPref::On must enable calt/liga on active mono font: {mono_on:?}"
+        );
+
+        // 3. Server theme `slate` enables ligatures under `Theme`, while `Off` overrides it off.
+        let mut rt_themed = run_runtime(themed_state("slate"));
+        poll(&mut rt_themed, 1.0);
+        let fira_theme = rt_themed.family_features("Fira Code").to_vec();
+        assert!(
+            fira_theme.contains(&(*b"calt", 1)) && fira_theme.contains(&(*b"liga", 1)),
+            "CodeLigaturesPref::Theme must follow server theme ligatures=true: {fira_theme:?}"
+        );
+
+        rt_themed.update(|s, _| s.app.code_ligatures = pp_state::CodeLigaturesPref::Off);
+        poll(&mut rt_themed, 2.0);
+        let fira_off = rt_themed.family_features("Fira Code").to_vec();
+        assert!(
+            fira_off.contains(&(*b"calt", 0))
+                && fira_off.contains(&(*b"liga", 0))
+                && fira_off.contains(&(*b"clig", 0))
+                && fira_off.contains(&(*b"dlig", 0)),
+            "CodeLigaturesPref::Off must override server theme ligatures=true: {fira_off:?}"
+        );
+
+        rt_themed.update(|s, _| s.app.code_ligatures = pp_state::CodeLigaturesPref::Theme);
+        poll(&mut rt_themed, 3.0);
+        let fira_restored = rt_themed.family_features("Fira Code").to_vec();
+        assert!(
+            fira_restored.contains(&(*b"calt", 1)) && fira_restored.contains(&(*b"liga", 1)),
+            "returning to Theme must restore server theme ligatures=true: {fira_restored:?}"
         );
     }
 }

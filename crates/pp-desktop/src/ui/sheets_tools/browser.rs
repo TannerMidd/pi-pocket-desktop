@@ -2669,7 +2669,7 @@ mod t143_tests {
                 .focused
         );
 
-        // Option+A ("å") must bubble out of the browser stage and switch inspector to PiP.
+        // Option+A ("å") must bubble out of the browser stage and open PiP.
         rt.key_with(
             KeyEvent {
                 key: Key::Text("å".into()),
@@ -2679,9 +2679,8 @@ mod t143_tests {
             Some('a'),
         );
         rt.frame(1.6);
-        assert_eq!(
-            rt.state.app.inspector,
-            InspectorTab::Pip,
+        assert!(
+            rt.state.is_pip_shown() && rt.state.pip_float.open,
             "X-344: macOS Option+A from focused browser stage must bubble and open PiP"
         );
     }

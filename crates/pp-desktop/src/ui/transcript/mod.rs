@@ -456,7 +456,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                     s.app.server_meta.reactions.len(),
                     artifacts_sig,
                     theme_key,
-                    motion::is_reduced(s),
+                    motion::motion_mode_key(s),
                     s.app.tool_calls,
                 ),
                 outside_sig,
@@ -810,7 +810,7 @@ fn render_transcript_segments_col(
         scroll_ratio,
         s.app.tool_calls,
     );
-    let reduced_motion = motion::is_reduced(s);
+    let motion_mode = motion::motion_mode_key(s);
     let context_anchor = earlier_anchor(room);
     let first_id = room.order.first().copied();
     let first_is_boundary = first_id
@@ -920,7 +920,7 @@ fn render_transcript_segments_col(
                     is_collab,
                     theme_key,
                     arrival,
-                    reduced_motion,
+                    motion_mode,
                 ),
             );
             seg_col = push_seg(
@@ -1057,7 +1057,7 @@ fn render_transcript_segments_col(
                         user_sig,
                         theme_key,
                         arrival,
-                        reduced_motion,
+                        motion_mode,
                         s.app.tool_calls,
                         stay_open_shell,
                     ),
@@ -1177,7 +1177,7 @@ fn render_transcript_segments_col(
                         subagents_len,
                         theme_key,
                         arrival,
-                        reduced_motion,
+                        motion_mode,
                     ),
                 );
                 let slice = blocks.get(range.clone()).unwrap_or(&[]);
@@ -1325,7 +1325,7 @@ fn render_transcript_segments_col(
                             theme_key,
                             group_second,
                             group_arrival,
-                            reduced_motion,
+                            motion_mode,
                             s.app.tool_calls,
                             stay_open_group,
                             visible_item_count,

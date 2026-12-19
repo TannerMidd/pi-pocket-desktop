@@ -562,8 +562,8 @@ impl DesktopState {
             session,
         }));
         self.pip_edit.focused = true;
-        if self.app.inspector != pp_state::InspectorTab::Pip {
-            self.open_inspector(pp_state::InspectorTab::Pip);
+        if !self.is_pip_shown() {
+            self.open_pip();
         }
     }
 
