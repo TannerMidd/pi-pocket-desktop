@@ -36,6 +36,10 @@ pub enum BackendCommand {
         tab: String,
         visible: bool,
     },
+    /// Reads one Pi CLI session before it is continued (`GET /api/pi-sessions/preview`, P-027).
+    LoadPiSessionPreview {
+        path: String,
+    },
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──
@@ -172,6 +176,7 @@ pub enum BackendCommand {
         about: Option<ConversationId>,
         /// Kept for the same message until the server accepts it.
         request_id: String,
+        attachments: Vec<Attachment>,
     },
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
@@ -713,6 +718,10 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         run_id: String,
     },
+    /// GET `/api/x/antigravity/models` and `/agents` for the defaults sheet pickers (P-229).
+    LoadAgyCatalogs {
+        refresh: bool,
+    },
     StopAgyRun {
         conv_id: ConversationId,
         run_id: String,
@@ -947,7 +956,9 @@ impl BackendCommand {
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
             // ── end of sessions.list lane header ──
-            Self::MarkSeen { .. } | Self::SetVisibility { .. } => true,
+            Self::MarkSeen { .. }
+            | Self::SetVisibility { .. }
+            | Self::LoadPiSessionPreview { .. } => true,
             // ── lane: sessions.actions ────────────────────────────────────────
             //    sessions.actions: add new items at the end of this lane.
             // ── end of sessions.actions lane header ──
@@ -1164,7 +1175,8 @@ impl BackendCommand {
             | Self::StartAgyPolling { .. }
             | Self::StopAgyPolling
             | Self::LoadAgyDiff { .. }
-            | Self::LoadAgyRawOutput { .. } => true,
+            | Self::LoadAgyRawOutput { .. }
+            | Self::LoadAgyCatalogs { .. } => true,
             Self::StopAgyRun { .. } | Self::SteerAgyRun { .. } => false,
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
@@ -1193,6 +1205,25 @@ pub enum BackendEvent {
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
     // ── end of sessions.list lane header ──
+    /// The Antigravity model and agent catalogs for the defaults sheet (P-229).
+    AgyCatalogsLoaded {
+        models: pp_protocol::types::AgyModelsResponse,
+        agents: pp_protocol::types::AgyAgentsResponse,
+    },
+    /// Loading the Antigravity catalogs failed (P-229).
+    AgyCatalogsFailed {
+        error: String,
+    },
+    /// A Pi CLI session to look at before it is continued (P-027).
+    PiSessionPreviewLoaded {
+        path: String,
+        preview: Box<pp_protocol::types::PiSessionPreview>,
+    },
+    /// Reading the Pi CLI session preview failed (P-027).
+    PiSessionPreviewFailed {
+        path: String,
+        error: String,
+    },
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──

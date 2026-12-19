@@ -1,3 +1,4 @@
+mod agy_defaults;
 mod capabilities;
 mod discover;
 mod gallery_state;
@@ -20,6 +21,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
+pub use self::agy_defaults::render_agy_defaults_sheet;
 use self::discover::render_discover_tab;
 use self::installed::render_installed_tab;
 use self::share_view::render_share_view;

@@ -73,6 +73,8 @@ impl DesktopState {
                 };
                 let is_disconnected = matches!(sev, ServerEvent::Disconnected { .. });
                 let sync_notes = matches!(sev, ServerEvent::Notes(_));
+                let is_action_error = matches!(sev, ServerEvent::ActionError(_));
+                let pi_sessions_loaded = matches!(sev, ServerEvent::PiSessionsLoaded(_));
                 let sync_diff = matches!(
                     sev,
                     ServerEvent::DiffLoaded { .. }
@@ -131,6 +133,16 @@ impl DesktopState {
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                if let Some(cid) = view_conv_id {
+                    self.on_server_view_for_cache(cid);
+                }
+                if is_action_error {
+                    self.notes_saving = None;
+                    self.agy_defaults.saving = false;
+                }
+                if pi_sessions_loaded {
+                    self.ensure_pi_session_selection();
+                }
                 if themes_listed {
                     self.request_theme_stylesheets();
                 }
@@ -1648,6 +1660,12 @@ impl DesktopState {
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.
             // ── end of agy lane header ──
+            BackendEvent::AgyCatalogsLoaded { models, agents } => {
+                self.apply_agy_catalogs(models, agents);
+            }
+            BackendEvent::AgyCatalogsFailed { error } => {
+                self.agy_catalogs_failed(error);
+            }
             BackendEvent::AgyRunsStatus {
                 conv_id,
                 eligible,
@@ -1701,6 +1719,20 @@ impl DesktopState {
                     && viewer.run_id == run_id
                 {
                     viewer.raw_output = Some(output);
+                }
+            }
+            BackendEvent::PiSessionPreviewLoaded { path, preview } => {
+                if self.pi_sessions_ui.selected == path {
+                    self.pi_sessions_ui.preview = Some(*preview);
+                    self.pi_sessions_ui.error = None;
+                    self.pi_sessions_ui.loading = false;
+                }
+            }
+            BackendEvent::PiSessionPreviewFailed { path, error } => {
+                if self.pi_sessions_ui.selected == path {
+                    self.pi_sessions_ui.preview = None;
+                    self.pi_sessions_ui.error = Some(error);
+                    self.pi_sessions_ui.loading = false;
                 }
             }
             // ── lane: pip_voice ───────────────────────────────────────────────

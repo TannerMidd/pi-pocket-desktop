@@ -72,14 +72,16 @@ async fn handle_command(
         // ── lane: sessions.list ───────────────────────────────────────────
         //    sessions.list: add new items at the end of this lane.
         // ── end of sessions.list lane header ──
-        cmd @ (BackendCommand::MarkSeen { .. } | BackendCommand::SetVisibility { .. }) => {
-            cmd_sessions::handle(client, emit_srv, cmd).await?;
+        cmd @ (BackendCommand::MarkSeen { .. }
+        | BackendCommand::SetVisibility { .. }
+        | BackendCommand::LoadPiSessionPreview { .. }) => {
+            cmd_sessions::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: sessions.actions ────────────────────────────────────────
         //    sessions.actions: add new items at the end of this lane.
         // ── end of sessions.actions lane header ──
         cmd @ (BackendCommand::SetFolderFavorite { .. } | BackendCommand::CreateFolder { .. }) => {
-            cmd_sessions::handle(client, emit_srv, cmd).await?;
+            cmd_sessions::handle(client, emit, emit_srv, cmd).await?;
         }
         cmd @ (BackendCommand::LoadSessionTags
         | BackendCommand::UpdateSessionTags { .. }
@@ -409,6 +411,7 @@ async fn handle_command(
         | BackendCommand::LoadAgySteps { .. }
         | BackendCommand::LoadAgyDiff { .. }
         | BackendCommand::LoadAgyRawOutput { .. }
+        | BackendCommand::LoadAgyCatalogs { .. }
         | BackendCommand::StopAgyRun { .. }
         | BackendCommand::SteerAgyRun { .. }) => {
             cmd_agy::handle(client, emit, emit_srv, cmd).await?;

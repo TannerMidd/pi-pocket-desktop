@@ -70,7 +70,7 @@ fn is_session_only_parity_action(id: &str) -> bool {
 fn launcher_action_supported(s: &DesktopState, id: &str) -> bool {
     match id {
         "design" => server_feature_available(s, ServerFeature::DesignStudio),
-        "agy-runs" => server_feature_available(s, ServerFeature::Antigravity),
+        "agy-runs" | "agy-defaults" => server_feature_available(s, ServerFeature::Antigravity),
         "toggle-pip" => server_feature_available(s, ServerFeature::AssistantMode),
         "usage-spend" => server_feature_available(s, ServerFeature::Usage),
         "cleanup" => server_feature_available(s, ServerFeature::SessionCleanup),

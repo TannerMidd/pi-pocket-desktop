@@ -96,13 +96,28 @@ impl PocketClient {
         mode: Option<&str>,
         about: Option<ConversationId>,
     ) -> Result<SubmitResponse, ProtocolError> {
+        self.submit_about_with_attachments(id, text, request_id, mode, about, &[])
+            .await
+    }
+
+    /// POST `/api/c/:id/submit` to PiP with its quote's source session and attached files
+    /// (`web/pip.js` `send`, P-213).
+    pub async fn submit_about_with_attachments(
+        &self,
+        id: ConversationId,
+        text: &str,
+        request_id: &str,
+        mode: Option<&str>,
+        about: Option<ConversationId>,
+        attachments: &[Attachment],
+    ) -> Result<SubmitResponse, ProtocolError> {
         self.post_json(
             &format!("/api/c/{id}/submit"),
             &SubmitBody {
                 text,
                 request_id,
                 mode,
-                attachments: &[],
+                attachments,
                 inline_files: false,
                 about: about.map(|session| SubmitAbout { session }),
             },
@@ -441,4 +456,42 @@ mod tests {
         assert!(err.to_string().contains("larger than 64 MB"), "got {err}");
         let _ = server.await;
     }
+    #[tokio::test]
+    async fn p213_pip_submit_sends_attachments_and_about() {
+        let (client, server) = mock(r#"{"submissionId":12,"requestId":"r4"}"#).await;
+        let attachments = vec![crate::types::Attachment {
+            path: "/data/uploads/a.png".into(),
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            size: 12,
+        }];
+        client
+            .submit_about_with_attachments(
+                7,
+                "look",
+                "r4",
+                Some("steer"),
+                Some(101),
+                &attachments,
+            )
+            .await
+            .unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/7/submit",
+            Some(json!({
+                "text": "look",
+                "requestId": "r4",
+                "mode": "steer",
+                "attachments": [{
+                    "path": "/data/uploads/a.png",
+                    "name": "a.png",
+                    "mime": "image/png",
+                    "size": 12
+                }],
+                "about": { "session": 101 }
+            })),
+        );
+    }
+
 }

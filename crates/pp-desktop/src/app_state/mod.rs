@@ -36,8 +36,36 @@ mod slash;
 mod tests;
 mod viewer;
 
+/// An unsaved shared-notes edit and the notes revision it started from (`web/notes-drafts.js`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesDraft {
+    pub text: String,
+    pub base: u64,
+}
+
+/// Device-local transcript snapshot cache state (P-061, `web/view-cache.js`).
+#[derive(Debug, Default)]
+pub struct ViewCacheUiState {
+    /// Cache folder; `None` in tests until a test sets a temp folder, and when disabled.
+    pub dir: Option<std::path::PathBuf>,
+    /// Conversations currently showing a cached snapshot until the server's `View` arrives.
+    pub stale: HashSet<ConversationId>,
+}
+
+/// Preview of a Pi CLI session before it is continued (P-027, `web/sheets/pi-sessions.js`).
+#[derive(Default)]
+pub struct PiSessionsUiState {
+    pub selected: String,
+    pub preview: Option<pp_protocol::types::PiSessionPreview>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
 use agy::format_agy_diff_value;
-pub use agy::{AgyRunViewerState, merge_agy_steps_response};
+pub use agy::{
+    AGY_CUSTOM, AGY_SETTINGS_SLUG, AgyDefaultsState, AgyInvalidField, AgyRunViewerState,
+    agy_has_baked_effort, agy_model_groups, merge_agy_steps_response,
+};
 #[cfg(test)]
 pub(crate) use composer::broken_pastes;
 pub use composer::{
@@ -204,6 +232,7 @@ pub enum Overlay {
     FilterTags,
     AgyRuns,
     AgyRunView,
+    AgyDefaults,
     AskSomeone,
     Updates,
     SessionCleanup,
@@ -400,6 +429,10 @@ pub struct DesktopState {
     pub artifact_viewer: Option<ArtifactViewerState>,
     pub artifact_contents: HashMap<String, String>,
     pub agy_run_viewer: Option<Box<AgyRunViewerState>>,
+    /// Owner-wide Antigravity defaults sheet state (P-229).
+    pub agy_defaults: Box<AgyDefaultsState>,
+    /// Device-local session transcript snapshot cache (P-061).
+    pub view_cache: Box<ViewCacheUiState>,
     pub agy_expanded_steps: HashSet<String>,
     pub agy_step_diffs: HashMap<String, String>,
     pub agy_stop_armed: bool,
@@ -439,6 +472,10 @@ pub struct DesktopState {
     pub launcher_edit: Box<TextEdit>,
     pub chat_edit: Box<TextEdit>,
     pub notes_edit: Box<TextEdit>,
+    /// Unsaved shared-notes drafts by conversation (`web/notes-drafts.js`).
+    pub notes_drafts: HashMap<ConversationId, NotesDraft>,
+    /// A notes save on its way to the server: `(conversation_id, submitted_text)`.
+    pub notes_saving: Option<(ConversationId, String)>,
     pub connect_url_edit: Box<TextEdit>,
     pub connect_token_edit: Box<TextEdit>,
     pub new_session_title_edit: Box<TextEdit>,
@@ -469,6 +506,8 @@ pub struct DesktopState {
     pub hook_name_edit: Box<TextEdit>,
     pub hook_instructions_edit: Box<TextEdit>,
     pub pi_sessions_search_edit: Box<TextEdit>,
+    /// Chosen Pi CLI session and its preview (P-027).
+    pub pi_sessions_ui: Box<PiSessionsUiState>,
     pub browser_url_edit: Box<TextEdit>,
     pub pip_edit: Box<TextEdit>,
     pub surface_pending: HashMap<String, HashMap<String, serde_json::Value>>,
@@ -902,6 +941,8 @@ impl DesktopState {
             artifact_viewer: None,
             artifact_contents: HashMap::new(),
             agy_run_viewer: None,
+            agy_defaults: Box::default(),
+            view_cache: Box::default(),
             agy_expanded_steps: HashSet::new(),
             agy_step_diffs: HashMap::new(),
             agy_stop_armed: false,
@@ -940,6 +981,8 @@ impl DesktopState {
             launcher_edit: Box::default(),
             chat_edit: Box::default(),
             notes_edit: Box::default(),
+            notes_drafts: HashMap::new(),
+            notes_saving: None,
             model_filter_edit: Box::default(),
             file_filter_edit: Box::default(),
             auto_compact_edit: Box::default(),
@@ -964,6 +1007,7 @@ impl DesktopState {
             hook_name_edit: Box::default(),
             hook_instructions_edit: Box::default(),
             pi_sessions_search_edit: Box::default(),
+            pi_sessions_ui: Box::default(),
             browser_url_edit: Box::default(),
             pip_edit: Box::default(),
             surface_pending: HashMap::new(),
@@ -1192,6 +1236,9 @@ impl DesktopState {
             local_start_try: false,
         };
         st.connect_url_origin = pp_state::normalize_origin(&st.connect_url_edit.text);
+        if !demo_mode && !cfg!(test) {
+            st.view_cache.dir = pp_state::view_cache::default_view_cache_dir();
+        }
 
         if !demo_mode && !cfg!(test) {
             st.hydrate_from_prefs(LocalPrefs::load());
@@ -1901,6 +1948,9 @@ impl DesktopState {
         self.composer_edit.replace_text("");
         self.pip_edit.clear();
         self.pip_quote = None;
+        self.notes_drafts.clear();
+        self.notes_saving = None;
+        self.view_cache.stale.clear();
         self.overlay = None;
         self.decoded_images.clear();
         self.image_requests_inflight.clear();
@@ -2053,8 +2103,8 @@ impl DesktopState {
                 }
             }
             AppAction::SwitchSession(id) => {
-                let changed = self.app.active_session != *id;
                 let prev = self.app.active_session;
+                let changed = prev != *id;
                 self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
@@ -2083,6 +2133,7 @@ impl DesktopState {
                         self.app.rooms.insert(cid, placeholder);
                     }
                 }
+                self.view_cache_on_switch(prev, *id);
                 self.load_current_draft();
                 self.sync_notes_editor();
                 self.sync_diff_state();
@@ -2211,8 +2262,8 @@ impl DesktopState {
     fn apply_local_fallback(&mut self, action: &AppAction) {
         match action {
             AppAction::SwitchSession(id) => {
-                let changed = self.app.active_session != *id;
                 let prev = self.app.active_session;
+                let changed = prev != *id;
                 self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
@@ -2241,6 +2292,7 @@ impl DesktopState {
                         self.app.rooms.insert(cid, placeholder);
                     }
                 }
+                self.view_cache_on_switch(prev, *id);
                 self.load_current_draft();
                 self.sync_notes_editor();
                 self.sync_diff_state();
@@ -2416,6 +2468,11 @@ impl DesktopState {
                         at: None,
                     });
                 }
+                if self.notes_saving.as_ref().is_some_and(|(cid, _)| cid == id) {
+                    self.notes_saving = None;
+                    self.notes_drafts.remove(id);
+                    self.sync_notes_editor();
+                }
                 self.app.push_notice("info", "Notes saved");
             }
             AppAction::CreateSession { cwd, title, .. } => {
@@ -2470,6 +2527,11 @@ impl DesktopState {
                 self.overlay = None;
                 self.app.active_modal = Some(ActiveModal::Shortcuts);
             }
+            Overlay::AgyDefaults => {
+                self.app.active_modal = None;
+                self.overlay = Some(Overlay::AgyDefaults);
+                self.reset_agy_defaults_sheet();
+            }
             other => {
                 self.app.active_modal = None;
                 self.overlay = Some(other);
@@ -2510,6 +2572,9 @@ impl DesktopState {
                     .insert(edit_key, TextEdit::new(&val_str));
             }
             self.ext_setting_drafts.remove(slug);
+        }
+        if slug == AGY_SETTINGS_SLUG || slug == "pocket-antigravity" {
+            self.sync_agy_defaults_from_schema();
         }
     }
 

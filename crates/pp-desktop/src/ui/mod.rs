@@ -33,6 +33,7 @@ use rune::{Cursor, Cx, El, col, el, memo, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{ActiveResizeGuide, DesktopState, ResizeKind};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 
 /// Memo version of `sidebar-panel` (`render_sidebar`). Kept cheap so unchanged poll ticks
@@ -261,6 +262,25 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 linked_ver,
                 || topbar::render_linked_sessions_bar(s, room, &k),
             ));
+
+        if s.view_cache.stale.contains(&rid) {
+            main_pane = main_pane.child(
+                row()
+                    .key("view-cache-banner")
+                    .w_full()
+                    .px(12.0)
+                    .py(5.0)
+                    .items_center()
+                    .fill(t.warn_soft)
+                    .border_sides([1.0, 0.0, 1.0, 0.0], t.warn.alpha(0.35))
+                    .child(
+                        text("Showing the last copy from this device. Waiting for the server…")
+                            .font(k.ty.small)
+                            .color(t.text)
+                            .flow(),
+                    ),
+            );
+        }
 
         let transcript_area = col()
             .key("single-transcript-col")

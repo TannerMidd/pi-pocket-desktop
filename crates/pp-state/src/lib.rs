@@ -11,6 +11,7 @@ pub mod reducer;
 pub mod state;
 pub mod surfaces_expr;
 pub mod themes;
+pub mod view_cache;
 
 pub use auth_flow::{AuthFlowDone, AuthFlowState};
 pub use changes_view::*;

@@ -27,7 +27,7 @@ use crate::ui::overlays::{
     push_model_picker, push_shortcuts,
 };
 
-use self::agy::{push_agy_run_view, push_agy_runs};
+use self::agy::{push_agy_defaults, push_agy_run_view, push_agy_runs};
 use self::artifacts::push_artifact_viewer;
 pub(crate) use self::artifacts::{
     artifact_browser_url, normalize_artifact_kind, open_artifact_in_viewer,
@@ -80,6 +80,7 @@ pub fn render_parity_overlay(s: &DesktopState, k: &Kit) -> Vec<El> {
         Overlay::FilterTags => push_filter_tags(&mut overlays, s, k, &t),
         Overlay::AgyRuns => push_agy_runs(&mut overlays, s, k, &t),
         Overlay::AgyRunView => push_agy_run_view(&mut overlays, s, k, &t),
+        Overlay::AgyDefaults => push_agy_defaults(&mut overlays, s, k, &t),
         Overlay::AskSomeone => push_ask_someone(&mut overlays, s, k, &t),
         Overlay::Updates => push_updates(&mut overlays, s, k, &t),
         Overlay::SessionCleanup => push_session_cleanup(&mut overlays, s, k, &t),
