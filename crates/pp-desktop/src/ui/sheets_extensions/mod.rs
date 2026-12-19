@@ -1,10 +1,15 @@
 mod capabilities;
 mod discover;
+mod gallery_state;
 mod inspector;
 mod installed;
 mod settings_form;
+mod share_view;
+mod source_view;
 mod updates;
 mod widgets;
+
+pub(crate) use self::gallery_state::GalleryUiState;
 
 use pp_state::AppAction;
 use rune::{Color, El, col, el, row, text};
@@ -15,10 +20,12 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
-use self::widgets::{badge_pill, secondary_icon_button};
 use self::discover::render_discover_tab;
 use self::installed::render_installed_tab;
+use self::share_view::render_share_view;
+use self::source_view::render_source_view;
 use self::updates::render_updates_tab;
+use self::widgets::{badge_pill, secondary_icon_button};
 
 /// Full-parity 960×640 Extensions Manager, Dynamic Extension Settings Schema Editor,
 /// Lancet Guard Installer, and Community Extension Gallery Hub modal card.
@@ -26,10 +33,16 @@ pub fn render_extensions_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>().into_owned();
 
     let header = render_header(s, k, &t);
-    let body = match s.ext_tab {
-        1 => render_discover_tab(s, k, &t),
-        2 => render_updates_tab(s, k, &t),
-        _ => render_installed_tab(s, k, &t),
+    let body = if s.gallery_ui.source_open.is_some() {
+        render_source_view(s, k, &t)
+    } else if s.gallery_ui.share_open.is_some() {
+        render_share_view(s, k, &t)
+    } else {
+        match s.ext_tab {
+            1 => render_discover_tab(s, k, &t),
+            2 => render_updates_tab(s, k, &t),
+            _ => render_installed_tab(s, k, &t),
+        }
     };
 
     col()
@@ -55,11 +68,7 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         "0".to_string()
     };
 
-    let discover_count = s
-        .app
-        .gallery_index
-        .as_ref()
-        .map_or(0, |g| g.entries.len());
+    let discover_count = s.app.gallery_index.as_ref().map_or(0, |g| g.entries.len());
 
     let updates_count = s.app.gallery_index.as_ref().map_or(0, |g| {
         g.installed
@@ -68,41 +77,42 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
             .count()
     });
 
-    let tab_btn = |idx: u8,
-                   label: &'static str,
-                   badge: String,
-                   badge_fg: Color,
-                   badge_bg: Color|
-     -> El {
-        let active = s.ext_tab == idx;
-        let name = format!("{label} {badge}");
-        let body = row()
-            .key(format!("ext-tab-{idx}"))
-            .px(10.0)
-            .py(6.0)
-            .gap(6.0)
-            .items_center()
-            .radius(t.r_control)
-            .fill(if active { t.brand_soft } else { Color::TRANSPARENT })
-            .border(
-                1.0,
-                if active {
-                    t.brand.alpha(0.5)
+    let tab_btn =
+        |idx: u8, label: &'static str, badge: String, badge_fg: Color, badge_bg: Color| -> El {
+            let active = s.ext_tab == idx;
+            let name = format!("{label} {badge}");
+            let body = row()
+                .key(format!("ext-tab-{idx}"))
+                .px(10.0)
+                .py(6.0)
+                .gap(6.0)
+                .items_center()
+                .radius(t.r_control)
+                .fill(if active {
+                    t.brand_soft
                 } else {
                     Color::TRANSPARENT
-                },
-            )
-            .hover_fill(if active { t.brand_soft } else { k.c.hover })
-            .child(
-                text(label)
-                    .font(k.ty.small_medium)
-                    .color(if active { t.brand } else { t.text }),
-            )
-            .child(badge_pill(&badge, badge_fg, badge_bg, k, t));
-        sheet_toggle(body, name, None, active, k, move |st: &mut DesktopState| {
-            st.ext_tab = idx;
-        })
-    };
+                })
+                .border(
+                    1.0,
+                    if active {
+                        t.brand.alpha(0.5)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover_fill(if active { t.brand_soft } else { k.c.hover })
+                .child(text(label).font(k.ty.small_medium).color(if active {
+                    t.brand
+                } else {
+                    t.text
+                }))
+                .child(badge_pill(&badge, badge_fg, badge_bg, k, t));
+            sheet_toggle(body, name, None, active, k, move |st: &mut DesktopState| {
+                st.ext_tab = idx;
+                st.gallery_ui.close_subview();
+            })
+        };
 
     let updates_fg = if updates_count > 0 { t.warn } else { t.muted };
     let updates_bg = if updates_count > 0 {
@@ -173,6 +183,8 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         |st: &mut DesktopState| {
             st.app.active_modal = None;
             st.ext_confirm_toggle = None;
+            st.gallery_ui.close_subview();
+            st.gallery_ui.close_index_editor();
         },
     );
 
@@ -259,11 +271,7 @@ mod a11y12_tests {
             && (a.a - b.a).abs() < 0.02
     }
 
-    fn has_kit_focus_ring(
-        rt: &mut Runtime<DesktopState>,
-        clock: f64,
-        ring_color: Color,
-    ) -> bool {
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
         let snap = rt.frame_snapshot(clock);
         snap.snapshot.commands.iter().any(|cmd| {
             matches!(
@@ -287,11 +295,7 @@ mod a11y12_tests {
             .unwrap_or_else(|| panic!("AY-12: expected live element `{key}`"))
     }
 
-    fn assert_button_props(
-        rt: &Runtime<DesktopState>,
-        key: &str,
-        expected_name_prefix: &str,
-    ) {
+    fn assert_button_props(rt: &Runtime<DesktopState>, key: &str, expected_name_prefix: &str) {
         let el = find_live(rt, key);
         assert_eq!(
             el.role, "button",
@@ -528,7 +532,10 @@ mod a11y12_tests {
         tab_to(&mut rt, "ext-installed-retry", &mut clock, ring_color);
         press_key(&mut rt, Key::Text(" ".into()), &mut clock);
         assert!(
-            matches!(rx.try_recv(), Ok(BackendCommand::App(AppAction::LoadExtensions))),
+            matches!(
+                rx.try_recv(),
+                Ok(BackendCommand::App(AppAction::LoadExtensions))
+            ),
             "AY-12: Space on `ext-installed-retry` must dispatch LoadExtensions"
         );
 
@@ -554,12 +561,18 @@ mod a11y12_tests {
         // Tab to ext-tab-1 and press Return -> switches to Discover (1).
         tab_to(&mut rt, "ext-tab-1", &mut clock, ring_color);
         press_key(&mut rt, Key::Enter, &mut clock);
-        assert_eq!(rt.state.ext_tab, 1, "AY-12: Return on `ext-tab-1` must switch to Discover");
+        assert_eq!(
+            rt.state.ext_tab, 1,
+            "AY-12: Return on `ext-tab-1` must switch to Discover"
+        );
 
         // Tab to ext-tab-2 and press Space -> switches to Updates (2).
         tab_to(&mut rt, "ext-tab-2", &mut clock, ring_color);
         press_key(&mut rt, Key::Text(" ".into()), &mut clock);
-        assert_eq!(rt.state.ext_tab, 2, "AY-12: Space on `ext-tab-2` must switch to Updates");
+        assert_eq!(
+            rt.state.ext_tab, 2,
+            "AY-12: Space on `ext-tab-2` must switch to Updates"
+        );
     }
 
     #[inline(never)]
@@ -637,4 +650,3 @@ mod a11y12_tests {
         }
     }
 }
-
