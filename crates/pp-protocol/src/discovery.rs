@@ -226,7 +226,7 @@ pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> 
     let url = running
         .url
         .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty())?;
+        .filter(|u| is_launcher_url(u))?;
     let token = read_owner_token(dir).ok()?;
     let access_mode = if running.desktop {
         None
@@ -239,6 +239,30 @@ pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> 
         pid: running.pid,
         access_mode,
     })
+}
+
+/// True for an address that a launcher on this machine writes (`localUrl` in the server's
+/// `launcher/main.ts`): `http`, no user info, no path, and an IP literal or `localhost`. A name that
+/// DNS resolves never gets the owner token (SEC-FIX-1). Loopback only is too narrow: the
+/// `tailscale` mode and `--host` write the machine's own address.
+pub(crate) fn is_launcher_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "http"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok()
+        })
 }
 
 /// `false` when the process runs as another user. Checked where it is cheap (Linux `/proc`);
@@ -1461,6 +1485,7 @@ where
                 .arg("--prefix")
                 .arg(&repo_dir)
                 .arg("--omit=dev")
+                .arg("--ignore-scripts")
                 .arg("--no-audit")
                 .arg("--no-fund")
                 .stdin(Stdio::null())
@@ -1485,6 +1510,7 @@ where
                     .arg("--prefix")
                     .arg(&repo_dir)
                     .arg("--omit=dev")
+                    .arg("--ignore-scripts")
                     .arg("--no-audit")
                     .arg("--no-fund")
                     .stdin(Stdio::null())
@@ -1550,6 +1576,7 @@ fn managed_npm_install_args(managed_dir: &Path) -> Vec<OsString> {
         OsString::from("--no-audit"),
         OsString::from("--no-fund"),
         OsString::from("--omit=dev"),
+        OsString::from("--ignore-scripts"),
         OsString::from(compat::server_install_spec()),
     ]
 }
@@ -1938,6 +1965,41 @@ mod tests {
                 .unwrap();
         assert_eq!(socket_running.url, None);
         assert!(!socket_running.desktop);
+    }
+
+    /// SEC-FIX-1 (finding 7): the owner token goes only to an address that a launcher writes.
+    #[test]
+    fn sec7_launcher_url_is_http_to_an_ip_or_localhost() {
+        for good in [
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+            "http://[::1]:8787",
+            "http://100.101.102.103:8787",
+        ] {
+            assert!(is_launcher_url(good), "{good}");
+        }
+        for bad in [
+            "",
+            "https://127.0.0.1:8787",
+            "http://evil.example:8787",
+            "http://u:p@127.0.0.1:8787",
+            "http://127.0.0.1:8787/x",
+            "http://127.0.0.1:8787/?a=1",
+            "file:///tmp/x",
+        ] {
+            assert!(!is_launcher_url(bad), "{bad:?}");
+        }
+        let dir = TempDir::new();
+        fs::write(dir.0.join("config.json"), r#"{"ownerToken":"t"}"#).unwrap();
+        fs::write(
+            dir.0.join("launcher-running.json"),
+            format!(
+                r#"{{"version":1,"pid":{},"url":"http://evil.example:80","desktop":false}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        assert_eq!(discover_local_server(Some(&dir.0)), None);
     }
 
     #[test]
@@ -2684,6 +2746,7 @@ mod tests {
                 "--no-audit",
                 "--no-fund",
                 "--omit=dev",
+                "--ignore-scripts",
                 &format!("pi-pocket@{}", compat::TESTED_SERVER_VERSION),
             ]
         );
