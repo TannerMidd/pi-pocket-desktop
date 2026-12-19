@@ -3,5 +3,5 @@
 # Format: `METHOD /path  TAG [text]`, where /path is the desktop route key as the contract test
 # prints it (`*` = a value the desktop fills in). TAG is an ISSUES id or `n/a:` with a reason.
 #
-# Today (pi-pocket 0.36.1) every desktop route exists on the server, so this list is empty.
+# Today (pi-pocket 0.36.4) every desktop route exists on the server, so this list is empty.
 # A line whose route stops being a gap fails the test: remove it.

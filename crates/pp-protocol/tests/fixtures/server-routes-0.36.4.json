@@ -1,7 +1,7 @@
 {
   "server": "pi-pocket",
-  "version": "0.36.1",
-  "commit": "397d627eb18d",
+  "version": "0.36.4",
+  "commit": "35adaa182638",
   "generator": "scripts/contract/extract-routes.mjs",
   "routes": [
     {
@@ -30,28 +30,28 @@
       "method": "POST",
       "path": "/api/approvals/:param",
       "open": true,
-      "source": "src/server/http/api.ts:988"
+      "source": "src/server/http/api.ts:989"
     },
     {
       "key": "GET /api/artifacts",
       "method": "GET",
       "path": "/api/artifacts",
       "open": false,
-      "source": "src/server/http/api.ts:904"
+      "source": "src/server/http/api.ts:905"
     },
     {
       "key": "POST /api/auth/:param/:param/**",
       "method": "POST",
       "path": "/api/auth/:param/:param",
       "open": true,
-      "source": "src/server/http/api.ts:1361"
+      "source": "src/server/http/api.ts:1362"
     },
     {
       "key": "POST /api/auth/:param/cancel/**",
       "method": "POST",
       "path": "/api/auth/:param/cancel",
       "open": true,
-      "source": "src/server/http/api.ts:1355"
+      "source": "src/server/http/api.ts:1356"
     },
     {
       "key": "GET /api/avatar/:param/**",
@@ -646,63 +646,63 @@
       "method": "GET",
       "path": "/api/classifier-models",
       "open": false,
-      "source": "src/server/http/api.ts:1173"
+      "source": "src/server/http/api.ts:1174"
     },
     {
       "key": "DELETE /api/classifier/local",
       "method": "DELETE",
       "path": "/api/classifier/local",
       "open": false,
-      "source": "src/server/http/api.ts:1187"
+      "source": "src/server/http/api.ts:1188"
     },
     {
       "key": "GET /api/classifier/local",
       "method": "GET",
       "path": "/api/classifier/local",
       "open": false,
-      "source": "src/server/http/api.ts:1179"
+      "source": "src/server/http/api.ts:1180"
     },
     {
       "key": "POST /api/classifier/local/setup",
       "method": "POST",
       "path": "/api/classifier/local/setup",
       "open": false,
-      "source": "src/server/http/api.ts:1183"
+      "source": "src/server/http/api.ts:1184"
     },
     {
       "key": "GET /api/custom-providers",
       "method": "GET",
       "path": "/api/custom-providers",
       "open": false,
-      "source": "src/server/http/api.ts:1289"
+      "source": "src/server/http/api.ts:1290"
     },
     {
       "key": "POST /api/custom-providers",
       "method": "POST",
       "path": "/api/custom-providers",
       "open": false,
-      "source": "src/server/http/api.ts:1293"
+      "source": "src/server/http/api.ts:1294"
     },
     {
       "key": "DELETE /api/custom-providers/:param",
       "method": "DELETE",
       "path": "/api/custom-providers/:param",
       "open": false,
-      "source": "src/server/http/api.ts:1307"
+      "source": "src/server/http/api.ts:1308"
     },
     {
       "key": "PUT /api/custom-providers/:param",
       "method": "PUT",
       "path": "/api/custom-providers/:param",
       "open": false,
-      "source": "src/server/http/api.ts:1303"
+      "source": "src/server/http/api.ts:1304"
     },
     {
       "key": "POST /api/custom-providers/discover",
       "method": "POST",
       "path": "/api/custom-providers/discover",
       "open": false,
-      "source": "src/server/http/api.ts:1297"
+      "source": "src/server/http/api.ts:1298"
     },
     {
       "key": "GET /api/events/**",
@@ -716,35 +716,35 @@
       "method": "GET",
       "path": "/api/extension-settings/:param",
       "open": false,
-      "source": "src/server/http/api.ts:1224"
+      "source": "src/server/http/api.ts:1225"
     },
     {
       "key": "PUT /api/extension-settings/:param",
       "method": "PUT",
       "path": "/api/extension-settings/:param",
       "open": false,
-      "source": "src/server/http/api.ts:1228"
+      "source": "src/server/http/api.ts:1229"
     },
     {
       "key": "GET /api/extensions",
       "method": "GET",
       "path": "/api/extensions",
       "open": false,
-      "source": "src/server/http/api.ts:1239"
+      "source": "src/server/http/api.ts:1240"
     },
     {
       "key": "POST /api/extensions/:param",
       "method": "POST",
       "path": "/api/extensions/:param",
       "open": false,
-      "source": "src/server/http/api.ts:1243"
+      "source": "src/server/http/api.ts:1244"
     },
     {
       "key": "POST /api/extensions/:param/reload/**",
       "method": "POST",
       "path": "/api/extensions/:param/reload",
       "open": true,
-      "source": "src/server/http/api.ts:1261"
+      "source": "src/server/http/api.ts:1262"
     },
     {
       "key": "GET /api/folder-favorites",
@@ -765,21 +765,21 @@
       "method": "GET",
       "path": "/api/fs",
       "open": true,
-      "source": "src/server/http/api.ts:1019"
+      "source": "src/server/http/api.ts:1020"
     },
     {
       "key": "POST /api/fs",
       "method": "POST",
       "path": "/api/fs",
       "open": false,
-      "source": "src/server/http/api.ts:1078"
+      "source": "src/server/http/api.ts:1079"
     },
     {
       "key": "POST /api/guard/model",
       "method": "POST",
       "path": "/api/guard/model",
       "open": false,
-      "source": "src/server/http/api.ts:1216"
+      "source": "src/server/http/api.ts:1217"
     },
     {
       "key": "GET /api/hooks",
@@ -821,14 +821,14 @@
       "method": "POST",
       "path": "/api/invite",
       "open": false,
-      "source": "src/server/http/api.ts:1387"
+      "source": "src/server/http/api.ts:1388"
     },
     {
       "key": "POST /api/invite/cancel/**",
       "method": "POST",
       "path": "/api/invite/cancel",
       "open": true,
-      "source": "src/server/http/api.ts:1374"
+      "source": "src/server/http/api.ts:1375"
     },
     {
       "key": "POST /api/logout/**",
@@ -870,14 +870,14 @@
       "method": "POST",
       "path": "/api/model-auto-compact",
       "open": false,
-      "source": "src/server/http/api.ts:1202"
+      "source": "src/server/http/api.ts:1203"
     },
     {
       "key": "POST /api/models/refresh",
       "method": "POST",
       "path": "/api/models/refresh",
       "open": false,
-      "source": "src/server/http/api.ts:1273"
+      "source": "src/server/http/api.ts:1274"
     },
     {
       "key": "POST /api/peeks/**",
@@ -891,21 +891,21 @@
       "method": "GET",
       "path": "/api/pi-sessions",
       "open": false,
-      "source": "src/server/http/api.ts:909"
+      "source": "src/server/http/api.ts:910"
     },
     {
       "key": "POST /api/pi-sessions/continue/**",
       "method": "POST",
       "path": "/api/pi-sessions/continue",
       "open": true,
-      "source": "src/server/http/api.ts:925"
+      "source": "src/server/http/api.ts:926"
     },
     {
       "key": "GET /api/pi-sessions/preview/**",
       "method": "GET",
       "path": "/api/pi-sessions/preview",
       "open": true,
-      "source": "src/server/http/api.ts:917"
+      "source": "src/server/http/api.ts:918"
     },
     {
       "key": "POST /api/pip",
@@ -947,21 +947,21 @@
       "method": "GET",
       "path": "/api/providers",
       "open": false,
-      "source": "src/server/http/api.ts:1317"
+      "source": "src/server/http/api.ts:1318"
     },
     {
       "key": "POST /api/providers/:param/login/**",
       "method": "POST",
       "path": "/api/providers/:param/login",
       "open": true,
-      "source": "src/server/http/api.ts:1325"
+      "source": "src/server/http/api.ts:1326"
     },
     {
       "key": "POST /api/providers/:param/logout/**",
       "method": "POST",
       "path": "/api/providers/:param/logout",
       "open": true,
-      "source": "src/server/http/api.ts:1343"
+      "source": "src/server/http/api.ts:1344"
     },
     {
       "key": "GET /api/push",
@@ -1024,7 +1024,7 @@
       "method": "POST",
       "path": "/api/restart",
       "open": true,
-      "source": "src/server/http/api.ts:1444"
+      "source": "src/server/http/api.ts:1445"
     },
     {
       "key": "GET /api/running/**",
@@ -1052,56 +1052,56 @@
       "method": "GET",
       "path": "/api/sessions",
       "open": false,
-      "source": "src/server/http/api.ts:900"
+      "source": "src/server/http/api.ts:901"
     },
     {
       "key": "POST /api/sessions",
       "method": "POST",
       "path": "/api/sessions",
       "open": false,
-      "source": "src/server/http/api.ts:951"
+      "source": "src/server/http/api.ts:952"
     },
     {
       "key": "POST /api/sessions/:param/**",
       "method": "POST",
       "path": "/api/sessions/:param",
       "open": true,
-      "source": "src/server/http/api.ts:959"
+      "source": "src/server/http/api.ts:960"
     },
     {
       "key": "POST /api/settings/**",
       "method": "POST",
       "path": "/api/settings",
       "open": true,
-      "source": "src/server/http/api.ts:1099"
+      "source": "src/server/http/api.ts:1100"
     },
     {
       "key": "POST /api/sign-in-link",
       "method": "POST",
       "path": "/api/sign-in-link",
       "open": false,
-      "source": "src/server/http/api.ts:1435"
+      "source": "src/server/http/api.ts:1436"
     },
     {
       "key": "GET /api/spend/**",
       "method": "GET",
       "path": "/api/spend",
       "open": true,
-      "source": "src/server/http/api.ts:876"
+      "source": "src/server/http/api.ts:877"
     },
     {
       "key": "POST /api/spend/**",
       "method": "POST",
       "path": "/api/spend",
       "open": true,
-      "source": "src/server/http/api.ts:880"
+      "source": "src/server/http/api.ts:881"
     },
     {
       "key": "POST /api/subagent-models",
       "method": "POST",
       "path": "/api/subagent-models",
       "open": false,
-      "source": "src/server/http/api.ts:1193"
+      "source": "src/server/http/api.ts:1194"
     },
     {
       "key": "GET /api/subagents/**",
@@ -1192,7 +1192,7 @@
       "method": "POST",
       "path": "/api/usage/refresh",
       "open": true,
-      "source": "src/server/http/api.ts:864"
+      "source": "src/server/http/api.ts:865"
     },
     {
       "key": "GET /api/users",
@@ -1227,7 +1227,7 @@
       "method": "GET",
       "path": "/api/worktree-preview",
       "open": false,
-      "source": "src/server/http/api.ts:935"
+      "source": "src/server/http/api.ts:936"
     },
     {
       "key": "GET /api/x/antigravity/agents",
@@ -1605,28 +1605,28 @@
       "method": "POST",
       "path": "/api/x/hush/listen",
       "open": false,
-      "source": "src/server/extensions/hush.ts:484"
+      "source": "src/server/extensions/hush.ts:538"
     },
     {
       "key": "DELETE /api/x/hush/setup",
       "method": "DELETE",
       "path": "/api/x/hush/setup",
       "open": false,
-      "source": "src/server/extensions/hush.ts:470"
+      "source": "src/server/extensions/hush.ts:524"
     },
     {
       "key": "POST /api/x/hush/setup",
       "method": "POST",
       "path": "/api/x/hush/setup",
       "open": false,
-      "source": "src/server/extensions/hush.ts:460"
+      "source": "src/server/extensions/hush.ts:514"
     },
     {
       "key": "GET /api/x/hush/status",
       "method": "GET",
       "path": "/api/x/hush/status",
       "open": false,
-      "source": "src/server/extensions/hush.ts:458"
+      "source": "src/server/extensions/hush.ts:512"
     },
     {
       "key": "POST /api/x/pippen-voice/prepare",
