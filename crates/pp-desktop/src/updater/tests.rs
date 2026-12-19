@@ -797,14 +797,15 @@ fn upd_seam_error_and_manual_keep_the_app_open() {
 }
 
 /// (a) The detached command has its own process group and null stdin, stdout and stderr, so it
-/// outlives the app. The child writes what it sees, then the test reads it.
+/// outlives the app. The child writes what it sees, then the test reads it. The shell reads its 3
+/// links before any redirection of its own (the same in bash and dash).
 #[cfg(target_os = "linux")]
 #[test]
 fn upd_seam_detached_command_has_its_own_group_and_null_streams() {
     let dir = test_dir("detached");
     let out = dir.join("out");
     let script = format!(
-        "exec 3> '{0}.tmp'; echo \"$$ $(ps -o pgid= -p $$ | tr -d ' ')\" >&3; readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 >&3; exec 3>&-; mv '{0}.tmp' '{0}'",
+        "g=$(ps -o pgid= -p $$ | tr -d ' '); i=$(readlink /proc/$$/fd/0); o=$(readlink /proc/$$/fd/1); e=$(readlink /proc/$$/fd/2); printf '%s %s\\n%s\\n%s\\n%s\\n' \"$$\" \"$g\" \"$i\" \"$o\" \"$e\" > '{0}.tmp' && mv '{0}.tmp' '{0}'",
         out.display()
     );
     let cmd = RestartCommand {
