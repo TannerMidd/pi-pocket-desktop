@@ -196,6 +196,13 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
         badge: "Hub",
         owner_only: true,
     },
+    ParityActionSpec {
+        id: "pocket-models",
+        title: "Pocket Models",
+        subtitle: "Local dictation (Hush) and Pulse Nano classifier",
+        badge: "Models",
+        owner_only: false,
+    },
 ];
 
 /// Returns all active floating overlays (modals, rich parity overlays, and the `Mod+K`
@@ -478,6 +485,9 @@ pub(crate) fn run_parity_or_named_action(st: &mut DesktopState, action_id: &str)
         }
         "classifier-hub" => {
             crate::ext_ui::classifier_hub::open_classifier_hub(st);
+        }
+        "pocket-models" => {
+            crate::ui::sheets_extensions::open_pocket_models_sheet(st);
         }
         other => st.run_named_action(other),
     }

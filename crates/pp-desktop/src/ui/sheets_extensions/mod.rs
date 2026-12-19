@@ -30,7 +30,10 @@ use self::source_view::render_source_view;
 use self::updates::render_updates_tab;
 use self::widgets::{badge_pill, secondary_icon_button};
 
-pub(crate) use self::hush::{HushSheetState, open_hush_sheet, render_hush_modal};
+pub(crate) use self::hush::{
+    HushSheetState, LOCAL_CLASSIFIER_SPEC, open_hush_sheet, open_pocket_models_sheet,
+    render_hush_modal,
+};
 
 /// Full-parity 960×640 Extensions Manager, Dynamic Extension Settings Schema Editor,
 /// Lancet Guard Installer, and Community Extension Gallery Hub modal card.

@@ -391,7 +391,10 @@ async fn handle_command(
         cmd @ (BackendCommand::LoadHushStatus
         | BackendCommand::HushSetup
         | BackendCommand::HushRemove
-        | BackendCommand::HushSetTier { .. }) => {
+        | BackendCommand::HushSetTier { .. }
+        | BackendCommand::LoadLocalClassifier
+        | BackendCommand::SetupLocalClassifier
+        | BackendCommand::RemoveLocalClassifier) => {
             super::cmd_hush::handle(client, emit, cmd).await?;
         }
         // ── lane: design ──────────────────────────────────────────────────

@@ -493,6 +493,12 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
             "API keys, OAuth & custom endpoints",
         );
     }
+    push_act(
+        &mut rows,
+        "pocket-models",
+        "Pocket Models",
+        "Local dictation (Hush) & Pulse Nano",
+    );
     if access.usage_available {
         push_act(
             &mut rows,

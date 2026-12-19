@@ -108,7 +108,7 @@ Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-
 | Design canvas | 86 % |
 | Voice | 50 % |
 
-Not in the alpha: spoken replies (Pippen), voice assistant mode, the Pocket Models sheet (local models other than Hush dictation and Lancet guard), interactive browser-side Design canvas editing (element pin picker, click-to-edit on rendered HTML, full-screen present mode — handled via Open in Browser), "Open in new tab", and third-party browser-JS extension UI (the app shows a notice and opens the web app). What was measured and the method: [docs/parity.md](docs/parity.md).
+Not in the alpha: spoken replies (Pippen) and the Pippen voice card in Pocket Models, voice assistant mode, interactive browser-side Design canvas editing (element pin picker, click-to-edit on rendered HTML, full-screen present mode — handled via Open in Browser), "Open in new tab", and third-party browser-JS extension UI (the app shows a notice and opens the web app). What was measured and the method: [docs/parity.md](docs/parity.md).
 
 Report defects in an [issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
 

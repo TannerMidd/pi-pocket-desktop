@@ -23,7 +23,7 @@ Measured 2026-12-19 on `v0.1.0-alpha.4` (commit `a9368a6`), against the web app 
 | App shell, Home, launcher, shortcuts, notifications | 39 | 39 | 0 | 0 | 100 % | nothing in the measured list (2 rows unmeasured) |
 | Composer | 40 | 39 | 1 | 0 | 98 % | third-party composer extension buttons, UI order editor |
 | Transcript, approvals, and cards | 129 | 126 | 2 | 1 | 98 % | voice assistant turns, HTML code-fence execution, third-party surface components |
-| Settings, account, people | 46 | 44 | 2 | 0 | 97 % | Pocket Models sheet (Pippen, local Pulse classifier), third-party extension menu hooks |
+| Settings, account, people | 46 | 44 | 2 | 0 | 97 % | Pocket Models sheet (Pippen voice card; Hush dictation progress and local Pulse Nano classifier are present), third-party extension menu hooks |
 | Linked sessions and agents | 49 | 48 | 0 | 1 | 97 % | voice assistant mode |
 | Sessions and sidebar | 64 | 61 | 1 | 2 | 96 % | "Open in new tab", third-party extension row and select-bar actions |
 | Extensions (sheet, gallery, extension UI) | 22 | 20 | 1 | 1 | 93 % | third-party browser-JS extension UI, direct `?ext=` web screen addresses |
@@ -33,7 +33,7 @@ Measured 2026-12-19 on `v0.1.0-alpha.4` (commit `a9368a6`), against the web app 
 
 ## Not in this alpha
 
-- Voice beyond Hush dictation: spoken replies (TTS / Pippen), voice assistant mode (`/api/pip/ask`, hold-to-talk shortcut), the Pippen setup sheet, and the unified Pocket Models sheet (local Pulse classifier setup). Native Hush dictation (mic button, `Alt+V`, streaming) and the Hush setup sheet (Lite Moonshine, Accurate Parakeet v2, and Multilingual Parakeet TDT 0.6B v3 tiers) are in this alpha.
+- Voice beyond Hush dictation: spoken replies (TTS / Pippen), voice assistant mode (`/api/pip/ask`, hold-to-talk shortcut), and the Pippen voice card in Pocket Models. Native Hush dictation (mic button, `Alt+V`, streaming) and the Pocket Models sheet (Hush Lite Moonshine, Accurate Parakeet v2, and Multilingual Parakeet TDT 0.6B v3 tiers with download progress, plus local Pulse Nano classifier setup) are in this alpha.
 - Interactive browser-side Design canvas tools: live interactive HTML preview, DOM element pin picker for comments, click-to-edit text on rendered HTML, and full-screen present mode (handled via Open in Browser / Present in Browser). Native Design Studio tools (viewports/swap/zoom, version compare, Tweaks and Text edits docks, deck slide bar, batch comment resolve, design system editor, publish docs, and export code) are in this alpha.
 - Third-party extension browser-JS UI: the app shows a notice and opens the web app. Direct `?ext=` extension page addresses are also not in this alpha.
 - "Open in new tab" / split view, HTML code-fence execution, code ligatures (Rune upstream), and Appearance PiP floating/board mode and Fluid spring motion.

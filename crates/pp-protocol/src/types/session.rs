@@ -204,6 +204,9 @@ pub struct ServerMeta {
     pub limit_wait_hours: u32,
     #[serde(default)]
     pub classifier_model: Option<String>,
+    /// Owner-only status of the local Pulse Nano classifier (`hello.server.localClassifier`).
+    #[serde(default)]
+    pub local_classifier: Option<LocalClassifierStatus>,
     #[serde(default)]
     pub extension_commands: Vec<ExtensionCommandInfo>,
     #[serde(default)]
