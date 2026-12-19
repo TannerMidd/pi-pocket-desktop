@@ -28,15 +28,17 @@ use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ClientBlock, ClientEntry, ConversationId};
 use pp_state::{ActivityItem, MotionPref, RoomState, TranscriptPart, TranscriptSegment};
-use rune::{Beat, Easing, El, GrowthSpec, Sequence, Spring, StreamEdge, edge};
+use rune::{Beat, Easing, El, GrowthSpec, Sequence, Spring, StreamEdge, Transition, edge};
 
 use crate::app_state::DesktopState;
 
 use super::inline_artifact;
 use super::shell::PendingShellRow;
 
-/// Web `--ease-out`: `cubic-bezier(0.23, 1, 0.32, 1)` (`easeOutQuint`, `web/style.css:291`).
-pub(crate) const WEB_EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
+/// Crisp native ease-out curve (`cubic-bezier(0.16, 0.50, 0.40, 1.0)`): starts briskly and
+/// decelerates smoothly across the full 180–200 ms entrance so both opacity and vertical rise
+/// remain clearly visible through 60–90 ms before settling cleanly with zero bounce.
+pub(crate) const WEB_EASE_OUT: Easing = Easing::cubic(0.16, 0.50, 0.40, 1.0);
 
 /// Duration of a standard transcript item entrance (seconds; web `--t-fade` is `175ms`).
 pub(crate) const ITEM_ENTER_SECS: f64 = 0.18;
@@ -45,7 +47,7 @@ pub(crate) const ITEM_ENTER_SECS: f64 = 0.18;
 pub(crate) const USER_ENTER_SECS: f64 = 0.20;
 
 /// Duration of a compact tool/thinking step entrance (seconds).
-pub(crate) const STEP_ENTER_SECS: f64 = 0.16;
+pub(crate) const STEP_ENTER_SECS: f64 = 0.18;
 
 /// Stagger step between simultaneous arrivals in one frame (seconds; web `--stagger` is `24ms`).
 pub(crate) const STAGGER_SECS: f64 = 0.024;
@@ -56,27 +58,27 @@ const MAX_STAGGER_INDEX: u8 = 3;
 /// Critically damped (bounce 0) spring for smooth tool-card body height expansion (seconds).
 pub(crate) const TOOL_BODY_SPRING: Spring = Spring::new(0.18, 0.0);
 
-/// Standard item entrance: opacity `0 -> 1` and subtle `+8 pt -> 0` rise (`web/style.css:618` `rise-in`).
+/// Standard item entrance: opacity `0 -> 1` and subtle `+10 pt -> 0` rise (`web/style.css:618` `rise-in`).
 const ITEM_ENTER_BEATS: &[Beat] = &[
-    Beat::new(0.0).opacity(0.0).translate(0.0, 8.0),
+    Beat::new(0.0).opacity(0.0).translate(0.0, 10.0),
     Beat::new(ITEM_ENTER_SECS)
         .opacity(1.0)
         .translate(0.0, 0.0)
         .easing(WEB_EASE_OUT),
 ];
 
-/// User prompt entrance: opacity `0 -> 1` and `+10 pt -> 0` tactile rise (`web/style.css:2295` `sent`).
+/// User prompt entrance: opacity `0 -> 1` and `+12 pt -> 0` tactile rise (`web/style.css:2295` `sent`).
 const USER_ENTER_BEATS: &[Beat] = &[
-    Beat::new(0.0).opacity(0.0).translate(0.0, 10.0),
+    Beat::new(0.0).opacity(0.0).translate(0.0, 12.0),
     Beat::new(USER_ENTER_SECS)
         .opacity(1.0)
         .translate(0.0, 0.0)
         .easing(WEB_EASE_OUT),
 ];
 
-/// Compact step entrance: opacity `0 -> 1` and `+6 pt -> 0` rise.
+/// Compact step entrance: opacity `0 -> 1` and `+8 pt -> 0` rise.
 const STEP_ENTER_BEATS: &[Beat] = &[
-    Beat::new(0.0).opacity(0.0).translate(0.0, 6.0),
+    Beat::new(0.0).opacity(0.0).translate(0.0, 8.0),
     Beat::new(STEP_ENTER_SECS)
         .opacity(1.0)
         .translate(0.0, 0.0)
@@ -324,6 +326,13 @@ impl TranscriptMotionState {
         }
 
         if fresh_pane {
+            // An opened empty session renders `render_empty_state` instead of `sync_segments`;
+            // mark segments seeded at baseline 0 so the very first incoming message animates in
+            // (a later full View with loaded history bumps `full_view_rev` and re-seeds calmly).
+            if room.order.is_empty() && room.history_entries.is_empty() {
+                slot.segments_seeded = true;
+                slot.baseline_max_entry_id = 0;
+            }
             slot.had_live_text = has_live_text;
             slot.just_finished_live_text = false;
             for (k, _) in current_live {
@@ -566,6 +575,8 @@ impl TranscriptMotionState {
                 }
             }
         }
+        // Never carry a live-text handoff suppression past the frame whose segments were synced.
+        slot.just_finished_live_text = false;
     }
 
     /// Looks up the arrival spec for a segment/step/inline-card item key, if it arrived live.
@@ -636,8 +647,14 @@ pub(crate) fn inline_surface_key(surface_id: &str) -> String {
 }
 
 /// Attaches the entrance [`Sequence`] to `el` when `arrival` is `Some` and motion is enabled.
-/// Under reduced motion (or for settled/historical items), returns `el` untouched.
+///
+/// Always disables Rune's implicit default 300 ms `Transition::opacity()` (and 180 ms
+/// `REDUCED_FADE`) on the element and its mounting subtree via `Transition::none()` +
+/// `mount_whole()`, so our [`Sequence`] never doubles with an implicit fade and Reduced motion /
+/// settled items land immediately with zero wakes — while later nested entrances and tool-body
+/// growth inside the already-mounted element continue to animate normally.
 pub(crate) fn apply_entrance(el: El, s: &DesktopState, arrival: Option<Arrival>) -> El {
+    let el = el.transition(Transition::none()).mount_whole();
     if is_reduced(s) {
         return el;
     }
@@ -654,19 +671,17 @@ pub(crate) fn with_segment_entrance(
     pane_key: &str,
     item_key: &str,
 ) -> El {
-    if is_reduced(s) {
-        return el;
-    }
-    let arrival = s.transcript_motion.segment_arrival(pane_key, item_key);
+    let arrival = (!is_reduced(s))
+        .then(|| s.transcript_motion.segment_arrival(pane_key, item_key))
+        .flatten();
     apply_entrance(el, s, arrival)
 }
 
 /// Convenience helper for live/outer items (live blocks, live tool slots, pending shells,
 /// approvals, ask cards, unanchored surfaces, run failure).
 pub(crate) fn with_live_entrance(el: El, s: &DesktopState, pane_key: &str, item_key: &str) -> El {
-    if is_reduced(s) {
-        return el;
-    }
-    let arrival = s.transcript_motion.live_arrival(pane_key, item_key);
+    let arrival = (!is_reduced(s))
+        .then(|| s.transcript_motion.live_arrival(pane_key, item_key))
+        .flatten();
     apply_entrance(el, s, arrival)
 }

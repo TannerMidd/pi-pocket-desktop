@@ -203,7 +203,8 @@ pub(crate) fn render_pending_shells_rows(
         .key(format!("{pane_key}-sh-pending"))
         .w_full()
         .min_w(0.0)
-        .gap(8.0);
+        .gap(8.0)
+        .transition(rune::Transition::none());
 
     for item in pending {
         let task_id = item.task_id;
@@ -293,6 +294,8 @@ pub(crate) fn render_pending_shells_rows(
                 out.to_string()
             };
             render_shell_output_body(format!("{pane_key}-sh-pend-{task_id}"), shown, k, t)
+                .transition(rune::Transition::none())
+                .mount_whole()
         });
 
         if animate_height {

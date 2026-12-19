@@ -655,18 +655,27 @@ pub(crate) fn render_tool_card(
             body_slot.fold_glide(motion::TOOL_BODY_SPRING)
         };
         if is_open {
-            body_slot = body_slot.child(render_tool_body(
-                s, room, entry_id, call_id, &stable_id, name, args, result, live_slot, pane_key,
-                k, t,
-            ));
+            body_slot = body_slot.child(
+                render_tool_body(
+                    s, room, entry_id, call_id, &stable_id, name, args, result, live_slot,
+                    pane_key, k, t,
+                )
+                .transition(rune::Transition::none())
+                .mount_whole(),
+            );
         } else {
             body_slot = body_slot.h(0.0);
         }
         card = card.child(body_slot);
     } else if is_open {
-        card = card.child(render_tool_body(
-            s, room, entry_id, call_id, &stable_id, name, args, result, live_slot, pane_key, k, t,
-        ));
+        card = card.child(
+            render_tool_body(
+                s, room, entry_id, call_id, &stable_id, name, args, result, live_slot, pane_key,
+                k, t,
+            )
+            .transition(rune::Transition::none())
+            .mount_whole(),
+        );
     }
 
     card
@@ -1032,6 +1041,7 @@ pub(crate) fn render_standalone_tool_result(
             );
         }
 
+        let inner = inner.transition(rune::Transition::none()).mount_whole();
         if animate_height {
             card = card.child(
                 col()

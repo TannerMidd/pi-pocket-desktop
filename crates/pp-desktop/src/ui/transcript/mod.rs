@@ -314,7 +314,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
         .pt(metrics.pad_y.max(16.0))
         .pb(metrics.pad_y)
         .gap(metrics.turn_gap)
-        .instant_entrances();
+        .mount_whole();
 
     content = match s.app.column_width {
         ColumnWidth::Comfortable => content.max_w(860.0),
@@ -478,7 +478,8 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                 .key(format!("{pane_key}-surfaces"))
                 .w_full()
                 .min_w(0.0)
-                .gap(10.0);
+                .gap(10.0)
+                .transition(rune::Transition::none());
             for sid in unanchored_surfaces {
                 if let Some(surface) = room.surfaces.get(sid) {
                     let card = crate::ui::surfaces::render_surface_card(
@@ -554,6 +555,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
             .w_full()
             .min_w(0.0)
             .gap(10.0)
+            .transition(rune::Transition::none())
             .on_intersection(
                 IntersectionSpec::new().root(format!("{pane_key}-scroll")),
                 move |st: &mut DesktopState, ie, tx| {
@@ -731,7 +733,8 @@ fn render_transcript_segments_col(
     let mut seg_col = col()
         .key(format!("{pane_key}-segments-col"))
         .w_full()
-        .min_w(0.0);
+        .min_w(0.0)
+        .transition(rune::Transition::none());
     let mut has_visible_child = false;
     let push_seg = |seg_col: El,
                     has_visible: &mut bool,
@@ -743,7 +746,12 @@ fn render_transcript_segments_col(
             return seg_col.child(child);
         }
         let seg_col = if *has_visible {
-            seg_col.child(el().key(gap_key).h(metrics.turn_gap).a11y_hidden())
+            seg_col.child(
+                el().key(gap_key)
+                    .h(metrics.turn_gap)
+                    .a11y_hidden()
+                    .transition(rune::Transition::none()),
+            )
         } else {
             seg_col
         };
@@ -1021,7 +1029,11 @@ fn render_transcript_segments_col(
                             s,
                             arrival,
                         );
-                        col().w_full().min_w(0.0).child(row_el)
+                        col()
+                            .w_full()
+                            .min_w(0.0)
+                            .transition(rune::Transition::none())
+                            .child(row_el)
                     }),
                 );
             }
@@ -1140,7 +1152,11 @@ fn render_transcript_segments_col(
                             s,
                             arrival,
                         );
-                        col().w_full().min_w(0.0).child(row_el)
+                        col()
+                            .w_full()
+                            .min_w(0.0)
+                            .transition(rune::Transition::none())
+                            .child(row_el)
                     }),
                 );
             }

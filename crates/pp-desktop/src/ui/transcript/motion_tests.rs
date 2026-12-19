@@ -1003,3 +1003,361 @@ fn transcript_motion_ask_card_inline_artifact_and_live_tool_output_growth() {
     assert!(!rt.animating());
     assert_eq!(rt.next_wake(), None);
 }
+
+/// Finds the drawn isolating-layer opacity in `rt.instances()` wrapping `rect` (within 20 pt).
+fn drawn_layer_opacity_near(rt: &Runtime<DesktopState>, rect: [f32; 4]) -> Option<f32> {
+    rt.instances().iter().find_map(|inst| {
+        (inst.kind().is_some_and(|k| format!("{k:?}") == "Layer")
+            && (inst.rect[1] - rect[1]).abs() < 20.0
+            && (inst.rect[3] - rect[3]).abs() < 20.0)
+            .then_some(inst.fill[3])
+    })
+}
+
+/// Regression test for the real transcript column wrapper path (`render_root` ->
+/// `render_transcript_pane` -> `primary-col`) driven by `App::headless_runtime` (which enables
+/// `motion_needs_cause` and runs `crate::poll`), verifying:
+/// 1. `primary-col` uses `mount_whole()` rather than `instant_entrances()` so later entrances in
+///    its subtree are never suppressed.
+/// 2. Incoming entries and live tool slots delivered via `ServerEvent::View { full: false }` draw
+///    strictly between start and final pose (both `presented` and the actual `Layer` instance in
+///    `rt.instances()`) at ~60–90 ms, reach final pose by ~180–200 ms, and arm zero wakes once
+///    settled.
+/// 3. An opened empty session animates its very first incoming message (previously skipped on
+///    `ed6c8ea` because `segments_seeded` stayed `false`).
+/// 4. Interactive commits (`Commit::Animate`) do not double with Rune's implicit 300 ms
+///    `Transition::opacity()`, and `MotionPref::Reduced` lands immediately with zero wakes.
+#[test]
+fn transcript_motion_drawn_entrance_via_real_transcript_column_and_poll() {
+    use std::sync::mpsc;
+
+    // 1. Active session with initial history delivered through `poll()` + `ServerEvent::View`.
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let spec = rune::AppSpec {
+        poll: Some(crate::poll),
+        ..rune::AppSpec::new(
+            "motion-reg-active",
+            (1200.0, 900.0),
+            || unreachable!(),
+            crate::ui::render_root,
+        )
+    };
+    let app = rune::App::new(spec).init(move || {
+        let mut st = DesktopState::new_with_demo(None, Some(ev_rx), false);
+        st.app.motion = MotionPref::Auto;
+        st.app.active_session = Some(101);
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: true,
+                order: Some(vec![1, 2]),
+                order_from: None,
+                entries: vec![
+                    user_entry(1, "Earlier prompt"),
+                    assistant_entry(2, vec![text_block("Earlier reply")], "stop"),
+                ],
+                ..ViewPayload::default()
+            },
+        ))));
+        st
+    });
+    let mut rt = app.headless_runtime((1200.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(DT_60HZ);
+    rt.frame(5.0); // idle gap before new traffic arrives
+    assert!(!rt.animating());
+    assert_eq!(rt.next_wake(), None);
+
+    // Ensure neither `primary-col` nor any ancestor of transcript items carries `instant_entrances`.
+    let primary_col_instant = rt
+        .core()
+        .tree
+        .nodes
+        .iter()
+        .find(|n| n.key.as_deref() == Some("primary-col"))
+        .expect("primary-col node")
+        .instant_entrances();
+    assert!(
+        !primary_col_instant,
+        "primary-col must not set instant_entrances() (use mount_whole() instead)"
+    );
+
+    // Deliver a new user message through the real BackendEvent -> poll() path.
+    ev_tx
+        .send(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: false,
+                order: Some(vec![3]),
+                order_from: Some(2),
+                entries: vec![user_entry(3, "Brand new incoming message")],
+                ..ViewPayload::default()
+            },
+        ))))
+        .unwrap();
+
+    // Frame 0: starts invisible and offset downward.
+    rt.frame(0.0);
+    let info0 = elem_info(&rt, "primary-entry-3");
+    let (rect0, op0) = presented_of(&rt, "primary-entry-3");
+    assert!(op0 < 0.05, "entry must start near opacity 0, got {op0}");
+    assert!(
+        rect0[1] - info0.target[1] > 8.0,
+        "entry must start offset downward: rect_y={} target_y={}",
+        rect0[1],
+        info0.target[1]
+    );
+    assert!(rt.animating());
+
+    // Advance 75 ms (within 60–90 ms): both `presented` AND the drawn isolating `Layer` in
+    // `rt.instances()` must be strictly between start and final pose.
+    for _ in 0..5 {
+        rt.frame(0.015);
+    }
+    let info_mid = elem_info(&rt, "primary-entry-3");
+    let (rect_mid, op_mid) = presented_of(&rt, "primary-entry-3");
+    let dy_mid = rect_mid[1] - info_mid.target[1];
+    let layer_alpha_mid = drawn_layer_opacity_near(&rt, rect_mid)
+        .expect("mid-entrance item must emit an isolating Layer instance in paint");
+    assert!(
+        op_mid > 0.35 && op_mid < 0.90,
+        "at 75 ms effective opacity must be clearly mid-flight, got {op_mid}"
+    );
+    assert!(
+        (layer_alpha_mid - op_mid).abs() < 0.02,
+        "drawn Layer fill[3] ({layer_alpha_mid}) must match presented opacity ({op_mid})"
+    );
+    assert!(
+        dy_mid > 1.5 && dy_mid < 9.0,
+        "at 75 ms drawn vertical offset must be strictly mid-flight, got dy={dy_mid}"
+    );
+
+    // Advance to 200 ms: reaches final pose (opacity 1.0, offset 0, no isolating layer).
+    rt.frame(0.125);
+    let info_end = elem_info(&rt, "primary-entry-3");
+    let (rect_end, op_end) = presented_of(&rt, "primary-entry-3");
+    assert!(
+        (op_end - 1.0).abs() < 1e-3,
+        "entry must reach opacity 1.0 by 200 ms, got {op_end}"
+    );
+    assert!(
+        (rect_end[1] - info_end.target[1]).abs() < 0.5,
+        "entry must settle at target y by 200 ms: rect_y={} target_y={}",
+        rect_end[1],
+        info_end.target[1]
+    );
+    assert!(
+        drawn_layer_opacity_near(&rt, rect_end).is_none(),
+        "settled item must not keep an isolating opacity layer"
+    );
+    // Drain Rune's 1–2 frame sub-pixel landing glide (`pixel_snap`): then zero wakes remain.
+    rt.frame(DT_60HZ);
+    rt.frame(DT_60HZ);
+    assert!(
+        !rt.animating(),
+        "must stop animating after settle (sources={:#x}, wake={:?}, moving={:?})",
+        rt.core().motion.anim_sources(),
+        rt.next_wake(),
+        moving_keys(&rt)
+    );
+    assert_eq!(rt.next_wake(), None);
+
+    // 2. Live tool slot via normal View update: visibly mid-flight at 75 ms, settled by 180–200 ms.
+    ev_tx
+        .send(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 101,
+                    title: "Session".into(),
+                    ..ConversationHeader::default()
+                },
+                full: false,
+                live: pp_protocol::types::ClientLiveUpdate {
+                    busy: true,
+                    tools: vec![ClientToolSlot {
+                        call_id: "tc-reg".into(),
+                        task_id: None,
+                        name: "bash".into(),
+                        status: "running".into(),
+                        output: None,
+                        details: None,
+                    }],
+                    ..pp_protocol::types::ClientLiveUpdate::default()
+                },
+                ..ViewPayload::default()
+            },
+        ))))
+        .unwrap();
+    rt.frame(0.0);
+    for _ in 0..5 {
+        rt.frame(0.015);
+    }
+    let (tc_rect_mid, tc_op_mid) = presented_of(&rt, "primary-lt-tc-reg");
+    let tc_dy_mid = tc_rect_mid[1] - expected_screen_y(&rt, "primary-lt-tc-reg");
+    let tc_layer_mid = drawn_layer_opacity_near(&rt, tc_rect_mid)
+        .expect("mid-entrance live tool slot must emit an isolating Layer instance");
+    assert!(
+        tc_op_mid > 0.35 && tc_op_mid < 0.90,
+        "live tool slot at 75 ms must be mid-flight, got op={tc_op_mid}"
+    );
+    assert!(
+        (tc_layer_mid - tc_op_mid).abs() < 0.02,
+        "live tool drawn layer alpha ({tc_layer_mid}) must match presented ({tc_op_mid})"
+    );
+    assert!(
+        tc_dy_mid > 1.0 && tc_dy_mid < 7.0,
+        "live tool slot at 75 ms must have visible upward travel remaining, got dy={tc_dy_mid}"
+    );
+    rt.frame(0.115);
+    rt.frame(DT_60HZ);
+    let (tc_rect_end, tc_op_end) = presented_of(&rt, "primary-lt-tc-reg");
+    assert!((tc_op_end - 1.0).abs() < 1e-3);
+    assert!((tc_rect_end[1] - expected_screen_y(&rt, "primary-lt-tc-reg")).abs() < 0.5);
+
+    // 3. Empty session opened via `View { full: true, order: [] }` -> first incoming message via
+    // `View { full: false }` must animate (this failed on `ed6c8ea` where op was 1.0 on frame 0).
+    let (ev_tx_empty, ev_rx_empty) = mpsc::channel();
+    let spec_empty = rune::AppSpec {
+        poll: Some(crate::poll),
+        ..rune::AppSpec::new(
+            "motion-reg-empty",
+            (1200.0, 900.0),
+            || unreachable!(),
+            crate::ui::render_root,
+        )
+    };
+    let app_empty = rune::App::new(spec_empty).init(move || {
+        let mut st = DesktopState::new_with_demo(None, Some(ev_rx_empty), false);
+        st.app.motion = MotionPref::Auto;
+        st.app.active_session = Some(202);
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 202,
+                    title: "Empty".into(),
+                    ..ConversationHeader::default()
+                },
+                full: true,
+                order: Some(vec![]),
+                order_from: None,
+                entries: vec![],
+                ..ViewPayload::default()
+            },
+        ))));
+        st
+    });
+    let mut rt_empty = app_empty.headless_runtime((1200.0, 900.0), Env::new(true, 1.0));
+    rt_empty.frame(0.0);
+    rt_empty.frame(DT_60HZ);
+    ev_tx_empty
+        .send(BackendEvent::Server(ServerEvent::View(Box::new(
+            ViewPayload {
+                conversation: ConversationHeader {
+                    id: 202,
+                    title: "Empty".into(),
+                    ..ConversationHeader::default()
+                },
+                full: false,
+                order: Some(vec![1]),
+                order_from: Some(0),
+                entries: vec![user_entry(1, "First message in brand-new session")],
+                ..ViewPayload::default()
+            },
+        ))))
+        .unwrap();
+    rt_empty.frame(0.0);
+    let (_, empty_op0) = presented_of(&rt_empty, "primary-entry-1");
+    assert!(
+        empty_op0 < 0.05,
+        "first message in empty session must start near opacity 0, got {empty_op0}"
+    );
+    for _ in 0..5 {
+        rt_empty.frame(0.015);
+    }
+    let (empty_r_mid, empty_op_mid) = presented_of(&rt_empty, "primary-entry-1");
+    assert!(
+        empty_op_mid > 0.35 && empty_op_mid < 0.90,
+        "first message at 75 ms must be mid-flight, got {empty_op_mid}"
+    );
+    assert!(
+        drawn_layer_opacity_near(&rt_empty, empty_r_mid).is_some(),
+        "first message at 75 ms must draw through an isolating opacity layer"
+    );
+    rt_empty.frame(0.130);
+    assert!((presented_of(&rt_empty, "primary-entry-1").1 - 1.0).abs() < 1e-3);
+    rt_empty.frame(DT_60HZ);
+    rt_empty.frame(DT_60HZ);
+    assert!(!rt_empty.animating());
+    assert_eq!(rt_empty.next_wake(), None);
+
+    // 4. Interactive commit (`Commit::Animate`, no `tx.instant()`): no 300 ms `Transition::opacity`
+    // doubling on the item or its children — reaches full opacity 1.0 by 205 ms.
+    let mut rt_anim = mount_settled(
+        clean_room_state(vec![user_entry(1, "Baseline")]),
+        (1200.0, 900.0),
+    );
+    rt_anim.update(|st, _| {
+        let room = st.app.rooms.get_mut(&101).unwrap();
+        let entry = user_entry(2, "Interactive arrival");
+        room.entries.insert(2, entry);
+        room.entry_revs.insert(2, 1);
+        room.order.push(2);
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+    });
+    rt_anim.frame(0.0);
+    rt_anim.frame(0.075);
+    let (_, anim_op_mid) = presented_of(&rt_anim, "primary-entry-2");
+    let (_, child_op_mid) = presented_of(&rt_anim, "primary-user-2-card");
+    assert!(
+        anim_op_mid > 0.35 && anim_op_mid < 0.90,
+        "interactive arrival at 75 ms must be mid-flight without doubled fade, got {anim_op_mid}"
+    );
+    assert!(
+        (child_op_mid - anim_op_mid).abs() < 1e-3,
+        "child card must not stack a second 300 ms opacity fade on top of Sequence: parent={anim_op_mid} child={child_op_mid}"
+    );
+    rt_anim.frame(0.130);
+    let (_, anim_op_end) = presented_of(&rt_anim, "primary-entry-2");
+    let (_, child_op_end) = presented_of(&rt_anim, "primary-user-2-card");
+    assert!(
+        (anim_op_end - 1.0).abs() < 1e-3 && (child_op_end - 1.0).abs() < 1e-3,
+        "interactive arrival and child must reach opacity 1.0 by ~205 ms (no 300 ms implicit fade tail): parent={anim_op_end} child={child_op_end}"
+    );
+
+    // 5. Reduced motion on an interactive commit (`Commit::Animate`): lands at final pose on
+    // frame 0 with no isolating layer, no `REDUCED_FADE`, and zero wakes.
+    let mut st_red = clean_room_state(vec![user_entry(1, "Baseline")]);
+    st_red.app.motion = MotionPref::Reduced;
+    let mut rt_red = mount_settled(st_red, (1200.0, 900.0));
+    rt_red.update(|st, _| {
+        let room = st.app.rooms.get_mut(&101).unwrap();
+        let entry = user_entry(2, "Reduced interactive arrival");
+        room.entries.insert(2, entry);
+        room.entry_revs.insert(2, 1);
+        room.order.push(2);
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+    });
+    rt_red.frame(0.0);
+    let info_red = elem_info(&rt_red, "primary-entry-2");
+    let (rect_red, op_red) = presented_of(&rt_red, "primary-entry-2");
+    assert!(
+        (op_red - 1.0).abs() < 1e-3,
+        "Reduced motion must draw opacity 1.0 on frame 0 even on Commit::Animate, got {op_red}"
+    );
+    assert!((rect_red[1] - info_red.target[1]).abs() < 0.5);
+    assert!(drawn_layer_opacity_near(&rt_red, rect_red).is_none());
+    assert!(
+        !rt_red.animating(),
+        "Reduced motion must not animate on Commit::Animate (moving={:?})",
+        moving_keys(&rt_red)
+    );
+    assert_eq!(rt_red.next_wake(), None);
+}

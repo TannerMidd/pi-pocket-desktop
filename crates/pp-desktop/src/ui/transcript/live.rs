@@ -295,6 +295,8 @@ fn render_live_tool_slot(
                 .pt(2.0)
                 .pb(10.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .transition(rune::Transition::none())
+                .mount_whole()
                 .child(render_ansi_well(
                     format!("{pane_key}-lt-{slot_id}-ansi"),
                     output,
