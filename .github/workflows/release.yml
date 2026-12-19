@@ -50,8 +50,16 @@ jobs:
         shell: bash
         timeout-minutes: 20
         run: |
+          # macOS has no `timeout` program: perl's alarm stops the try after 300 s there.
+          limit() {
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 300 "$@"
+            else
+              perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300 "$@"
+            fi
+          }
           for attempt in 1 2 3; do
-            if timeout 300 cargo fetch --locked; then
+            if limit cargo fetch --locked; then
               exit 0
             fi
             echo "::warning::cargo fetch failed or stalled (attempt $attempt of 3)."
@@ -172,8 +180,16 @@ jobs:
         shell: bash
         timeout-minutes: 20
         run: |
+          # macOS has no `timeout` program: perl's alarm stops the try after 300 s there.
+          limit() {
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 300 "$@"
+            else
+              perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300 "$@"
+            fi
+          }
           for attempt in 1 2 3; do
-            if timeout 300 cargo fetch --locked; then
+            if limit cargo fetch --locked; then
               exit 0
             fi
             echo "::warning::cargo fetch failed or stalled (attempt $attempt of 3)."
@@ -247,8 +263,16 @@ jobs:
         shell: bash
         timeout-minutes: 20
         run: |
+          # macOS has no `timeout` program: perl's alarm stops the try after 300 s there.
+          limit() {
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 300 "$@"
+            else
+              perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300 "$@"
+            fi
+          }
           for attempt in 1 2 3; do
-            if timeout 300 cargo fetch --locked; then
+            if limit cargo fetch --locked; then
               exit 0
             fi
             echo "::warning::cargo fetch failed or stalled (attempt $attempt of 3)."
