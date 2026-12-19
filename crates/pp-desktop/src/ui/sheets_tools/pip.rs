@@ -9,7 +9,7 @@ use rune::{
 };
 use rune_kit::{Kit, TextInput, headless};
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, DictationTarget};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
@@ -895,8 +895,13 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         .unwrap_or_default();
 
     // Bottom composer
+    let pip_placeholder = if s.is_dictating_pip() {
+        "Listening…"
+    } else {
+        "Ask PiP anything…"
+    };
     let pip_input = TextInput::new(&s.pip_edit)
-        .placeholder("Ask PiP anything…")
+        .placeholder(pip_placeholder)
         .width(None)
         .on_edit(|st: &mut DesktopState| &mut st.pip_edit)
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
@@ -910,7 +915,7 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
 
     let attach_btn = pip_attach_button(pip_id, k, &t);
 
-    let composer = row()
+    let mut composer = row()
         .key("pip-composer")
         .w_full()
         .min_w(0.0)
@@ -925,8 +930,17 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .child(pip_input),
-        )
-        .child(ask_btn);
+        );
+    if let Some(mic_btn) = crate::ui::composer::render_mic_button(
+        "pip-mic-btn",
+        s.pip_mic_button_state(),
+        DictationTarget::Pip,
+        k,
+        &t,
+    ) {
+        composer = composer.child(mic_btn);
+    }
+    let composer = composer.child(ask_btn);
 
     let mut root = col()
         .key("pip-inspector")
@@ -1127,6 +1141,7 @@ fn submit_pip_prompt(st: &mut DesktopState) {
     if prompt.is_empty() && st.pip_quote.is_none() && !has_ready_attachments {
         return;
     }
+    st.stop_dictation_for_target(DictationTarget::Pip, true);
 
     if let Some(focus) = parse_pip_compact(&prompt) {
         if st.pip_quote.is_some() {

@@ -695,6 +695,7 @@ dependencies = [
  "ring",
  "rune",
  "rune-kit",
+ "rune-media-av",
  "rune-notify",
  "rune-theme-opencode",
  "serde_json",

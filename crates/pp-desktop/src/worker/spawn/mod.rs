@@ -574,6 +574,20 @@ pub fn spawn_backend_worker(
                 None;
             let mut agy_poll_task: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)> =
                 None;
+            let mut dictation_task: Option<(
+                u64,
+                tokio_mpsc::UnboundedSender<crate::dictation::DictationControl>,
+                tokio::task::JoinHandle<()>,
+            )> = None;
+            let abort_dictation = |slot: &mut Option<(
+                u64,
+                tokio_mpsc::UnboundedSender<crate::dictation::DictationControl>,
+                tokio::task::JoinHandle<()>,
+            )>| {
+                if let Some((_, ctrl_tx, _handle)) = slot.take() {
+                    let _ = ctrl_tx.send(crate::dictation::DictationControl::Abort);
+                }
+            };
             let mut spawned_child: Option<tokio::process::Child> = None;
             // The address of `spawned_child`, the process of a stale start (X-207).
             let mut spawned_url: Option<String> = None;
@@ -942,6 +956,7 @@ pub fn spawn_backend_worker(
                                 let choice = server_choice.next();
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
+                                abort_dictation(&mut dictation_task);
                                 server_app_owned.store(false, Ordering::Relaxed);
                                 connect_to!(url, token, choice, false, true);
                             }
@@ -1049,6 +1064,7 @@ pub fn spawn_backend_worker(
                                 let choice = server_choice.next();
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
+                                abort_dictation(&mut dictation_task);
                                 server_app_owned.store(false, Ordering::Relaxed);
                                 connect_to!(url, token, choice, false, true);
                             }
@@ -1109,6 +1125,7 @@ pub fn spawn_backend_worker(
                                 if begin.leave_tasks {
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
+                                    abort_dictation(&mut dictation_task);
                                 }
                                 // X-251: a start whose result waits still runs.
                                 let running = start_runs(
@@ -1135,6 +1152,7 @@ pub fn spawn_backend_worker(
                                     cancel_bootstrap(&mut bootstrap_task);
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
+                                    abort_dictation(&mut dictation_task);
                                     let choice = server_choice.next();
                                     server_app_owned.store(false, Ordering::Relaxed);
                                     connect_to!(url, token, choice, true, true);
@@ -1239,6 +1257,7 @@ pub fn spawn_backend_worker(
                                     } else {
                                         stop_browser_frames(&mut browser_frames_task);
                                         stop_agy_polling(&mut agy_poll_task);
+                                        abort_dictation(&mut dictation_task);
                                     }
                                     leave_connection(keep, &mut sse_shutdown, &mut active_client);
 
@@ -1300,6 +1319,7 @@ pub fn spawn_backend_worker(
                                     } else {
                                         stop_browser_frames(&mut browser_frames_task);
                                         stop_agy_polling(&mut agy_poll_task);
+                                        abort_dictation(&mut dictation_task);
                                     }
                                     leave_connection(keep, &mut sse_shutdown, &mut active_client);
 
@@ -1399,6 +1419,43 @@ pub fn spawn_backend_worker(
                                 );
                                 agy_poll_task = Some((sd_tx, handle));
                             }
+                            BackendCommand::StartDictation { session_id } => {
+                                abort_dictation(&mut dictation_task);
+                                let Some(client) = active_client.clone() else {
+                                    emit(BackendEvent::DictationError {
+                                        session_id,
+                                        message: "Not connected to a Pi Pocket server.".into(),
+                                    });
+                                    emit(BackendEvent::DictationEnded { session_id });
+                                    continue;
+                                };
+                                let (ctrl_tx, ctrl_rx) = tokio_mpsc::unbounded_channel();
+                                let emit_dict = scope.emit.clone();
+                                let backend: Arc<dyn crate::dictation::capture::AudioCaptureBackend> =
+                                    Arc::new(crate::dictation::capture::RuneAudioCapture);
+                                let handle = tokio::spawn(crate::dictation::run_dictation_session(
+                                    session_id,
+                                    client,
+                                    backend,
+                                    ctrl_rx,
+                                    emit_dict,
+                                ));
+                                dictation_task = Some((session_id, ctrl_tx, handle));
+                            }
+                            BackendCommand::StopDictation { session_id } => {
+                                if let Some((active_id, ctrl_tx, _)) = dictation_task.as_ref()
+                                    && *active_id == session_id
+                                {
+                                    let _ = ctrl_tx.send(crate::dictation::DictationControl::Stop);
+                                }
+                            }
+                            BackendCommand::AbortDictation { session_id } => {
+                                if let Some((active_id, _, _)) = dictation_task.as_ref()
+                                    && *active_id == session_id
+                                {
+                                    abort_dictation(&mut dictation_task);
+                                }
+                            }
                             BackendCommand::App(AppAction::SwitchSession(id)) => {
                                 switch_seq += 1;
                                 switch_session(
@@ -1416,7 +1473,10 @@ pub fn spawn_backend_worker(
                                     &shared_connection_id,
                                 );
                             }
-                            BackendCommand::SignOut => super::cmd_account::sign_out_worker(active_client.take(), sse_shutdown.take(), &sse_link, &shared_connection_id, &scope.emit, &scope.emit_server),
+                            BackendCommand::SignOut => {
+                                abort_dictation(&mut dictation_task);
+                                super::cmd_account::sign_out_worker(active_client.take(), sse_shutdown.take(), &sse_link, &shared_connection_id, &scope.emit, &scope.emit_server);
+                            }
                             other => {
                                 let Some(client) = active_client.clone() else {
                                     if !other.is_passive() {
@@ -1462,6 +1522,7 @@ pub fn spawn_backend_worker(
             attempts.cancel();
             stop_browser_frames(&mut browser_frames_task);
             stop_agy_polling(&mut agy_poll_task);
+            abort_dictation(&mut dictation_task);
             if let Some(sd) = sse_shutdown.take() {
                 let _ = sd.send(true);
             }

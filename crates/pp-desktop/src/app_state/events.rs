@@ -112,12 +112,16 @@ impl DesktopState {
                     }
                     _ => None,
                 };
-                let hush_status_event = match &sev {
-                    ServerEvent::ExtEvent(e) if e.module == "hush" && e.event == "status" => {
-                        Some(e.data.clone())
+                let hush_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "hush" => {
+                        Some((e.event.clone(), e.data.clone()))
                     }
                     _ => None,
                 };
+                let is_disconnected = matches!(
+                    sev,
+                    ServerEvent::Disconnected { .. } | ServerEvent::Closing
+                );
                 let prev_detected_access = if is_hello {
                     self.app.server_meta.access.clone()
                 } else {
@@ -216,6 +220,7 @@ impl DesktopState {
                     if crate::ui::sheets_sandbox::sandbox_available(self) && !self.app.demo_mode {
                         self.send_command(BackendCommand::LoadSandboxStatus);
                     }
+                    self.maybe_load_hush_status();
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
                         self.maybe_load_trust(cid, false);
@@ -312,11 +317,19 @@ impl DesktopState {
                 if let Some((ev_name, data)) = sandbox_ext_event {
                     crate::ui::sheets_sandbox::handle_sandbox_ext_event(self, &ev_name, &data);
                 }
-                if let Some(data) = hush_status_event
-                    && let Ok(status) =
-                        serde_json::from_value::<pp_protocol::types::HushStatus>(data)
-                {
-                    self.hush_ui.status_updated(status);
+                if let Some((ev_name, data)) = hush_ext_event {
+                    if ev_name == "status"
+                        && let Ok(status) =
+                            serde_json::from_value::<pp_protocol::types::HushStatus>(data.clone())
+                    {
+                        self.hush_ui.status_updated(status);
+                    }
+                    self.handle_hush_ext_event(&ev_name, &data);
+                }
+                if is_disconnected {
+                    self.stop_dictation(true);
+                } else {
+                    self.stop_session_dictation_if_leaving();
                 }
                 if view_conv_id.is_some() {
                     self.prune_surface_pending();
@@ -1467,7 +1480,8 @@ impl DesktopState {
             //    extensions.hush: add new items at the end of this lane.
             // ── end of extensions.hush lane header ──
             BackendEvent::HushStatusLoaded(status) => {
-                self.hush_ui.status_updated(*status);
+                self.hush_ui.status_updated((*status).clone());
+                self.on_hush_status_loaded(*status);
             }
             BackendEvent::HushFailed { error } => {
                 self.hush_ui.failed(error);
@@ -1856,6 +1870,22 @@ impl DesktopState {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            BackendEvent::DictationResult {
+                session_id,
+                final_text,
+                partial,
+            } => {
+                self.on_dictation_result(session_id, &final_text, &partial);
+            }
+            BackendEvent::DictationError {
+                session_id,
+                message,
+            } => {
+                self.on_dictation_error(session_id, message);
+            }
+            BackendEvent::DictationEnded { session_id } => {
+                self.on_dictation_ended(session_id);
+            }
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──

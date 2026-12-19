@@ -172,6 +172,8 @@ write_info_plist() {
 	<string>Copyright (c) 2026 Tanner Middleton. MIT License.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pi Pocket Desktop connects to Pi Pocket servers on your local network when you give it such an address.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Pi Pocket Desktop uses the microphone for dictation.</string>
 </dict>
 </plist>
 EOF
@@ -189,6 +191,8 @@ stage_app() {
     install -m 644 "$BUNDLE_DIR/LICENSE" "$res/LICENSE"
     install -m 644 "$BUNDLE_DIR/THIRD-PARTY-NOTICES" "$res/THIRD-PARTY-NOTICES"
     write_info_plist "$app/Contents/Info.plist"
+    grep -q '<key>NSMicrophoneUsageDescription</key>' "$app/Contents/Info.plist" \
+        || die "NSMicrophoneUsageDescription is missing from Info.plist"
     printf 'APPL????' >"$app/Contents/PkgInfo"
 }
 
@@ -238,6 +242,8 @@ echo "==> Checking Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")" == "$EXE_NAME" ]] \
     || die "CFBundleExecutable in Info.plist is wrong"
+[[ -n "$(plutil -extract NSMicrophoneUsageDescription raw "$APP/Contents/Info.plist")" ]] \
+    || die "NSMicrophoneUsageDescription in Info.plist is missing or empty"
 
 # Prints the lowest macOS version that a Mach-O file needs (LC_BUILD_VERSION minos, or
 # LC_VERSION_MIN_MACOSX version).

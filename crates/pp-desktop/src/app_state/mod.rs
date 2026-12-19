@@ -23,6 +23,7 @@ mod agy;
 mod composer;
 mod design;
 mod design_tools;
+mod dictation;
 mod events;
 mod history;
 mod images;
@@ -85,6 +86,11 @@ pub use design_tools::{
     DesignCanvasDock, DesignTextEdit, DesignTweakKind, DesignTweakKnob, DesignZoom,
     coerce_tweak_value, design_preview_cache_key, format_tweak_display, is_valid_tweak_name,
 };
+pub use dictation::{
+    DICTATION_HINT_TEXT, DictationState, DictationTarget, MIC_ARIA_LABEL, MicButtonState,
+};
+#[cfg(test)]
+pub use dictation::{MIC_TITLE_LISTENING, MIC_TITLE_READY};
 pub(crate) use sessions::FIND_FULL_READS_LIMIT;
 pub use sessions::FindState;
 
@@ -829,6 +835,8 @@ pub struct DesktopState {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    /// Native Hush dictation state and status (P-148). Boxed to keep `DesktopState` compact.
+    pub dictation: Box<DictationState>,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -1225,6 +1233,7 @@ impl DesktopState {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            dictation: Box::default(),
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1967,6 +1976,8 @@ impl DesktopState {
         self.notes_drafts.clear();
         self.notes_saving = None;
         self.view_cache.stale.clear();
+        self.stop_dictation(true);
+        self.dictation.hush_status = None;
         self.overlay = None;
         self.decoded_images.clear();
         self.image_requests_inflight.clear();

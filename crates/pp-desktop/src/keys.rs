@@ -83,6 +83,7 @@ pub(crate) enum ShortcutId {
     ComposerHistoryUp,
     ComposerModEnter,
     HistorySearch,
+    AltDictate,
     AbortRun,
     ChangesNextPrevFile,
     ChangesNextPrevChange,
@@ -342,6 +343,14 @@ pub(crate) const SHORTCUT_TABLE: &[ShortcutEntry] = &[
         keys: "Mod R",
         description: "Search what you sent before",
         phase: ShortcutPhase::Capture,
+    },
+    ShortcutEntry {
+        id: ShortcutId::AltDictate,
+        key_id: "alt-dictate",
+        group: ShortcutGroup::MessageBox,
+        keys: "Alt V",
+        description: "Start or stop dictation",
+        phase: ShortcutPhase::Bubble,
     },
     ShortcutEntry {
         id: ShortcutId::AbortRun,
@@ -837,6 +846,9 @@ fn dispatch_bubble_entry(
                 return true;
             }
             false
+        }
+        ShortcutId::AltDictate if alt_only => {
+            alt_key == Some('v') && s.toggle_dictation_newest_box()
         }
         ShortcutId::AltArrows if alt_only => match &ev.key {
             Key::Up => {
@@ -1807,5 +1819,105 @@ mod b225c_tests {
     #[test]
     fn b225c_p014_shift_f10_opens_row_menu() {
         p014_shift_f10_scenario();
+    }
+
+    #[test]
+    fn p148_alt_v_toggles_dictation_and_is_listed_in_shortcuts_sheet() {
+        use pp_protocol::types::{HushStatus, LocalModelStatus};
+        use rune::PhysicalKeyCode;
+
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let mut rt = build_app(demo_cfg("chat")).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.set_key_platform(rune::KeyPlatform::Linux);
+        let mut clock = 0.0;
+        rt.update(|s, _| {
+            s.cmd_tx = Some(tx);
+            s.app.demo_mode = false;
+            s.on_hush_status_loaded(HushStatus {
+                model: LocalModelStatus {
+                    state: "ready".into(),
+                    detail: "Set up (v0.3.1).".into(),
+                    model: "moonshine-base-int8".into(),
+                    size_mb: 74,
+                    version: Some("0.3.1".into()),
+                    latest_version: "0.3.1".into(),
+                    update_available: false,
+                    update_error: None,
+                },
+                tier: "lite".into(),
+                tiers: Vec::new(),
+            });
+        });
+        step_frames(&mut rt, &mut clock, 4);
+        while rx.try_recv().is_ok() {}
+
+        // Alt+V starts dictation in active session composer.
+        rt.key_with(
+            KeyEvent {
+                key: Key::Text("v".into()),
+                mods: Mods::ALT,
+            },
+            PhysicalKeyCode::KeyV,
+            Some('v'),
+        );
+        step_frames(&mut rt, &mut clock, 3);
+        assert!(
+            rt.state.is_dictating_session(101),
+            "P-148: Alt+V must start dictation in the active session composer"
+        );
+        assert!(
+            rx.try_recv()
+                .is_ok_and(|c| matches!(c, BackendCommand::StartDictation { .. }))
+        );
+
+        // Alt+V again stops dictation cleanly.
+        rt.key_with(
+            KeyEvent {
+                key: Key::Text("v".into()),
+                mods: Mods::ALT,
+            },
+            PhysicalKeyCode::KeyV,
+            Some('v'),
+        );
+        step_frames(&mut rt, &mut clock, 3);
+        assert!(
+            !rt.state.is_dictating_session(101),
+            "P-148: second Alt+V must stop dictation"
+        );
+        assert!(
+            rx.try_recv()
+                .is_ok_and(|c| matches!(c, BackendCommand::StopDictation { .. }))
+        );
+
+        // With PiP open, Alt+V targets PiP's message box.
+        rt.update(|s, _| s.open_inspector(InspectorTab::Pip));
+        step_frames(&mut rt, &mut clock, 3);
+        while rx.try_recv().is_ok() {}
+        rt.key_with(
+            KeyEvent {
+                key: Key::Text("v".into()),
+                mods: Mods::ALT,
+            },
+            PhysicalKeyCode::KeyV,
+            Some('v'),
+        );
+        step_frames(&mut rt, &mut clock, 3);
+        assert!(
+            rt.state.is_dictating_pip(),
+            "P-148: Alt+V must target PiP's box when PiP is open"
+        );
+
+        // Shortcuts sheet lists Alt V.
+        rt.update(|s, _| s.open_overlay(Overlay::Shortcuts));
+        step_frames(&mut rt, &mut clock, 3);
+        assert!(
+            has_live_key(&rt, "shortcut-row-alt-dictate"),
+            "P-148: Shortcuts sheet must render shortcut-row-alt-dictate"
+        );
+        let row_text = text_inside_key(&rt, "shortcut-row-alt-dictate");
+        assert!(
+            row_text.contains("Start or stop dictation") && row_text.contains("Alt V"),
+            "P-148: unexpected shortcut row text: {row_text:?}"
+        );
     }
 }

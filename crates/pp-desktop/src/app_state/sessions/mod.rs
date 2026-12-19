@@ -94,6 +94,11 @@ impl DesktopState {
     /// `SwitchSession` (the worker numbers it), and loads the panels of the new session.
     pub fn select_session(&mut self, id: ConversationId) {
         let prev_session = self.app.active_session;
+        if let Some(prev) = prev_session
+            && prev != id
+        {
+            self.stop_dictation_for_target(super::DictationTarget::Session(prev), true);
+        }
         if self.workspace_board.is_some() {
             self.close_workspace_board();
         }
@@ -290,15 +295,18 @@ impl DesktopState {
         match &board {
             WorkspaceBoard::Subagents => {
                 self.workspace_board = Some(board);
+                self.stop_session_dictation_if_leaving();
                 self.send_command(BackendCommand::LoadSubagentsBoard);
                 self.send_command(BackendCommand::SubscribeSubagents { on: true });
             }
             WorkspaceBoard::Running => {
                 self.workspace_board = Some(board);
+                self.stop_session_dictation_if_leaving();
                 self.send_command(BackendCommand::LoadRunningBoard);
             }
             WorkspaceBoard::Family { .. } => {
                 self.workspace_board = Some(board);
+                self.stop_session_dictation_if_leaving();
             }
         }
     }
@@ -348,6 +356,7 @@ impl DesktopState {
             self.remember_inspector(active, now);
         }
         self.save_prefs();
+        self.stop_pip_dictation_if_closed();
 
         if now == InspectorTab::None {
             return;

@@ -9,7 +9,7 @@ use rune::{
 };
 use rune_kit::{Kit, Loader, headless};
 
-use crate::app_state::{DesktopState, Overlay};
+use crate::app_state::{DesktopState, DictationTarget, MIC_ARIA_LABEL, MicButtonState, Overlay};
 use crate::ext_ui::slots::{
     ExtComposerButton, arranged_composer_slot, extension_composer_items, run_ext_composer_action,
 };
@@ -375,12 +375,25 @@ pub(super) fn render_composer_toolbar(
     let queue_label = (compact_pct.is_none() && !room.inbox.is_empty())
         .then(|| format!("{} queued", room.inbox.len()));
 
+    let mic_state = s.session_mic_button_state(room_id);
+    let has_mic = !matches!(mic_state, MicButtonState::Hidden);
+    let mic_w = if has_mic {
+        ROUND_BTN_SIZE + RIGHT_GAP
+    } else {
+        0.0
+    };
+
     let name_natural_w = text_width(&model_label, k.ty.small_medium);
     let eight_char_w = text_width("aaaaaaaa", k.ty.small_medium).max(MODEL_NAME_MIN_FLOOR);
     let right_w = if busy {
-        send_mode_segment_width(s.app.send_mode, k) + RIGHT_GAP + ROUND_BTN_SIZE + RIGHT_GAP + ROUND_BTN_SIZE
+        send_mode_segment_width(s.app.send_mode, k)
+            + RIGHT_GAP
+            + ROUND_BTN_SIZE
+            + RIGHT_GAP
+            + mic_w
+            + ROUND_BTN_SIZE
     } else {
-        ROUND_BTN_SIZE
+        mic_w + ROUND_BTN_SIZE
     };
 
     let arranged = arranged_composer_slot(
@@ -717,6 +730,16 @@ pub(super) fn render_composer_toolbar(
         ));
     }
 
+    if let Some(mic_btn) = render_mic_button(
+        "composer-mic-btn",
+        mic_state,
+        DictationTarget::Session(room_id),
+        k,
+        t,
+    ) {
+        right = right.child(mic_btn);
+    }
+
     let send_label = if sending {
         "Sending"
     } else if error_any {
@@ -843,6 +866,74 @@ pub(super) fn render_composer_toolbar(
         .child(left)
         .child(spacer())
         .child(right)
+}
+
+pub(crate) fn render_mic_button(
+    key: &'static str,
+    state: MicButtonState,
+    target: DictationTarget,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
+    match state {
+        MicButtonState::Hidden => None,
+        MicButtonState::Disabled { title } => {
+            let body = row()
+                .key(key)
+                .help(title)
+                .cursor(Cursor::NotAllowed)
+                .hit()
+                .center()
+                .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
+                .radius(15.0)
+                .fill(Color::TRANSPARENT)
+                .child(icons::svg(&icons::MIC, 15.0, t.faint).a11y_hidden());
+            Some(
+                headless::Button::new(body)
+                    .label(MIC_ARIA_LABEL)
+                    .pressed(false)
+                    .disabled(true)
+                    .build(),
+            )
+        }
+        MicButtonState::Ready { listening, title } => {
+            let (fill, hover_fill, border, icon_fg) = if listening {
+                (
+                    t.brand_soft,
+                    t.brand.alpha(0.24),
+                    Some(t.brand.alpha(0.45)),
+                    t.brand,
+                )
+            } else {
+                (Color::TRANSPARENT, t.card_raised, None, t.muted)
+            };
+            let mut body = row()
+                .key(key)
+                .help(title)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .center()
+                .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
+                .radius(15.0)
+                .fill(fill)
+                .hover_fill(hover_fill)
+                .child(icons::svg(&icons::MIC, 15.0, icon_fg).a11y_hidden());
+            if let Some(border_color) = border {
+                body = body.border(1.0, border_color);
+            }
+            let body = kit_focus_ring(body, k);
+            Some(
+                headless::Button::new(body)
+                    .label(MIC_ARIA_LABEL)
+                    .pressed(listening)
+                    .press_on_return(true)
+                    .on_press(move |s: &mut DesktopState| {
+                        s.toggle_dictation(target);
+                    })
+                    .build(),
+            )
+        }
+    }
 }
 
 fn render_model_chip(
@@ -2119,5 +2210,130 @@ mod tests {
             failures.len(),
             failures.join("\n- ")
         );
+    }
+
+    #[test]
+    fn p148_composer_mic_button_visibility_aria_title_and_toggle() {
+        use crate::app_state::{MIC_ARIA_LABEL, MIC_TITLE_LISTENING, MIC_TITLE_READY};
+        use crate::worker::BackendCommand;
+        use pp_protocol::types::{HushStatus, LocalModelStatus};
+
+        fn hush(state: &str, detail: &str) -> HushStatus {
+            HushStatus {
+                model: LocalModelStatus {
+                    state: state.into(),
+                    detail: detail.into(),
+                    model: "moonshine-base-int8".into(),
+                    size_mb: 74,
+                    version: Some("0.3.1".into()),
+                    latest_version: "0.3.1".into(),
+                    update_available: false,
+                    update_error: None,
+                },
+                tier: "lite".into(),
+                tiers: Vec::new(),
+            }
+        }
+
+        let find_opt = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+
+        // 1. Not set up: no mic button.
+        let st_missing = chat_state(false);
+        let rt_missing = run_composer(st_missing, 640.0);
+        assert!(
+            find_opt(&rt_missing, "composer-mic-btn").is_none(),
+            "P-148: mic button must stay hidden when Hush is not set up"
+        );
+
+        // 2. Installing: mic button shown disabled with setup detail title.
+        let mut st_inst = chat_state(false);
+        st_inst.on_hush_status_loaded(hush("installing", "Downloading the model: 12 of 74 MB…"));
+        let rt_inst = run_composer(st_inst, 640.0);
+        let mic_inst = find_opt(&rt_inst, "composer-mic-btn").expect("mic button while installing");
+        assert!(mic_inst.disabled, "mic button must be disabled while Hush installs");
+        assert_eq!(
+            mic_inst.accessible_name.as_deref().or(mic_inst.label.as_deref()),
+            Some(MIC_ARIA_LABEL)
+        );
+        assert_eq!(
+            mic_inst.help.as_deref(),
+            Some("Downloading the model: 12 of 74 MB…")
+        );
+
+        // 3. Ready: aria-label "Dictate", title "Dictate with Hush (Alt+V)", >= 24x24 hit target,
+        //    clicking toggles to listening state ("Listening: tap to stop (Alt+V)") and shows hint.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st_ready = chat_state(true);
+        st_ready.cmd_tx = Some(tx);
+        st_ready.app.demo_mode = false;
+        st_ready.on_hush_status_loaded(hush("ready", "Set up (v0.3.1)."));
+        while rx.try_recv().is_ok() {}
+
+        let mut rt = run_composer(st_ready, 640.0);
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "P-148 ready busy 640");
+        let mic = find_opt(&rt, "composer-mic-btn").expect("mic button when Hush ready");
+        assert!(!mic.disabled);
+        assert!(mic.focusable, "mic button must be keyboard reachable");
+        assert!(
+            mic.rect[2] >= 24.0 && mic.rect[3] >= 24.0,
+            "mic hit target must be >= 24x24 pt, got {:?}",
+            mic.rect
+        );
+        assert_eq!(
+            mic.accessible_name.as_deref().or(mic.label.as_deref()),
+            Some(MIC_ARIA_LABEL)
+        );
+        assert_eq!(mic.help.as_deref(), Some(MIC_TITLE_READY));
+
+        // Click starts dictation -> title switches, listening hint appears, StartDictation sent.
+        rt.try_click("composer-mic-btn")
+            .expect("composer-mic-btn clickable");
+        rt.frame(2.5);
+        rt.frame(3.0);
+        assert!(rt.state.is_dictating_session(101));
+        let mic_on = find_opt(&rt, "composer-mic-btn").expect("mic button while listening");
+        assert_eq!(mic_on.help.as_deref(), Some(MIC_TITLE_LISTENING));
+        assert!(
+            find_opt(&rt, "composer-dictation-hint").is_some(),
+            "listening hint must show while dictating"
+        );
+        let a11y = rt.a11y_json();
+        assert!(
+            a11y.contains("\"Dictate\""),
+            "a11y tree must include Dictate button: {a11y}"
+        );
+        let mut started = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, BackendCommand::StartDictation { .. }) {
+                started = true;
+            }
+        }
+        assert!(started, "clicking mic must dispatch StartDictation");
+
+        // Second click stops dictation -> StopDictation sent and title reverts.
+        rt.try_click("composer-mic-btn")
+            .expect("composer-mic-btn clickable to stop");
+        rt.frame(3.5);
+        rt.frame(4.0);
+        assert!(!rt.state.is_dictating_session(101));
+        let mic_off = find_opt(&rt, "composer-mic-btn").expect("mic button after stop");
+        assert_eq!(mic_off.help.as_deref(), Some(MIC_TITLE_READY));
+        let mut stopped = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, BackendCommand::StopDictation { .. }) {
+                stopped = true;
+            }
+        }
+        assert!(stopped, "second click on mic must dispatch StopDictation");
+
+        // Narrow width (360 pt) with mic visible must not overflow.
+        let mut st_narrow = chat_state(true);
+        st_narrow.on_hush_status_loaded(hush("ready", "Set up (v0.3.1)."));
+        let rt_narrow = run_composer(st_narrow, 360.0);
+        assert_no_horizontal_overflow(&rt_narrow, "composer-toolbar", "P-148 ready busy 360");
     }
 }
