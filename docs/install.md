@@ -180,7 +180,6 @@ The app runs from the folder, next to its `node` and `server` folders.
 ### Known limits on Windows
 
 - The folder picker shows no drive letters and no network (UNC) paths.
-- The taskbar shows a generic icon for the app window.
 - The app writes no log file; see Logs below.
 
 ### Logs

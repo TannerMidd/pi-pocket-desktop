@@ -35,7 +35,7 @@ function Fail([string] $Message) {
     throw "package-windows: $Message"
 }
 
-# The subsystem and the imported DLL names of a PE32+ (x64) file.
+# The subsystem, the imported DLL names, and the resource ids (type -> ids) of a PE32+ (x64) file.
 function Get-PeInfo([string] $Path) {
     $b = [System.IO.File]::ReadAllBytes($Path)
     if ([BitConverter]::ToUInt16($b, 0) -ne 0x5A4D) { Fail "$Path is not a PE file (no MZ header)" }
@@ -80,7 +80,26 @@ function Get-PeInfo([string] $Path) {
             $d += 20
         }
     }
-    [pscustomobject]@{ Subsystem = [int]$subsystem; Imports = $imports }
+    # The resource tree's first 2 levels: type (14 = icon group, 16 = version) and the ids under it.
+    $resources = @{}
+    $resourceRva = [BitConverter]::ToUInt32($b, $optional + 112 + 16)
+    if ($resourceRva -ne 0) {
+        $root = & $toOffset $resourceRva
+        $readIds = {
+            param([int64] $Dir)
+            $count = [BitConverter]::ToUInt16($b, $Dir + 12) + [BitConverter]::ToUInt16($b, $Dir + 14)
+            for ($i = 0; $i -lt $count; $i++) {
+                $e = $Dir + 16 + 8 * $i
+                [pscustomobject]@{ Id = [BitConverter]::ToUInt32($b, $e); Offset = [BitConverter]::ToUInt32($b, $e + 4) }
+            }
+        }
+        foreach ($type in & $readIds $root) {
+            if (($type.Id -band 0x80000000) -ne 0 -or ($type.Offset -band 0x80000000) -eq 0) { continue }
+            $resources[[int]$type.Id] = @(& $readIds ($root + ($type.Offset -band 0x7FFFFFFF)) |
+                Where-Object { ($_.Id -band 0x80000000) -eq 0 } | ForEach-Object { [int]$_.Id })
+        }
+    }
+    [pscustomobject]@{ Subsystem = [int]$subsystem; Imports = $imports; Resources = $resources }
 }
 
 # 1. The bundle: the files that the app and the licences need.
@@ -110,6 +129,10 @@ Write-Host "$ExeName subsystem: $($pe.Subsystem); imports: $($pe.Imports -join '
 if ($pe.Subsystem -ne 2) { Fail "$ExeName is not a Windows GUI program (subsystem $($pe.Subsystem), want 2): it opens a console window" }
 $runtimeDlls = @($pe.Imports | Where-Object { $_ -match '^(vcruntime|msvcp)\d+(_\d+)?\.dll$' })
 if ($runtimeDlls.Count -gt 0) { Fail "$ExeName needs $($runtimeDlls -join ', '): build it with target-feature=+crt-static" }
+# WIN-ICON: icon 1 (Explorer, the Start menu, the window and the taskbar through rune::set_app_icon_resource(1))
+# and the version resource, which crates/pp-desktop/build.rs links in.
+if (-not $pe.Resources.ContainsKey(14) -or $pe.Resources[14] -notcontains 1) { Fail "$ExeName has no icon resource 1 (build.rs did not link the .res)" }
+if (-not $pe.Resources.ContainsKey(16)) { Fail "$ExeName has no version resource" }
 
 # 3. The longest path in the bundle, against the Windows path limit (260).
 $longest = Get-ChildItem -LiteralPath $bundleDir -Recurse -Force |
@@ -125,6 +148,11 @@ if ($ChecksOnly) {
     Write-Host 'Checks passed (-ChecksOnly: no installer built).'
     exit 0
 }
+
+# WIN-ICON: the version resource as Windows reads it (Explorer's Details, Task Manager's name).
+$info = (Get-Item -LiteralPath (Join-Path $bundleDir $ExeName)).VersionInfo
+Write-Host "$ExeName version resource: $($info.ProductName) $($info.ProductVersion) ($($info.FileDescription))"
+if ($info.ProductName -ne 'Pi Pocket Desktop' -or $info.ProductVersion -ne $v) { Fail "$ExeName has the version resource '$($info.ProductName) $($info.ProductVersion)', want 'Pi Pocket Desktop $v'" }
 
 # 4. Inno Setup, pinned.
 # RUNNER_TEMP on GitHub: %TEMP% there is an 8.3 short path (RUNNER~1), and process paths are long ones.
