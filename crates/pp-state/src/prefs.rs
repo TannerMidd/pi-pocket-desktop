@@ -639,6 +639,12 @@ pub struct LocalPrefs {
     /// Extension UI modules whose start-up notice was already dismissed, per bare server origin (X-209).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub dismissed_extension_notices: HashMap<String, Vec<String>>,
+    /// Custom order of composer slot ids (`web/slots.js` `layout.composer.order`, P-147).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub composer_order: Vec<String>,
+    /// Hidden composer slot ids (`web/slots.js` `layout.composer.hidden`, P-147).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub composer_hidden: BTreeSet<String>,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -776,6 +782,8 @@ impl Default for LocalPrefs {
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
             dismissed_extension_notices: HashMap::new(),
+            composer_order: Vec::new(),
+            composer_hidden: BTreeSet::new(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -940,6 +948,7 @@ impl LocalPrefs {
         prefs.trim_dismissed_extension_notices();
         prefs.trim_presentation_mode();
         prefs.trim_status_slots();
+        prefs.trim_composer_slots();
         prefs
     }
 
@@ -973,6 +982,7 @@ impl LocalPrefs {
         normalized.trim_dismissed_extension_notices();
         normalized.trim_presentation_mode();
         normalized.trim_status_slots();
+        normalized.trim_composer_slots();
         let bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
@@ -1128,6 +1138,31 @@ impl LocalPrefs {
 
         self.status_hidden = self
             .status_hidden
+            .iter()
+            .map(|raw| raw.trim())
+            .filter(|id| !id.is_empty())
+            .take(MAX_STATUS_SLOTS)
+            .map(str::to_string)
+            .collect();
+    }
+
+    /// Trims, deduplicates, and caps `composer_order` and `composer_hidden` while preserving
+    /// first-seen order and unknown future/extension slot ids (P-147).
+    fn trim_composer_slots(&mut self) {
+        let mut deduped = Vec::with_capacity(self.composer_order.len());
+        for raw in &self.composer_order {
+            let id = raw.trim();
+            if !id.is_empty() && !deduped.iter().any(|existing: &String| existing == id) {
+                deduped.push(id.to_string());
+                if deduped.len() >= MAX_STATUS_SLOTS {
+                    break;
+                }
+            }
+        }
+        self.composer_order = deduped;
+
+        self.composer_hidden = self
+            .composer_hidden
             .iter()
             .map(|raw| raw.trim())
             .filter(|id| !id.is_empty())
@@ -1858,6 +1893,43 @@ mod tests {
                 QUIET_OPEN_PREF_KEY.to_string(),
             ],
             "X-329: closed_groups must deduplicate and drop non-sidebar keys"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p147_prefs_composer_slots_roundtrip_and_trim() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-p147-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        fs::write(
+            &path,
+            br#"{"composerOrder":[" core:plan ","core:attach","core:plan","  ","ext:demo:pin"],"composerHidden":["core:history","  "]}"#,
+        )
+        .unwrap();
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(
+            loaded.composer_order,
+            vec!["core:plan", "core:attach", "ext:demo:pin"]
+        );
+        assert_eq!(
+            loaded.composer_hidden.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["core:history"]
+        );
+
+        let saved_path = dir.join("prefs-out.json");
+        loaded.save_to(&saved_path).expect("save composer prefs");
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&saved_path).unwrap()).expect("saved json parses");
+        assert_eq!(
+            raw.get("composerOrder"),
+            Some(&serde_json::json!(["core:plan", "core:attach", "ext:demo:pin"]))
+        );
+        assert_eq!(
+            raw.get("composerHidden"),
+            Some(&serde_json::json!(["core:history"]))
         );
 
         let _ = fs::remove_dir_all(&dir);

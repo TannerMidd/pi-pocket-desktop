@@ -74,6 +74,7 @@ fn launcher_action_supported(s: &DesktopState, id: &str) -> bool {
         "toggle-pip" => server_feature_available(s, ServerFeature::AssistantMode),
         "usage-spend" => server_feature_available(s, ServerFeature::Usage),
         "cleanup" => server_feature_available(s, ServerFeature::SessionCleanup),
+        "classifier-hub" => crate::ext_ui::classifier_hub::classifier_hub_available(s),
         _ => true,
     }
 }

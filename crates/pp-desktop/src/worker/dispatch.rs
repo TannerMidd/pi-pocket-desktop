@@ -355,6 +355,9 @@ async fn handle_command(
         cmd @ BackendCommand::OpenInWebApp { .. } => {
             cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
         }
+        cmd @ BackendCommand::LoadClassifierActivity => {
+            super::cmd_classifier_hub::handle(client, emit, cmd).await?;
+        }
         // ── lane: extensions.gallery ──────────────────────────────────────
         //    extensions.gallery: add new items at the end of this lane.
         // ── end of extensions.gallery lane header ──

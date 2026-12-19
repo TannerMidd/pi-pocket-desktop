@@ -182,6 +182,13 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
         badge: "Ctrl+R",
         owner_only: false,
     },
+    ParityActionSpec {
+        id: "classifier-hub",
+        title: "Classifier Hub",
+        subtitle: "Classifier activity and verdicts",
+        badge: "Hub",
+        owner_only: true,
+    },
 ];
 
 /// Returns all active floating overlays (modals, rich parity overlays, and the `Mod+K`
@@ -448,6 +455,9 @@ pub(crate) fn run_parity_or_named_action(st: &mut DesktopState, action_id: &str)
                 st.app
                     .push_notice("info", "Open a session to watch its pull request");
             }
+        }
+        "classifier-hub" => {
+            crate::ext_ui::classifier_hub::open_classifier_hub(st);
         }
         other => st.run_named_action(other),
     }

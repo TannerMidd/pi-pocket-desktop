@@ -424,24 +424,71 @@ fn render_surface_footer(
         None
     };
 
-    hint.map(|(icon, msg, color)| {
-        row()
-            .key(format!("{pane_key}-surf-{}-foot", surface.id))
-            .w_full()
-            .px(16.0)
-            .py(9.0)
-            .gap(7.0)
+    let has_unsupported_ext =
+        crate::ext_ui::surfaces::has_unsupported_extension_component(surface);
+    if hint.is_none() && !has_unsupported_ext {
+        return None;
+    }
+
+    let mut foot = row()
+        .key(format!("{pane_key}-surf-{}-foot", surface.id))
+        .w_full()
+        .min_w(0.0)
+        .px(16.0)
+        .py(9.0)
+        .gap(7.0)
+        .items_center()
+        .flex_wrap()
+        .fill(t.well.alpha(0.65))
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
+
+    if let Some((icon, msg, color)) = hint {
+        foot = foot.child(icons::svg(icon, 12.5, color)).child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(msg).font(k.ty.small).color(color).wrap()),
+        );
+    } else {
+        foot = foot.child(
+            col().grow(1.0).min_w(0.0).child(
+                text("This card includes an extension component that runs in the web app.")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .wrap(),
+            ),
+        );
+    }
+
+    if has_unsupported_ext {
+        let open_body = row()
+            .key(format!("{pane_key}-surf-{}-open-web", surface.id))
+            .min_h(24.0)
+            .px(9.0)
+            .py(4.0)
+            .gap(5.0)
             .items_center()
-            .fill(t.well.alpha(0.65))
-            .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-            .child(icons::svg(icon, 12.5, color))
+            .radius(t.r_control)
+            .fill(t.card_raised)
+            .border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover)
+            .help("Open this session in the web app")
+            .child(icons::svg(&icons::ARROW_UP_RIGHT, 11.5, t.link).a11y_hidden())
             .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .child(text(msg).font(k.ty.small).color(color).wrap()),
-            )
-    })
+                text(crate::ext_ui::OPEN_IN_WEB_LABEL)
+                    .font(k.ty.small_medium)
+                    .color(t.text),
+            );
+        foot = foot.child(crate::ui::sheets_settings::widgets::sheet_button(
+            open_body,
+            crate::ext_ui::OPEN_IN_WEB_LABEL,
+            false,
+            k,
+            crate::ext_ui::open_in_web_app,
+        ));
+    }
+
+    Some(foot)
 }
 
 fn extract_final_note_text(val: &Value) -> Option<String> {
@@ -490,7 +537,28 @@ fn render_node(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, depth: usize) -> El {
         "TextField" => render_text_field(ctx, comp_id, comp),
         "Table" => render_table(ctx, comp_id, comp),
         "Status" => render_status(ctx, comp_id, comp),
-        _ => render_extension_fallback(ctx, comp_id, comp, comp_type),
+        _ => {
+            if comp_type.starts_with("x.") {
+                let ControlState { enabled, why } = ctx.control(comp_id, comp);
+                if let Some(rendered) = crate::ext_ui::surfaces::try_render_extension_component(
+                    ctx.state,
+                    ctx.conv_id,
+                    ctx.surface,
+                    ctx.scope,
+                    comp_id,
+                    comp,
+                    comp_type,
+                    enabled,
+                    &why,
+                    ctx.pane_key,
+                    ctx.k,
+                    ctx.t,
+                ) {
+                    return with_why(ctx, comp_id, rendered, &why);
+                }
+            }
+            render_extension_fallback(ctx, comp_id, comp, comp_type)
+        }
     }
 }
 

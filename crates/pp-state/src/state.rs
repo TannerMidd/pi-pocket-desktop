@@ -834,6 +834,12 @@ pub struct AppState {
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
+    /// Custom order of composer slot ids (`LocalPrefs::composer_order`, P-147).
+    pub composer_order: Vec<String>,
+    /// Hidden composer slot ids (`LocalPrefs::composer_hidden`, P-147).
+    pub composer_hidden: std::collections::BTreeSet<String>,
+    /// Latest generic `status` SSE `ext` event payload per module name (P-274).
+    pub ext_statuses: HashMap<String, serde_json::Value>,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -1075,6 +1081,9 @@ impl Default for AppState {
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
+            composer_order: Vec::new(),
+            composer_hidden: std::collections::BTreeSet::new(),
+            ext_statuses: HashMap::new(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──

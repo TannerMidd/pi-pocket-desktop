@@ -86,6 +86,9 @@ pub fn render_parity_overlay(s: &DesktopState, k: &Kit) -> Vec<El> {
         Overlay::Worktree => push_worktree(&mut overlays, s, k, &t),
         Overlay::HistorySearch => push_history_search(&mut overlays, s, k, &t),
         Overlay::Trust => push_trust(&mut overlays, s, k, &t),
+        Overlay::ClassifierHub => {
+            crate::ext_ui::classifier_hub::push_classifier_hub(&mut overlays, s, k, &t);
+        }
     }
 
     overlays
