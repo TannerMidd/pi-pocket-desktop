@@ -198,7 +198,7 @@ if [[ "$SKIP_NODE" -eq 0 ]]; then
     if [[ "$need_download" -eq 1 ]]; then
         echo "==> Downloading Node.js v$NODE_VERSION ($NODE_ARCH) from $NODE_URL…"
         part_file="$NODE_TARBALL.part.$$"
-        curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 \
+        curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 10 --proto '=https' --tlsv1.2 \
             -o "$part_file" "$NODE_URL"
         actual_sha="$(compute_sha256 "$part_file")"
         if [[ "$actual_sha" != "$NODE_SHA256" ]]; then
