@@ -3,9 +3,10 @@ use pp_state::InspectorTab;
 use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, headless};
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, RAIL_PIN_IDS};
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_toggle;
 
 
 pub(crate) enum ToolTrailing {
@@ -409,7 +410,68 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             ToolTrailing::Mode(s.app.thinking_mode.label().to_string()),
             t,
             |st: &mut DesktopState| st.run_named_action("toggle-thinking"),
-        ));
+        ))
+        .child(render_sidebar_section_label("RAIL PINS", true, t))
+        .children(RAIL_PIN_IDS.iter().map(|id| {
+            let (label, icon): (&str, &'static Icon) = match *id {
+                "core:running" => ("Running now", &icons::PULSE),
+                "core:subagents" => ("Subagents", &icons::FORK),
+                "core:pip" => ("PiP", &icons::PIP),
+                "core:peeks" => ("Peeks", &icons::GRID),
+                "core:extensions" => ("Extensions", &icons::SPARKLE),
+                "core:all-artifacts" => ("Artifacts", &icons::ARTIFACT),
+                _ => (id, &icons::PIN),
+            };
+            let pinned = s.is_rail_pinned(id);
+            let pin_label = if pinned {
+                format!("Unpin {label} from rail")
+            } else {
+                format!("Pin {label} to rail")
+            };
+            let id_owned = id.to_string();
+            let toggle = sheet_toggle(
+                row()
+                    .key(format!("rail-pin-toggle-{id}"))
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(t.r_control)
+                    .fill(if pinned { t.brand_soft } else { t.card })
+                    .hover_fill(k.c.hover)
+                    .help(pin_label.clone())
+                    .child(icons::svg(
+                        &icons::PIN,
+                        13.0,
+                        if pinned { t.brand } else { t.muted },
+                    )
+                    .a11y_hidden()),
+                pin_label,
+                None,
+                pinned,
+                k,
+                move |st: &mut DesktopState| {
+                    st.toggle_rail_pin(&id_owned);
+                },
+            );
+            row()
+                .key(format!("rail-pin-row-{id}"))
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(4.0)
+                .gap(9.0)
+                .items_center()
+                .radius(8.0)
+                .child(icons::svg(icon, 14.0, t.muted).a11y_hidden())
+                .child(
+                    text(label)
+                        .font(TextStyle::new(12.0, 500.0).lh(15.5))
+                        .color(t.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(toggle)
+        }));
 
     let body = col()
         .key("sidebar-tools-scroll")

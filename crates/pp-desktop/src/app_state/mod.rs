@@ -330,6 +330,8 @@ pub struct DesktopState {
     pub always_default_folder: bool,
     /// Per-session inspector tab memory, oldest first (P-044).
     pub session_inspectors: Vec<(ConversationId, pp_state::InspectorTab)>,
+    /// Shortcut ids pinned to the rail, in pin order (P-040).
+    pub rail_pins: Vec<String>,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -831,6 +833,7 @@ impl DesktopState {
             show_hidden_folders: false,
             always_default_folder: false,
             session_inspectors: Vec::new(),
+            rail_pins: Vec::new(),
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -1197,6 +1200,11 @@ impl DesktopState {
                 inspector_tab_from_id(&tab).map(|tab| (id, tab))
             })
             .collect();
+        self.rail_pins = prefs
+            .rail_pins
+            .into_iter()
+            .filter(|id| is_rail_pin_id(id))
+            .collect();
         self.app.favorite_models = prefs.favorite_models.into_iter().collect();
         self.app.viewed_diffs = prefs
             .viewed_diff_files
@@ -1367,6 +1375,24 @@ impl DesktopState {
                 .collect::<HashMap<_, _>>()
         };
         (filter(&self.ask_drafts), filter(&self.ask_other_drafts))
+    }
+
+    /// Whether shortcut `id` is pinned to the rail (P-040, `isRailPinned`).
+    pub fn is_rail_pinned(&self, id: &str) -> bool {
+        self.rail_pins.iter().any(|each| each == id)
+    }
+
+    /// Pins or unpins shortcut `id` on the rail, keeping pin order (P-040, `toggleRailPin`).
+    pub fn toggle_rail_pin(&mut self, id: &str) {
+        if !is_rail_pin_id(id) {
+            return;
+        }
+        if let Some(pos) = self.rail_pins.iter().position(|each| each == id) {
+            self.rail_pins.remove(pos);
+        } else {
+            self.rail_pins.push(id.to_string());
+        }
+        self.save_prefs();
     }
 
     /// Remembers the inspector tab of `conversation` as the newest kept one (P-044).
@@ -1540,6 +1566,7 @@ impl DesktopState {
             ask_drafts: self.ask_drafts_for_prefs().0,
             ask_other_drafts: self.ask_drafts_for_prefs().1,
             session_inspector_tabs: self.inspector_tabs_for_prefs(),
+            rail_pins: self.rail_pins.clone(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -2726,4 +2753,19 @@ fn inspector_tab_from_id(id: &str) -> Option<pp_state::InspectorTab> {
         "design" => InspectorTab::Design,
         _ => return None,
     })
+}
+
+
+/// The shortcut ids that can be pinned to the rail (`web/rail-pins.js`).
+pub(crate) const RAIL_PIN_IDS: &[&str] = &[
+    "core:running",
+    "core:subagents",
+    "core:pip",
+    "core:peeks",
+    "core:extensions",
+    "core:all-artifacts",
+];
+
+fn is_rail_pin_id(id: &str) -> bool {
+    RAIL_PIN_IDS.contains(&id)
 }

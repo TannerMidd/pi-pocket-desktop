@@ -541,6 +541,9 @@ pub struct LocalPrefs {
     /// The inspector panel each session showed, oldest first (`panel-state.js`, P-044).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_inspector_tabs: Vec<(ConversationId, String)>,
+    /// Shortcut ids pinned to the rail, in pin order (`web/theme.js` `railPins`, P-040).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rail_pins: Vec<String>,
 
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
@@ -692,6 +695,7 @@ impl Default for LocalPrefs {
             ask_drafts: HashMap::new(),
             ask_other_drafts: HashMap::new(),
             session_inspector_tabs: Vec::new(),
+            rail_pins: Vec::new(),
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
