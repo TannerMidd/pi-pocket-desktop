@@ -1185,6 +1185,81 @@ impl DesktopState {
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
+            BackendEvent::GallerySourceLoaded { name, source } => {
+                if self.gallery_ui.source_open.as_deref() == Some(name.as_str()) {
+                    self.gallery_ui.source_loading = false;
+                    self.gallery_ui.source_error = None;
+                    self.gallery_ui.source_data = Some(source);
+                }
+            }
+            BackendEvent::GallerySourceFailed { name, error } => {
+                if self.gallery_ui.source_open.as_deref() == Some(name.as_str()) {
+                    self.gallery_ui.source_loading = false;
+                    self.gallery_ui.source_error = Some(error);
+                }
+            }
+            BackendEvent::GalleryReviewStarted { conv_id: _ } => {
+                self.gallery_ui.review_busy = None;
+                self.gallery_ui.close_subview();
+                self.app.active_modal = None;
+                self.app
+                    .push_notice("info", "Reviewing in plan mode (read-only).");
+            }
+            BackendEvent::GalleryReviewFailed {
+                name: _,
+                conv_id,
+                error,
+            } => {
+                self.gallery_ui.review_busy = None;
+                if conv_id.is_some() {
+                    self.gallery_ui.close_subview();
+                    self.app.active_modal = None;
+                }
+                self.app.push_notice("error", error);
+            }
+            BackendEvent::GallerySettingsLoaded(settings) => {
+                self.gallery_ui.index_default = Some(settings.default);
+                if let Some(index) = self.app.gallery_index.as_mut()
+                    && index.address.trim().is_empty()
+                {
+                    index.address = settings.index;
+                }
+            }
+            BackendEvent::GallerySettingsSaved(settings) => {
+                self.gallery_ui.index_busy = false;
+                self.gallery_ui.index_editing = false;
+                self.gallery_ui.index_error = None;
+                self.gallery_ui.index_default = Some(settings.default);
+                if let Some(index) = self.app.gallery_index.as_mut() {
+                    index.address = settings.index;
+                }
+            }
+            BackendEvent::GallerySettingsFailed { error } => {
+                self.gallery_ui.index_busy = false;
+                self.gallery_ui.index_error = Some(error);
+            }
+            BackendEvent::GalleryShareLoaded { file, draft } => {
+                if self.gallery_ui.share_open.as_deref() == Some(file.as_str()) {
+                    self.gallery_ui.share_loading = false;
+                    self.gallery_ui.share_error = None;
+                    if !self.gallery_ui.share_name_touched
+                        && let Some(author_name) = draft
+                            .entry
+                            .get("author")
+                            .and_then(|a| a.get("name"))
+                            .and_then(|n| n.as_str())
+                    {
+                        self.gallery_ui.share_author_name.replace_text(author_name);
+                    }
+                    self.gallery_ui.share_data = Some(*draft);
+                }
+            }
+            BackendEvent::GalleryShareFailed { file, error } => {
+                if self.gallery_ui.share_open.as_deref() == Some(file.as_str()) {
+                    self.gallery_ui.share_loading = false;
+                    self.gallery_ui.share_error = Some(error);
+                }
+            }
             // ── lane: extensions.relay ────────────────────────────────────────
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──

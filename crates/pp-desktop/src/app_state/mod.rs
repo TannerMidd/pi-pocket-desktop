@@ -718,6 +718,8 @@ pub struct DesktopState {
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
+    /// Gallery sub-views (View source, Share drop-in, index settings, review busy), on the heap.
+    pub(crate) gallery_ui: Box<crate::ui::sheets_extensions::GalleryUiState>,
     // ── lane: extensions.relay ────────────────────────────────────────
     //    extensions.relay: add new items at the end of this lane.
     // ── end of extensions.relay lane header ──
@@ -1091,6 +1093,7 @@ impl DesktopState {
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
+            gallery_ui: Box::default(),
             // ── lane: extensions.relay ────────────────────────────────────────
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──
@@ -1727,6 +1730,7 @@ impl DesktopState {
         self.cleanup_plan = None;
         self.cleanup_job = None;
         *self.cleanup_ui = Default::default();
+        *self.gallery_ui = Default::default();
         *self.relay_ui = Default::default();
         *self.sandbox_ui = Default::default();
         self.invite_qr_pixels = None;

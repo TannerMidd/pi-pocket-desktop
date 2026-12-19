@@ -545,6 +545,19 @@ pub enum BackendCommand {
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
+    LoadGallerySource {
+        name: String,
+    },
+    StartGalleryReview {
+        name: String,
+    },
+    LoadGallerySettings,
+    SaveGallerySettings {
+        index: String,
+    },
+    LoadGalleryShare {
+        file: String,
+    },
     // ── lane: extensions.relay ────────────────────────────────────────
     //    extensions.relay: add new items at the end of this lane.
     // ── end of extensions.relay lane header ──
@@ -1112,6 +1125,11 @@ impl BackendCommand {
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
+            Self::LoadGallerySettings => true,
+            Self::LoadGallerySource { .. }
+            | Self::StartGalleryReview { .. }
+            | Self::SaveGallerySettings { .. }
+            | Self::LoadGalleryShare { .. } => false,
             // ── lane: extensions.relay ────────────────────────────────────────
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──
@@ -1628,6 +1646,35 @@ pub enum BackendEvent {
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
+    GallerySourceLoaded {
+        name: String,
+        source: pp_protocol::types::GallerySource,
+    },
+    GallerySourceFailed {
+        name: String,
+        error: String,
+    },
+    GalleryReviewStarted {
+        conv_id: ConversationId,
+    },
+    GalleryReviewFailed {
+        name: String,
+        conv_id: Option<ConversationId>,
+        error: String,
+    },
+    GallerySettingsLoaded(pp_protocol::types::GallerySettings),
+    GallerySettingsSaved(pp_protocol::types::GallerySettings),
+    GallerySettingsFailed {
+        error: String,
+    },
+    GalleryShareLoaded {
+        file: String,
+        draft: Box<pp_protocol::types::GalleryShareDraft>,
+    },
+    GalleryShareFailed {
+        file: String,
+        error: String,
+    },
     // ── lane: extensions.relay ────────────────────────────────────────
     //    extensions.relay: add new items at the end of this lane.
     // ── end of extensions.relay lane header ──

@@ -358,6 +358,13 @@ async fn handle_command(
         // ── lane: extensions.gallery ──────────────────────────────────────
         //    extensions.gallery: add new items at the end of this lane.
         // ── end of extensions.gallery lane header ──
+        cmd @ (BackendCommand::LoadGallerySource { .. }
+        | BackendCommand::StartGalleryReview { .. }
+        | BackendCommand::LoadGallerySettings
+        | BackendCommand::SaveGallerySettings { .. }
+        | BackendCommand::LoadGalleryShare { .. }) => {
+            cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
+        }
         // ── lane: extensions.relay ────────────────────────────────────────
         //    extensions.relay: add new items at the end of this lane.
         // ── end of extensions.relay lane header ──

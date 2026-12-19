@@ -775,6 +775,9 @@ pub(super) async fn handle_action(
             if let Ok(index) = client.gallery_index(false).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
             }
+            if let Ok(themes) = client.get_themes().await {
+                emit(ServerEvent::Themes(themes));
+            }
         }
         AppAction::GalleryPreviewUpdate(name) => {
             let preview = client.gallery_update_preview(&name).await?;
@@ -788,6 +791,9 @@ pub(super) async fn handle_action(
             if let Ok(index) = client.gallery_index(true).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
             }
+            if let Ok(themes) = client.get_themes().await {
+                emit(ServerEvent::Themes(themes));
+            }
         }
         AppAction::GalleryUninstall(name) => {
             client.gallery_uninstall(&name).await?;
@@ -796,6 +802,9 @@ pub(super) async fn handle_action(
             }
             if let Ok(index) = client.gallery_index(false).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
+            }
+            if let Ok(themes) = client.get_themes().await {
+                emit(ServerEvent::Themes(themes));
             }
         }
         // ── lane: extensions.relay ────────────────────────────────────────
