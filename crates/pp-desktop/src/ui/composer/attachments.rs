@@ -14,6 +14,29 @@ use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
 use super::{dismiss_icon_button, format_byte_size, is_dismiss_disabled, truncate_chars};
 
+/// Pending attachment chips of conversation `conv_id`, for a surface that is not the main composer
+/// (PiP, P-213).
+pub(crate) fn render_attachment_chips_for(
+    s: &DesktopState,
+    conv_id: ConversationId,
+    row_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let mut chips = row()
+        .key(row_key.to_string())
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .items_center()
+        .gap(6.0)
+        .pb(6.0);
+    for att in s.pending_attachments.of(conv_id) {
+        chips = chips.child(render_attachment_chip(s, conv_id, att, k, t));
+    }
+    chips
+}
+
 pub(super) fn render_pending_attachments_row(
     s: &DesktopState,
     room_id: ConversationId,

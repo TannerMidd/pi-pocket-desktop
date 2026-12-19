@@ -2,26 +2,22 @@ use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{
     AgentConfigView, AgyRunSummary, ApprovalRequest, ArtifactOverviewEntry, AskSomeoneQuestion,
-    BackgroundTaskItem, BranchStatus, BranchesResponse, BrowserConsoleEntry,
-    BrowserServerItem, BrowserState, ChangesResponse, ChatMessage, ClassifierModelOption,
-    ClientBlock, ClientEntry, ClientLiveUpdate, ConversationHeader, ConversationId,
-    ConversationStats, CustomProviderRow, DesktopTheme, ExtensionSettingsSchema,
-    ExtensionsResponse, FileViewResponse, FsBrowseResponse, GalleryIndexResponse,
-    GalleryUpdatePreview, GoalState, GuardStatus, HeldItem, HooksResponse, InboxItem,
-    InviteResponse, MemoryView, ModelRef, ModelSummary, NotesEvent, NoticeLink, PeekSummary,
-    PersonSummary,
-    PiCliSessionItem, PinItem, PipStatus, PlanState, PresencePerson, ProjectTrust, PromptTemplate,
-    ProviderRow,
-    RunningBoard, ScheduleItem, ServerMeta, SessionArtifact, SessionListItem, SharesResponse,
-    SpendSummary, SubagentBoardEntry, SubagentSummary, SurfaceView, TurnsState, UpdatesStatus,
-    UsageSnapshot, UserInfo, WatchState, WorktreePreview,
+    BackgroundTaskItem, BranchStatus, BranchesResponse, BrowserConsoleEntry, BrowserServerItem,
+    BrowserState, ChangesResponse, ChatMessage, ClassifierModelOption, ClientBlock, ClientEntry,
+    ClientLiveUpdate, ConversationHeader, ConversationId, ConversationStats, CustomProviderRow,
+    DesktopTheme, ExtensionSettingsSchema, ExtensionsResponse, FileViewResponse, FsBrowseResponse,
+    GalleryIndexResponse, GalleryUpdatePreview, GoalState, GuardStatus, HeldItem, HooksResponse,
+    InboxItem, InviteResponse, MemoryView, ModelRef, ModelSummary, NotesEvent, NoticeLink,
+    PeekSummary, PersonSummary, PiCliSessionItem, PinItem, PipStatus, PlanState, PresencePerson,
+    ProjectTrust, PromptTemplate, ProviderRow, RunningBoard, ScheduleItem, ServerMeta,
+    SessionArtifact, SessionListItem, SharesResponse, SpendSummary, SubagentBoardEntry,
+    SubagentSummary, SurfaceView, TurnsState, UpdatesStatus, UsageSnapshot, UserInfo, WatchState,
+    WorktreePreview,
 };
 use serde_json::Value;
 
 use crate::priority::{Priority, SeenClock, Slot};
-use crate::themes::{
-    ColumnWidth, Density, PaletteDef, ThemeLook, ThinkingMode, palette_at,
-};
+use crate::themes::{ColumnWidth, Density, PaletteDef, ThemeLook, ThinkingMode, palette_at};
 
 /// Live server connection lifecycle state.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -63,9 +59,9 @@ impl ConnectionStatus {
 
     pub fn url(&self) -> Option<&str> {
         match self {
-            Self::Connecting { url }
-            | Self::Connected { url }
-            | Self::Reconnecting { url, .. } => Some(url.as_str()),
+            Self::Connecting { url } | Self::Connected { url } | Self::Reconnecting { url, .. } => {
+                Some(url.as_str())
+            }
             Self::Disconnected | Self::Discovering | Self::Error { .. } => None,
         }
     }
@@ -195,7 +191,8 @@ pub enum SendMode {
 }
 
 impl SendMode {
-    pub const ALL: &'static [SendMode] = &[SendMode::Steer, SendMode::FollowUp, SendMode::Interrupt];
+    pub const ALL: &'static [SendMode] =
+        &[SendMode::Steer, SendMode::FollowUp, SendMode::Interrupt];
 
     pub fn as_api_str(self) -> &'static str {
         match self {
@@ -244,6 +241,7 @@ pub enum ActiveModal {
     Notifications,
     Relay,
     Sandbox,
+    Hush,
     PiSessions,
     SessionInstructions,
     CompactCustom,
@@ -296,9 +294,7 @@ fn keep_bounded_notices(notices: Vec<UiNotice>) -> Vec<UiNotice> {
         .collect();
     notices
         .into_iter()
-        .filter(|n| {
-            n.has_action() || keep_errors.contains(&n.id) || keep_others.contains(&n.id)
-        })
+        .filter(|n| n.has_action() || keep_errors.contains(&n.id) || keep_others.contains(&n.id))
         .collect()
 }
 
@@ -831,9 +827,25 @@ pub struct AppState {
     pub status_order: Vec<String>,
     /// Hidden status line slot ids (`LocalPrefs::status_hidden`, P-116).
     pub status_hidden: std::collections::BTreeSet<String>,
+    /// Tiled windows look: pane gaps, rounded corners, and active border (P-054).
+    pub tiling: bool,
+    /// Show the desktop theme's wallpaper behind tiled window gaps (P-054).
+    pub wallpaper: bool,
+    /// Motion preference for animated working marks (P-054).
+    pub motion: crate::prefs::MotionPref,
+    /// Pending lessons in folded activity groups: card or badge (P-055).
+    pub folded_lessons: crate::prefs::FoldedLessons,
+    /// Wait for fresh updates before showing a cached session you return to (P-055).
+    pub wait_for_updates: bool,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
+    /// Custom order of composer slot ids (`LocalPrefs::composer_order`, P-147).
+    pub composer_order: Vec<String>,
+    /// Hidden composer slot ids (`LocalPrefs::composer_hidden`, P-147).
+    pub composer_hidden: std::collections::BTreeSet<String>,
+    /// Latest generic `status` SSE `ext` event payload per module name (P-274).
+    pub ext_statuses: HashMap<String, serde_json::Value>,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -1072,9 +1084,17 @@ impl Default for AppState {
             quote_style: crate::prefs::QuoteStyle::default(),
             status_order: Vec::new(),
             status_hidden: std::collections::BTreeSet::new(),
+            tiling: true,
+            wallpaper: false,
+            motion: crate::prefs::MotionPref::default(),
+            folded_lessons: crate::prefs::FoldedLessons::default(),
+            wait_for_updates: false,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
+            composer_order: Vec::new(),
+            composer_hidden: std::collections::BTreeSet::new(),
+            ext_statuses: HashMap::new(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -1375,8 +1395,7 @@ impl AppState {
 
     /// Returns the first quote `(entry_id, excerpt)` of the active session, if any.
     pub fn active_quoted_entry(&self) -> Option<&(u64, String)> {
-        self.active_session
-            .and_then(|id| self.quoted_entry_of(id))
+        self.active_session.and_then(|id| self.quoted_entry_of(id))
     }
 
     /// Replaces the quotes of session `id` with `quote`, or clears them all for `None`.
@@ -1583,7 +1602,6 @@ impl std::fmt::Debug for AppState {
 /// Commands dispatched from the Rune UI thread to the background Tokio client worker.
 #[derive(Clone)]
 pub enum AppAction {
-
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
@@ -2191,9 +2209,7 @@ impl std::fmt::Debug for AppAction {
             Self::RefreshModels => f.write_str("RefreshModels"),
             Self::InstallGuardModel => f.write_str("InstallGuardModel"),
             Self::LoadUsage => f.write_str("LoadUsage"),
-            Self::RefreshUsage(provider) => {
-                f.debug_tuple("RefreshUsage").field(provider).finish()
-            }
+            Self::RefreshUsage(provider) => f.debug_tuple("RefreshUsage").field(provider).finish(),
             Self::LoadSpend => f.write_str("LoadSpend"),
             Self::SetSessionBudget { session, budget } => f
                 .debug_struct("SetSessionBudget")
@@ -2403,9 +2419,7 @@ impl std::fmt::Debug for AppAction {
                 .field("pin", pin)
                 .field("enabled", enabled)
                 .finish(),
-            Self::GalleryUninstall(name) => {
-                f.debug_tuple("GalleryUninstall").field(name).finish()
-            }
+            Self::GalleryUninstall(name) => f.debug_tuple("GalleryUninstall").field(name).finish(),
             Self::TogglePip(on) => f.debug_tuple("TogglePip").field(on).finish(),
             Self::Connect { url, token: _ } => f
                 .debug_struct("Connect")

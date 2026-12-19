@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod a11y_budget_tests;
 pub mod account;
 pub mod boards;
 pub mod composer;
@@ -9,6 +11,8 @@ pub mod markdown;
 mod memo_versions;
 pub mod overlays;
 pub mod overlays_parity;
+#[cfg(test)]
+mod own1c_tests;
 pub(crate) mod pane_focus;
 pub mod rail;
 pub mod server_compat;
@@ -22,17 +26,14 @@ pub mod status_line;
 pub mod surfaces;
 pub(crate) mod tab_list;
 pub mod topbar;
-pub mod working_mark;
 pub mod transcript;
-#[cfg(test)]
-mod a11y_budget_tests;
-#[cfg(test)]
-mod own1c_tests;
+pub mod working_mark;
 
 use rune::{Cursor, Cx, El, col, el, memo, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{ActiveResizeGuide, DesktopState, ResizeKind};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 
 /// Memo version of `sidebar-panel` (`render_sidebar`). Kept cheap so unchanged poll ticks
@@ -40,8 +41,12 @@ use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
     use std::hash::{Hash, Hasher};
 
-    let sidebar_width_bucket =
-        (s.sidebar_pane.width().clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH) / 8.0).floor() as u32;
+    let sidebar_width_bucket = (s
+        .sidebar_pane
+        .width()
+        .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+        / 8.0)
+        .floor() as u32;
 
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (
@@ -79,43 +84,128 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
     h.finish()
 }
 
+/// Height of the macOS custom titlebar band (`Titlebar::new(MAC_TITLEBAR_HEIGHT)`):
+/// AppKit's slim 28 pt titlebar with the 14 pt traffic lights centered vertically at `y = 7`.
+pub const MAC_TITLEBAR_HEIGHT: f32 = 28.0;
+
+/// Resolved geometry of the macOS top titlebar band for one frame, or `None` when no band
+/// should be drawn (Linux/Windows, macOS full screen, or zero chrome insets).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MacTitlebarBand {
+    pub(crate) height: f32,
+    pub(crate) leading: f32,
+    pub(crate) trailing: f32,
+}
+
+/// Computes the top titlebar band reserved above `root-workspace`.
+///
+/// - On Linux and Windows (`is_macos == false`), always returns `None` so native window frames
+///   and the existing root layout are completely untouched.
+/// - In macOS full screen (`is_full_screen == true`), returns `None` so the band collapses while
+///   AppKit detaches the traffic lights into the auto-hiding full-screen menu bar.
+/// - In macOS windowed mode, uses `insets.height` (or [`MAC_TITLEBAR_HEIGHT`] if leading/trailing
+///   traffic-light insets are reported with a zero height), and collapses when all insets are 0.
+pub(crate) fn mac_titlebar_band(
+    is_macos: bool,
+    is_full_screen: bool,
+    insets: rune::ChromeInsets,
+) -> Option<MacTitlebarBand> {
+    if !is_macos || is_full_screen {
+        return None;
+    }
+    let has_lights = insets.leading > 0.0 || insets.trailing > 0.0;
+    let height = if insets.height > 0.0 {
+        insets.height
+    } else if has_lights {
+        MAC_TITLEBAR_HEIGHT
+    } else {
+        return None;
+    };
+    Some(MacTitlebarBand {
+        height,
+        leading: insets.leading.max(0.0),
+        trailing: insets.trailing.max(0.0),
+    })
+}
+
 /// Root view of Pi Pocket Desktop (`AppSpec::view`).
 pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+    render_root_for_platform(s, cx, cfg!(target_os = "macos"))
+}
+
+fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_macos: bool) -> El {
     crate::theme_kit::follow_system_scheme(cx);
+    working_mark::follow_motion(s.app.motion);
     let k = build_kit_cached_for_state(s);
     crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();
     let theme_key = s.theme_memo_key();
     // The view reads the window width (not the height) to place the inspector.
     let window_w = cx.window_width();
+    let tiled = s.app.tiling;
+    let titlebar_band = if is_macos {
+        mac_titlebar_band(true, cx.is_full_screen(), cx.chrome_insets())
+    } else {
+        None
+    };
+    let root_pad = if tiled { ROOT_PAD } else { 0.0 };
+    let root_top_pad = if tiled && titlebar_band.is_none() {
+        ROOT_PAD
+    } else {
+        0.0
+    };
+    let root_gap = if tiled { ROOT_GAP } else { 0.0 };
+
+    // Desktop theme wallpaper behind tiled window gaps (`web/theme.js` `--wallpaper`, P-054).
+    let wallpaper_img = if tiled
+        && s.theme_id == "desktop"
+        && s.app.wallpaper
+        && let Some(dt) = s.app.desktop_theme.as_ref()
+        && dt.wallpaper
+        && !dt.stamp.trim().is_empty()
+    {
+        s.request_theme_wallpaper(&dt.stamp);
+        let key = format!("wallpaper:{}", dt.stamp);
+        s.decoded_images
+            .get(&key)
+            .filter(|img| img.error().is_none())
+    } else {
+        None
+    };
 
     let mut workspace = row()
         .key("root-workspace")
         .on_focus_within_change(note_workspace_focus)
         .on_selection_change(composer::note_quote_selection)
         .w_full()
-        .h_full()
         .min_h(0.0)
-        .padding(ROOT_PAD)
-        .gap(ROOT_GAP)
-        .fill(t.desk);
+        .px(root_pad)
+        .pt(root_top_pad)
+        .pb(root_pad)
+        .gap(root_gap)
+        .fill(if wallpaper_img.is_some() {
+            rune::Color::TRANSPARENT
+        } else {
+            t.desk
+        });
 
     // 1 + 2. Unified Left Navigation Window (Places Rail + Resizable Sidebar with zero gap)
     let rail_ver = (memo_versions::rail_version(s), theme_key);
 
-    let mut nav_window = row()
-        .key("nav-window")
-        .h_full()
-        .min_h(0.0)
-        .fill(t.rail)
-        .radius(t.r_window)
-        .border(1.0, t.window_border)
-        .clip_rounded(t.r_window)
-        .child(memo("rail", rail_ver, || rail::render_rail(s, &k)));
+    let mut nav_window = row().key("nav-window").h_full().min_h(0.0).fill(t.rail);
+    nav_window = if tiled {
+        nav_window
+            .radius(t.r_window)
+            .border(1.0, t.window_border)
+            .clip_rounded(t.r_window)
+    } else {
+        nav_window.border_sides([0.0, 1.0, 0.0, 0.0], t.hair)
+    };
+    nav_window = nav_window.child(memo("rail", rail_ver, || rail::render_rail(s, &k)));
 
     // The sidebar gives way before the conversation column gets under its floor (the saved
     // width stays as it is).
-    let sb_max = sidebar_fit_max(window_w);
+    let sb_max = sidebar_fit_max_with_tiling(window_w, tiled);
     let sb_width = (!s.app.sidebar_folded).then(|| {
         s.sidebar_pane
             .width()
@@ -123,11 +213,12 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             .min(sb_max)
     });
     let insp_place = s.app.inspector.is_open().then(|| {
-        place_inspector(
+        place_inspector_with_tiling(
             window_w,
             sb_width,
             s.inspector_pane.width(),
             inspector_max_width(s.app.inspector),
+            tiled,
         )
     });
 
@@ -157,7 +248,10 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             t.brand,
             (SIDEBAR_MIN_WIDTH, sb_max),
             |s| s.sidebar_pane.width(),
-            |s, w| s.sidebar_pane.set_width(w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)),
+            |s, w| {
+                s.sidebar_pane
+                    .set_width(w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH))
+            },
             1.0,
         ));
     }
@@ -177,10 +271,13 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         .h_full()
         .min_h(0.0)
         .min_w(MAIN_MIN_WIDTH_FLOOR)
-        .fill(t.pane)
-        .radius(t.r_window)
-        .border(1.0, main_border)
-        .clip_rounded(t.r_window);
+        .fill(t.pane);
+    if tiled {
+        main_pane = main_pane
+            .radius(t.r_window)
+            .border(1.0, main_border)
+            .clip_rounded(t.r_window);
+    }
 
     if let Some(banner) = server_compat::render_server_compat_banner(s, &k) {
         main_pane = main_pane.child(banner);
@@ -188,11 +285,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
 
     // Optional horizontal numbered session tabs strip (memoized)
     if s.app.show_session_tabs && !s.app.sessions.is_empty() {
-        let tabs_ver = (
-            s.app.sessions_rev,
-            s.app.active_session,
-            theme_key,
-        );
+        let tabs_ver = (s.app.sessions_rev, s.app.active_session, theme_key);
         main_pane = main_pane.child(memo("session-tabs", tabs_ver, || {
             topbar::render_session_tabs(s, &k)
         }));
@@ -223,18 +316,37 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             .child(memo(format!("topbar-{rid}"), topbar_ver, || {
                 topbar::render_topbar(s, room, &k)
             }))
-            .child(memo(format!("linked-sessions-bar-{rid}"), linked_ver, || {
-                topbar::render_linked_sessions_bar(s, room, &k)
-            }));
+            .child(memo(
+                format!("linked-sessions-bar-{rid}"),
+                linked_ver,
+                || topbar::render_linked_sessions_bar(s, room, &k),
+            ));
+
+        if s.view_cache.stale.contains(&rid) {
+            main_pane = main_pane.child(
+                row()
+                    .key("view-cache-banner")
+                    .w_full()
+                    .px(12.0)
+                    .py(5.0)
+                    .items_center()
+                    .fill(t.warn_soft)
+                    .border_sides([1.0, 0.0, 1.0, 0.0], t.warn.alpha(0.35))
+                    .child(
+                        text("Showing the last copy from this device. Waiting for the server…")
+                            .font(k.ty.small)
+                            .color(t.text)
+                            .flow(),
+                    ),
+            );
+        }
 
         let transcript_area = col()
             .key("single-transcript-col")
             .grow(1.0)
             .w_full()
             .min_h(0.0)
-            .child(transcript::render_transcript_pane(
-                s, room, "primary", &k,
-            ));
+            .child(transcript::render_transcript_pane(s, room, "primary", &k));
 
         let mut sub_done_count = 0usize;
         let mut sub_stopped_count = 0usize;
@@ -305,10 +417,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     }
 
     let active_room_ref = s.app.active_room();
-    let status_ver = (
-        memo_versions::status_version(s, active_room_ref),
-        theme_key,
-    );
+    let status_ver = (memo_versions::status_version(s, active_room_ref), theme_key);
     main_pane = main_pane.child(memo("status-line", status_ver, || {
         status_line::render_status_line(s, active_room_ref, &k)
     }));
@@ -391,7 +500,8 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             // Over the conversation, right-aligned and full height (pinned to the top, right
             // and bottom inside the main pane's border), under its rounded clip. No resize
             // gutter in this mode.
-            main_pane = main_pane.child(slot.pin(None, Some(1.0), Some(1.0), Some(1.0)));
+            let edge = if tiled { 1.0 } else { 0.0 };
+            main_pane = main_pane.child(slot.pin(None, Some(edge), Some(edge), Some(edge)));
         } else {
             docked_inspector = Some((slot.h_full(), place.max_width));
         }
@@ -444,9 +554,56 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         overlay_layer.push(topbar::render_notices(s, &k));
     }
     if let Some(guide) = s.active_resize {
-        overlay_layer.push(render_resize_guide_overlay(guide, &k, &t));
+        let guide_top = titlebar_band.map_or(ROOT_PAD, |b| b.height + root_top_pad);
+        overlay_layer.push(render_resize_guide_overlay_at(guide, guide_top, &k, &t));
     }
-    rune_kit::root(workspace, overlay_layer)
+    let root_surface = if is_macos {
+        // Keep `root-workspace` under a stable frame parent on macOS so entering or leaving
+        // full screen collapses `mac-titlebar-band` without remounting the workspace tree.
+        let mut frame = col()
+            .key("root-window-frame")
+            .w_full()
+            .h_full()
+            .min_h(0.0);
+        if let Some(band) = titlebar_band {
+            let titlebar = row()
+                .key("mac-titlebar-band")
+                .w_full()
+                .h(band.height)
+                .min_h(band.height)
+                .pl(band.leading)
+                .pr(band.trailing)
+                .fill(if wallpaper_img.is_some() {
+                    rune::Color::TRANSPARENT
+                } else {
+                    t.desk
+                })
+                .window_drag();
+            frame = frame.child(titlebar);
+        }
+        frame.child(workspace.grow(1.0))
+    } else {
+        workspace.h_full()
+    };
+    let root_content = if let Some(img) = wallpaper_img {
+        el().key("root-backdrop")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .fill(t.desk)
+            .child(
+                el().key("desktop-wallpaper")
+                    .w_full()
+                    .h_full()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
+                    .a11y_hidden(),
+            )
+            .child(root_surface)
+    } else {
+        root_surface
+    };
+    rune_kit::root(root_content, overlay_layer)
         .on_focus_within_change(note_window_focus)
         .on_paste(sheets_tools::handle_browser_stage_paste)
 }
@@ -486,8 +643,7 @@ fn note_workspace_focus(s: &mut DesktopState, within: bool, tx: &mut rune::Tx) {
 /// value stays: focus goes nowhere for a moment when a menu row opens a sheet in the menu's
 /// place, and the sheet keeps the menu's opener.
 fn note_window_focus(s: &mut DesktopState, within: bool, _tx: &mut rune::Tx) {
-    let overlay_open =
-        s.app.active_modal.is_some() || s.overlay.is_some() || s.app.launcher_open;
+    let overlay_open = s.app.active_modal.is_some() || s.overlay.is_some() || s.app.launcher_open;
     if !within && !overlay_open {
         s.workspace_had_focus = false;
     }
@@ -535,8 +691,15 @@ const SIDEBAR_GUIDE_LEFT_OFFSET: f32 = 8.0 + 1.0 + 64.0;
 
 /// The widest the sidebar can show in a window `window_w` wide and keep the conversation
 /// column at [`MAIN_MIN_WIDTH_FLOOR`] or wider (never under [`SIDEBAR_MIN_WIDTH`]).
+#[allow(dead_code)]
 fn sidebar_fit_max(window_w: f32) -> f32 {
-    let room = window_w - 2.0 * ROOT_PAD - NAV_RAIL_W - 2.0 * ROOT_GAP - GUTTER_W - MAIN_MIN_WIDTH_FLOOR;
+    sidebar_fit_max_with_tiling(window_w, true)
+}
+
+fn sidebar_fit_max_with_tiling(window_w: f32, tiled: bool) -> f32 {
+    let pad = if tiled { ROOT_PAD } else { 0.0 };
+    let gap = if tiled { ROOT_GAP } else { 0.0 };
+    let room = window_w - 2.0 * pad - NAV_RAIL_W - 2.0 * gap - GUTTER_W - MAIN_MIN_WIDTH_FLOOR;
     room.floor().clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
 }
 
@@ -558,13 +721,31 @@ struct InspectorPlace {
 /// than [`MAIN_MIN_WIDTH`]; it shrinks first, down to [`INSPECTOR_MIN_WIDTH`]. When even that
 /// does not fit, or the window is [`INSPECTOR_OVERLAY_MAX_WINDOW`] wide or less, it draws over
 /// the conversation column, right-aligned (L-004).
-fn place_inspector(window_w: f32, sidebar_w: Option<f32>, wanted: f32, tab_max: f32) -> InspectorPlace {
+#[allow(dead_code)]
+fn place_inspector(
+    window_w: f32,
+    sidebar_w: Option<f32>,
+    wanted: f32,
+    tab_max: f32,
+) -> InspectorPlace {
+    place_inspector_with_tiling(window_w, sidebar_w, wanted, tab_max, true)
+}
+
+fn place_inspector_with_tiling(
+    window_w: f32,
+    sidebar_w: Option<f32>,
+    wanted: f32,
+    tab_max: f32,
+    tiled: bool,
+) -> InspectorPlace {
+    let pad = if tiled { ROOT_PAD } else { 0.0 };
+    let gap = if tiled { ROOT_GAP } else { 0.0 };
     let wanted = wanted.clamp(INSPECTOR_MIN_WIDTH, tab_max);
-    let nav = NAV_RAIL_W + sidebar_w.map_or(0.0, |w| w + ROOT_GAP + GUTTER_W);
+    let nav = NAV_RAIL_W + sidebar_w.map_or(0.0, |w| w + gap + GUTTER_W);
     // The conversation column with nothing docked beside it.
-    let main_alone = (window_w - 2.0 * ROOT_PAD - nav - ROOT_GAP).max(0.0);
+    let main_alone = (window_w - 2.0 * pad - nav - gap).max(0.0);
     // What the docked inspector can take: its gutter and two gaps come out of the column.
-    let dock_max = (main_alone - 2.0 * ROOT_GAP - GUTTER_W - MAIN_MIN_WIDTH).floor();
+    let dock_max = (main_alone - 2.0 * gap - GUTTER_W - MAIN_MIN_WIDTH).floor();
     if window_w > INSPECTOR_OVERLAY_MAX_WINDOW && dock_max >= INSPECTOR_MIN_WIDTH {
         let max_width = tab_max.min(dock_max);
         return InspectorPlace {
@@ -573,8 +754,9 @@ fn place_inspector(window_w: f32, sidebar_w: Option<f32>, wanted: f32, tab_max: 
             max_width,
         };
     }
-    // The inspector sits inside the 1 pt border of the main pane on each side.
-    let inner = main_alone.max(MAIN_MIN_WIDTH_FLOOR) - 2.0;
+    // The inspector sits inside the 1 pt border of the main pane on each side when tiled.
+    let border_inset = if tiled { 2.0 } else { 0.0 };
+    let inner = main_alone.max(MAIN_MIN_WIDTH_FLOOR) - border_inset;
     let width = if inner - wanted < OVERLAY_MIN_REST {
         inner
     } else {
@@ -695,7 +877,17 @@ fn resize_gutter(
 /// Lightweight GPU-composited resize guide overlay rendered during active gutter drag.
 /// Intentionally has no pointer handlers or `.hit()` so dragging remains uninterrupted
 /// while workspace panes stay completely un-relayouted at 240fps.
+#[cfg_attr(not(test), allow(dead_code))]
 fn render_resize_guide_overlay(guide: ActiveResizeGuide, k: &Kit, t: &PocketTokens) -> El {
+    render_resize_guide_overlay_at(guide, ROOT_PAD, k, t)
+}
+
+fn render_resize_guide_overlay_at(
+    guide: ActiveResizeGuide,
+    top_pad: f32,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let pill = el()
         .key("resize-guide-pill")
         .px(8.0)
@@ -718,7 +910,8 @@ fn render_resize_guide_overlay(guide: ActiveResizeGuide, k: &Kit, t: &PocketToke
             .w_full()
             .h_full()
             .pr(8.0)
-            .py(8.0)
+            .pt(top_pad)
+            .pb(8.0)
             .a11y_hidden()
             .child(el().grow(1.0))
             .child(accent_line)
@@ -739,7 +932,8 @@ fn render_resize_guide_overlay(guide: ActiveResizeGuide, k: &Kit, t: &PocketToke
             .w_full()
             .h_full()
             .pl(SIDEBAR_GUIDE_LEFT_OFFSET)
-            .py(8.0)
+            .pt(top_pad)
+            .pb(8.0)
             .a11y_hidden()
             .child(
                 col()
@@ -768,7 +962,8 @@ mod tests {
         s.sidebar_pane.set_width(300.0);
         let bounds = (220.0, 480.0);
         let get_sb = |st: &DesktopState| st.sidebar_pane.width();
-        let set_sb = |st: &mut DesktopState, w: f32| st.sidebar_pane.set_width(w.clamp(220.0, 480.0));
+        let set_sb =
+            |st: &mut DesktopState, w: f32| st.sidebar_pane.set_width(w.clamp(220.0, 480.0));
         let mut drag_data = 0.0;
 
         apply_resize_drag_phase(
@@ -957,7 +1152,10 @@ mod tests {
             "{label}: the tab strip {strip:?} covers insp-close {close:?}"
         );
         let ws = rect_of(rt, "root-workspace");
-        assert!(ws[0] + ws[2] <= w + 0.5, "{label}: root-workspace {ws:?} wider than {w}");
+        assert!(
+            ws[0] + ws[2] <= w + 0.5,
+            "{label}: root-workspace {ws:?} wider than {w}"
+        );
         let found: Vec<String> = horizontal_overflows(rt)
             .into_iter()
             .filter(|o| o.within("root-workspace"))
@@ -1061,7 +1259,10 @@ mod tests {
         let main = rect_of(&rt, "main-pane");
         let ws = rect_of(&rt, "root-workspace");
         assert!(main[2] >= MAIN_MIN_WIDTH_FLOOR - 0.5, "main-pane {main:?}");
-        assert!(main[0] + main[2] <= ws[0] + ws[2] - ROOT_PAD + 0.5, "main {main:?} ws {ws:?}");
+        assert!(
+            main[0] + main[2] <= ws[0] + ws[2] - ROOT_PAD + 0.5,
+            "main {main:?} ws {ws:?}"
+        );
         assert_eq!(rt.state.sidebar_pane.width(), 480.0);
     }
 
@@ -1086,12 +1287,15 @@ mod tests {
             let label = format!("window {window:?}, inspector {pane}");
             let strip = rect_of(&rt, "inspector-tabs-strip");
             for e in rt.elements() {
-                let Some(key) = e.key.as_deref() else { continue };
+                let Some(key) = e.key.as_deref() else {
+                    continue;
+                };
                 if e.exiting || !key.starts_with("insp-tab-wrap-") {
                     continue;
                 }
                 assert!(
-                    e.rect[0] >= strip[0] - 0.5 && e.rect[0] + e.rect[2] <= strip[0] + strip[2] + 0.5,
+                    e.rect[0] >= strip[0] - 0.5
+                        && e.rect[0] + e.rect[2] <= strip[0] + strip[2] + 0.5,
                     "{label}: tab `{key}` {:?} is cut by the strip {strip:?}",
                     e.rect
                 );
@@ -1218,8 +1422,14 @@ mod tests {
                 .iter()
                 .find(|e| !e.exiting && e.key.as_deref() == Some("insp-artifacts-trigger"))
                 .unwrap_or_else(|| panic!("{label}: missing live `insp-artifacts-trigger`"));
-            assert_eq!(art.role, "button", "{label}: artifacts trigger must keep role button");
-            assert!(art.focusable, "{label}: artifacts trigger must stay focusable");
+            assert_eq!(
+                art.role, "button",
+                "{label}: artifacts trigger must keep role button"
+            );
+            assert!(
+                art.focusable,
+                "{label}: artifacts trigger must stay focusable"
+            );
             assert!(
                 art.target[2] >= 24.0 && art.target[3] >= 24.0,
                 "{label}: artifacts trigger hit target {:?} must be at least 24x24 pt",
@@ -1239,9 +1449,7 @@ mod tests {
             .into_iter()
             .filter(|i| {
                 i.key.as_deref().is_some_and(|k| {
-                    k.starts_with("insp-tab-")
-                        || k == "insp-artifacts-trigger"
-                        || k == "insp-close"
+                    k.starts_with("insp-tab-") || k == "insp-artifacts-trigger" || k == "insp-close"
                 })
             })
             .map(|i| format!("{i:?}"))
@@ -1284,11 +1492,7 @@ mod tests {
     }
 
     #[inline(never)]
-    fn swfix5_check_demo_case(
-        window: (f32, f32),
-        tab: InspectorTab,
-        artifacts: usize,
-    ) {
+    fn swfix5_check_demo_case(window: (f32, f32), tab: InspectorTab, artifacts: usize) {
         let mut st = inspector_state(tab);
         if artifacts > 0 {
             swfix5_seed_artifacts(&mut st, artifacts);
@@ -1341,13 +1545,22 @@ mod tests {
     #[test]
     fn swfix5_cp01_all_tabs_and_artifacts_fit_with_large_counts() {
         // Test each counted tab at 1, 12, and 123 at 1440x900 (280 pt inspector) with artifacts.
-        for (changes, online, running, artifacts) in [
-            (1, 12, 123, 6),
-            (12, 123, 1, 12),
-            (123, 1, 12, 123),
-        ] {
-            for tab in [InspectorTab::Changes, InspectorTab::People, InspectorTab::Subagents] {
-                swfix5_check_counted_case((1440.0, 900.0), tab, changes, online, running, artifacts);
+        for (changes, online, running, artifacts) in
+            [(1, 12, 123, 6), (12, 123, 1, 12), (123, 1, 12, 123)]
+        {
+            for tab in [
+                InspectorTab::Changes,
+                InspectorTab::People,
+                InspectorTab::Subagents,
+            ] {
+                swfix5_check_counted_case(
+                    (1440.0, 900.0),
+                    tab,
+                    changes,
+                    online,
+                    running,
+                    artifacts,
+                );
                 swfix5_check_counted_case((1440.0, 900.0), tab, changes, online, running, 0);
             }
         }
@@ -1462,7 +1675,11 @@ mod tests {
     #[test]
     fn x27_topbar_version_follows_what_the_bar_shows() {
         let v0 = version_after(|_, _| {}, topbar);
-        assert_eq!(version_after(|_, _| {}, topbar), v0, "stable for the same state");
+        assert_eq!(
+            version_after(|_, _| {}, topbar),
+            v0,
+            "stable for the same state"
+        );
         let branch = version_after(
             |st, rid| {
                 st.app.rooms.get_mut(&rid).unwrap().branch =
@@ -1474,7 +1691,14 @@ mod tests {
         );
         assert_ne!(branch, v0, "branch label");
         let presence = version_after(
-            |st, rid| st.app.rooms.get_mut(&rid).unwrap().presence.push(new_person()),
+            |st, rid| {
+                st.app
+                    .rooms
+                    .get_mut(&rid)
+                    .unwrap()
+                    .presence
+                    .push(new_person())
+            },
             topbar,
         );
         assert_ne!(presence, v0, "presence count");
@@ -1518,7 +1742,14 @@ mod tests {
 
         let s0 = version_after(|_, _| {}, status);
         let presence = version_after(
-            |st, rid| st.app.rooms.get_mut(&rid).unwrap().presence.push(new_person()),
+            |st, rid| {
+                st.app
+                    .rooms
+                    .get_mut(&rid)
+                    .unwrap()
+                    .presence
+                    .push(new_person())
+            },
             status,
         );
         assert_ne!(presence, s0, "presence");
@@ -1554,12 +1785,8 @@ mod tests {
             "X-328: sidebar_memo_version must change when sidebar_search_edit.focused flips"
         );
 
-        let mut rt = rune::Runtime::new(
-            st,
-            render_root,
-            (1280.0, 800.0),
-            rune::Env::new(true, 1.0),
-        );
+        let mut rt =
+            rune::Runtime::new(st, render_root, (1280.0, 800.0), rune::Env::new(true, 1.0));
         let mut clock = 0.0;
         for _ in 0..2 {
             rt.frame(clock);
@@ -1592,5 +1819,320 @@ mod tests {
     #[test]
     fn a11y26_x328_search_focus_survives_without_text_change() {
         a11y26_x328_check_search_focus();
+    }
+
+    #[test]
+    fn par6_p054_tiling_and_desktop_wallpaper_layout() {
+        use tokio::sync::mpsc::unbounded_channel;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        let (tx, mut rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        st.app.tiling = true;
+        st.theme_id = "desktop".to_string();
+        st.app.desktop_theme = Some(pp_protocol::types::DesktopTheme {
+            name: "Omarchy".to_string(),
+            colors: std::collections::HashMap::new(),
+            wallpaper: true,
+            stamp: "stamp-42".to_string(),
+        });
+        st.app.wallpaper = true;
+
+        let mut rt =
+            rune::Runtime::new(st, render_root, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        // Tiled layout starts nav-window at ROOT_PAD (8.0) and requests the wallpaper fetch.
+        let nav_tiled = crate::text_flow::check::rect_of(&rt, "nav-window");
+        assert!(
+            (nav_tiled[0] - ROOT_PAD).abs() < 0.5,
+            "tiled nav-window x must be ROOT_PAD, got {}",
+            nav_tiled[0]
+        );
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                crate::worker::BackendCommand::FetchThemeWallpaper { stamp } if stamp == "stamp-42"
+            )),
+            "desktop wallpaper enabled must request FetchThemeWallpaper, got {cmds:?}"
+        );
+
+        // Once decoded image is cached, desktop-wallpaper renders behind root-workspace.
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let img = cache.rgba(4, 4, vec![255; 64]);
+        rt.update(|s, _| {
+            s.decoded_images
+                .insert("wallpaper:stamp-42".to_string(), img);
+        });
+        rt.frame(0.25);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("desktop-wallpaper")),
+            "decoded wallpaper must render desktop-wallpaper layer when tiled + desktop theme"
+        );
+
+        // Turning tiling off removes outer padding/gaps and hides desktop-wallpaper.
+        rt.update(|s, _| {
+            s.app.tiling = false;
+        });
+        rt.frame(0.5);
+        let nav_flat = crate::text_flow::check::rect_of(&rt, "nav-window");
+        assert!(
+            nav_flat[0].abs() < 0.5 && nav_flat[1].abs() < 0.5,
+            "untiled nav-window must sit flush at (0, 0), got {nav_flat:?}",
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("desktop-wallpaper")),
+            "untiled mode must hide desktop-wallpaper"
+        );
+    }
+
+    fn rects_intersect(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+    }
+
+    fn render_root_macos(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+        render_root_for_platform(s, cx, true)
+    }
+
+    fn render_root_non_macos(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+        render_root_for_platform(s, cx, false)
+    }
+
+    #[test]
+    fn mac_titlebar_band_resolves_platform_fullscreen_and_insets() {
+        let mac_ltr = rune::ChromeInsets::new(68.0, 0.0, MAC_TITLEBAR_HEIGHT);
+        let mac_rtl = rune::ChromeInsets::new(0.0, 76.0, MAC_TITLEBAR_HEIGHT);
+        let leading_only = rune::ChromeInsets::new(68.0, 0.0, 0.0);
+        let zero = rune::ChromeInsets::default();
+
+        // Linux and Windows never reserve a custom titlebar band, even with non-zero insets.
+        assert_eq!(mac_titlebar_band(false, false, zero), None);
+        assert_eq!(mac_titlebar_band(false, false, mac_ltr), None);
+        assert_eq!(mac_titlebar_band(false, true, mac_ltr), None);
+
+        // macOS windowed reserves the reported band height and traffic-light leading/trailing insets.
+        assert_eq!(
+            mac_titlebar_band(true, false, mac_ltr),
+            Some(MacTitlebarBand {
+                height: MAC_TITLEBAR_HEIGHT,
+                leading: 68.0,
+                trailing: 0.0,
+            })
+        );
+        assert_eq!(
+            mac_titlebar_band(true, false, mac_rtl),
+            Some(MacTitlebarBand {
+                height: MAC_TITLEBAR_HEIGHT,
+                leading: 0.0,
+                trailing: 76.0,
+            })
+        );
+        assert_eq!(
+            mac_titlebar_band(true, false, leading_only),
+            Some(MacTitlebarBand {
+                height: MAC_TITLEBAR_HEIGHT,
+                leading: 68.0,
+                trailing: 0.0,
+            })
+        );
+
+        // macOS full screen collapses the band even while Rune keeps Titlebar::height() in insets.
+        assert_eq!(
+            mac_titlebar_band(
+                true,
+                true,
+                rune::ChromeInsets::new(0.0, 0.0, MAC_TITLEBAR_HEIGHT)
+            ),
+            None
+        );
+        assert_eq!(mac_titlebar_band(true, true, mac_ltr), None);
+
+        // Zero insets (e.g., plain headless Runtime::new) leave the band collapsed.
+        assert_eq!(mac_titlebar_band(true, false, zero), None);
+    }
+
+    #[test]
+    fn mac_titlebar_clears_traffic_lights_drags_and_collapses_in_fullscreen() {
+        let viewport = (1280.0, 800.0);
+        let insets = rune::ChromeInsets::new(68.0, 0.0, MAC_TITLEBAR_HEIGHT);
+        let traffic_lights = [0.0, 0.0, insets.leading, insets.height];
+
+        for tiled in [true, false] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.tiling = tiled;
+            assert!(
+                st.app.active_session.is_some(),
+                "chat scene starts with an active session"
+            );
+
+            let mut rt = Runtime::new(st, render_root_macos, viewport, Env::new(true, 1.0));
+            rt.set_chrome_insets(insets);
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.25);
+            }
+
+            assert!(
+                rt.duplicate_keys().is_empty(),
+                "tiled={tiled}: duplicate keys: {:?}",
+                rt.duplicate_keys()
+            );
+
+            let band = rect_of(&rt, "mac-titlebar-band");
+            assert!(
+                band[0].abs() < 0.5
+                    && band[1].abs() < 0.5
+                    && (band[2] - viewport.0).abs() < 0.5
+                    && (band[3] - MAC_TITLEBAR_HEIGHT).abs() < 0.5,
+                "tiled={tiled}: mac-titlebar-band must span top {MAC_TITLEBAR_HEIGHT} pt, got {band:?}"
+            );
+
+            let ws = rect_of(&rt, "root-workspace");
+            assert!(
+                (ws[1] - MAC_TITLEBAR_HEIGHT).abs() < 0.5
+                    && (ws[1] + ws[3] - viewport.1).abs() < 0.5,
+                "tiled={tiled}: root-workspace {ws:?} must fill below the {MAC_TITLEBAR_HEIGHT} pt band"
+            );
+
+            let brand = rect_of(&rt, "rail-brand-home");
+            assert!(
+                !rects_intersect(brand, traffic_lights),
+                "tiled={tiled}: rail-brand-home {brand:?} must not intersect macOS traffic lights {traffic_lights:?}"
+            );
+            assert!(
+                brand[1] >= MAC_TITLEBAR_HEIGHT - 0.5,
+                "tiled={tiled}: rail-brand-home {brand:?} must sit below titlebar band ({MAC_TITLEBAR_HEIGHT} pt)"
+            );
+
+            let main = rect_of(&rt, "main-pane");
+            assert!(
+                main[1] >= MAC_TITLEBAR_HEIGHT - 0.5 && main[1] + main[3] <= viewport.1 + 0.5,
+                "tiled={tiled}: main-pane {main:?} must stay inside window below titlebar"
+            );
+
+            let overflows: Vec<String> = horizontal_overflows(&rt)
+                .into_iter()
+                .filter(|o| o.within("root-workspace"))
+                .map(|o| o.to_string())
+                .collect();
+            assert!(
+                overflows.is_empty(),
+                "tiled={tiled}: horizontal overflows under mac titlebar:\n{}",
+                overflows.join("\n")
+            );
+
+            let titlebar_a11y: Vec<_> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| {
+                    matches!(
+                        i.key.as_deref(),
+                        Some("mac-titlebar-band" | "root-window-frame" | "rail-brand-home")
+                    )
+                })
+                .collect();
+            assert!(
+                titlebar_a11y.is_empty(),
+                "tiled={tiled}: mac titlebar introduced a11y audit issues: {titlebar_a11y:?}"
+            );
+
+            // Dragging inside the top band initiates a native window drag.
+            let drag_x = insets.leading + 120.0;
+            let drag_y = MAC_TITLEBAR_HEIGHT * 0.5;
+            rt.pointer_move(drag_x, drag_y);
+            rt.pointer_down(drag_x, drag_y);
+            rt.pointer_move(drag_x + 12.0, drag_y);
+            assert_eq!(
+                rt.take_titlebar_action(),
+                Some(rune::TitlebarAction::Drag),
+                "tiled={tiled}: dragging mac-titlebar-band must request TitlebarAction::Drag"
+            );
+            rt.pointer_up(drag_x + 12.0, drag_y);
+            rt.frame(1.25);
+
+            // Clicking the top-left brand logo below the band keeps its press and does not drag.
+            let bx = brand[0] + brand[2] * 0.5;
+            let by = brand[1] + brand[3] * 0.5;
+            rt.pointer_move(bx, by);
+            rt.pointer_down(bx, by);
+            assert_eq!(
+                rt.take_titlebar_action(),
+                None,
+                "tiled={tiled}: pressing rail-brand-home must not trigger window drag"
+            );
+            rt.pointer_up(bx, by);
+            rt.frame(1.5);
+            assert!(
+                rt.state.app.active_session.is_none(),
+                "tiled={tiled}: clicking rail-brand-home must still navigate Home"
+            );
+
+            // Entering full screen collapses the band even if Rune still reports Titlebar::height.
+            rt.set_full_screen(true);
+            rt.set_chrome_insets(rune::ChromeInsets::new(0.0, 0.0, MAC_TITLEBAR_HEIGHT));
+            rt.frame(1.75);
+            assert!(
+                !has_key(&rt, "mac-titlebar-band"),
+                "tiled={tiled}: mac-titlebar-band must collapse in full screen"
+            );
+            let ws_fs = rect_of(&rt, "root-workspace");
+            assert!(
+                ws_fs[1].abs() < 0.5 && (ws_fs[3] - viewport.1).abs() < 0.5,
+                "tiled={tiled}: full-screen root-workspace {ws_fs:?} must reclaim full height"
+            );
+
+            // Leaving full screen restores the band and keeps the brand logo clear again.
+            rt.set_full_screen(false);
+            rt.set_chrome_insets(insets);
+            rt.frame(2.0);
+            assert!(
+                has_key(&rt, "mac-titlebar-band"),
+                "tiled={tiled}: leaving full screen must restore mac-titlebar-band"
+            );
+            let brand_after = rect_of(&rt, "rail-brand-home");
+            assert!(
+                !rects_intersect(brand_after, traffic_lights),
+                "tiled={tiled}: after leaving full screen rail-brand-home {brand_after:?} must stay clear"
+            );
+        }
+
+        // Non-macOS (Linux/Windows): layout is unchanged even if chrome insets are injected.
+        for tiled in [true, false] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.tiling = tiled;
+            let mut rt = Runtime::new(st, render_root_non_macos, viewport, Env::new(true, 1.0));
+            rt.set_chrome_insets(insets);
+            rt.frame(0.0);
+            assert!(
+                !has_key(&rt, "mac-titlebar-band"),
+                "non-macOS tiled={tiled}: must never render mac-titlebar-band"
+            );
+            assert!(
+                !has_key(&rt, "root-window-frame"),
+                "non-macOS tiled={tiled}: must keep root-workspace unwrapped"
+            );
+            let ws = rect_of(&rt, "root-workspace");
+            assert!(
+                ws[1].abs() < 0.5 && (ws[3] - viewport.1).abs() < 0.5,
+                "non-macOS tiled={tiled}: root-workspace {ws:?} must fill full window"
+            );
+            let nav = rect_of(&rt, "nav-window");
+            let expected_y = if tiled { ROOT_PAD } else { 0.0 };
+            assert!(
+                (nav[1] - expected_y).abs() < 0.5,
+                "non-macOS tiled={tiled}: nav-window y must stay {expected_y}, got {nav:?}"
+            );
+        }
     }
 }

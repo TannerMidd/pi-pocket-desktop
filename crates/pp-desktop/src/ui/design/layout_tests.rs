@@ -667,9 +667,7 @@ fn t138_check_preview_caption_at(viewport: (f32, f32), label: &str) {
         .elements()
         .into_iter()
         .find(|e| !e.exiting && e.text.as_deref() == Some(CAPTION))
-        .unwrap_or_else(|| {
-            panic!("{label}: static preview must show caption `{CAPTION}`")
-        });
+        .unwrap_or_else(|| panic!("{label}: static preview must show caption `{CAPTION}`"));
     assert!(
         caption_el.rect[2] > 0.0 && caption_el.rect[3] > 0.0,
         "{label}: caption must have positive size, got {:?}",
@@ -899,12 +897,8 @@ fn t138_p219_browser_url_has_no_token() {
 
     // 2. LAN server with a key and an artifact id needing percent-encoding.
     let lan_secret = "lan-secret-tok-42";
-    let (conv_id, urls, _notices) = t138_click_browser_and_take_urls(
-        "http://192.168.1.50:8787",
-        lan_secret,
-        "my card/v1",
-        2,
-    );
+    let (conv_id, urls, _notices) =
+        t138_click_browser_and_take_urls("http://192.168.1.50:8787", lan_secret, "my card/v1", 2);
     assert_eq!(
         urls,
         vec![format!(
@@ -1010,7 +1004,10 @@ fn a11y9_tab_until_focused(
 
 fn a11y9_assert_button(rt: &Runtime<DesktopState>, key: &str, expected_name_prefix: &str) {
     let el = a11y9_find_el(rt, key);
-    assert_eq!(el.role, "button", "AY-09: `{key}` must expose role=\"button\"");
+    assert_eq!(
+        el.role, "button",
+        "AY-09: `{key}` must expose role=\"button\""
+    );
     assert!(el.focusable, "AY-09: `{key}` must be a Tab stop");
     let acc = el
         .accessible_name
@@ -1334,3 +1331,201 @@ fn a11y9_design_close_and_controls_are_tab_stops() {
     );
 }
 
+#[test]
+fn par1_new_design_controls_fit_420pt_and_pass_a11y_audit() {
+    use crate::app_state::{
+        DesignCanvasDock, DesignTextEdit, DesignTweakKind, DesignTweakKnob, DesignTweakOption,
+        DesignViewport, DesignZoom,
+    };
+    use pp_protocol::types::DesignSystemExportResponse;
+    use serde_json::json;
+
+    let assert_zero_a11y = |rt: &Runtime<DesktopState>, label: &str| {
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("design-")))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "PAR-1 {label}: expected zero design-* a11y issues, got {bad:#?}"
+        );
+    };
+
+    // 1. P-227: System tab with Publish documentation, Export for code, and last export banner
+    {
+        let mut s = seeded_design_state(false);
+        let conv_id = s.app.active_session.unwrap_or(101);
+        s.app.user.role = "owner".into();
+        s.design.tab = DesignTab::System;
+        s.design.system_by_room.insert(
+            conv_id,
+            DesignSystemResponse {
+                system: Some(DesignSystemData {
+                    name: "Pocket UI".into(),
+                    modes: vec!["light".into(), "dark".into()],
+                    revision: "rev1".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        s.design.last_system_export = Some(DesignSystemExportResponse {
+            path: "/tmp/exports/pocket-ui-tokens.zip".into(),
+            relative: "exports/pocket-ui-tokens.zip".into(),
+            name: "pocket-ui-tokens.zip".into(),
+            size: 2048,
+        });
+        let rt = run_studio_at(s, INSPECTOR_W, 900.0);
+        assert_fits_pane(&rt, PANE_KEY, "PAR-1 P-227 System tab 420pt");
+        assert_zero_a11y(&rt, "P-227 System tab");
+        a11y9_assert_button(&rt, "design-sys-publish-docs", "Publish documentation");
+        a11y9_assert_button(&rt, "design-sys-export-code", "Export for code");
+        a11y9_assert_button(&rt, "design-sys-copy-export-path", "Copy path");
+    }
+
+    // 2. P-223: Comments tab with All done + post-send Mark them done banner
+    {
+        let mut s = seeded_design_state(false);
+        let conv_id = s.app.active_session.unwrap_or(101);
+        s.app.user.role = "owner".into();
+        s.design.tab = DesignTab::Comments;
+        s.design.detail_by_key.insert(
+            (conv_id, "landing".into()),
+            DesignDetailResponse {
+                comments: vec![DesignComment {
+                    id: "c1".into(),
+                    version: 3,
+                    text: "Increase spacing".into(),
+                    by: "u-me".into(),
+                    by_name: "Tanner".into(),
+                    at: 1000,
+                    resolved: None,
+                    target: DesignCommentTarget {
+                        selector: "h1".into(),
+                        ..Default::default()
+                    },
+                }],
+                tweaks: None,
+                accepted: HashMap::new(),
+            },
+        );
+        s.design
+            .sent_comment_ids
+            .insert((conv_id, "landing".into()), vec!["c1".into()]);
+        let rt = run_studio_at(s, INSPECTOR_W, 900.0);
+        assert_fits_pane(&rt, PANE_KEY, "PAR-1 P-223 Comments tab 420pt");
+        assert_zero_a11y(&rt, "P-223 Comments tab");
+        a11y9_assert_button(&rt, "design-comments-resolve-all", "All done");
+        a11y9_assert_button(&rt, "design-comments-mark-sent-done", "Mark them done");
+    }
+
+    // 3. P-220 + P-222 + P-225: Canvas with Custom viewport, Zoom, Deck slides bar, and Tweaks dock
+    {
+        let mut s = seeded_design_state(false);
+        let conv_id = s.app.active_session.unwrap_or(101);
+        if let Some(list) = s.design.artifacts_by_room.get_mut(&conv_id)
+            && let Some(first) = list.first_mut()
+        {
+            first.kind = "deck".into();
+        }
+        s.design.tab = DesignTab::Canvas;
+        s.design.viewport = DesignViewport::Custom;
+        s.design.zoom = DesignZoom::Scale(1.25);
+        s.design.deck_slide = 2;
+        s.design
+            .deck_slide_count_by_key
+            .insert((conv_id, "landing".into(), 3), 4);
+        s.design.canvas_dock = DesignCanvasDock::Tweaks;
+        s.design.tweaks_knobs_by_key.insert(
+            (conv_id, "landing".into(), 3),
+            vec![
+                DesignTweakKnob {
+                    name: "--accent".into(),
+                    label: "Accent".into(),
+                    kind: DesignTweakKind::Color,
+                    default_value: json!("#3557a5"),
+                },
+                DesignTweakKnob {
+                    name: "--radius".into(),
+                    label: "Corners".into(),
+                    kind: DesignTweakKind::Range {
+                        min: 0.0,
+                        max: 24.0,
+                        step: 2.0,
+                        unit: "px".into(),
+                    },
+                    default_value: json!(8),
+                },
+                DesignTweakKnob {
+                    name: "density".into(),
+                    label: "Density".into(),
+                    kind: DesignTweakKind::Select {
+                        options: vec![
+                            DesignTweakOption {
+                                value: "compact".into(),
+                                label: "Compact".into(),
+                            },
+                            DesignTweakOption {
+                                value: "cozy".into(),
+                                label: "Cozy".into(),
+                            },
+                        ],
+                    },
+                    default_value: json!("cozy"),
+                },
+                DesignTweakKnob {
+                    name: "grid".into(),
+                    label: "Show grid".into(),
+                    kind: DesignTweakKind::Toggle,
+                    default_value: json!(false),
+                },
+            ],
+        );
+        let mut draft = serde_json::Map::new();
+        draft.insert("--accent".into(), json!("#e85d3c"));
+        s.design
+            .tweaks_draft_by_key
+            .insert((conv_id, "landing".into()), draft);
+
+        let rt = run_studio_at(s, INSPECTOR_W, 1100.0);
+        assert_fits_pane(&rt, PANE_KEY, "PAR-1 P-220/222/225 Canvas + Tweaks 420pt");
+        assert_zero_a11y(&rt, "P-220/222/225 Canvas + Tweaks");
+        a11y9_assert_button(&rt, "design-vp-swap", "Swap width and height");
+        a11y9_assert_button(&rt, "design-zoom-out", "Zoom out");
+        a11y9_assert_button(&rt, "design-zoom-in", "Zoom in");
+        a11y9_assert_button(&rt, "design-deck-prev", "Previous slide");
+        a11y9_assert_button(&rt, "design-deck-next", "Next slide");
+        a11y9_assert_button(&rt, "design-deck-present", "Present in Browser");
+        a11y9_assert_button(&rt, "design-tweaks-save", "Save tweaks");
+        a11y9_assert_button(&rt, "design-tweaks-keep", "Keep these 1");
+    }
+
+    // 4. P-221 + P-224: Compare versions view + Text edits dock
+    {
+        let mut s = seeded_design_state(false);
+        let conv_id = s.app.active_session.unwrap_or(101);
+        s.design.tab = DesignTab::Canvas;
+        s.design.compare.active = true;
+        s.design.compare.left = 1;
+        s.design.compare.right = 3;
+        s.design.canvas_dock = DesignCanvasDock::Edits;
+        s.design.text_edits_by_key.insert(
+            (conv_id, "landing".into(), 3),
+            vec![DesignTextEdit {
+                selector: "h1.hero".into(),
+                pid: Some("hero-title".into()),
+                before: "Old title".into(),
+                after: "New title".into(),
+            }],
+        );
+        let rt = run_studio_at(s, INSPECTOR_W, 1100.0);
+        assert_fits_pane(&rt, PANE_KEY, "PAR-1 P-221/224 Compare + Text edits 420pt");
+        assert_zero_a11y(&rt, "P-221/224 Compare + Text edits");
+        a11y9_assert_button(&rt, "design-compare-swap", "Swap");
+        a11y9_assert_button(&rt, "design-compare-close", "Close compare");
+        a11y9_assert_button(&rt, "design-edits-apply", "Apply 1 with Pi");
+        a11y9_assert_button(&rt, "design-edits-discard", "Discard");
+    }
+}

@@ -67,7 +67,14 @@ impl DesktopState {
                     ServerEvent::View(v) => Some(v.conversation.id),
                     _ => None,
                 };
+                let missing_conv_id = match &sev {
+                    ServerEvent::Missing(m) => Some(m.conversation_id),
+                    _ => None,
+                };
+                let is_disconnected = matches!(sev, ServerEvent::Disconnected { .. });
                 let sync_notes = matches!(sev, ServerEvent::Notes(_));
+                let is_action_error = matches!(sev, ServerEvent::ActionError(_));
+                let pi_sessions_loaded = matches!(sev, ServerEvent::PiSessionsLoaded(_));
                 let sync_diff = matches!(
                     sev,
                     ServerEvent::DiffLoaded { .. }
@@ -105,6 +112,14 @@ impl DesktopState {
                     }
                     _ => None,
                 };
+                let hush_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "hush" => {
+                        Some((e.event.clone(), e.data.clone()))
+                    }
+                    _ => None,
+                };
+                let is_disconnected_or_closing =
+                    matches!(sev, ServerEvent::Disconnected { .. } | ServerEvent::Closing);
                 let prev_detected_access = if is_hello {
                     self.app.server_meta.access.clone()
                 } else {
@@ -115,7 +130,6 @@ impl DesktopState {
                 } else {
                     None
                 };
-                let clear_surface_pending = matches!(sev, ServerEvent::View(_));
                 let updates_status_arrived = matches!(sev, ServerEvent::UpdatesStatusLoaded(_))
                     || matches!(
                         &sev,
@@ -127,6 +141,16 @@ impl DesktopState {
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                if let Some(cid) = view_conv_id {
+                    self.on_server_view_for_cache(cid);
+                }
+                if is_action_error {
+                    self.notes_saving = None;
+                    self.agy_defaults.saving = false;
+                }
+                if pi_sessions_loaded {
+                    self.ensure_pi_session_selection();
+                }
                 if themes_listed {
                     self.request_theme_stylesheets();
                 }
@@ -156,6 +180,9 @@ impl DesktopState {
                     self.restore_kept_scope();
                     if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
                         self.app.server_meta.access = prev_detected_access;
+                    }
+                    if self.app.inspector == InspectorTab::Peeks && !self.supports_peeks() {
+                        self.app.inspector = InspectorTab::None;
                     }
                     self.agy_runs_requested.clear();
                     self.ask_someone_requested.clear();
@@ -191,6 +218,7 @@ impl DesktopState {
                     if crate::ui::sheets_sandbox::sandbox_available(self) && !self.app.demo_mode {
                         self.send_command(BackendCommand::LoadSandboxStatus);
                     }
+                    self.maybe_load_hush_status();
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
                         self.maybe_load_trust(cid, false);
@@ -236,6 +264,21 @@ impl DesktopState {
                         self.access_mode = mode.to_string();
                     }
                 }
+                if is_disconnected {
+                    self.session_hold.holding = None;
+                }
+                if let Some(cid) = missing_conv_id {
+                    if self.session_hold.holding == Some(cid) {
+                        self.session_hold.holding = None;
+                    }
+                    self.session_hold.seen_snapshots.remove(&cid);
+                }
+                if let Some(cid) = view_conv_id {
+                    if self.session_hold.holding == Some(cid) {
+                        self.session_hold.holding = None;
+                    }
+                    self.record_session_seen_snapshot(cid);
+                }
                 if let Some(cid) = view_conv_id
                     && self.app.active_session == Some(cid)
                 {
@@ -272,11 +315,27 @@ impl DesktopState {
                 if let Some((ev_name, data)) = sandbox_ext_event {
                     crate::ui::sheets_sandbox::handle_sandbox_ext_event(self, &ev_name, &data);
                 }
-                if clear_surface_pending {
-                    self.surface_pending.clear();
+                if let Some((ev_name, data)) = hush_ext_event {
+                    if ev_name == "status"
+                        && let Ok(status) =
+                            serde_json::from_value::<pp_protocol::types::HushStatus>(data.clone())
+                    {
+                        self.hush_ui.status_updated(status);
+                    }
+                    self.handle_hush_ext_event(&ev_name, &data);
+                }
+                if is_disconnected_or_closing {
+                    self.stop_dictation(true);
+                } else {
+                    self.stop_session_dictation_if_leaving();
+                }
+                if view_conv_id.is_some() {
+                    self.prune_surface_pending();
                 }
                 if is_hello && self.app.rooms.is_empty() {
                     self.find.reset();
+                    self.session_hold.holding = None;
+                    self.session_hold.seen_snapshots.clear();
                 }
                 if let Some((cid, count, around)) = history_loaded {
                     self.on_find_history_loaded(cid, count);
@@ -304,10 +363,9 @@ impl DesktopState {
                 self.cleanup_ui.plan_error = None;
                 self.cleanup_job = plan.job.clone();
                 if let Some(auto_val) = plan.auto_cleanup.as_ref()
-                    && let Ok(status) =
-                        serde_json::from_value::<pp_protocol::types::AutoCleanupStatus>(
-                            auto_val.clone(),
-                        )
+                    && let Ok(status) = serde_json::from_value::<
+                        pp_protocol::types::AutoCleanupStatus,
+                    >(auto_val.clone())
                 {
                     if status.config.idle_days > 0 {
                         self.cleanup_ui.auto_selected_days = status.config.idle_days;
@@ -440,6 +498,46 @@ impl DesktopState {
                     self.worktree_remove_busy = None;
                 }
             }
+            BackendEvent::SurfaceActed {
+                conv_id,
+                surface_id,
+                rev,
+            } => {
+                let paths: Vec<String> = self
+                    .surface_pending
+                    .get(&surface_id)
+                    .map(|p| p.keys().cloned().collect())
+                    .unwrap_or_default();
+                if !paths.is_empty() {
+                    let untils = self
+                        .surface_pending_until
+                        .entry(surface_id.clone())
+                        .or_default();
+                    for path in paths {
+                        untils.entry(path).or_insert(rev);
+                    }
+                }
+                self.surface_busy.remove(&surface_id);
+                self.surface_error.remove(&surface_id);
+                let _ = conv_id;
+                self.prune_surface_pending();
+            }
+            BackendEvent::SurfaceActionFailed {
+                conv_id,
+                surface_id,
+                error,
+            } => {
+                let _ = conv_id;
+                self.surface_pending.remove(&surface_id);
+                self.surface_pending_until.remove(&surface_id);
+                self.surface_busy.remove(&surface_id);
+                let message = if error.trim().is_empty() {
+                    "That did not work".to_string()
+                } else {
+                    error
+                };
+                self.surface_error.insert(surface_id, message);
+            }
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──
@@ -467,13 +565,7 @@ impl DesktopState {
                     .get(&conv_id)
                     .and_then(pp_state::earlier_anchor);
                 let applied = pp_state::merge_context_page(&mut self.app, conv_id, before, entries);
-                self.on_find_context_page_loaded(
-                    conv_id,
-                    before,
-                    prev_anchor,
-                    applied,
-                    page_empty,
-                );
+                self.on_find_context_page_loaded(conv_id, before, prev_anchor, applied, page_empty);
             }
             BackendEvent::ContextPageFailed { conv_id } => {
                 self.on_find_context_page_failed(conv_id);
@@ -944,8 +1036,7 @@ impl DesktopState {
                     self.hook_editing_id = None;
                 }
                 if let Some(hooks_resp) = self.app.hooks.as_mut()
-                    && let Some(existing) =
-                        hooks_resp.hooks.iter_mut().find(|h| h.id == updated.id)
+                    && let Some(existing) = hooks_resp.hooks.iter_mut().find(|h| h.id == updated.id)
                 {
                     if updated.target_title.is_empty() {
                         updated.target_title = existing.target_title.clone();
@@ -970,8 +1061,7 @@ impl DesktopState {
                 self.hook_fresh_id = Some(rotated.id.clone());
                 self.hook_fresh_rotated = true;
                 if let Some(hooks_resp) = self.app.hooks.as_mut()
-                    && let Some(existing) =
-                        hooks_resp.hooks.iter_mut().find(|h| h.id == rotated.id)
+                    && let Some(existing) = hooks_resp.hooks.iter_mut().find(|h| h.id == rotated.id)
                 {
                     if rotated.target_title.is_empty() {
                         rotated.target_title = existing.target_title.clone();
@@ -1056,7 +1146,8 @@ impl DesktopState {
             } => {
                 let key = format!("browser:{conv_id}");
                 self.cache_image_bytes(key, jpeg);
-                self.browser_frame_meta.insert(conv_id, (seq, width, height));
+                self.browser_frame_meta
+                    .insert(conv_id, (seq, width, height));
                 self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
             }
             BackendEvent::BrowserLoadFailed { conv_id, error } => {
@@ -1104,10 +1195,8 @@ impl DesktopState {
                         self.access_mode = mode.clone();
                     }
                     if self.app.server_meta.access.is_none() {
-                        self.app.server_meta.access = Some(pp_protocol::types::ServerAccessInfo {
-                            mode,
-                            url,
-                        });
+                        self.app.server_meta.access =
+                            Some(pp_protocol::types::ServerAccessInfo { mode, url });
                     }
                 }
             }
@@ -1182,9 +1271,93 @@ impl DesktopState {
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
+            BackendEvent::ClassifierActivityLoaded(activity) => {
+                self.classifier_hub.data = Some(*activity);
+                self.classifier_hub.loading = false;
+                self.classifier_hub.error = None;
+            }
+            BackendEvent::ClassifierActivityFailed { error } => {
+                self.classifier_hub.loading = false;
+                self.classifier_hub.error = Some(error);
+            }
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
+            BackendEvent::GallerySourceLoaded { name, source } => {
+                if self.gallery_ui.source_open.as_deref() == Some(name.as_str()) {
+                    self.gallery_ui.source_loading = false;
+                    self.gallery_ui.source_error = None;
+                    self.gallery_ui.source_data = Some(source);
+                }
+            }
+            BackendEvent::GallerySourceFailed { name, error } => {
+                if self.gallery_ui.source_open.as_deref() == Some(name.as_str()) {
+                    self.gallery_ui.source_loading = false;
+                    self.gallery_ui.source_error = Some(error);
+                }
+            }
+            BackendEvent::GalleryReviewStarted { conv_id: _ } => {
+                self.gallery_ui.review_busy = None;
+                self.gallery_ui.close_subview();
+                self.app.active_modal = None;
+                self.app
+                    .push_notice("info", "Reviewing in plan mode (read-only).");
+            }
+            BackendEvent::GalleryReviewFailed {
+                name: _,
+                conv_id,
+                error,
+            } => {
+                self.gallery_ui.review_busy = None;
+                if conv_id.is_some() {
+                    self.gallery_ui.close_subview();
+                    self.app.active_modal = None;
+                }
+                self.app.push_notice("error", error);
+            }
+            BackendEvent::GallerySettingsLoaded(settings) => {
+                self.gallery_ui.index_default = Some(settings.default);
+                if let Some(index) = self.app.gallery_index.as_mut()
+                    && index.address.trim().is_empty()
+                {
+                    index.address = settings.index;
+                }
+            }
+            BackendEvent::GallerySettingsSaved(settings) => {
+                self.gallery_ui.index_busy = false;
+                self.gallery_ui.index_editing = false;
+                self.gallery_ui.index_error = None;
+                self.gallery_ui.index_default = Some(settings.default);
+                if let Some(index) = self.app.gallery_index.as_mut() {
+                    index.address = settings.index;
+                }
+            }
+            BackendEvent::GallerySettingsFailed { error } => {
+                self.gallery_ui.index_busy = false;
+                self.gallery_ui.index_error = Some(error);
+            }
+            BackendEvent::GalleryShareLoaded { file, draft } => {
+                if self.gallery_ui.share_open.as_deref() == Some(file.as_str()) {
+                    self.gallery_ui.share_loading = false;
+                    self.gallery_ui.share_error = None;
+                    if !self.gallery_ui.share_name_touched
+                        && let Some(author_name) = draft
+                            .entry
+                            .get("author")
+                            .and_then(|a| a.get("name"))
+                            .and_then(|n| n.as_str())
+                    {
+                        self.gallery_ui.share_author_name.replace_text(author_name);
+                    }
+                    self.gallery_ui.share_data = Some(*draft);
+                }
+            }
+            BackendEvent::GalleryShareFailed { file, error } => {
+                if self.gallery_ui.share_open.as_deref() == Some(file.as_str()) {
+                    self.gallery_ui.share_loading = false;
+                    self.gallery_ui.share_error = Some(error);
+                }
+            }
             // ── lane: extensions.relay ────────────────────────────────────────
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──
@@ -1301,13 +1474,25 @@ impl DesktopState {
             BackendEvent::SandboxApplyFailed { id, error } => {
                 self.sandbox_ui.apply_sandbox_failed(&id, error);
             }
+            // ── lane: extensions.hush ────────────────────────────────────────
+            //    extensions.hush: add new items at the end of this lane.
+            // ── end of extensions.hush lane header ──
+            BackendEvent::HushStatusLoaded(status) => {
+                self.hush_ui.status_updated((*status).clone());
+                self.on_hush_status_loaded(*status);
+            }
+            BackendEvent::HushFailed { error } => {
+                self.hush_ui.failed(error);
+            }
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
             BackendEvent::DesignArtifactsLoaded { conv_id, artifacts } => {
                 self.design.artifacts_loading = false;
                 self.design.artifacts_error = None;
-                self.design.artifacts_by_room.insert(conv_id, artifacts.clone());
+                self.design
+                    .artifacts_by_room
+                    .insert(conv_id, artifacts.clone());
                 if self.app.active_session == Some(conv_id) {
                     let selected_valid = self
                         .design
@@ -1335,9 +1520,10 @@ impl DesktopState {
                         }
                     } else if let Some(sel) = self.design.selected_artifact.clone() {
                         if let Some(art) = artifacts.iter().find(|a| a.id == sel) {
-                            let ver_ok = self.design.selected_version.is_some_and(|v| {
-                                art.versions.iter().any(|m| m.version == v)
-                            });
+                            let ver_ok = self
+                                .design
+                                .selected_version
+                                .is_some_and(|v| art.versions.iter().any(|m| m.version == v));
                             if !ver_ok {
                                 self.design.selected_version = Some(art.latest_version());
                             }
@@ -1362,9 +1548,16 @@ impl DesktopState {
                 artifact_id,
                 detail,
             } => {
-                self.design
-                    .detail_by_key
-                    .insert((conv_id, artifact_id), detail);
+                let key = (conv_id, artifact_id.clone());
+                if !self.design.tweaks_draft_by_key.contains_key(&key)
+                    && let Some(serde_json::Value::Object(map)) = detail.tweaks.as_ref()
+                    && !map.is_empty()
+                {
+                    self.design
+                        .tweaks_draft_by_key
+                        .insert(key.clone(), map.clone());
+                }
+                self.design.detail_by_key.insert(key, detail);
             }
             BackendEvent::DesignDetailFailed {
                 conv_id: _,
@@ -1380,9 +1573,12 @@ impl DesktopState {
                 bytes,
             } => {
                 self.cache_image_bytes(key.clone(), bytes);
+                self.design.preview_loading_keys.remove(&key);
+                self.design.preview_errors_by_key.remove(&key);
                 if self.app.active_session == Some(conv_id)
+                    && !self.design.compare.active
                     && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
-                    && self.design.viewport.as_api_str() == viewport
+                    && self.design.effective_viewport_api_str() == viewport
                 {
                     if version > 0 {
                         self.design.selected_version = Some(version);
@@ -1396,11 +1592,15 @@ impl DesktopState {
                 conv_id,
                 artifact_id,
                 viewport,
+                key,
                 error,
             } => {
+                self.design.preview_loading_keys.remove(&key);
+                self.design.preview_errors_by_key.insert(key, error.clone());
                 if self.app.active_session == Some(conv_id)
+                    && !self.design.compare.active
                     && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
-                    && self.design.viewport.as_api_str() == viewport
+                    && self.design.effective_viewport_api_str() == viewport
                 {
                     self.design.preview_loading = false;
                     self.design.preview_error = Some(error);
@@ -1430,25 +1630,32 @@ impl DesktopState {
             BackendEvent::DesignSystemLoaded { conv_id, response } => {
                 self.design.system_loading = false;
                 self.design.system_error = None;
-                if self.app.active_session == Some(conv_id)
-                    && let Some(sys) = response.system.as_ref()
-                    && self
-                        .design
-                        .system_selected_mode
-                        .as_deref()
-                        .is_none_or(|m| !sys.modes.iter().any(|x| x == m))
-                {
-                    self.design.system_selected_mode = sys.modes.first().cloned();
+                if response.unchanged {
+                    if let Some(draft) = self.design.system_drafts.get_mut(&conv_id) {
+                        draft.reload_keeps_edits = false;
+                    }
+                } else {
+                    if self.app.active_session == Some(conv_id)
+                        && let Some(sys) = response.system.as_ref()
+                        && self
+                            .design
+                            .system_selected_mode
+                            .as_deref()
+                            .is_none_or(|m| !sys.modes.iter().any(|x| x == m))
+                    {
+                        self.design.system_selected_mode = sys.modes.first().cloned();
+                    }
+                    if let Some(draft) = self.design.system_drafts.get_mut(&conv_id)
+                        && let Some(sys) = response.system.as_ref()
+                        && std::mem::take(&mut draft.reload_keeps_edits)
+                        && draft.has_edits()
+                    {
+                        draft.base_revision =
+                            (!sys.revision.is_empty()).then(|| sys.revision.clone());
+                    }
+                    self.design.system_by_room.insert(conv_id, response);
+                    self.prune_design_system_fields(conv_id);
                 }
-                if let Some(draft) = self.design.system_drafts.get_mut(&conv_id)
-                    && let Some(sys) = response.system.as_ref()
-                    && std::mem::take(&mut draft.reload_keeps_edits)
-                    && draft.has_edits()
-                {
-                    draft.base_revision = (!sys.revision.is_empty()).then(|| sys.revision.clone());
-                }
-                self.design.system_by_room.insert(conv_id, response);
-                self.prune_design_system_fields(conv_id);
             }
             BackendEvent::DesignSystemFailed { conv_id, error } => {
                 if self.app.active_session == Some(conv_id) {
@@ -1504,9 +1711,91 @@ impl DesktopState {
                 let status = super::design::DesignSaveStatus::Conflict { message: error };
                 self.design_system_save_failed(conv_id, kind, status);
             }
+            BackendEvent::DesignSystemDocsPublished { conv_id, docs } => {
+                self.design.system_docs_busy = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.design.tab = super::design::DesignTab::Canvas;
+                    self.select_design_artifact(docs.id, Some(docs.version));
+                }
+            }
+            BackendEvent::DesignSystemDocsFailed { conv_id, error } => {
+                self.design.system_docs_busy = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.app
+                        .push_notice("error", format!("Design system: {error}"));
+                }
+            }
+            BackendEvent::DesignSystemExported { conv_id, export } => {
+                self.design.system_export_busy = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.design.last_system_export = Some(export);
+                }
+            }
+            BackendEvent::DesignSystemExportFailed { conv_id, error } => {
+                self.design.system_export_busy = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.app
+                        .push_notice("error", format!("Design system: {error}"));
+                }
+            }
+            BackendEvent::DesignTweaksSaved {
+                conv_id,
+                artifact_id,
+                values,
+            } => {
+                self.design.tweaks_saving = false;
+                let key = (conv_id, artifact_id.clone());
+                let cleared = match values {
+                    Some(serde_json::Value::Object(map)) if !map.is_empty() => {
+                        self.design.tweaks_draft_by_key.insert(key, map);
+                        false
+                    }
+                    _ => {
+                        self.design.tweaks_draft_by_key.remove(&key);
+                        true
+                    }
+                };
+                if self.app.active_session == Some(conv_id) {
+                    self.app.push_notice(
+                        "info",
+                        if cleared {
+                            "Reset design tweaks."
+                        } else {
+                            "Saved design tweaks."
+                        },
+                    );
+                    if self.design.selected_artifact.as_deref() == Some(artifact_id.as_str()) {
+                        self.refresh_active_design_previews();
+                    }
+                }
+            }
+            BackendEvent::DesignTweaksSaveFailed {
+                conv_id,
+                artifact_id: _,
+                error,
+            } => {
+                self.design.tweaks_saving = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.app.push_notice("error", format!("Tweaks: {error}"));
+                }
+            }
+            BackendEvent::DesignSourceLoaded {
+                conv_id,
+                artifact_id,
+                version,
+                html,
+            } => {
+                self.ingest_design_source(conv_id, artifact_id, version, &html);
+            }
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.
             // ── end of agy lane header ──
+            BackendEvent::AgyCatalogsLoaded { models, agents } => {
+                self.apply_agy_catalogs(models, agents);
+            }
+            BackendEvent::AgyCatalogsFailed { error } => {
+                self.agy_catalogs_failed(error);
+            }
             BackendEvent::AgyRunsStatus {
                 conv_id,
                 eligible,
@@ -1562,9 +1851,39 @@ impl DesktopState {
                     viewer.raw_output = Some(output);
                 }
             }
+            BackendEvent::PiSessionPreviewLoaded { path, preview } => {
+                if self.pi_sessions_ui.selected == path {
+                    self.pi_sessions_ui.preview = Some(*preview);
+                    self.pi_sessions_ui.error = None;
+                    self.pi_sessions_ui.loading = false;
+                }
+            }
+            BackendEvent::PiSessionPreviewFailed { path, error } => {
+                if self.pi_sessions_ui.selected == path {
+                    self.pi_sessions_ui.preview = None;
+                    self.pi_sessions_ui.error = Some(error);
+                    self.pi_sessions_ui.loading = false;
+                }
+            }
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            BackendEvent::DictationResult {
+                session_id,
+                final_text,
+                partial,
+            } => {
+                self.on_dictation_result(session_id, &final_text, &partial);
+            }
+            BackendEvent::DictationError {
+                session_id,
+                message,
+            } => {
+                self.on_dictation_error(session_id, message);
+            }
+            BackendEvent::DictationEnded { session_id } => {
+                self.on_dictation_ended(session_id);
+            }
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1624,7 +1943,9 @@ fn is_svg_artifact_payload(app: &pp_state::AppState, key: &str, content: &str) -
         let probe: String = trimmed.chars().take(512).collect();
         let lower = probe.to_ascii_lowercase();
         if let Some(svg_pos) = lower.find("<svg") {
-            return lower.find("<html").is_none_or(|html_pos| svg_pos < html_pos);
+            return lower
+                .find("<html")
+                .is_none_or(|html_pos| svg_pos < html_pos);
         }
     }
     false

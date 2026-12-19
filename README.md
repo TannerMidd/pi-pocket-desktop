@@ -6,7 +6,7 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
 [![MIT license](https://img.shields.io/badge/license-MIT-7ca3d2)](LICENSE)
 
 > [!WARNING]
-> Alpha: expect defects. Linux x86_64 is tested live. The macOS and Windows builds compile and pass their tests on CI, but no person has run them yet.
+> Alpha: expect defects. Linux x86_64 is tested live. One person ran the Windows build (`v0.1.0-alpha.2`): it installed, drew its window, connected to a remote server, and streamed. No person has run the macOS build.
 
 <p align="center">
   <img src="docs/images/hero.png" alt="Pi Pocket Desktop: the lead session 'Checkout release' with 3 linked sessions at work under it in the Priority sidebar, its plan in the transcript, and the team bar showing '3 working' above the message box." width="100%">
@@ -38,7 +38,7 @@ Download a file and `SHA256SUMS` from the [releases page](https://github.com/Tan
 |---|---|---|---|
 | Linux x86_64 | `pi-pocket-desktop-x86_64.AppImage` (no install), or `pi-pocket-desktop_<version>_amd64.deb` (Debian, Ubuntu) | `pi-pocket-desktop-linux-x86_64.tar.gz` with `install.sh` | Tested live |
 | macOS, Apple silicon | `pi-pocket-desktop-macos-arm64.dmg` | `pi-pocket-desktop-macos-arm64.tar.gz` | Tests pass on CI; not run by a person |
-| Windows x64 | `pi-pocket-desktop-windows-x64-setup.exe` (for your user, no admin rights) | `pi-pocket-desktop-windows-x64.zip` | Tests pass on CI; not run by a person |
+| Windows x64 | `pi-pocket-desktop-windows-x64-setup.exe` (for your user, no admin rights) | `pi-pocket-desktop-windows-x64.zip` | Tests pass on CI; one person ran alpha.2 on Windows 10 |
 
 > [!IMPORTANT]
 > The app uses the same data folder as Pi Pocket, `~/.pi-pocket`. Make a copy of it before the first start.
@@ -87,26 +87,28 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Alpha, version `v0.1.0-alpha.3`. Linux x86_64 is tested live. The macOS and Windows builds pass their tests on CI; no person has run them yet. Not tested: real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
+Alpha, version `v0.1.0-alpha.4`. Three pre-releases are published: `v0.1.0-alpha.1`, `v0.1.0-alpha.2`, and `v0.1.0-alpha.3`.
 
-Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-18): **90 %**. It is counted from a list of the web app's features taken from its code (478 features); a partial feature counts half. Defects are not in the figure.
+Linux x86_64 is tested live. An isolated test showed an in-app update from the published `v0.1.0-alpha.2` AppImage to `v0.1.0-alpha.3` on Linux. One person ran `v0.1.0-alpha.2` on a Windows 10 work PC: it installed, drew its window, connected to a remote server, and streamed. The macOS and Windows builds pass their tests on CI. Not tested: the Windows taskbar icon (alpha.3 adds one), the macOS `.dmg`, updates on Windows and macOS, Smart App Control, real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
+
+Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-19 on `v0.1.0-alpha.4`, commit `a9368a6`): **96 %**. It is counted from a list of the web app's features taken from its code (478 measured features); a partial feature counts half. Defects are not in the figure.
 
 | Area | Parity |
 |---|---:|
 | Models and providers | 100 % |
 | Inspector panels | 100 % |
-| Composer | 96 % |
-| Transcript and approvals | 94 % |
-| Settings, account, people | 93 % |
-| Linked sessions and agents | 93 % |
-| App shell, launcher, shortcuts | 92 % |
-| Sessions and sidebar | 90 % |
-| Extensions | 68 % |
-| Looks and themes | 65 % |
-| Design canvas | 50 % |
-| Voice | 0 % |
+| App shell, launcher, shortcuts | 100 % |
+| Composer | 98 % |
+| Transcript and approvals | 98 % |
+| Settings, account, people | 97 % |
+| Linked sessions and agents | 97 % |
+| Sessions and sidebar | 96 % |
+| Extensions | 93 % |
+| Looks and themes | 90 % |
+| Design canvas | 86 % |
+| Voice | 50 % |
 
-Not in the alpha: voice, the Design canvas editing tools, and third-party extension pages. What is missing in each area, and the method: [docs/parity.md](docs/parity.md).
+Not in the alpha: spoken replies (Pippen), voice assistant mode, the Pocket Models sheet (local models other than Hush dictation and Lancet guard), interactive browser-side Design canvas editing (element pin picker, click-to-edit on rendered HTML, full-screen present mode — handled via Open in Browser), "Open in new tab", and third-party browser-JS extension UI (the app shows a notice and opens the web app). What was measured and the method: [docs/parity.md](docs/parity.md).
 
 Report defects in an [issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
 

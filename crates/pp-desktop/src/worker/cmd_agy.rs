@@ -84,6 +84,23 @@ pub(super) async fn handle(
                 output: resp.text,
             });
         }
+        BackendCommand::LoadAgyCatalogs { refresh } => {
+            let (models, agents) = tokio::join!(
+                client.get_agy_models(refresh),
+                client.get_agy_agents(refresh)
+            );
+            match (models, agents) {
+                (Ok(models), Ok(agents)) => {
+                    emit(BackendEvent::AgyCatalogsLoaded { models, agents });
+                }
+                (Err(err), _) | (_, Err(err)) => {
+                    warn!("LoadAgyCatalogs failed: {err}");
+                    emit(BackendEvent::AgyCatalogsFailed {
+                        error: user_facing_error(&err),
+                    });
+                }
+            }
+        }
         BackendCommand::StopAgyRun { conv_id, run_id } => {
             let _ = client.stop_agy_run(conv_id, &run_id).await?;
             if let Ok(resp) = client.get_agy_runs(conv_id).await {

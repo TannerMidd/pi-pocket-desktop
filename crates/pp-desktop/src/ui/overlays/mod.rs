@@ -134,6 +134,13 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
         owner_only: false,
     },
     ParityActionSpec {
+        id: "agy-defaults",
+        title: "Antigravity defaults",
+        subtitle: "Owner-wide model, agent & guardrails",
+        badge: "Agy",
+        owner_only: true,
+    },
+    ParityActionSpec {
         id: "ask-someone",
         title: "Questions for Others",
         subtitle: "Manage external questions, links, and received answers",
@@ -181,6 +188,13 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
         subtitle: "Search and insert previously sent prompts into the composer",
         badge: "Ctrl+R",
         owner_only: false,
+    },
+    ParityActionSpec {
+        id: "classifier-hub",
+        title: "Classifier Hub",
+        subtitle: "Classifier activity and verdicts",
+        badge: "Hub",
+        owner_only: true,
     },
 ];
 
@@ -329,6 +343,19 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                     close_active_modal,
                 );
             }
+            ActiveModal::Hush => {
+                let card = crate::ui::sheets_extensions::render_hush_modal(s, k);
+                push_modal(
+                    &mut overlays,
+                    "hush",
+                    640.0,
+                    640.0,
+                    false,
+                    &t,
+                    card,
+                    close_active_modal,
+                );
+            }
             ActiveModal::PiSessions => {
                 let card = crate::ui::sheets_tools::render_pi_sessions_modal(s, k);
                 push_modal(
@@ -448,6 +475,9 @@ pub(crate) fn run_parity_or_named_action(st: &mut DesktopState, action_id: &str)
                 st.app
                     .push_notice("info", "Open a session to watch its pull request");
             }
+        }
+        "classifier-hub" => {
+            crate::ext_ui::classifier_hub::open_classifier_hub(st);
         }
         other => st.run_named_action(other),
     }
@@ -915,6 +945,19 @@ mod scroll_tests {
                 "ContextInfo/ShortViewport",
             );
         }
+    }
+
+    #[test]
+    fn p229_antigravity_defaults_action_is_in_launcher_and_opens_sheet() {
+        let mut st = make_rich_state();
+        st.app.user.role = "owner".into();
+        let items = query_launcher_augmented(&st, ">antigravity defaults");
+        let item = items
+            .iter()
+            .find(|it| it.id == "action:agy-defaults")
+            .unwrap_or_else(|| panic!("expected Antigravity defaults in launcher: {items:?}"));
+        assert_eq!(item.title, "Antigravity defaults");
+        assert_eq!(item.badge, "Agy");
     }
 
     #[test]

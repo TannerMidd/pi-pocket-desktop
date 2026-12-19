@@ -9,12 +9,18 @@ use rune::{
 };
 use rune_kit::{Kit, Loader, headless};
 
-use crate::app_state::{DesktopState, Overlay};
+use crate::app_state::{DesktopState, DictationTarget, MIC_ARIA_LABEL, MicButtonState, Overlay};
+use crate::ext_ui::slots::{
+    ExtComposerButton, arranged_composer_slot, extension_composer_items, run_ext_composer_action,
+};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 
 use super::mode::render_send_mode_segment;
+use super::more::{
+    ComposerMoreAction, ComposerMoreEntry, render_more_control, set_more_menu_open,
+};
 use super::{has_blocking_attachments, short_model_label};
 
 const TOOLBAR_KEY: &str = "composer-toolbar";
@@ -34,6 +40,7 @@ struct ToolbarForm {
     show_queue: bool,
     short_compact: bool,
     icon_plan: bool,
+    show_ext: bool,
     show_history: bool,
     show_compact: bool,
     show_plan: bool,
@@ -48,6 +55,7 @@ impl ToolbarForm {
         show_queue: true,
         short_compact: false,
         icon_plan: false,
+        show_ext: true,
         show_history: true,
         show_compact: true,
         show_plan: true,
@@ -73,10 +81,13 @@ impl ToolbarForm {
 }
 
 struct ToolbarMetrics {
+    has_attach: bool,
     has_thinking: bool,
     has_plan: bool,
+    has_history: bool,
     has_compact: bool,
     has_queue: bool,
+    ext_count: usize,
     name_natural_w: f32,
     name_min_w: f32,
     thinking_text_w: f32,
@@ -89,9 +100,17 @@ struct ToolbarMetrics {
 }
 
 impl ToolbarMetrics {
+    fn has_folded(&self, form: ToolbarForm) -> bool {
+        (self.ext_count > 0 && !form.show_ext)
+            || (self.has_history && !form.show_history)
+            || (self.has_compact && !form.show_compact)
+            || (self.has_plan && !form.show_plan)
+            || (self.has_attach && !form.show_attach)
+    }
+
     fn toolbar_needed_width(&self, form: ToolbarForm, name_w: f32) -> f32 {
-        let mut left_items: Vec<f32> = Vec::with_capacity(5);
-        if form.show_attach {
+        let mut left_items: Vec<f32> = Vec::with_capacity(6 + self.ext_count);
+        if self.has_attach && form.show_attach {
             left_items.push(ICON_BTN_SIZE);
         }
 
@@ -112,7 +131,7 @@ impl ToolbarMetrics {
                 self.plan_full_w
             });
         }
-        if form.show_history {
+        if self.has_history && form.show_history {
             left_items.push(ICON_BTN_SIZE);
         }
         if self.has_compact && form.show_compact {
@@ -123,6 +142,12 @@ impl ToolbarMetrics {
             });
         } else if self.has_queue && form.show_queue {
             left_items.push(self.queue_w);
+        }
+        if form.show_ext {
+            left_items.extend(std::iter::repeat_n(ICON_BTN_SIZE, self.ext_count));
+        }
+        if self.has_folded(form) {
+            left_items.push(ICON_BTN_SIZE);
         }
 
         let left_w: f32 = left_items.iter().sum::<f32>()
@@ -148,6 +173,7 @@ impl ToolbarMetrics {
             |f| f.show_queue = false,
             |f| f.short_compact = true,
             |f| f.icon_plan = true,
+            |f| f.show_ext = false,
             |f| f.show_history = false,
             |f| f.show_compact = false,
             |f| f.show_plan = false,
@@ -213,6 +239,111 @@ fn full_model_label(room: &RoomState) -> String {
     short_model_label(room)
 }
 
+pub(super) fn open_attach_file_dialog(room_id: ConversationId, s: &mut DesktopState, tx: &mut Tx) {
+    // SI-02: with no file chooser, say so and ask for no dialog.
+    if crate::file_dialogs::chooser_available() == Some(false) {
+        s.app.push_notice(
+            "error",
+            format!(
+                "{} Drag files into the message box instead.",
+                crate::file_dialogs::NO_CHOOSER_NOTICE
+            ),
+        );
+        return;
+    }
+    tx.open_files(
+        FileDialogOptions {
+            title: "Attach files".into(),
+            ..Default::default()
+        },
+        move |s: &mut DesktopState, res, _| match res {
+            Ok(Some(paths)) => {
+                for p in paths {
+                    s.enqueue_attachment_upload(room_id, p);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let raw = err.to_string();
+                let first = if crate::file_dialogs::is_no_chooser_error(&raw) {
+                    crate::file_dialogs::NO_CHOOSER_NOTICE.to_string()
+                } else {
+                    crate::file_dialogs::refusal_notice("Cannot open the file dialog", &raw)
+                };
+                s.app.push_notice(
+                    "error",
+                    format!("{first} Drag files into the message box instead."),
+                );
+            }
+        },
+    );
+}
+
+fn render_ext_composer_button(
+    slot_id: &str,
+    ext: &ExtComposerButton,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let fg = if ext.on { t.brand } else { t.muted };
+    let tooltip = if ext.module.trim().is_empty() {
+        ext.title.clone()
+    } else {
+        format!("{} ({})", ext.title, ext.module)
+    };
+    let mut body = row()
+        .key(format!("composer-ext-{slot_id}"))
+        .help(tooltip)
+        .center()
+        .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
+        .radius(8.0)
+        .fill(if ext.on {
+            t.brand_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(if ext.on {
+            t.brand.alpha(0.22)
+        } else {
+            t.card_raised
+        })
+        .border(
+            1.0,
+            if ext.on {
+                t.brand.alpha(0.42)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .child(icons::svg(ext.icon, 14.5, fg).a11y_hidden());
+    if ext.badge.as_deref().is_some_and(|b| !b.is_empty()) {
+        body = body.child(
+            rune::el()
+                .size(5.0, 5.0)
+                .radius(t.r_pill)
+                .fill(t.brand)
+                .a11y_hidden(),
+        );
+    }
+
+    let action = ext.action.clone();
+    let label = if let Some(badge) = ext.badge.as_deref().filter(|b| !b.is_empty()) {
+        format!("{}, {badge}", ext.title)
+    } else {
+        ext.title.clone()
+    };
+
+    if ext.toggle {
+        sheet_toggle(body, label, None, ext.on, k, move |st: &mut DesktopState| {
+            run_ext_composer_action(st, &action);
+        })
+    } else {
+        sheet_button(body, label, false, k, move |st: &mut DesktopState| {
+            run_ext_composer_action(st, &action);
+        })
+    }
+}
+
 pub(super) fn render_composer_toolbar(
     s: &DesktopState,
     room: &RoomState,
@@ -244,19 +375,51 @@ pub(super) fn render_composer_toolbar(
     let queue_label = (compact_pct.is_none() && !room.inbox.is_empty())
         .then(|| format!("{} queued", room.inbox.len()));
 
+    let mic_state = s.session_mic_button_state(room_id);
+    let has_mic = !matches!(mic_state, MicButtonState::Hidden);
+    let mic_w = if has_mic {
+        ROUND_BTN_SIZE + RIGHT_GAP
+    } else {
+        0.0
+    };
+
     let name_natural_w = text_width(&model_label, k.ty.small_medium);
     let eight_char_w = text_width("aaaaaaaa", k.ty.small_medium).max(MODEL_NAME_MIN_FLOOR);
     let right_w = if busy {
-        send_mode_segment_width(s.app.send_mode, k) + RIGHT_GAP + ROUND_BTN_SIZE + RIGHT_GAP + ROUND_BTN_SIZE
+        send_mode_segment_width(s.app.send_mode, k)
+            + RIGHT_GAP
+            + ROUND_BTN_SIZE
+            + RIGHT_GAP
+            + mic_w
+            + ROUND_BTN_SIZE
     } else {
-        ROUND_BTN_SIZE
+        mic_w + ROUND_BTN_SIZE
     };
 
+    let arranged = arranged_composer_slot(
+        &s.app.composer_order,
+        &s.app.composer_hidden,
+        extension_composer_items(s),
+    );
+    let visible_slot_items: Vec<_> = arranged.into_iter().filter(|a| !a.hidden).collect();
+    let slot_has = |id: &str| visible_slot_items.iter().any(|a| a.item.id == id);
+    let has_attach = slot_has("core:attach");
+    let has_plan = !is_subagent && slot_has("core:plan");
+    let has_history = slot_has("core:history");
+    let has_compact = compact_pct.is_some() && slot_has("core:compact");
+    let ext_count = visible_slot_items
+        .iter()
+        .filter(|a| a.item.ext_button.is_some())
+        .count();
+
     let metrics = ToolbarMetrics {
+        has_attach,
         has_thinking,
-        has_plan: !is_subagent,
-        has_compact: compact_pct.is_some(),
-        has_queue: queue_label.is_some(),
+        has_plan,
+        has_history,
+        has_compact,
+        has_queue: !has_compact && queue_label.is_some(),
+        ext_count,
         name_natural_w,
         name_min_w: name_natural_w.min(eight_char_w),
         thinking_text_w: if has_thinking {
@@ -283,201 +446,239 @@ pub(super) fn render_composer_toolbar(
     };
     let form = metrics.fit(toolbar_width());
 
-    // Left controls: Attach, Model + Thinking pill, Plan pill (non-subagent), History Search, Compact/queue pill
+    // Left controls in arranged composer slot order (P-147), folding overflow into `⋯`
     let mut left = row()
         .key("composer-toolbar-left")
         .items_center()
         .gap(form.left_gap())
         .shrink()
         .min_w(0.0);
+    let mut folded_entries: Vec<ComposerMoreEntry> = Vec::new();
 
-    // Attach button
-    if form.show_attach {
-        let attach_body = kit_focus_ring(
-            row()
-                .key("composer-attach-btn")
-                .help("Attach files (or drag and drop onto composer)")
-                .cursor(Cursor::Pointer)
-                .hit()
-                .center()
-                .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
-                .radius(8.0)
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.card_raised)
-                .child(icons::svg(&icons::CLIP, 15.0, t.muted).a11y_hidden()),
-            k,
-        );
-        left = left.child(
-            headless::Button::new(attach_body)
-                .label("Attach files")
-                .press_on_return(true)
-                .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
-                    // SI-02: with no file chooser, say so and ask for no dialog.
-                    if crate::file_dialogs::chooser_available() == Some(false) {
-                        s.app.push_notice(
-                            "error",
-                            format!(
-                                "{} Drag files into the message box instead.",
-                                crate::file_dialogs::NO_CHOOSER_NOTICE
-                            ),
-                        );
-                        return;
-                    }
-                    tx.open_files(
-                        FileDialogOptions {
-                            title: "Attach files".into(),
-                            ..Default::default()
-                        },
-                        move |s: &mut DesktopState, res, _| match res {
-                            Ok(Some(paths)) => {
-                                for p in paths {
-                                    s.enqueue_attachment_upload(room_id, p);
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(err) => {
-                                let raw = err.to_string();
-                                let first = if crate::file_dialogs::is_no_chooser_error(&raw) {
-                                    crate::file_dialogs::NO_CHOOSER_NOTICE.to_string()
-                                } else {
-                                    crate::file_dialogs::refusal_notice(
-                                        "Cannot open the file dialog",
-                                        &raw,
-                                    )
-                                };
-                                s.app.push_notice(
-                                    "error",
-                                    format!("{first} Drag files into the message box instead."),
-                                );
-                            }
-                        },
+    for entry in &visible_slot_items {
+        match entry.item.id.as_str() {
+            "core:attach" => {
+                if form.show_attach {
+                    let attach_body = kit_focus_ring(
+                        row()
+                            .key("composer-attach-btn")
+                            .help("Attach files (or drag and drop onto composer)")
+                            .cursor(Cursor::Pointer)
+                            .hit()
+                            .center()
+                            .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
+                            .radius(8.0)
+                            .fill(Color::TRANSPARENT)
+                            .hover_fill(t.card_raised)
+                            .child(icons::svg(&icons::CLIP, 15.0, t.muted).a11y_hidden()),
+                        k,
                     );
-                })
-                .build(),
-        );
-    }
-
-    // Model + Thinking pill
-    left = left.child(render_model_chip(room, &model_label, &thinking_lower, has_thinking, form, k, t));
-
-    // Plan mode pill — hidden for subagent rooms (matching Web parity)
-    if !is_subagent && form.show_plan {
-        let plan_fg = if plan_on { t.brand } else { t.muted };
-        let plan_label = if plan_on {
-            "Plan, plan mode on"
-        } else {
-            "Plan, plan mode off"
-        };
-        let mut plan_btn = row()
-            .key("composer-plan-toggle")
-            .help("Toggle read-only planning mode (/plan)")
-            .radius(8.0)
-            .fill(if plan_on { t.brand_soft } else { t.well })
-            .hover_fill(if plan_on {
-                t.brand.alpha(0.22)
-            } else {
-                t.card_raised
-            })
-            .border(
-                1.0,
-                if plan_on {
-                    t.brand.alpha(0.45)
+                    left = left.child(
+                        headless::Button::new(attach_body)
+                            .label("Attach files")
+                            .press_on_return(true)
+                            .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
+                                open_attach_file_dialog(room_id, s, tx);
+                            })
+                            .build(),
+                    );
                 } else {
-                    t.hair
-                },
-            );
+                    folded_entries.push(ComposerMoreEntry {
+                        id: "core:attach".to_string(),
+                        name: "Attach files".to_string(),
+                        icon: &icons::CLIP,
+                        toggle: false,
+                        on: false,
+                        badge: None,
+                        action: ComposerMoreAction::Attach(room_id),
+                    });
+                }
+            }
+            "core:model" => {
+                left = left.child(render_model_chip(
+                    room,
+                    &model_label,
+                    &thinking_lower,
+                    has_thinking,
+                    form,
+                    k,
+                    t,
+                ));
+            }
+            "core:plan" if !is_subagent => {
+                if form.show_plan {
+                    let plan_fg = if plan_on { t.brand } else { t.muted };
+                    let plan_label = if plan_on {
+                        "Plan, plan mode on"
+                    } else {
+                        "Plan, plan mode off"
+                    };
+                    let mut plan_btn = row()
+                        .key("composer-plan-toggle")
+                        .help("Toggle read-only planning mode (/plan)")
+                        .radius(8.0)
+                        .fill(if plan_on { t.brand_soft } else { t.well })
+                        .hover_fill(if plan_on {
+                            t.brand.alpha(0.22)
+                        } else {
+                            t.card_raised
+                        })
+                        .border(
+                            1.0,
+                            if plan_on {
+                                t.brand.alpha(0.45)
+                            } else {
+                                t.hair
+                            },
+                        );
 
-        if form.icon_plan {
-            plan_btn = plan_btn
-                .center()
-                .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
-                .child(icons::svg(&icons::PLAN, 13.0, plan_fg).a11y_hidden());
-        } else {
-            plan_btn = plan_btn
-                .items_center()
-                .h(ICON_BTN_SIZE)
-                .gap(5.5)
-                .px(10.0)
-                .child(icons::svg(&icons::PLAN, 13.0, plan_fg).a11y_hidden())
-                .child(text("Plan").font(k.ty.small_medium).color(plan_fg));
+                    if form.icon_plan {
+                        plan_btn = plan_btn
+                            .center()
+                            .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
+                            .child(icons::svg(&icons::PLAN, 13.0, plan_fg).a11y_hidden());
+                    } else {
+                        plan_btn = plan_btn
+                            .items_center()
+                            .h(ICON_BTN_SIZE)
+                            .gap(5.5)
+                            .px(10.0)
+                            .child(icons::svg(&icons::PLAN, 13.0, plan_fg).a11y_hidden())
+                            .child(text("Plan").font(k.ty.small_medium).color(plan_fg));
+                    }
+                    left = left.child(sheet_toggle(
+                        plan_btn,
+                        plan_label,
+                        None,
+                        plan_on,
+                        k,
+                        move |s: &mut DesktopState| {
+                            s.dispatch(AppAction::SetPlan {
+                                id: room_id,
+                                on: !plan_on,
+                            });
+                        },
+                    ));
+                } else {
+                    folded_entries.push(ComposerMoreEntry {
+                        id: "core:plan".to_string(),
+                        name: "Plan".to_string(),
+                        icon: &icons::PLAN,
+                        toggle: true,
+                        on: plan_on,
+                        badge: None,
+                        action: ComposerMoreAction::TogglePlan {
+                            room_id,
+                            next_on: !plan_on,
+                        },
+                    });
+                }
+            }
+            "core:history" => {
+                if form.show_history {
+                    let history_body = row()
+                        .key("composer-history-btn")
+                        .help("Prompt history (Ctrl R)")
+                        .center()
+                        .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
+                        .radius(8.0)
+                        .fill(Color::TRANSPARENT)
+                        .hover_fill(t.card_raised)
+                        .child(icons::svg(&icons::HISTORY, 14.5, t.muted).a11y_hidden());
+                    left = left.child(sheet_button(
+                        history_body,
+                        "Search prompt history",
+                        false,
+                        k,
+                        |s: &mut DesktopState| {
+                            s.open_overlay(Overlay::HistorySearch);
+                        },
+                    ));
+                } else {
+                    folded_entries.push(ComposerMoreEntry {
+                        id: "core:history".to_string(),
+                        name: "Prompt history".to_string(),
+                        icon: &icons::HISTORY,
+                        toggle: false,
+                        on: false,
+                        badge: None,
+                        action: ComposerMoreAction::HistorySearch,
+                    });
+                }
+            }
+            "core:compact" => {
+                if let Some(pct) = compact_pct {
+                    if form.show_compact {
+                        let compact_fg = if pct >= 85.0 { t.err } else { t.warn };
+                        let compact_bg = if pct >= 85.0 { t.err_soft } else { t.warn_soft };
+                        let (compact_label, compact_px, compact_gap) = if form.short_compact {
+                            (compact_short_label.clone().unwrap_or_default(), 7.0, 4.0)
+                        } else {
+                            (compact_full_label.clone().unwrap_or_default(), 9.0, 5.0)
+                        };
+                        let compact_a11y = format!("{compact_label} — Compact context");
+                        let compact_body = row()
+                            .key("composer-compact-pill")
+                            .help("Summarize earlier turns to reclaim context window (/compact)")
+                            .items_center()
+                            .min_w(24.0)
+                            .h(ICON_BTN_SIZE)
+                            .gap(compact_gap)
+                            .px(compact_px)
+                            .radius(8.0)
+                            .fill(compact_bg)
+                            .hover_fill(compact_fg.alpha(0.22))
+                            .border(1.0, compact_fg.alpha(0.35))
+                            .child(icons::svg(&icons::COMPACT, 12.5, compact_fg).a11y_hidden())
+                            .child(
+                                text(compact_label)
+                                    .font(k.ty.small_medium)
+                                    .color(compact_fg),
+                            );
+                        left = left.child(sheet_button(
+                            compact_body,
+                            compact_a11y,
+                            false,
+                            k,
+                            move |s: &mut DesktopState| {
+                                s.dispatch(AppAction::Compact(room_id));
+                            },
+                        ));
+                    } else {
+                        folded_entries.push(ComposerMoreEntry {
+                            id: "core:compact".to_string(),
+                            name: "Compact context".to_string(),
+                            icon: &icons::COMPACT,
+                            toggle: false,
+                            on: false,
+                            badge: compact_short_label.clone(),
+                            action: ComposerMoreAction::Compact(room_id),
+                        });
+                    }
+                }
+            }
+            _ => {
+                if let Some(ext_btn) = entry.item.ext_button.as_ref() {
+                    if form.show_ext {
+                        left = left.child(render_ext_composer_button(&entry.item.id, ext_btn, k, t));
+                    } else {
+                        folded_entries.push(ComposerMoreEntry {
+                            id: entry.item.id.clone(),
+                            name: ext_btn.title.clone(),
+                            icon: ext_btn.icon,
+                            toggle: ext_btn.toggle,
+                            on: ext_btn.on,
+                            badge: ext_btn.badge.clone(),
+                            action: ComposerMoreAction::Ext(ext_btn.action.clone()),
+                        });
+                    }
+                }
+            }
         }
-        left = left.child(sheet_toggle(
-            plan_btn,
-            plan_label,
-            None,
-            plan_on,
-            k,
-            move |s: &mut DesktopState| {
-                s.dispatch(AppAction::SetPlan {
-                    id: room_id,
-                    on: !plan_on,
-                });
-            },
-        ));
     }
 
-    // History search button
-    if form.show_history {
-        let history_body = row()
-            .key("composer-history-btn")
-            .help("Prompt history (Ctrl R)")
-            .center()
-            .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
-            .radius(8.0)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(t.card_raised)
-            .child(icons::svg(&icons::HISTORY, 14.5, t.muted).a11y_hidden());
-        left = left.child(sheet_button(
-            history_body,
-            "Search prompt history",
-            false,
-            k,
-            |s: &mut DesktopState| {
-                s.open_overlay(Overlay::HistorySearch);
-            },
-        ));
-    }
-
-    // Compact subtle pill when context >= 70%
-    if let Some(pct) = compact_pct {
-        if form.show_compact {
-            let compact_fg = if pct >= 85.0 { t.err } else { t.warn };
-            let compact_bg = if pct >= 85.0 { t.err_soft } else { t.warn_soft };
-            let (compact_label, compact_px, compact_gap) = if form.short_compact {
-                (compact_short_label.unwrap_or_default(), 7.0, 4.0)
-            } else {
-                (compact_full_label.unwrap_or_default(), 9.0, 5.0)
-            };
-            let compact_a11y = format!("{compact_label} — Compact context");
-            let compact_body = row()
-                .key("composer-compact-pill")
-                .help("Summarize earlier turns to reclaim context window (/compact)")
-                .items_center()
-                .min_w(24.0)
-                .h(ICON_BTN_SIZE)
-                .gap(compact_gap)
-                .px(compact_px)
-                .radius(8.0)
-                .fill(compact_bg)
-                .hover_fill(compact_fg.alpha(0.22))
-                .border(1.0, compact_fg.alpha(0.35))
-                .child(icons::svg(&icons::COMPACT, 12.5, compact_fg).a11y_hidden())
-                .child(
-                    text(compact_label)
-                        .font(k.ty.small_medium)
-                        .color(compact_fg),
-                );
-            left = left.child(sheet_button(
-                compact_body,
-                compact_a11y,
-                false,
-                k,
-                move |s: &mut DesktopState| {
-                    s.dispatch(AppAction::Compact(room_id));
-                },
-            ));
-        }
-    } else if let Some(q_label) = queue_label
+    if !has_compact
+        && let Some(q_label) = queue_label
         && form.show_queue
     {
         left = left.child(
@@ -491,6 +692,12 @@ pub(super) fn render_composer_toolbar(
                 .border(1.0, t.hair)
                 .child(text(q_label).font(k.ty.small).color(t.muted)),
         );
+    }
+
+    if !folded_entries.is_empty() {
+        left = left.child(render_more_control(folded_entries, ICON_BTN_SIZE, k, t));
+    } else {
+        set_more_menu_open(false);
     }
 
     // Right controls: (when busy: Steer/Queue toggle + circular Stop) + circular coral Send
@@ -521,6 +728,16 @@ pub(super) fn render_composer_toolbar(
                 s.dispatch(AppAction::Abort(room_id));
             },
         ));
+    }
+
+    if let Some(mic_btn) = render_mic_button(
+        "composer-mic-btn",
+        mic_state,
+        DictationTarget::Session(room_id),
+        k,
+        t,
+    ) {
+        right = right.child(mic_btn);
     }
 
     let send_label = if sending {
@@ -649,6 +866,74 @@ pub(super) fn render_composer_toolbar(
         .child(left)
         .child(spacer())
         .child(right)
+}
+
+pub(crate) fn render_mic_button(
+    key: &'static str,
+    state: MicButtonState,
+    target: DictationTarget,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
+    match state {
+        MicButtonState::Hidden => None,
+        MicButtonState::Disabled { title } => {
+            let body = row()
+                .key(key)
+                .help(title)
+                .cursor(Cursor::NotAllowed)
+                .hit()
+                .center()
+                .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
+                .radius(15.0)
+                .fill(Color::TRANSPARENT)
+                .child(icons::svg(&icons::MIC, 15.0, t.faint).a11y_hidden());
+            Some(
+                headless::Button::new(body)
+                    .label(MIC_ARIA_LABEL)
+                    .pressed(false)
+                    .disabled(true)
+                    .build(),
+            )
+        }
+        MicButtonState::Ready { listening, title } => {
+            let (fill, hover_fill, border, icon_fg) = if listening {
+                (
+                    t.brand_soft,
+                    t.brand.alpha(0.24),
+                    Some(t.brand.alpha(0.45)),
+                    t.brand,
+                )
+            } else {
+                (Color::TRANSPARENT, t.card_raised, None, t.muted)
+            };
+            let mut body = row()
+                .key(key)
+                .help(title)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .center()
+                .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
+                .radius(15.0)
+                .fill(fill)
+                .hover_fill(hover_fill)
+                .child(icons::svg(&icons::MIC, 15.0, icon_fg).a11y_hidden());
+            if let Some(border_color) = border {
+                body = body.border(1.0, border_color);
+            }
+            let body = kit_focus_ring(body, k);
+            Some(
+                headless::Button::new(body)
+                    .label(MIC_ARIA_LABEL)
+                    .pressed(listening)
+                    .press_on_return(true)
+                    .on_press(move |s: &mut DesktopState| {
+                        s.toggle_dictation(target);
+                    })
+                    .build(),
+            )
+        }
+    }
 }
 
 fn render_model_chip(
@@ -1925,5 +2210,130 @@ mod tests {
             failures.len(),
             failures.join("\n- ")
         );
+    }
+
+    #[test]
+    fn p148_composer_mic_button_visibility_aria_title_and_toggle() {
+        use crate::app_state::{MIC_ARIA_LABEL, MIC_TITLE_LISTENING, MIC_TITLE_READY};
+        use crate::worker::BackendCommand;
+        use pp_protocol::types::{HushStatus, LocalModelStatus};
+
+        fn hush(state: &str, detail: &str) -> HushStatus {
+            HushStatus {
+                model: LocalModelStatus {
+                    state: state.into(),
+                    detail: detail.into(),
+                    model: "moonshine-base-int8".into(),
+                    size_mb: 74,
+                    version: Some("0.3.1".into()),
+                    latest_version: "0.3.1".into(),
+                    update_available: false,
+                    update_error: None,
+                },
+                tier: "lite".into(),
+                tiers: Vec::new(),
+            }
+        }
+
+        let find_opt = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+
+        // 1. Not set up: no mic button.
+        let st_missing = chat_state(false);
+        let rt_missing = run_composer(st_missing, 640.0);
+        assert!(
+            find_opt(&rt_missing, "composer-mic-btn").is_none(),
+            "P-148: mic button must stay hidden when Hush is not set up"
+        );
+
+        // 2. Installing: mic button shown disabled with setup detail title.
+        let mut st_inst = chat_state(false);
+        st_inst.on_hush_status_loaded(hush("installing", "Downloading the model: 12 of 74 MB…"));
+        let rt_inst = run_composer(st_inst, 640.0);
+        let mic_inst = find_opt(&rt_inst, "composer-mic-btn").expect("mic button while installing");
+        assert!(mic_inst.disabled, "mic button must be disabled while Hush installs");
+        assert_eq!(
+            mic_inst.accessible_name.as_deref().or(mic_inst.label.as_deref()),
+            Some(MIC_ARIA_LABEL)
+        );
+        assert_eq!(
+            mic_inst.help.as_deref(),
+            Some("Downloading the model: 12 of 74 MB…")
+        );
+
+        // 3. Ready: aria-label "Dictate", title "Dictate with Hush (Alt+V)", >= 24x24 hit target,
+        //    clicking toggles to listening state ("Listening: tap to stop (Alt+V)") and shows hint.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st_ready = chat_state(true);
+        st_ready.cmd_tx = Some(tx);
+        st_ready.app.demo_mode = false;
+        st_ready.on_hush_status_loaded(hush("ready", "Set up (v0.3.1)."));
+        while rx.try_recv().is_ok() {}
+
+        let mut rt = run_composer(st_ready, 640.0);
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "P-148 ready busy 640");
+        let mic = find_opt(&rt, "composer-mic-btn").expect("mic button when Hush ready");
+        assert!(!mic.disabled);
+        assert!(mic.focusable, "mic button must be keyboard reachable");
+        assert!(
+            mic.rect[2] >= 24.0 && mic.rect[3] >= 24.0,
+            "mic hit target must be >= 24x24 pt, got {:?}",
+            mic.rect
+        );
+        assert_eq!(
+            mic.accessible_name.as_deref().or(mic.label.as_deref()),
+            Some(MIC_ARIA_LABEL)
+        );
+        assert_eq!(mic.help.as_deref(), Some(MIC_TITLE_READY));
+
+        // Click starts dictation -> title switches, listening hint appears, StartDictation sent.
+        rt.try_click("composer-mic-btn")
+            .expect("composer-mic-btn clickable");
+        rt.frame(2.5);
+        rt.frame(3.0);
+        assert!(rt.state.is_dictating_session(101));
+        let mic_on = find_opt(&rt, "composer-mic-btn").expect("mic button while listening");
+        assert_eq!(mic_on.help.as_deref(), Some(MIC_TITLE_LISTENING));
+        assert!(
+            find_opt(&rt, "composer-dictation-hint").is_some(),
+            "listening hint must show while dictating"
+        );
+        let a11y = rt.a11y_json();
+        assert!(
+            a11y.contains("\"Dictate\""),
+            "a11y tree must include Dictate button: {a11y}"
+        );
+        let mut started = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, BackendCommand::StartDictation { .. }) {
+                started = true;
+            }
+        }
+        assert!(started, "clicking mic must dispatch StartDictation");
+
+        // Second click stops dictation -> StopDictation sent and title reverts.
+        rt.try_click("composer-mic-btn")
+            .expect("composer-mic-btn clickable to stop");
+        rt.frame(3.5);
+        rt.frame(4.0);
+        assert!(!rt.state.is_dictating_session(101));
+        let mic_off = find_opt(&rt, "composer-mic-btn").expect("mic button after stop");
+        assert_eq!(mic_off.help.as_deref(), Some(MIC_TITLE_READY));
+        let mut stopped = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, BackendCommand::StopDictation { .. }) {
+                stopped = true;
+            }
+        }
+        assert!(stopped, "second click on mic must dispatch StopDictation");
+
+        // Narrow width (360 pt) with mic visible must not overflow.
+        let mut st_narrow = chat_state(true);
+        st_narrow.on_hush_status_loaded(hush("ready", "Set up (v0.3.1)."));
+        let rt_narrow = run_composer(st_narrow, 360.0);
+        assert_no_horizontal_overflow(&rt_narrow, "composer-toolbar", "P-148 ready busy 360");
     }
 }

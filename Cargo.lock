@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "pp-desktop"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "dirs",
  "futures-util",
@@ -695,6 +695,7 @@ dependencies = [
  "ring",
  "rune",
  "rune-kit",
+ "rune-media-av",
  "rune-notify",
  "rune-theme-opencode",
  "serde_json",
@@ -707,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "pp-protocol"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "dirs",
  "futures-util",
@@ -722,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "pp-state"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "pp-protocol",
  "serde",

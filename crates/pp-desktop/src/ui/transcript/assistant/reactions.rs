@@ -13,6 +13,21 @@ use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
 use super::actions::action_icon_btn;
 
+/// The reactions the picker offers: every reaction the server lists (`web/transcript-entries.js`).
+pub(super) fn reaction_choices(server_reactions: &[String]) -> Vec<String> {
+    if server_reactions.is_empty() {
+        vec![
+            "👍".into(),
+            "❤️".into(),
+            "🔥".into(),
+            "👀".into(),
+            "🎉".into(),
+        ]
+    } else {
+        server_reactions.to_vec()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn append_reaction_controls(
     mut bar: El,
@@ -96,17 +111,7 @@ pub(super) fn append_reaction_controls(
 
     // Inline quick reaction bar when reaction picker is toggled open
     if rx_picker_open {
-        let defaults: Vec<String> = if s.app.server_meta.reactions.is_empty() {
-            vec![
-                "👍".into(),
-                "❤️".into(),
-                "🔥".into(),
-                "👀".into(),
-                "🎉".into(),
-            ]
-        } else {
-            s.app.server_meta.reactions.iter().take(6).cloned().collect()
-        };
+        let defaults = reaction_choices(&s.app.server_meta.reactions);
         let mut picker_row = row()
             .key(format!("{pane_key}-act-{entry_id}-rxbar"))
             .items_center()
@@ -148,4 +153,25 @@ pub(super) fn append_reaction_controls(
     }
 
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reaction_choices;
+
+    #[test]
+    fn p074_picker_shows_every_server_reaction() {
+        let server: Vec<String> = ["👍", "❤️", "🔥", "👀", "🎉", "🚀", "✅", "🙏"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(reaction_choices(&server), server);
+    }
+
+    #[test]
+    fn p074_picker_keeps_defaults_when_server_lists_none() {
+        let defaults = reaction_choices(&[]);
+        assert_eq!(defaults.len(), 5);
+        assert_eq!(defaults[0], "👍");
+    }
 }

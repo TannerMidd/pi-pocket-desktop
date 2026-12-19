@@ -7,10 +7,7 @@ mod body_shell;
 mod outcome;
 mod toolbar;
 
-
-use pp_protocol::types::{
-    ClientBlock, ClientEntry, ClientToolSlot, ConversationId,
-};
+use pp_protocol::types::{ClientBlock, ClientEntry, ClientToolSlot, ConversationId};
 use pp_state::RoomState;
 use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::{FocusRingMetrics, Kit, headless};
@@ -23,18 +20,23 @@ use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
-use super::util::{format_duration_ms, truncate_chars};
-use super::wells::{render_ansi_well, render_mono_well, render_diff_well, status_pill};
-use super::user::render_entry_images;
+pub(crate) use self::artifact::{
+    memory_extension_enabled, render_folded_waiting_lesson_card, request_memory_once,
+};
 use self::body::render_tool_body;
 use self::outcome::{
     OutcomeTone, ResultDetails, StepStatus, ToolOutcome, compute_outcome, decision_of,
     format_decision_label, is_stopped_text,
 };
+use super::user::render_entry_images;
+use super::util::{format_duration_ms, truncate_chars};
+use super::wells::{render_ansi_well, render_diff_well, render_mono_well, status_pill};
 
 /// Arguments that carry a body (a file, an edit, an artifact's markup): a tool's subject never
 /// shows them (`web/calls.js` `describeCall`, CH-02, CH-03).
-const BODY_ARGS: [&str; 6] = ["content", "edits", "oldText", "newText", "old_text", "new_text"];
+const BODY_ARGS: [&str; 6] = [
+    "content", "edits", "oldText", "newText", "old_text", "new_text",
+];
 
 pub(crate) fn friendly_tool_label(name: &str, args: &Value) -> String {
     let lower = name.to_ascii_lowercase();
@@ -141,7 +143,11 @@ fn render_outcome_meta(
                 .py(2.0)
                 .radius(t.r_pill)
                 .fill(t.well)
-                .child(text(format!("+{added}")).font(k.ty.small_medium).color(t.ok))
+                .child(
+                    text(format!("+{added}"))
+                        .font(k.ty.small_medium)
+                        .color(t.ok),
+                )
                 .child(
                     text(format!("−{removed}"))
                         .font(k.ty.small_medium)
@@ -371,8 +377,10 @@ pub(crate) fn render_tool_card(
     let (call_partial, call_content_clipped) =
         call_partial_and_content_clipped(room, entry_id, call_id);
     let outcome = if result.is_some()
-        || matches!(step_status, StepStatus::Approval { .. } | StepStatus::Denied)
-    {
+        || matches!(
+            step_status,
+            StepStatus::Approval { .. } | StepStatus::Denied
+        ) {
         let result_details = ResultDetails {
             text: result_text,
             details,
@@ -515,7 +523,12 @@ pub(crate) fn render_tool_card(
         .py(7.0)
         .hover_fill(k.c.hover)
         .child(icons::svg(icon, 13.5, icon_color).a11y_hidden())
-        .child(text(display_name).font(k.ty.ui_medium).color(t.text).truncate());
+        .child(
+            text(display_name)
+                .font(k.ty.ui_medium)
+                .color(t.text)
+                .truncate(),
+        );
 
     header = if header_action.is_some() {
         header.grow(1.0).shrink()
@@ -621,41 +634,19 @@ pub(crate) fn render_tool_card(
     }
 
     if let Some(extras) = artifact::render_step_extras(
-        s,
-        room,
-        entry_id,
-        call_id,
-        &stable_id,
-        &lower,
-        args,
-        details,
-        pane_key,
-        k,
-        t,
+        s, room, entry_id, call_id, &stable_id, &lower, args, details, pane_key, k, t,
     ) {
         card = card.child(extras);
     }
 
     if is_open {
         card = card.child(render_tool_body(
-            s,
-            room,
-            entry_id,
-            call_id,
-            &stable_id,
-            name,
-            args,
-            result,
-            live_slot,
-            pane_key,
-            k,
-            t,
+            s, room, entry_id, call_id, &stable_id, name, args, result, live_slot, pane_key, k, t,
         ));
     }
 
     card
 }
-
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn maybe_append_load_full(
@@ -705,13 +696,22 @@ pub(crate) fn maybe_append_load_full(
                             });
                         }
                     })
-                    .child(text("Load everything").font(k.ty.small_medium).color(t.link)),
+                    .child(
+                        text("Load everything")
+                            .font(k.ty.small_medium)
+                            .color(t.link),
+                    ),
             ),
     );
     body
 }
 
-pub(crate) fn render_ask_answers_dl(key: String, answers: &[Value], k: &Kit, t: &PocketTokens) -> El {
+pub(crate) fn render_ask_answers_dl(
+    key: String,
+    answers: &[Value],
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let mut dl = col()
         .key(key.clone())
         .w_full()
@@ -733,10 +733,7 @@ pub(crate) fn render_ask_answers_dl(key: String, answers: &[Value], k: &Kit, t: 
             .or_else(|| item.get("label"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let answer = item
-            .get("answer")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let answer = item.get("answer").and_then(Value::as_str).unwrap_or("");
 
         let mut dt_row = row()
             .key(format!("{key}-dt-{idx}"))
@@ -998,7 +995,11 @@ pub(crate) fn render_standalone_tool_result(
                             entry_id: id,
                         });
                     })
-                    .child(text("Load everything").font(k.ty.small_medium).color(t.link)),
+                    .child(
+                        text("Load everything")
+                            .font(k.ty.small_medium)
+                            .color(t.link),
+                    ),
             );
         }
 
@@ -1007,7 +1008,6 @@ pub(crate) fn render_standalone_tool_result(
 
     card
 }
-
 
 pub(crate) fn tool_icon(name: &str, t: &PocketTokens) -> (&'static rune::Icon, Color) {
     match name.to_ascii_lowercase().as_str() {
@@ -1041,15 +1041,13 @@ pub(crate) fn extract_tool_subject(name: &str, args: &Value) -> String {
         "bash" | "shell" | "sh" | "exec" | "terminal" => get_str("command")
             .or_else(|| get_str("cmd"))
             .map(|s| s.lines().next().unwrap_or(s).to_string()),
-        "read" | "view" | "cat" | "file_read" => {
-            get_str("path")
-                .or_else(|| get_str("file_path"))
-                .or_else(|| get_str("file"))
-                .map(|p| match args.get("offset").and_then(Value::as_u64) {
-                    Some(off) if off > 1 => format!("{p}:{off}"),
-                    _ => p.to_string(),
-                })
-        }
+        "read" | "view" | "cat" | "file_read" => get_str("path")
+            .or_else(|| get_str("file_path"))
+            .or_else(|| get_str("file"))
+            .map(|p| match args.get("offset").and_then(Value::as_u64) {
+                Some(off) if off > 1 => format!("{p}:{off}"),
+                _ => p.to_string(),
+            }),
         "edit" | "write" | "patch" | "str_replace" | "apply_patch" => get_str("path")
             .or_else(|| get_str("file_path"))
             .or_else(|| get_str("file"))
@@ -1098,7 +1096,10 @@ pub(crate) fn extract_tool_subject(name: &str, args: &Value) -> String {
             .and_then(Value::as_array)
             .and_then(|qs| {
                 if qs.len() == 1 {
-                    qs[0].get("question").and_then(Value::as_str).map(ToOwned::to_owned)
+                    qs[0]
+                        .get("question")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
                 } else {
                     let headers: Vec<&str> = qs
                         .iter()
@@ -1193,9 +1194,7 @@ pub(crate) fn format_tool_args_summary(name: &str, args: &Value) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
-    use pp_protocol::types::{
-        ClientBlock, ClientEntry, ConversationHeader, SessionListItem,
-    };
+    use pp_protocol::types::{ClientBlock, ClientEntry, ConversationHeader, SessionListItem};
     use pp_state::{InspectorTab, RoomState};
     use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
     use serde_json::json;
@@ -1396,7 +1395,12 @@ mod tests {
         st.app.expanded_tools.clear();
 
         let ring = build_kit_cached_for_state(&st).c.border_focus;
-        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
         for i in 0..4 {
             rt.frame(i as f64 * 0.1);
         }
@@ -1418,14 +1422,18 @@ mod tests {
         assert_no_horizontal_overflow(&rt, "primary-tr-res-orphan_read_1", "swfix1 sm05 tr");
 
         let bash_hdr = element_by_key(&rt, bash_hdr_key);
-        assert_eq!(bash_hdr.role, "button", "SM-05: tc header must have role button");
-        assert!(bash_hdr.focusable, "SM-05: tc header must be a Tab stop");
-        assert_eq!(bash_hdr.expanded, Some(false), "SM-05: closed tc header expanded=false");
         assert_eq!(
-            bash_hdr
-                .accessible_name
-                .or(bash_hdr.label)
-                .as_deref(),
+            bash_hdr.role, "button",
+            "SM-05: tc header must have role button"
+        );
+        assert!(bash_hdr.focusable, "SM-05: tc header must be a Tab stop");
+        assert_eq!(
+            bash_hdr.expanded,
+            Some(false),
+            "SM-05: closed tc header expanded=false"
+        );
+        assert_eq!(
+            bash_hdr.accessible_name.or(bash_hdr.label).as_deref(),
             Some("bash npm test"),
             "SM-05: tc header accessible name must be tool name then subject"
         );
@@ -1436,9 +1444,16 @@ mod tests {
         );
 
         let tr_hdr = element_by_key(&rt, tr_hdr_key);
-        assert_eq!(tr_hdr.role, "button", "SM-05: tr header must have role button");
+        assert_eq!(
+            tr_hdr.role, "button",
+            "SM-05: tr header must have role button"
+        );
         assert!(tr_hdr.focusable, "SM-05: tr header must be a Tab stop");
-        assert_eq!(tr_hdr.expanded, Some(false), "SM-05: closed tr header expanded=false");
+        assert_eq!(
+            tr_hdr.expanded,
+            Some(false),
+            "SM-05: closed tr header expanded=false"
+        );
         assert_eq!(
             tr_hdr.accessible_name.or(tr_hdr.label).as_deref(),
             Some("read"),
@@ -1516,7 +1531,10 @@ mod tests {
             "SM-05: Tab must reach header_action `{sub_open_key}` as its own Tab stop"
         );
         let sub_open = element_by_key(&rt, sub_open_key);
-        assert_eq!(sub_open.role, "button", "SM-05: header_action must be a button");
+        assert_eq!(
+            sub_open.role, "button",
+            "SM-05: header_action must be a button"
+        );
         assert!(
             sub_open.rect[2] >= 23.9 && sub_open.rect[3] >= 23.9,
             "SM-05: header_action hit area {:?} must be >= 24x24 pt",
@@ -1923,7 +1941,11 @@ mod tests {
         let bash_card_focused = element_by_key(&rt, bash_card).rect;
         let bash_hdr_focused = element_by_key(&rt, bash_hdr).rect;
         let bash_text_focused = text_baselines_in_rect(&mut rt, clock, bash_hdr_focused);
-        assert_rect_eq(bash_card_unfocused, bash_card_focused, "bash card collapsed");
+        assert_rect_eq(
+            bash_card_unfocused,
+            bash_card_focused,
+            "bash card collapsed",
+        );
         assert_rect_eq(bash_hdr_unfocused, bash_hdr_focused, "bash hdr collapsed");
         assert_eq!(
             bash_text_unfocused.len(),
@@ -2042,7 +2064,12 @@ mod tests {
         );
         room.live_blocks = vec![ch03_call("ch03-live", "artifact_inline", ch03_svg_args())];
         room.entries_rev = room.entries_rev.wrapping_add(1);
-        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 900.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
         for i in 0..4 {
             rt.frame(f64::from(i) * 0.05);
         }
@@ -2080,8 +2107,14 @@ mod tests {
             "the tool card and the live row show the title: {texts:?}"
         );
         assert!(has("Artifact") >= 2, "the label: {texts:?}");
-        assert!(has("src/ch03.rs") >= 1, "a write call keeps its path: {texts:?}");
-        assert!(has("cargo test ch03") >= 1, "a bash call keeps its command: {texts:?}");
+        assert!(
+            has("src/ch03.rs") >= 1,
+            "a write call keeps its path: {texts:?}"
+        );
+        assert!(
+            has("cargo test ch03") >= 1,
+            "a bash call keeps its command: {texts:?}"
+        );
     }
 
     /// CH-03: the helpers that both call sites use.
@@ -2090,12 +2123,20 @@ mod tests {
         use super::{extract_tool_subject, friendly_tool_label};
         let svg = ch03_svg_args();
         assert_eq!(friendly_tool_label("artifact", &svg), "Artifact");
-        assert_eq!(extract_tool_subject("artifact", &svg), "Server to Desktop Flow");
         assert_eq!(
-            extract_tool_subject("artifact_inline", &json!({ "id": "chart", "content": "<html>" })),
+            extract_tool_subject("artifact", &svg),
+            "Server to Desktop Flow"
+        );
+        assert_eq!(
+            extract_tool_subject(
+                "artifact_inline",
+                &json!({ "id": "chart", "content": "<html>" })
+            ),
             "chart"
         );
-        for key in ["content", "edits", "oldText", "newText", "old_text", "new_text"] {
+        for key in [
+            "content", "edits", "oldText", "newText", "old_text", "new_text",
+        ] {
             let args = json!({ key: "<svg/>", "zz_name": "plan" });
             assert_eq!(extract_tool_subject("mystery", &args), "plan", "{key}");
         }
@@ -2103,6 +2144,9 @@ mod tests {
             extract_tool_subject("write", &json!({ "path": "a.rs", "content": "x" })),
             "a.rs"
         );
-        assert_eq!(extract_tool_subject("bash", &json!({ "command": "ls -la" })), "ls -la");
+        assert_eq!(
+            extract_tool_subject("bash", &json!({ "command": "ls -la" })),
+            "ls -la"
+        );
     }
 }

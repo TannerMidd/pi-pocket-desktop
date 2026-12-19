@@ -5,7 +5,7 @@ use pp_state::{
 use rune::{Color, Current, Cursor, El, Icon, ScrollSpec, Side, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 
@@ -544,6 +544,56 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             }),
         );
 
+    let mut pins_col = col()
+        .key("rail-pins")
+        .w_full()
+        .gap(3.0)
+        .items_center();
+    for id in &s.rail_pins {
+        if id == "core:peeks" && !s.supports_peeks() {
+            continue;
+        }
+        let (label, icon, tooltip) = match id.as_str() {
+            "core:running" => ("Running", &icons::PULSE, "Running now"),
+            "core:subagents" => ("Subagents", &icons::FORK, "Subagents"),
+            "core:pip" => ("PiP", &icons::PIP, "PiP, your assistant (Alt+A)"),
+            "core:peeks" => ("Peeks", &icons::GRID, "Peek at other sessions (Alt+P)"),
+            "core:extensions" => ("Extensions", &icons::SPARKLE, "Extensions"),
+            "core:all-artifacts" => ("Artifacts", &icons::ARTIFACT, "All artifacts"),
+            _ => continue,
+        };
+        let active = match id.as_str() {
+            "core:running" => s.workspace_board == Some(WorkspaceBoard::Running),
+            "core:subagents" => s.workspace_board == Some(WorkspaceBoard::Subagents),
+            "core:pip" => s.app.inspector == InspectorTab::Pip,
+            "core:peeks" => s.app.inspector == InspectorTab::Peeks,
+            "core:extensions" => s.app.active_modal == Some(pp_state::ActiveModal::Extensions),
+            "core:all-artifacts" => s.app.active_modal == Some(pp_state::ActiveModal::Artifacts),
+            _ => false,
+        };
+        let id_owned = id.clone();
+        pins_col = pins_col.child(render_nav_item(
+            NavItemSpec {
+                key: format!("rail-pin-{id}"),
+                label,
+                icon,
+                active,
+                badge: None,
+                tooltip: tooltip.to_string(),
+                t: &t,
+            },
+            move |st: &mut DesktopState| match id_owned.as_str() {
+                "core:running" => st.run_named_action("running-board"),
+                "core:subagents" => st.run_named_action("subagents-board"),
+                "core:pip" => st.run_named_action("toggle-pip"),
+                "core:peeks" => st.open_inspector(InspectorTab::Peeks),
+                "core:extensions" => st.run_named_action("extensions"),
+                "core:all-artifacts" => st.run_named_action("artifacts"),
+                _ => {}
+            },
+        ));
+    }
+
     // Middle area: flexible spacer, or compact 1..9 session tiles when sidebar is folded
     let middle = if s.app.sidebar_folded {
         let new_btn = el()
@@ -666,6 +716,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], t.hair)
         .child(brand_btn)
         .child(nav_group)
+        .children((!s.rail_pins.is_empty()).then_some(pins_col))
         .child(middle)
         .child(bottom_controls)
 }
@@ -1189,5 +1240,90 @@ mod tests {
             "rail",
             "X-347 rail 3-digit badge",
         );
+    }
+}
+
+
+#[cfg(test)]
+mod p040_tests {
+    use pp_state::InspectorTab;
+    use rune::{Env, Runtime};
+
+    use super::*;
+
+    fn state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st
+    }
+
+    fn element_keys(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .collect()
+    }
+
+    #[test]
+    fn p040_pin_adds_entry_persists_and_unpin_removes_it() {
+        let mut st = state();
+        st.toggle_rail_pin("core:subagents");
+        st.toggle_rail_pin("core:running");
+        st.toggle_rail_pin("core:pip");
+        assert_eq!(
+            st.rail_pins,
+            vec!["core:subagents", "core:running", "core:pip"],
+            "pins keep pin order"
+        );
+        let prefs = st.to_local_prefs();
+        assert_eq!(prefs.rail_pins, st.rail_pins);
+
+        let mut restarted = state();
+        restarted.hydrate_from_prefs(prefs);
+        assert_eq!(restarted.rail_pins, st.rail_pins);
+
+        let mut rt = Runtime::new(restarted, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let keys = element_keys(&rt);
+        let a = keys.iter().position(|k| k == "rail-pin-core:subagents");
+        let b = keys.iter().position(|k| k == "rail-pin-core:running");
+        let c = keys.iter().position(|k| k == "rail-pin-core:pip");
+        assert!(a.is_some() && b.is_some() && c.is_some(), "rail pins render: {keys:?}");
+        assert!(a < b && b < c, "rail pins follow pin order");
+        assert!(keys.iter().any(|k| k == "rail-dest-Sessions"), "existing rail items stay");
+
+        rt.update(|st, _| st.toggle_rail_pin("core:running"));
+        assert_eq!(rt.state.rail_pins, vec!["core:subagents", "core:pip"]);
+        rt.frame(0.1);
+        let keys = element_keys(&rt);
+        assert!(!keys.iter().any(|k| k == "rail-pin-core:running"), "unpinned item leaves the rail");
+        assert!(keys.iter().any(|k| k == "rail-pin-core:subagents"));
+
+        // A pin opens its place.
+        rt.click("rail-pin-core:subagents");
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.workspace_board,
+            Some(crate::app_state::WorkspaceBoard::Subagents)
+        );
+        // The Peeks pin opens the Peeks panel.
+        rt.update(|st, _| st.toggle_rail_pin("core:peeks"));
+        rt.frame(0.3);
+        rt.click("rail-pin-core:peeks");
+        rt.frame(0.4);
+        assert_eq!(rt.state.app.inspector, InspectorTab::Peeks);
+    }
+
+    #[test]
+    fn p040_rail_keeps_existing_items_when_nothing_is_pinned() {
+        let rt = {
+            let mut rt = Runtime::new(state(), crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt
+        };
+        let keys = element_keys(&rt);
+        assert!(keys.iter().any(|k| k == "rail-dest-Sessions"));
+        assert!(!keys.iter().any(|k| k.starts_with("rail-pins")));
     }
 }

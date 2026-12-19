@@ -255,9 +255,25 @@ pub(super) async fn handle_action(
             set,
             event,
         } => {
-            let _ = client
+            match client
                 .act_surface(id, &surface_id, pv, set, event.as_deref())
-                .await?;
+                .await
+            {
+                Ok(resp) => {
+                    emit_ev(BackendEvent::SurfaceActed {
+                        conv_id: id,
+                        surface_id,
+                        rev: resp.rev,
+                    });
+                }
+                Err(err) => {
+                    emit_ev(BackendEvent::SurfaceActionFailed {
+                        conv_id: id,
+                        surface_id,
+                        error: super::user_facing_error(&err),
+                    });
+                }
+            }
         }
         // ── lane: transcript.live ─────────────────────────────────────────
         //    transcript.live: add new items at the end of this lane.
@@ -775,6 +791,9 @@ pub(super) async fn handle_action(
             if let Ok(index) = client.gallery_index(false).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
             }
+            if let Ok(themes) = client.get_themes().await {
+                emit(ServerEvent::Themes(themes));
+            }
         }
         AppAction::GalleryPreviewUpdate(name) => {
             let preview = client.gallery_update_preview(&name).await?;
@@ -788,6 +807,9 @@ pub(super) async fn handle_action(
             if let Ok(index) = client.gallery_index(true).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
             }
+            if let Ok(themes) = client.get_themes().await {
+                emit(ServerEvent::Themes(themes));
+            }
         }
         AppAction::GalleryUninstall(name) => {
             client.gallery_uninstall(&name).await?;
@@ -796,6 +818,9 @@ pub(super) async fn handle_action(
             }
             if let Ok(index) = client.gallery_index(false).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
+            }
+            if let Ok(themes) = client.get_themes().await {
+                emit(ServerEvent::Themes(themes));
             }
         }
         // ── lane: extensions.relay ────────────────────────────────────────

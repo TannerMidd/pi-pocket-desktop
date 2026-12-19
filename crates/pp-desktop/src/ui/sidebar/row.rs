@@ -1136,8 +1136,10 @@ pub(super) fn render_session_row(
                 && background == 0
                 && age.as_ref().is_none_or(|a| a.chars().count() <= 3)))
         && !(status_word.is_some() && list_w <= 335.0);
+    let ext_row_actions = crate::ext_ui::slots::session_row_actions(s, sess, slot_of_tag(section_tag));
     let pill_shown = direct_kids > 0 && !is_child_row;
     let mut right_items: Vec<f32> = Vec::new();
+    right_items.extend(std::iter::repeat_n(MIN_HIT, ext_row_actions.len()));
     if pill_shown {
         let trouble = fam_att.waiting + fam_att.failed > 0;
         let inline = inline_fold && linked_count > 0;
@@ -1496,8 +1498,28 @@ pub(super) fn render_session_row(
         );
     }
 
-    // Right cluster: linked-session family pill + relative age + hover ⋯ (or Unarchive)
+    // Right cluster: extension row actions (P-009) + linked-session family pill + relative age + hover ⋯ (or Unarchive)
     let mut right_cluster = row().gap(4.0).items_center();
+
+    for action in &ext_row_actions {
+        let kind = action.kind;
+        let btn_visual = el()
+            .key(format!("sess-ext-act-{}-{section_tag}-{sess_id}", action.key))
+            .size(MIN_HIT, MIN_HIT)
+            .center()
+            .radius(t.r_row)
+            .hover_fill(t.card_raised)
+            .child(icons::svg(action.icon, 13.0, t.muted).a11y_hidden());
+        right_cluster = right_cluster.child(row_action_button(
+            btn_visual,
+            action.title,
+            action.title,
+            k,
+            move |st: &mut DesktopState| {
+                crate::ext_ui::slots::run_session_ext_action(st, kind, vec![sess_id]);
+            },
+        ));
+    }
 
 
     if direct_kids > 0 && !is_child_row {

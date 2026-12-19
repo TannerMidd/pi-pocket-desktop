@@ -189,6 +189,9 @@ pub struct ServerMeta {
     pub worktree_cleanup_delay_hours: u32,
     #[serde(default)]
     pub pip: bool,
+    /// The server sends peek tiles (`POST /api/peeks`, `peek` events); web `server.peeks`.
+    #[serde(default)]
+    pub peeks: bool,
     #[serde(default)]
     pub pip_compact_at: u64,
     #[serde(default)]

@@ -2,12 +2,13 @@ use rune::{Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, has_extension_named, is_worktree_released};
+use crate::ext_ui::slots::{ExtMenuItem, app_menu_items, run_ext_menu_action, session_menu_items};
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::boards::can_steer;
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{
-    kit_focus_ring, modal_header, secondary_btn, sheet_button, sheet_toggle,
+    badge_pill, kit_focus_ring, modal_header, secondary_btn, sheet_button, sheet_toggle,
 };
 
 use super::run_parity_or_named_action;
@@ -173,6 +174,7 @@ enum MenuRowSpec {
     Relay {
         hint: Option<crate::ui::sheets_relay::RelayMenuHint>,
     },
+    ExtItem(ExtMenuItem),
 }
 
 impl MenuRowSpec {
@@ -182,6 +184,7 @@ impl MenuRowSpec {
             Self::CopyLink => "smenu-act-copy-link".to_string(),
             Self::TakeTurns { .. } => "smenu-act-toggle-turns".to_string(),
             Self::Relay { .. } => "smenu-act-relay".to_string(),
+            Self::ExtItem(item) => format!("smenu-ext-{}", item.key_slug),
         }
     }
 }
@@ -200,7 +203,7 @@ fn extension_available(s: &DesktopState, name: &str) -> bool {
         || has_extension_named(&s.app.server_meta.extensions, name)
 }
 
-fn build_session_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
+fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
     if !access.has_session {
         return Vec::new();
     }
@@ -390,10 +393,14 @@ fn build_session_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
         );
     }
 
+    for item in session_menu_items(s, access.has_session, access.is_session, access.can_steer) {
+        rows.push(MenuRowSpec::ExtItem(item));
+    }
+
     rows
 }
 
-fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
+fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
     let mut rows = Vec::with_capacity(16);
     let push_act = |out: &mut Vec<MenuRowSpec>, action_id: &'static str, label: &str, desc: &str| {
         out.push(MenuRowSpec::Action {
@@ -531,6 +538,9 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
             "Isolated micro-VM sandboxes",
         );
     }
+    for item in app_menu_items(s, access.has_session, access.can_steer) {
+        rows.push(MenuRowSpec::ExtItem(item));
+    }
     if access.is_owner {
         push_act(
             &mut rows,
@@ -557,6 +567,14 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
         "Server Connection",
         "Switch server URL or auth token",
     );
+    if access.is_owner && access.agy_available {
+        push_act(
+            &mut rows,
+            "agy-defaults",
+            "Antigravity defaults",
+            "Owner-wide model & guardrails",
+        );
+    }
 
     rows
 }
@@ -579,8 +597,8 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         t,
     );
 
-    let left_specs = build_session_rows(&access);
-    let right_specs = build_app_rows(&access);
+    let left_specs = build_session_rows(s, &access);
+    let right_specs = build_app_rows(s, &access);
 
     let left_keys: Vec<String> = left_specs.iter().map(MenuRowSpec::key).collect();
     let right_keys: Vec<String> = right_specs.iter().map(MenuRowSpec::key).collect();
@@ -934,6 +952,27 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
                 run_parity_or_named_action(st, "relay");
             })
             .description(desc)
+        }
+        MenuRowSpec::ExtItem(item) => {
+            let mut trailing = row().gap(6.0).items_center().a11y_hidden();
+            if let Some(hint) = item.hint.as_deref() {
+                trailing = trailing.child(badge_pill(hint, t.muted, t.well, k, t));
+            }
+            trailing = trailing.child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint));
+            let content =
+                menu_row_content(&item.label, &item.desc, trailing, k, t).key(spec.key());
+            let action = item.action.clone();
+            sheet_button(
+                content,
+                item.label.as_str(),
+                false,
+                k,
+                move |st: &mut DesktopState| {
+                    st.app.active_modal = None;
+                    run_ext_menu_action(st, &action);
+                },
+            )
+            .description(item.desc.as_str())
         }
         MenuRowSpec::TakeTurns { on, desc } => {
             let on_state = *on;
@@ -1746,5 +1785,15 @@ mod b223c_tests {
             issues.len()
         );
     }
+    #[test]
+    fn p229_antigravity_defaults_row_shows_for_owner_in_app_menu() {
+        let (st, _rx) = menu_state("owner", true);
+        let rt = run(st, VIEW);
+        assert!(
+            has_key(&rt, "smenu-act-agy-defaults"),
+            "P-229: owner app menu must list Antigravity defaults"
+        );
+    }
+
 }
 

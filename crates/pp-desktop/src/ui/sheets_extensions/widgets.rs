@@ -1,6 +1,4 @@
-use pp_protocol::types::{
-    ExtensionModuleRow, ExtensionsResponse,
-};
+use pp_protocol::types::{ExtensionModuleRow, ExtensionsResponse};
 use rune::{Color, El, Icon, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
@@ -9,7 +7,6 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
-
 
 // ---------------------------------------------------------------------------
 // Helpers & Shared Primitives
@@ -22,7 +19,10 @@ pub(super) fn is_drop_in(m: &ExtensionModuleRow) -> bool {
         || src.eq_ignore_ascii_case("gallery")
 }
 
-pub(super) fn resolve_selected_file<'a>(s: &'a DesktopState, ext: &'a ExtensionsResponse) -> Option<&'a str> {
+pub(super) fn resolve_selected_file<'a>(
+    s: &'a DesktopState,
+    ext: &'a ExtensionsResponse,
+) -> Option<&'a str> {
     if let Some(sel) = s.app.selected_extension_file.as_deref()
         && ext.modules.iter().any(|m| m.file == sel)
     {
@@ -91,15 +91,28 @@ pub(super) fn primary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
+    primary_button_disabled(key, label, false, k, t, on_press)
+}
+
+pub(super) fn primary_button_disabled(
+    key: impl Into<String>,
+    label: &str,
+    disabled: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(12.0)
         .py(6.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
-    sheet_button(body, label, false, k, on_press)
+    sheet_button(body, label, disabled, k, on_press)
 }
 
 pub(super) fn primary_icon_button(
@@ -113,6 +126,8 @@ pub(super) fn primary_icon_button(
 ) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(12.0)
         .py(6.0)
         .gap(6.0)
@@ -131,8 +146,21 @@ pub(super) fn secondary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
+    secondary_button_disabled(key, label, false, k, t, on_press)
+}
+
+pub(super) fn secondary_button_disabled(
+    key: impl Into<String>,
+    label: &str,
+    disabled: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(11.0)
         .py(6.0)
         .items_center()
@@ -141,7 +169,7 @@ pub(super) fn secondary_button(
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
         .child(text(label).font(k.ty.small_medium).color(t.text));
-    sheet_button(body, label, false, k, on_press)
+    sheet_button(body, label, disabled, k, on_press)
 }
 
 pub(super) fn secondary_icon_button(
@@ -153,8 +181,24 @@ pub(super) fn secondary_icon_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
+    secondary_icon_button_disabled(key, icon, icon_size, label, false, k, t, on_press)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn secondary_icon_button_disabled(
+    key: impl Into<String>,
+    icon: &'static Icon,
+    icon_size: f32,
+    label: &str,
+    disabled: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(11.0)
         .py(6.0)
         .gap(6.0)
@@ -165,7 +209,7 @@ pub(super) fn secondary_icon_button(
         .hover_fill(k.c.hover)
         .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.text));
-    sheet_button(body, label, false, k, on_press)
+    sheet_button(body, label, disabled, k, on_press)
 }
 
 pub(super) fn danger_icon_button(

@@ -6,6 +6,10 @@
 //! run them. It draws some built-in modules natively instead (the table `NATIVE_PORTS`). Every
 //! other module gets a notice and an "Open in web app" action.
 
+pub(crate) mod classifier_hub;
+pub(crate) mod slots;
+pub(crate) mod surfaces;
+
 use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ConversationId, ExtensionUiModuleInfo};
@@ -40,6 +44,10 @@ pub const NATIVE_PORTS: &[NativePort] = &[
         place: "Questions for others and status pill",
     },
     NativePort {
+        module: "classifier-hub",
+        place: "Classifier Hub",
+    },
+    NativePort {
         module: "design",
         place: "Design Studio",
     },
@@ -56,6 +64,10 @@ pub const NATIVE_PORTS: &[NativePort] = &[
     NativePort {
         module: "gondolin",
         place: "Sandbox (Gondolin)",
+    },
+    NativePort {
+        module: "hush",
+        place: "Hush",
     },
     NativePort {
         module: "pocket-relay",
@@ -423,7 +435,9 @@ pub fn open_in_web_url(
     }
 
     let target = local_path(target_path);
-    let sign_in = sign_in_path.map(str::trim).filter(|path| is_sign_in_path(path));
+    let sign_in = sign_in_path
+        .map(str::trim)
+        .filter(|path| is_sign_in_path(path));
 
     let url = match sign_in {
         Some(path) if target == "/" => format!("{base}{path}"),
@@ -563,12 +577,14 @@ mod tests {
         for module in [
             "antigravity",
             "ask-someone",
+            "classifier-hub",
             "design",
             "session-tags",
             "updates",
             "session-cleanup",
             "gallery",
             "gondolin",
+            "hush",
             "pocket-relay",
             "agent-teams",
             "diagrams",
@@ -586,19 +602,16 @@ mod tests {
 
     #[test]
     fn modules_without_a_port_are_not_in_the_table() {
-        for module in [
-            "hush",
-            "pippen-voice",
-            "classifier-hub",
-            "change-atlas",
-            "Design",
-            "",
-        ] {
+        for module in ["pippen-voice", "change-atlas", "Design", ""] {
             assert!(!has_native_port(module), "{module:?} has no native port");
         }
         assert_eq!(
             native_port("design").map(|p| p.place),
             Some("Design Studio")
+        );
+        assert_eq!(
+            native_port("classifier-hub").map(|p| p.place),
+            Some("Classifier Hub")
         );
     }
 
@@ -658,11 +671,11 @@ mod tests {
             .map(|each| each.title)
             .collect();
 
-        assert_eq!(names, ["Change Atlas", "hush"]);
+        assert_eq!(names, ["Change Atlas"]);
     }
 
     /// The `server.ui` list of `GET /api/me` on a throwaway server with the built-ins only
-    /// (evidence `B0-11/live-hello.json`).
+    /// (evidence `B0-11/live-hello.json`): every listed built-in now has a native port.
     #[test]
     fn filter_of_the_live_built_in_list() {
         let modules: Vec<ExtensionUiModuleInfo> = [
@@ -681,12 +694,8 @@ mod tests {
         .map(|(module, title)| info(module, title))
         .collect();
 
-        let notice = UnsupportedNotice::for_unseen(&unsupported_modules(&modules), &[]).unwrap();
-
-        assert_eq!(
-            notice.body(),
-            "Classifier Hub adds screens that the desktop app cannot show. Open the web app to use them."
-        );
+        assert!(unsupported_modules(&modules).is_empty());
+        assert!(UnsupportedNotice::for_unseen(&unsupported_modules(&modules), &[]).is_none());
     }
 
     #[test]
@@ -875,7 +884,12 @@ mod tests {
         for server in ["http://user:pw@h:1", "http://h h:1", "http://h:1\"x"] {
             assert_eq!(open_in_web_url(server, "/", None), None, "{server:?}");
         }
-        for url in ["http://user@h/", "file:///etc/passwd", "http://h/\u{0}", "cmd /c calc"] {
+        for url in [
+            "http://user@h/",
+            "file:///etc/passwd",
+            "http://h/\u{0}",
+            "cmd /c calc",
+        ] {
             assert!(open_in_system_browser(url).is_err(), "{url:?}");
         }
     }
@@ -927,6 +941,19 @@ mod tests {
         assert_eq!(
             native_port_for(&modules, "pocket-relay").map(|p| p.place),
             Some("Relay")
+        );
+        assert!(unsupported_modules(&modules).is_empty());
+    }
+
+    #[test]
+    fn p151_hush_has_native_port() {
+        assert!(has_native_port("hush"));
+        assert_eq!(native_port("hush").map(|p| p.place), Some("Hush"));
+        let modules = vec![info("hush", "Hush")];
+        assert!(unsupported_module_for(&modules, "hush").is_none());
+        assert_eq!(
+            native_port_for(&modules, "hush").map(|p| p.place),
+            Some("Hush")
         );
         assert!(unsupported_modules(&modules).is_empty());
     }

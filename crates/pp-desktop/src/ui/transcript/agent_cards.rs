@@ -922,6 +922,80 @@ fn parse_via_card(text: &str, outer_scheduled: bool, raw: &str) -> Option<Parsed
     })
 }
 
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ViaSegment {
+    Text(String),
+    Block { label: String, content: String },
+}
+
+fn fence_tag_label(tag: &str, attrs: &str) -> String {
+    let name = attrs.split('"').nth(1).filter(|n| !n.is_empty());
+    match tag {
+        "ci-log" => format!("Log of {}", name.unwrap_or("a check")),
+        "github-event" => match name {
+            Some(name) => format!("On GitHub: {name}"),
+            None => "On GitHub".to_string(),
+        },
+        "webhook-payload" => name.unwrap_or("What was posted").to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Splits the data blocks the app fences for Pi (`<ci-log>`, `<webhook-payload>`,
+/// `<github-event>`) into labelled blocks, as `FencedText` in `web/transcript-messages.js` does.
+fn split_fenced_data(text: &str) -> Vec<ViaSegment> {
+    const TAGS: [&str; 3] = ["ci-log", "webhook-payload", "github-event"];
+    let mut segments = Vec::new();
+    let mut rest = text;
+    loop {
+        let next = TAGS
+            .iter()
+            .filter_map(|tag| rest.find(&format!("<{tag}")).map(|idx| (idx, *tag)))
+            .min_by_key(|(idx, _)| *idx);
+        let Some((idx, tag)) = next else {
+            break;
+        };
+        let after = &rest[idx + tag.len() + 1..];
+        let Some(open_end) = after.find(">\n") else {
+            break;
+        };
+        let attrs = &after[..open_end];
+        if attrs.contains('\n') {
+            break;
+        }
+        let body_start = idx + tag.len() + 1 + open_end + 2;
+        let close = format!("\n</{tag}>");
+        let Some(close_rel) = rest[body_start..].find(&close) else {
+            break;
+        };
+        let content = &rest[body_start..body_start + close_rel];
+        let before = rest[..idx].strip_suffix('\n').unwrap_or(&rest[..idx]);
+        if !before.is_empty() {
+            segments.push(ViaSegment::Text(before.to_string()));
+        }
+        segments.push(ViaSegment::Block {
+            label: fence_tag_label(tag, attrs),
+            content: content.to_string(),
+        });
+        rest = &rest[body_start + close_rel + close.len()..];
+        rest = rest
+            .strip_prefix("\n\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            .unwrap_or(rest);
+    }
+    if !rest.is_empty() {
+        segments.push(ViaSegment::Text(rest.to_string()));
+    }
+    segments
+}
+
+fn has_fenced_data(text: &str) -> bool {
+    split_fenced_data(text)
+        .iter()
+        .any(|seg| matches!(seg, ViaSegment::Block { .. }))
+}
+
 fn extract_fenced_tag(text: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>\n");
     let close = format!("\n</{tag}>");
@@ -1334,46 +1408,151 @@ pub(crate) fn render_agent_cards(
                         );
                     }
                     AgentBodyKind::Plain => {
-                        let lines: Vec<&str> = body_text.lines().collect();
-                        total_output_lines = lines.len();
-                        is_folded = lines.len() > AGENT_CARD_PREVIEW_LINES
-                            || body_text.len() > AGENT_CARD_FOLD_CHARS;
-                        let shown_text = if show_all || !is_folded {
-                            body_text.clone()
-                        } else if lines.len() > AGENT_CARD_PREVIEW_LINES {
-                            lines[..AGENT_CARD_PREVIEW_LINES].join("\n")
+                        if has_fenced_data(body_text) {
+                            for (seg_idx, segment) in
+                                split_fenced_data(body_text).into_iter().enumerate()
+                            {
+                                match segment {
+                                    ViaSegment::Text(part) => {
+                                        inner = inner.child(
+                                            text(part)
+                                                .key(format!(
+                                                    "{pane_key}-agent-{entry_id}-{card_idx}-plain-{seg_idx}"
+                                                ))
+                                                .font(k.ty.body)
+                                                .color(t.text)
+                                                .flow()
+                                                .selectable(true)
+                                                .selection_color(k.selection()),
+                                        );
+                                    }
+                                    ViaSegment::Block { label, content } => {
+                                        inner = inner.child(
+                                            col()
+                                                .key(format!(
+                                                    "{pane_key}-agent-{entry_id}-{card_idx}-fenced-{seg_idx}"
+                                                ))
+                                                .w_full()
+                                                .min_w(0.0)
+                                                .gap(3.0)
+                                                .radius(t.r_row)
+                                                .fill(t.well)
+                                                .border(1.0, t.hair)
+                                                .padding(9.0)
+                                                .child(
+                                                    text(label)
+                                                        .key(format!(
+                                                            "{pane_key}-agent-{entry_id}-{card_idx}-fenced-label-{seg_idx}"
+                                                        ))
+                                                        .font(k.ty.small_medium)
+                                                        .color(t.muted),
+                                                )
+                                                .child(
+                                                    text(content)
+                                                        .key(format!(
+                                                            "{pane_key}-agent-{entry_id}-{card_idx}-fenced-pre-{seg_idx}"
+                                                        ))
+                                                        .font(k.ty.mono)
+                                                        .color(t.body)
+                                                        .flow()
+                                                        .selectable(true)
+                                                        .selection_color(k.selection()),
+                                                ),
+                                        );
+                                    }
+                                }
+                            }
                         } else {
-                            truncate_chars(body_text, AGENT_CARD_FOLD_CHARS)
-                        };
-                        inner = inner.child(
-                            text(shown_text)
-                                .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-plain"))
-                                .font(k.ty.body)
-                                .color(t.text)
-                                .flow()
-                                .selectable(true)
-                                .selection_color(k.selection()),
-                        );
+                            let lines: Vec<&str> = body_text.lines().collect();
+                            total_output_lines = lines.len();
+                            is_folded = lines.len() > AGENT_CARD_PREVIEW_LINES
+                                || body_text.len() > AGENT_CARD_FOLD_CHARS;
+                            let shown_text = if show_all || !is_folded {
+                                body_text.clone()
+                            } else if lines.len() > AGENT_CARD_PREVIEW_LINES {
+                                lines[..AGENT_CARD_PREVIEW_LINES].join("\n")
+                            } else {
+                                truncate_chars(body_text, AGENT_CARD_FOLD_CHARS)
+                            };
+                            inner = inner.child(
+                                text(shown_text)
+                                    .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-plain"))
+                                    .font(k.ty.body)
+                                    .color(t.text)
+                                    .flow()
+                                    .selectable(true)
+                                    .selection_color(k.selection()),
+                            );
+                        }
                     }
                     AgentBodyKind::Markdown => {
-                        let lines: Vec<&str> = body_text.lines().collect();
-                        total_output_lines = lines.len();
-                        is_folded = lines.len() > AGENT_CARD_PREVIEW_LINES;
-                        let preview_owned;
-                        let shown_md = if show_all || !is_folded {
-                            body_text.as_str()
+                        if has_fenced_data(body_text) {
+                            for (seg_idx, segment) in
+                                split_fenced_data(body_text).into_iter().enumerate()
+                            {
+                                match segment {
+                                    ViaSegment::Text(part) => {
+                                        inner = inner.child(
+                                            reply_md(&part, s, Some(conv_id), k)
+                                                .key(format!(
+                                                    "{pane_key}-agent-{entry_id}-{card_idx}-md-{seg_idx}"
+                                                ))
+                                                .selectable(true)
+                                                .wrap_anywhere(true)
+                                                .windowed(part.len() > 2048)
+                                                .build(k),
+                                        );
+                                    }
+                                    ViaSegment::Block { label, content } => {
+                                        inner = inner.child(
+                                            col()
+                                                .key(format!(
+                                                    "{pane_key}-agent-{entry_id}-{card_idx}-fenced-{seg_idx}"
+                                                ))
+                                                .w_full()
+                                                .min_w(0.0)
+                                                .gap(3.0)
+                                                .radius(t.r_row)
+                                                .fill(t.well)
+                                                .border(1.0, t.hair)
+                                                .padding(9.0)
+                                                .child(
+                                                    text(label)
+                                                        .font(k.ty.small_medium)
+                                                        .color(t.muted),
+                                                )
+                                                .child(
+                                                    text(content)
+                                                        .font(k.ty.mono)
+                                                        .color(t.body)
+                                                        .flow()
+                                                        .selectable(true)
+                                                        .selection_color(k.selection()),
+                                                ),
+                                        );
+                                    }
+                                }
+                            }
                         } else {
-                            preview_owned = lines[..AGENT_CARD_PREVIEW_LINES].join("\n");
-                            preview_owned.as_str()
-                        };
-                        inner = inner.child(
-                            reply_md(shown_md, s, Some(conv_id), k)
-                                .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-md"))
-                                .selectable(true)
-                                .wrap_anywhere(true)
-                                .windowed(shown_md.len() > 2048)
-                                .build(k),
-                        );
+                            let lines: Vec<&str> = body_text.lines().collect();
+                            total_output_lines = lines.len();
+                            is_folded = lines.len() > AGENT_CARD_PREVIEW_LINES;
+                            let preview_owned;
+                            let shown_md = if show_all || !is_folded {
+                                body_text.as_str()
+                            } else {
+                                preview_owned = lines[..AGENT_CARD_PREVIEW_LINES].join("\n");
+                                preview_owned.as_str()
+                            };
+                            inner = inner.child(
+                                reply_md(shown_md, s, Some(conv_id), k)
+                                    .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-md"))
+                                    .selectable(true)
+                                    .wrap_anywhere(true)
+                                    .windowed(shown_md.len() > 2048)
+                                    .build(k),
+                            );
+                        }
                     }
                     AgentBodyKind::Quiet => {
                         inner = inner.child(
@@ -2404,5 +2583,56 @@ mod tests {
         a11y5_check_activity_icons_and_header();
         a11y5_check_agent_card_buttons(rune::Key::Enter, "Return");
         a11y5_check_agent_card_buttons(rune::Key::Text(" ".into()), "Space");
+    }
+}
+
+
+#[cfg(test)]
+mod p067_tests {
+    use super::{ViaSegment, has_fenced_data, split_fenced_data};
+
+    #[test]
+    fn p067_splits_fenced_data_into_labelled_blocks() {
+        let text = "Please check this.\n\n<ci-log name=\"CI\">\nstep 1\nstep 2\n</ci-log>\n\n<webhook-payload>\n{\"ok\":true}\n</webhook-payload>\n\n<github-event name=\"owner/repo\">\npush\n</github-event>\nDone.";
+        assert!(has_fenced_data(text));
+        let segments = split_fenced_data(text);
+        assert_eq!(
+            segments,
+            vec![
+                ViaSegment::Text("Please check this.\n".into()),
+                ViaSegment::Block {
+                    label: "Log of CI".into(),
+                    content: "step 1\nstep 2".into(),
+                },
+                ViaSegment::Block {
+                    label: "What was posted".into(),
+                    content: "{\"ok\":true}".into(),
+                },
+                ViaSegment::Block {
+                    label: "On GitHub: owner/repo".into(),
+                    content: "push".into(),
+                },
+                ViaSegment::Text("Done.".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn p067_plain_text_has_no_fenced_blocks() {
+        assert!(!has_fenced_data("Just words."));
+        assert_eq!(
+            split_fenced_data("Just words."),
+            vec![ViaSegment::Text("Just words.".into())]
+        );
+        assert_eq!(
+            split_fenced_data("A check\n\n<ci-log>\nok\n</ci-log>"),
+            vec![
+                ViaSegment::Text("A check\n".into()),
+                ViaSegment::Block {
+                    label: "Log of a check".into(),
+                    content: "ok".into(),
+                },
+            ]
+        );
     }
 }

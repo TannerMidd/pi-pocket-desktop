@@ -1,20 +1,25 @@
-use pp_protocol::types::{
-    ExtensionModuleRow, ExtensionsResponse, GuardDisplayState, GuardStatus,
-};
+use pp_protocol::types::{ExtensionModuleRow, ExtensionsResponse, GuardDisplayState, GuardStatus};
 use pp_state::AppAction;
-use rune::{Color, Cursor, El, Key, KeyEvent, Mods, Orientation, ScrollSpec, Tx, col, el, row, text};
+use rune::{
+    Color, Cursor, El, Key, KeyEvent, Mods, Orientation, ScrollSpec, Tx, col, el, row, text,
+};
 use rune_kit::{Kit, headless};
 use serde_json::json;
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use crate::worker::BackendCommand;
 
-use super::widgets::{is_drop_in, resolve_selected_file, wrapped_text, badge_pill, badge_pill_icon, primary_button, secondary_button, secondary_icon_button};
 use super::capabilities::render_capabilities_card;
+use super::discover::request_gallery_review;
 use super::settings_form::render_extension_settings_card;
+use super::widgets::{
+    badge_pill, badge_pill_icon, is_drop_in, primary_button, resolve_selected_file,
+    secondary_button, secondary_icon_button, secondary_icon_button_disabled, wrapped_text,
+};
 
 const PIP_COMPACT_OPTIONS: &[(u64, &str)] = &[
     (0, "As sessions do"),
@@ -126,23 +131,13 @@ fn render_module_inspector(
                                 .color(t.text)
                                 .truncate(),
                         )
-                        .child(
-                            text(&m.file)
-                                .font(k.ty.mono)
-                                .color(t.muted)
-                                .truncate(),
-                        ),
+                        .child(text(&m.file).font(k.ty.mono).color(t.muted).truncate()),
                 )
                 .child(header_badges),
         );
 
     if let Some(path) = m.path.as_deref().filter(|p| !p.trim().is_empty()) {
-        header_col = header_col.child(
-            text(path)
-                .font(k.ty.mono)
-                .color(t.faint)
-                .truncate(),
-        );
+        header_col = header_col.child(text(path).font(k.ty.mono).color(t.faint).truncate());
     }
 
     if !m.summary.trim().is_empty() {
@@ -211,7 +206,10 @@ fn render_module_inspector(
         let label = if m.enabled { "Disable" } else { "Enable" };
         let is_on = m.enabled;
         let indicator = if is_on {
-            el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok).a11y_hidden()
+            el().size(7.0, 7.0)
+                .radius(t.r_pill)
+                .fill(t.ok)
+                .a11y_hidden()
         } else {
             icons::svg(&icons::CHECK, 12.5, t.brand_fill_ink).a11y_hidden()
         };
@@ -227,11 +225,11 @@ fn render_module_inspector(
             .border(1.0, if is_on { t.hair_strong } else { t.brand_fill })
             .hover_fill(if is_on { k.c.hover } else { t.brand_fill_hover })
             .child(indicator)
-            .child(
-                text(label)
-                    .font(k.ty.small_medium)
-                    .color(if is_on { t.text } else { t.brand_fill_ink }),
-            );
+            .child(text(label).font(k.ty.small_medium).color(if is_on {
+                t.text
+            } else {
+                t.brand_fill_ink
+            }));
         headless::Button::new(kit_focus_ring(visual.cursor(Cursor::Pointer).hit(), k))
             .label(label)
             .press_on_return(true)
@@ -256,6 +254,7 @@ fn render_module_inspector(
         .w_full()
         .gap(8.0)
         .items_center()
+        .flex_wrap()
         .child(toggle_ctrl);
 
     if m.enabled {
@@ -273,7 +272,68 @@ fn render_module_inspector(
         ));
     }
 
+    if let Some(gal_name) = gallery_installed_name(s, m) {
+        let name_src = gal_name.clone();
+        let name_rev = gal_name.clone();
+        let review_this = s.gallery_ui.review_busy.as_deref() == Some(gal_name.as_str());
+        let review_any = s.gallery_ui.review_busy.is_some();
+        controls_bar = controls_bar
+            .child(secondary_icon_button(
+                format!("ext-inspector-source-{}", m.file),
+                &icons::EYE,
+                13.0,
+                "View source",
+                k,
+                t,
+                move |st| {
+                    st.gallery_ui.open_source(name_src.clone());
+                    st.send_command(BackendCommand::LoadGallerySource {
+                        name: name_src.clone(),
+                    });
+                },
+            ))
+            .child(secondary_icon_button_disabled(
+                format!("ext-inspector-review-{}", m.file),
+                &icons::SPARKLE,
+                13.0,
+                if review_this {
+                    "Starting review…"
+                } else {
+                    "Ask Pi to review"
+                },
+                review_any,
+                k,
+                t,
+                move |st| {
+                    request_gallery_review(st, name_rev.clone());
+                },
+            ));
+    } else if is_shareable_drop_in(s, ext, m) {
+        let share_file = m.file.clone();
+        controls_bar = controls_bar.child(secondary_icon_button(
+            format!("ext-share-{}", m.file),
+            &icons::EXTERNAL,
+            13.0,
+            "Share…",
+            k,
+            t,
+            move |st| {
+                st.gallery_ui.open_share(share_file.clone());
+                st.send_command(BackendCommand::LoadGalleryShare {
+                    file: share_file.clone(),
+                });
+            },
+        ));
+    }
+
     body = body.child(controls_bar);
+
+    // P-232: "Open …" entry points & slash commands for enabled modules
+    if m.enabled
+        && let Some(entry_bar) = render_module_entry_points(m, k, t)
+    {
+        body = body.child(entry_bar);
+    }
 
     // Browser UI status: modules in ServerMeta::ui without a native desktop port
     if crate::ext_ui::unsupported_module_for(&s.app.server_meta.ui, m.slug()).is_some() {
@@ -293,16 +353,14 @@ fn render_module_inspector(
                     .font(k.ty.small_medium)
                     .color(t.brand_fill_ink),
             );
-        let open_btn = headless::Button::new(kit_focus_ring(
-            open_visual.cursor(Cursor::Pointer).hit(),
-            k,
-        ))
-        .label(crate::ext_ui::OPEN_IN_WEB_LABEL)
-        .press_on_return(true)
-        .on_press(|st: &mut DesktopState| {
-            crate::ext_ui::open_in_web_app(st);
-        })
-        .build();
+        let open_btn =
+            headless::Button::new(kit_focus_ring(open_visual.cursor(Cursor::Pointer).hit(), k))
+                .label(crate::ext_ui::OPEN_IN_WEB_LABEL)
+                .press_on_return(true)
+                .on_press(|st: &mut DesktopState| {
+                    crate::ext_ui::open_in_web_app(st);
+                })
+                .build();
 
         body = body.child(
             col()
@@ -340,6 +398,11 @@ fn render_module_inspector(
                                 .flow(),
                         ),
                 )
+                .child(wrapped_text(
+                    "No direct web address for this extension's screen yet; opening the web app goes to your current session or home.",
+                    k.ty.small,
+                    t.muted,
+                ))
                 .children(
                     crate::ui::server_compat::server_feature_available(
                         s,
@@ -356,9 +419,47 @@ fn render_module_inspector(
                 ),
         );
     } else if let Some(port) = crate::ext_ui::native_port_for(&s.app.server_meta.ui, m.slug()) {
+        let mut native_row = row()
+            .key(format!("ext-native-port-{}", m.file))
+            .w_full()
+            .min_w(0.0)
+            .px(10.0)
+            .py(7.0)
+            .gap(6.0)
+            .items_center()
+            .radius(t.r_row)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .child(icons::svg(&icons::CHECK, 12.5, t.ok))
+            .child(
+                text(format!("Desktop screen: {}", port.place))
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .grow(1.0)
+                    .flow(),
+            );
+        if port.module == "hush" {
+            native_row = native_row.child(primary_button(
+                format!("ext-open-native-{}", m.file),
+                "Open Hush",
+                k,
+                t,
+                |st| {
+                    crate::ui::sheets_extensions::open_hush_sheet(st);
+                },
+            ));
+        }
+        body = body.child(native_row);
+    } else if m.enabled
+        && m.web
+            .as_ref()
+            .and_then(|w| w.client.as_deref())
+            .is_some_and(|c| !c.trim().is_empty())
+        && !crate::ext_ui::has_native_port(m.slug())
+    {
         body = body.child(
             row()
-                .key(format!("ext-native-port-{}", m.file))
+                .key(format!("ext-no-address-card-{}", m.file))
                 .w_full()
                 .min_w(0.0)
                 .px(10.0)
@@ -368,9 +469,9 @@ fn render_module_inspector(
                 .radius(t.r_row)
                 .fill(t.card)
                 .border(1.0, t.hair)
-                .child(icons::svg(&icons::CHECK, 12.5, t.ok))
+                .child(icons::svg(&icons::EXTERNAL, 13.0, t.muted))
                 .child(
-                    text(format!("Desktop screen: {}", port.place))
+                    text("No web address is available for this extension's screen.")
                         .font(k.ty.small)
                         .color(t.muted)
                         .grow(1.0)
@@ -399,15 +500,9 @@ fn render_module_inspector(
         let toggle_key_no = toggle_key_esc.clone();
         let toggle_key_yes = toggle_key_esc.clone();
 
-        let confirm_no = secondary_button(
-            "ext-confirm-no",
-            "Cancel",
-            k,
-            t,
-            |st| {
-                st.ext_confirm_toggle = None;
-            },
-        )
+        let confirm_no = secondary_button("ext-confirm-no", "Cancel", k, t, |st| {
+            st.ext_confirm_toggle = None;
+        })
         .chain_on_press(move |_: &mut DesktopState, tx: &mut Tx| {
             tx.focus(toggle_key_no.clone(), true);
         });
@@ -516,6 +611,223 @@ fn toggle_confirm_reason(m: &ExtensionModuleRow, next_enabled: bool) -> Option<&
 }
 
 // ---------------------------------------------------------------------------
+// Gallery Share Eligibility & Module Entry Points (P-233, P-232)
+// ---------------------------------------------------------------------------
+
+/// Returns the gallery entry name if `m` is an extension installed from the gallery.
+fn gallery_installed_name(s: &DesktopState, m: &ExtensionModuleRow) -> Option<String> {
+    if !is_drop_in(m) {
+        return None;
+    }
+    let index = s.app.gallery_index.as_ref()?;
+    index
+        .installed
+        .iter()
+        .find(|item| {
+            !item.kind.eq_ignore_ascii_case("theme")
+                && (item.file.as_deref() == Some(m.file.as_str()) || item.name == m.slug())
+        })
+        .map(|item| item.name.clone())
+}
+
+/// True when `m` is an owner's local drop-in (not installed from the gallery) and the gallery
+/// extension is available (`web/sheets/extension-inspector.js:743-747`).
+fn is_shareable_drop_in(
+    s: &DesktopState,
+    ext: &ExtensionsResponse,
+    m: &ExtensionModuleRow,
+) -> bool {
+    let role = s.app.user.role.trim();
+    let owner = role.is_empty() || role.eq_ignore_ascii_case("owner");
+    if !owner || !is_drop_in(m) || m.source.eq_ignore_ascii_case("gallery") {
+        return false;
+    }
+    if gallery_installed_name(s, m).is_some() {
+        return false;
+    }
+    s.app.gallery_index.is_some()
+        || ext
+            .modules
+            .iter()
+            .any(|row| row.file == "gallery.ts" && row.enabled)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativeEntryTarget {
+    Gallery,
+    AgyRuns,
+    AskSomeone,
+    Design,
+    NamedModal(&'static str),
+    NamedOverlay(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NativeEntryPoint {
+    label: &'static str,
+    target: NativeEntryTarget,
+}
+
+fn native_entry_point(slug: &str) -> Option<NativeEntryPoint> {
+    match slug {
+        "antigravity" => Some(NativeEntryPoint {
+            label: "Antigravity",
+            target: NativeEntryTarget::AgyRuns,
+        }),
+        "ask-someone" => Some(NativeEntryPoint {
+            label: "Questions for others",
+            target: NativeEntryTarget::AskSomeone,
+        }),
+        "design" => Some(NativeEntryPoint {
+            label: "Design Studio",
+            target: NativeEntryTarget::Design,
+        }),
+        "gallery" => Some(NativeEntryPoint {
+            label: "Gallery",
+            target: NativeEntryTarget::Gallery,
+        }),
+        "gondolin" => Some(NativeEntryPoint {
+            label: "Sandbox",
+            target: NativeEntryTarget::NamedModal("gondolin"),
+        }),
+        "pocket-relay" => Some(NativeEntryPoint {
+            label: "Relay",
+            target: NativeEntryTarget::NamedModal("relay"),
+        }),
+        "session-cleanup" => Some(NativeEntryPoint {
+            label: "Clean up",
+            target: NativeEntryTarget::NamedOverlay("cleanup"),
+        }),
+        "updates" => Some(NativeEntryPoint {
+            label: "Update Pi Pocket",
+            target: NativeEntryTarget::NamedOverlay("updates"),
+        }),
+        _ => None,
+    }
+}
+
+fn passive_native_location(slug: &str) -> Option<&'static str> {
+    match slug {
+        "agent-teams" => Some("Team bar"),
+        "diagrams" => Some("replies"),
+        "session-tags" => Some("sidebar"),
+        _ => None,
+    }
+}
+
+fn activate_native_entry(st: &mut DesktopState, target: NativeEntryTarget) {
+    match target {
+        NativeEntryTarget::Gallery => {
+            st.gallery_ui.close_subview();
+            st.ext_tab = 1;
+        }
+        NativeEntryTarget::AgyRuns => {
+            st.gallery_ui.close_subview();
+            st.app.active_modal = None;
+            st.open_overlay(Overlay::AgyRuns);
+            if let Some(conv_id) = st.app.active_session {
+                st.send_command(BackendCommand::LoadAgyRuns { conv_id });
+            }
+        }
+        NativeEntryTarget::AskSomeone => {
+            if let Some(conv_id) = st.app.active_session {
+                st.gallery_ui.close_subview();
+                st.app.active_modal = None;
+                st.open_overlay(Overlay::AskSomeone);
+                st.send_command(BackendCommand::LoadAskSomeone { conv_id });
+            } else {
+                st.app
+                    .push_notice("info", "Open a session to view Questions for others.");
+            }
+        }
+        NativeEntryTarget::Design => {
+            if st.app.active_session.is_some() {
+                st.gallery_ui.close_subview();
+                st.app.active_modal = None;
+                st.run_named_action("open-design");
+            } else {
+                st.app
+                    .push_notice("info", "Open a session to open Design Studio.");
+            }
+        }
+        NativeEntryTarget::NamedModal(action) => {
+            st.gallery_ui.close_subview();
+            st.run_named_action(action);
+        }
+        NativeEntryTarget::NamedOverlay(action) => {
+            st.gallery_ui.close_subview();
+            st.app.active_modal = None;
+            st.run_named_action(action);
+        }
+    }
+}
+
+fn render_module_entry_points(m: &ExtensionModuleRow, k: &Kit, t: &PocketTokens) -> Option<El> {
+    let openable = native_entry_point(m.slug());
+    let location = passive_native_location(m.slug());
+    let commands: Vec<String> = m
+        .web
+        .as_ref()
+        .map(|w| {
+            w.commands
+                .iter()
+                .map(|c| {
+                    if c.starts_with('/') {
+                        c.clone()
+                    } else {
+                        format!("/{c}")
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if openable.is_none() && location.is_none() && commands.is_empty() {
+        return None;
+    }
+
+    let mut bar = row()
+        .key(format!("ext-entry-points-{}", m.file))
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .flex_wrap();
+
+    if let Some(point) = openable {
+        let label = format!("Open {}", point.label);
+        let target = point.target;
+        bar = bar.child(secondary_button(
+            format!("ext-open-entry-{}", m.file),
+            &label,
+            k,
+            t,
+            move |st| {
+                activate_native_entry(st, target);
+            },
+        ));
+    }
+
+    if let Some(where_label) = location {
+        bar = bar.child(
+            text(format!("Available in {where_label}"))
+                .font(k.ty.small)
+                .color(t.muted),
+        );
+    }
+
+    if !commands.is_empty() {
+        bar = bar.child(
+            text(format!("Slash commands: {}", commands.join(", ")))
+                .font(k.ty.small)
+                .color(t.muted),
+        );
+    }
+
+    Some(bar)
+}
+
+// ---------------------------------------------------------------------------
 // Built-in Special Cards: Lancet Guard & PiP
 // ---------------------------------------------------------------------------
 
@@ -528,28 +840,32 @@ fn guard_card_status(guard: &GuardStatus, t: &PocketTokens) -> (&'static str, Co
     }
 }
 
-fn render_guard_card(
-    s: &DesktopState,
-    ext: &ExtensionsResponse,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
+fn render_guard_card(s: &DesktopState, ext: &ExtensionsResponse, k: &Kit, t: &PocketTokens) -> El {
     let guard = &ext.guard;
     let is_active = guard.display_state() == GuardDisplayState::Active;
     let is_installed = guard.available || guard.ready;
     let (status_label, status_fg, status_bg) = guard_card_status(guard, t);
 
-    let model_state = guard
-        .model
-        .as_ref()
-        .and_then(|v| v.get("state").and_then(|x| x.as_str()).or_else(|| v.as_str()));
+    let model_state = guard.model.as_ref().and_then(|v| {
+        v.get("state")
+            .and_then(|x| x.as_str())
+            .or_else(|| v.as_str())
+    });
     let model_detail = guard
         .model
         .as_ref()
         .and_then(|v| v.get("detail").and_then(|x| x.as_str()));
 
     let status_pill = if is_active {
-        badge_pill_icon(&icons::CHECK, 12.5, status_label, status_fg, status_bg, k, t)
+        badge_pill_icon(
+            &icons::CHECK,
+            12.5,
+            status_label,
+            status_fg,
+            status_bg,
+            k,
+            t,
+        )
     } else {
         badge_pill(status_label, status_fg, status_bg, k, t)
     };
@@ -561,9 +877,8 @@ fn render_guard_card(
         .flex_wrap()
         .child(status_pill.key("ext-guard-badge-status"));
     if let Some(mode) = guard.mode.as_deref().filter(|v| !v.is_empty()) {
-        status_badges = status_badges.child(
-            badge_pill(mode, t.link, t.well, k, t).key("ext-guard-badge-mode"),
-        );
+        status_badges =
+            status_badges.child(badge_pill(mode, t.link, t.well, k, t).key("ext-guard-badge-mode"));
     }
     if let Some(ms) = model_state.filter(|v| !v.is_empty()) {
         let ms_fg = if ms.eq_ignore_ascii_case("ready") || ms.eq_ignore_ascii_case("installed") {
@@ -667,7 +982,11 @@ fn render_guard_card(
         .unwrap_or("anyone");
     let is_others = cur_rule.eq_ignore_ascii_case("others");
 
-    let rule_pill = |key: &'static str, label: &'static str, value: &'static str, active: bool| -> headless::RadioItem {
+    let rule_pill = |key: &'static str,
+                     label: &'static str,
+                     value: &'static str,
+                     active: bool|
+     -> headless::RadioItem {
         let visual = row()
             .key(key)
             .min_w(24.0)
@@ -690,11 +1009,11 @@ fn render_guard_card(
                 },
             )
             .hover_fill(if active { t.brand_soft } else { k.c.hover })
-            .child(
-                text(label)
-                    .font(k.ty.small_medium)
-                    .color(if active { t.brand } else { t.muted }),
-            );
+            .child(text(label).font(k.ty.small_medium).color(if active {
+                t.brand
+            } else {
+                t.muted
+            }));
         headless::RadioItem::new(value, label)
             .checked(active)
             .visual(kit_focus_ring(visual.cursor(Cursor::Pointer).hit(), k))
@@ -800,11 +1119,11 @@ fn render_pip_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 },
             )
             .hover_fill(if active { t.brand_soft } else { k.c.hover })
-            .child(
-                text(label)
-                    .font(k.ty.small_medium)
-                    .color(if active { t.brand } else { t.muted }),
-            );
+            .child(text(label).font(k.ty.small_medium).color(if active {
+                t.brand
+            } else {
+                t.muted
+            }));
         group = group.item(
             headless::RadioItem::new(tokens.to_string(), label)
                 .checked(active)
@@ -893,7 +1212,12 @@ mod tests {
             },
             drop_ins: None,
         });
-        let mut rt = Runtime::new(st, t141_guard_card_only, (640.0, 480.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            st,
+            t141_guard_card_only,
+            (640.0, 480.0),
+            Env::new(true, 1.0),
+        );
         for step in 0..4 {
             rt.frame(step as f64 * 0.5);
         }
@@ -985,11 +1309,9 @@ mod tests {
             "T-141: installed-but-off guard card must show 'Off'; got {off_texts:?}"
         );
         assert!(
-            !off_texts
-                .iter()
-                .any(|t| t == "Active"
-                    || t.contains("Needs setup")
-                    || t.to_ascii_lowercase().contains("failed")),
+            !off_texts.iter().any(|t| t == "Active"
+                || t.contains("Needs setup")
+                || t.to_ascii_lowercase().contains("failed")),
             "T-141: off guard card must not say active, needs setup, or failed; got {off_texts:?}"
         );
 
@@ -1000,12 +1322,10 @@ mod tests {
             "T-141: not-installed guard card must show 'Not installed'; got {missing_texts:?}"
         );
         assert!(
-            !missing_texts
-                .iter()
-                .any(|t| t == "Off"
-                    || t == "Active"
-                    || t == "Unavailable"
-                    || t.to_ascii_lowercase().contains("failed")),
+            !missing_texts.iter().any(|t| t == "Off"
+                || t == "Active"
+                || t == "Unavailable"
+                || t.to_ascii_lowercase().contains("failed")),
             "T-141: not-installed guard card must be distinct from off/active/failed; got {missing_texts:?}"
         );
 
@@ -1022,14 +1342,21 @@ mod tests {
                 available: false,
                 ready: false,
                 mode: None,
-                detail: Some("Lancet Guard is off (PI_POCKET_GUARD=off); tools run unguarded.".into()),
+                detail: Some(
+                    "Lancet Guard is off (PI_POCKET_GUARD=off); tools run unguarded.".into(),
+                ),
                 model: None,
                 ..GuardStatus::default()
             },
             drop_ins: None,
         });
 
-        let mut rt = Runtime::new(st, t141_guard_card_only, (640.0, 480.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            st,
+            t141_guard_card_only,
+            (640.0, 480.0),
+            Env::new(true, 1.0),
+        );
         rt.enable_key_warnings();
         rt.frame(0.0);
         rt.frame(0.25);
@@ -1091,7 +1418,9 @@ mod tests {
                     available: false,
                     ready: false,
                     mode: None,
-                    detail: Some("Lancet Guard is off (PI_POCKET_GUARD=off); tools run unguarded.".into()),
+                    detail: Some(
+                        "Lancet Guard is off (PI_POCKET_GUARD=off); tools run unguarded.".into(),
+                    ),
                     model: None,
                     ..GuardStatus::default()
                 };
@@ -1113,7 +1442,10 @@ mod tests {
             .iter()
             .position(|e| !e.exiting && e.key.as_deref() == Some("ext-guard-card"))
             .expect("SM-09: ext-guard-card must render");
-        for child in all.iter().filter(|e| !e.exiting && e.parent == Some(card_idx)) {
+        for child in all
+            .iter()
+            .filter(|e| !e.exiting && e.parent == Some(card_idx))
+        {
             assert!(
                 child.key.is_some(),
                 "SM-09: every direct child of ext-guard-card must have a .key(..); found unkeyed child at {}",
@@ -1206,7 +1538,12 @@ mod tests {
 
         st.app.extensions = Some(ExtensionsResponse {
             modules: vec![
-                swfix4_module_row("schedules.ts", "Scheduled messages", "built-in", schedules_enabled),
+                swfix4_module_row(
+                    "schedules.ts",
+                    "Scheduled messages",
+                    "built-in",
+                    schedules_enabled,
+                ),
                 swfix4_module_row(
                     "anthropic-subscription.ts",
                     "Anthropic Subscription",
@@ -1266,7 +1603,9 @@ mod tests {
         let target_idx = elements
             .iter()
             .position(|e| !e.exiting && e.key.as_deref() == Some(target_key))
-            .unwrap_or_else(|| panic!("SWFIX-4: missing live element `{target_key}` for ring check"));
+            .unwrap_or_else(|| {
+                panic!("SWFIX-4: missing live element `{target_key}` for ring check")
+            });
 
         let snap = rt.frame_snapshot(clock);
         let vp = snap.snapshot.viewport;
@@ -1419,10 +1758,7 @@ mod tests {
             "SWFIX-4: `{key}` must have role `{expected_role}`, got {:?}",
             info.role
         );
-        assert!(
-            info.focusable,
-            "SWFIX-4: `{key}` must be focusable"
-        );
+        assert!(info.focusable, "SWFIX-4: `{key}` must be focusable");
         assert!(
             info.target[2] >= 24.0 && info.target[3] >= 24.0,
             "SWFIX-4: `{key}` hit target must be >= 24x24 pt, got {}x{}",
@@ -1691,7 +2027,10 @@ mod tests {
             "SWFIX-4: Return on `ext-confirm-yes` must dispatch SetExtensionEnabled(file={file}, enabled={})",
             !initial_enabled
         );
-        let key_warnings = rt.key_warnings().map(<[String]>::to_vec).unwrap_or_default();
+        let key_warnings = rt
+            .key_warnings()
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
         assert!(
             key_warnings.is_empty(),
             "SWFIX-4: opening/closing ext-confirm-card must emit 0 key warnings, got {key_warnings:?}"
@@ -1706,12 +2045,7 @@ mod tests {
             "Enable",
             "Confirm & Enable",
         );
-        check_sn03_confirm_flow(
-            "guard.ts",
-            true,
-            "Disable",
-            "Confirm & Disable",
-        );
+        check_sn03_confirm_flow("guard.ts", true, "Disable", "Confirm & Disable");
     }
 
     #[inline(never)]
@@ -1862,7 +2196,10 @@ mod tests {
         );
         if with_model {
             let stops = swfix4_collect_tab_order(&mut rt, &mut clock);
-            eprintln!("SWFIX-4 TAB ORDER [guard with-model] ({}): {stops:?}", stops.len());
+            eprintln!(
+                "SWFIX-4 TAB ORDER [guard with-model] ({}): {stops:?}",
+                stops.len()
+            );
         }
     }
 
@@ -1998,12 +2335,15 @@ mod tests {
                 true,
             ));
         }
-        st.app.server_meta.ui.push(pp_protocol::types::ExtensionUiModuleInfo {
-            module: "change-atlas".into(),
-            title: "Change Atlas".into(),
-            url: "/x/change-atlas/1/index.js".into(),
-            tools: Vec::new(),
-        });
+        st.app
+            .server_meta
+            .ui
+            .push(pp_protocol::types::ExtensionUiModuleInfo {
+                module: "change-atlas".into(),
+                title: "Change Atlas".into(),
+                url: "/x/change-atlas/1/index.js".into(),
+                tools: Vec::new(),
+            });
         let ring_color = build_kit_cached_for_state(&st).c.border_focus;
         let mut rt = Runtime::new(st, crate::ui::render_root, SWFIX4_VIEW, Env::new(true, 1.0));
         let mut clock = 0.0;
@@ -2021,7 +2361,9 @@ mod tests {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|c| c["role"].as_str() != Some("text") && c["role"].as_str() != Some("staticText"))
+            .filter(|c| {
+                c["role"].as_str() != Some("text") && c["role"].as_str() != Some("staticText")
+            })
             .collect();
         eprintln!("X-341 a11y node `{btn_key}`: {btn_node}");
         assert!(
@@ -2054,4 +2396,3 @@ mod tests {
         check_x341_open_web_has_focus_ring();
     }
 }
-

@@ -351,6 +351,15 @@ impl SessionAttachments {
         self.lists.entry(id).or_default()
     }
 
+    /// Drops `local_id` from every session's list and the loose list.
+    pub fn remove_everywhere(&mut self, local_id: u64) {
+        for list in self.lists.values_mut() {
+            list.retain(|a| a.local_id != local_id);
+        }
+        self.loose.retain(|a| a.local_id != local_id);
+        self.lists.retain(|_, list| !list.is_empty());
+    }
+
     /// Every attachment of every session.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut PendingAttachment> {
         self.lists
@@ -622,8 +631,7 @@ impl DesktopState {
 
     /// Removes a pending attachment chip and forgets its stored retry path.
     pub fn remove_pending_attachment(&mut self, local_id: u64) {
-        self.pending_attachments
-            .retain(|a| a.local_id != local_id);
+        self.pending_attachments.remove_everywhere(local_id);
         self.pending_attachments.remove_source_path(local_id);
     }
 
@@ -881,6 +889,7 @@ impl DesktopState {
 
     /// Loads the draft and the attachments of the session on screen into the composer.
     pub fn load_current_draft(&mut self) {
+        self.stop_session_dictation_if_leaving();
         if let Some(prev) = self.composer_input.last_typing
             && prev.place.is_some()
             && Some(prev.conv_id) != self.app.active_session
@@ -996,6 +1005,7 @@ impl DesktopState {
         if let Some(cmd) = expanded.strip_prefix("!!") {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
+                self.stop_dictation_for_target(super::DictationTarget::Session(id), true);
                 self.remember_sent_prompt(id, &expanded);
                 self.reset_history_browsing();
                 self.composer_edit.clear();
@@ -1012,6 +1022,7 @@ impl DesktopState {
         } else if let Some(cmd) = expanded.strip_prefix('!') {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
+                self.stop_dictation_for_target(super::DictationTarget::Session(id), true);
                 self.remember_sent_prompt(id, &expanded);
                 self.reset_history_browsing();
                 self.composer_edit.clear();
@@ -1034,6 +1045,7 @@ impl DesktopState {
                 if std::mem::take(&mut self.slash_keep_text) {
                     return;
                 }
+                self.stop_dictation_for_target(super::DictationTarget::Session(id), true);
                 self.remember_sent_prompt(id, &expanded);
                 self.reset_history_browsing();
                 self.composer_edit.clear();
@@ -1066,6 +1078,9 @@ impl DesktopState {
         if self.app.send_mode == SendMode::Interrupt {
             self.app.send_mode = SendMode::Steer;
         }
+
+        // What shows is what goes: stop dictation before clearing the box (`web/composer.js:1224`).
+        self.stop_dictation_for_target(super::DictationTarget::Session(id), true);
 
         let inline_files = self.composer_inline_files && mentions_files(&self.composer_edit);
         let quotes = self.app.take_quoted_entries(id);

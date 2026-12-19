@@ -1,20 +1,22 @@
 use std::collections::HashSet;
 
 use pp_protocol::types::{
-    ClientBlock, ClientEntry, ConversationId, InboxItem, ModelRef, ModelSummary,
+    Attachment, ClientBlock, ClientEntry, ConversationId, InboxItem, ModelRef, ModelSummary,
 };
 use pp_state::{AppAction, InspectorTab, RoomState, SendMode};
-use rune::{El, Icon, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune::{
+    Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, Tx, col, el, row, text,
+};
+use rune_kit::{Kit, TextInput, headless};
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, DictationTarget};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
 use crate::ui::overlays::THINKING_LEVELS;
 use crate::ui::sheets_settings::widgets::{
-    badge_pill, choice_pill, compact_btn, danger_compact_icon_btn, format_tokens,
+    badge_pill, choice_pill, compact_btn, danger_compact_icon_btn, format_tokens, kit_focus_ring,
     primary_icon_btn, secondary_btn, secondary_icon_btn, sheet_button, sheet_toggle,
 };
 use crate::worker::BackendCommand;
@@ -893,8 +895,13 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         .unwrap_or_default();
 
     // Bottom composer
+    let pip_placeholder = if s.is_dictating_pip() {
+        "Listening…"
+    } else {
+        "Ask PiP anything…"
+    };
     let pip_input = TextInput::new(&s.pip_edit)
-        .placeholder("Ask PiP anything…")
+        .placeholder(pip_placeholder)
         .width(None)
         .on_edit(|st: &mut DesktopState| &mut st.pip_edit)
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
@@ -906,7 +913,9 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         submit_pip_prompt(st);
     });
 
-    let composer = row()
+    let attach_btn = pip_attach_button(pip_id, k, &t);
+
+    let mut composer = row()
         .key("pip-composer")
         .w_full()
         .min_w(0.0)
@@ -915,13 +924,23 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         .items_center()
         .fill(t.card)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(attach_btn)
         .child(
             el().key("pip-input-slot")
                 .grow(1.0)
                 .min_w(0.0)
                 .child(pip_input),
-        )
-        .child(ask_btn);
+        );
+    if let Some(mic_btn) = crate::ui::composer::render_mic_button(
+        "pip-mic-btn",
+        s.pip_mic_button_state(),
+        DictationTarget::Pip,
+        k,
+        &t,
+    ) {
+        composer = composer.child(mic_btn);
+    }
+    let composer = composer.child(ask_btn);
 
     let mut root = col()
         .key("pip-inspector")
@@ -999,6 +1018,18 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
+    if let Some(id) = pip_id
+        && !s.pending_attachments.of(id).is_empty()
+    {
+        root = root.child(crate::ui::composer::render_attachment_chips_for(
+            s,
+            id,
+            "pip-attachments-row",
+            k,
+            &t,
+        ));
+    }
+
     if let Some(strip) = crate::ui::composer::render_pip_quote_strip(s, k, &t) {
         root = root.child(strip);
     }
@@ -1019,17 +1050,98 @@ fn parse_pip_compact(prompt: &str) -> Option<Option<&str>> {
     Some((!focus.is_empty()).then_some(focus))
 }
 
+fn pip_attach_button(pip_id: Option<ConversationId>, k: &Kit, t: &PocketTokens) -> El {
+    let body = kit_focus_ring(
+        row()
+            .key("pip-attach-btn")
+            .help("Attach files. Images need an image-capable model to be read inline.")
+            .cursor(Cursor::Pointer)
+            .hit()
+            .center()
+            .size(28.0, 28.0)
+            .radius(8.0)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.card_raised)
+            .child(icons::svg(&icons::CLIP, 15.0, t.muted).a11y_hidden()),
+        k,
+    );
+    let Some(id) = pip_id else {
+        return headless::Button::new(k.disabled_dim(body, true))
+            .label("Attach files to PiP")
+            .disabled(true)
+            .build();
+    };
+    headless::Button::new(body)
+        .label("Attach files to PiP")
+        .press_on_return(true)
+        .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
+            if crate::file_dialogs::chooser_available() == Some(false) {
+                s.app.push_notice(
+                    "error",
+                    format!(
+                        "{} Drag files into PiP's box instead.",
+                        crate::file_dialogs::NO_CHOOSER_NOTICE
+                    ),
+                );
+                return;
+            }
+            tx.open_files(
+                FileDialogOptions {
+                    title: "Attach files to PiP".into(),
+                    ..Default::default()
+                },
+                move |s: &mut DesktopState, res, _| match res {
+                    Ok(Some(paths)) => {
+                        for p in paths {
+                            s.enqueue_attachment_upload(id, p);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        let raw = err.to_string();
+                        let first = if crate::file_dialogs::is_no_chooser_error(&raw) {
+                            crate::file_dialogs::NO_CHOOSER_NOTICE.to_string()
+                        } else {
+                            crate::file_dialogs::refusal_notice(
+                                "Cannot open the file dialog",
+                                &raw,
+                            )
+                        };
+                        s.app.push_notice(
+                            "error",
+                            format!("{first} Drag files into PiP's box instead."),
+                        );
+                    }
+                },
+            );
+        })
+        .build()
+}
+
 fn submit_pip_prompt(st: &mut DesktopState) {
     let prompt = st.pip_edit.text.trim().to_string();
-    if prompt.is_empty() && st.pip_quote.is_none() {
-        return;
-    }
     let pip_id = st
         .app
         .pip_status
         .as_ref()
         .map(|p| p.id)
-        .or_else(|| st.app.pip_room.as_ref().map(|r| r.header.id).filter(|&id| id > 0));
+        .or_else(|| {
+            st.app
+                .pip_room
+                .as_ref()
+                .map(|r| r.header.id)
+                .filter(|&id| id > 0)
+        });
+    let has_ready_attachments = pip_id.is_some_and(|id| {
+        st.pending_attachments
+            .of(id)
+            .iter()
+            .any(|a| a.uploaded.is_some())
+    });
+    if prompt.is_empty() && st.pip_quote.is_none() && !has_ready_attachments {
+        return;
+    }
+    st.stop_dictation_for_target(DictationTarget::Pip, true);
 
     if let Some(focus) = parse_pip_compact(&prompt) {
         if st.pip_quote.is_some() {
@@ -1062,6 +1174,9 @@ fn submit_pip_prompt(st: &mut DesktopState) {
         if st.sending_messages.values().any(|m| m.from_pip) {
             return;
         }
+        if st.pending_attachments.of(id).iter().any(|a| a.uploading) {
+            return;
+        }
         st.pip_edit.clear();
         // The quote goes first, with the session it came from (X-289, `web/pip.js` `send`).
         let (final_text, pip_quote) = match st.take_pip_quote(&prompt) {
@@ -1069,8 +1184,40 @@ fn submit_pip_prompt(st: &mut DesktopState) {
             None => (prompt.clone(), None),
         };
         if !st.app.demo_mode && st.cmd_tx.is_some() {
+            let pending = std::mem::take(st.pending_attachments.of_mut(id));
+            let (sent, kept): (Vec<_>, Vec<_>) = pending
+                .into_iter()
+                .partition(|p| p.uploaded.is_some());
+            for p in &sent {
+                st.pending_attachments.remove_source_path(p.local_id);
+            }
+            *st.pending_attachments.of_mut(id) = kept;
+            let attachments: Vec<Attachment> = sent
+                .iter()
+                .filter_map(|p| {
+                    p.uploaded.as_ref().map(|u| Attachment {
+                        path: u.path.clone(),
+                        name: if u.name.is_empty() {
+                            p.filename.clone()
+                        } else {
+                            u.name.clone()
+                        },
+                        mime: if u.mime.is_empty() {
+                            p.mime.clone()
+                        } else {
+                            u.mime.clone()
+                        },
+                        size: u.size,
+                    })
+                })
+                .collect();
             let about = pip_quote.as_ref().and_then(|q| q.session);
-            let fingerprint = format!("pip\u{0}{final_text}\u{0}{about:?}");
+            let attachment_paths = attachments
+                .iter()
+                .map(|a| a.path.as_str())
+                .collect::<Vec<_>>()
+                .join("\u{0}");
+            let fingerprint = format!("pip\u{0}{final_text}\u{0}{about:?}\u{0}{attachment_paths}");
             let request_id = match st.retry_requests.remove(&id) {
                 Some((kept_fingerprint, kept_id)) if kept_fingerprint == fingerprint => kept_id,
                 _ => pp_protocol::PocketClient::new_request_id(),
@@ -1081,7 +1228,7 @@ fn submit_pip_prompt(st: &mut DesktopState) {
                     conv_id: id,
                     text: prompt,
                     quotes: Vec::new(),
-                    attachments: Vec::new(),
+                    attachments: sent,
                     fingerprint,
                     from_pip: true,
                     pip_quote,
@@ -1093,6 +1240,7 @@ fn submit_pip_prompt(st: &mut DesktopState) {
                 mode: SendMode::Steer,
                 about,
                 request_id,
+                attachments,
             });
         } else {
             st.dispatch(AppAction::Submit {
@@ -1126,6 +1274,11 @@ pub(crate) fn restore_failed_pip_send(
         && st.pip_quote.is_none()
     {
         st.pip_quote = Some(Box::new(quote));
+    }
+    if !msg.attachments.is_empty() {
+        let list = st.pending_attachments.of_mut(conv_id);
+        let later = std::mem::replace(list, msg.attachments);
+        list.extend(later);
     }
     if !msg.text.is_empty() {
         if st.pip_edit.text.trim().is_empty() {
@@ -2253,5 +2406,125 @@ mod tests {
             "T-140: clicking pip-start-btn must dispatch TogglePip(true), got {cmds:?}"
         );
     }
+    #[test]
+    fn p213_pip_attach_chips_send_and_restore_on_failure() {
+        use std::path::PathBuf;
+
+        use pp_protocol::types::UploadedAttachment;
+
+        use crate::worker::BackendEvent;
+
+        let (st, mut rx) = pip_state();
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        // Attach opens a multi-file dialog owned by the PiP sheet.
+        rt.click("pip-attach-btn");
+        settle(&mut rt, 1.0);
+        assert!(
+            rt.file_dialog().is_some(),
+            "P-213: PiP attach must open a file dialog"
+        );
+        assert!(rt.file_dialog_multiple());
+        rt.resolve_file_dialog_files(Some(vec![PathBuf::from("/tmp/pip-a.txt")]))
+            .expect("answer file dialog");
+        settle(&mut rt, 1.5);
+
+        let cmds = drain(&mut rx);
+        let upload = cmds
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::UploadAttachment {
+                    conv_id,
+                    local_id,
+                    path,
+                } if *conv_id == PIP_ID => Some((*local_id, path.clone())),
+                _ => None,
+            })
+            .expect("P-213: attach must upload to PiP's conversation");
+        assert_eq!(upload.1, PathBuf::from("/tmp/pip-a.txt"));
+        let local_id = upload.0;
+
+        // An attachment still uploading blocks the send.
+        rt.update(|s, _| {
+            s.pip_edit.replace_text("look at this");
+        });
+        settle(&mut rt, 2.0);
+        rt.click("pip-ask-btn");
+        settle(&mut rt, 2.5);
+        let cmds = drain(&mut rx);
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::SubmitToPip { .. })),
+            "P-213: uploading attachment must block the PiP send: {cmds:?}"
+        );
+        assert_eq!(rt.state.pip_edit.text, "look at this");
+
+        // Upload lands: the chip shows under PiP's feed, not the main composer's list.
+        rt.update(move |s, _| {
+            s.apply_backend_event(BackendEvent::AttachmentUploaded {
+                conv_id: PIP_ID,
+                local_id,
+                result: Ok(UploadedAttachment {
+                    path: "/data/uploads/pip-a.txt".into(),
+                    name: "pip-a.txt".into(),
+                    mime: "text/plain".into(),
+                    size: 5,
+                }),
+                preview_bytes: None,
+            });
+        });
+        settle(&mut rt, 3.0);
+        assert!(has_key(&rt, "pip-attachments-row"));
+        assert!(has_key(&rt, "pending-att-remove-1"));
+
+        // Send carries the attachment with PiP's request.
+        rt.click("pip-ask-btn");
+        settle(&mut rt, 3.5);
+        let cmds = drain(&mut rx);
+        let (request_id, asked) = cmds
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::SubmitToPip {
+                    id,
+                    text,
+                    request_id,
+                    attachments,
+                    ..
+                } if *id == PIP_ID => Some((
+                    request_id.clone(),
+                    (text.clone(), attachments.clone()),
+                )),
+                _ => None,
+            })
+            .expect("P-213: PiP send must use SubmitToPip");
+        assert_eq!(asked.0, "look at this");
+        assert_eq!(asked.1.len(), 1);
+        assert_eq!(asked.1[0].path, "/data/uploads/pip-a.txt");
+        assert!(
+            rt.state.pending_attachments.of(PIP_ID).is_empty(),
+            "P-213: sent attachment leaves the PiP chips"
+        );
+        assert!(!has_key(&rt, "pending-att-remove-1"));
+
+        // A failed send gives the attachment back to PiP's chips.
+        rt.update(move |s, _| {
+            s.apply_backend_event(BackendEvent::SubmitFailed {
+                conv_id: PIP_ID,
+                request_id,
+                error: "network".into(),
+            });
+        });
+        settle(&mut rt, 4.0);
+        let restored = rt.state.pending_attachments.of(PIP_ID);
+        assert_eq!(restored.len(), 1, "P-213: failed send restores attachments");
+        assert_eq!(
+            restored[0].uploaded.as_ref().map(|u| u.path.as_str()),
+            Some("/data/uploads/pip-a.txt")
+        );
+        assert!(has_key(&rt, "pending-att-remove-1"));
+    }
+
 }
 

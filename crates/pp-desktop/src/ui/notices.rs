@@ -121,7 +121,7 @@ fn notice_top_offset(s: &DesktopState, main_rect: Option<[f32; 4]>) -> f32 {
 /// bar (on Home and workspace boards) so an info notice never covers the top bar or Home's
 /// "New session" button (X-209).
 fn notice_bottom_offset(s: &DesktopState, main_rect: Option<[f32; 4]>) -> f32 {
-    let viewport_h = rune::memo::layout_with("root-workspace", |r| r[3]);
+    let viewport_h = rune::memo::layout_with("root-workspace", |r| r[1] + r[3]);
     let in_chat = s.workspace_board.is_none() && s.app.active_room().is_some();
 
     if in_chat

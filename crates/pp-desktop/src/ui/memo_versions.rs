@@ -146,7 +146,24 @@ pub(super) fn rail_version(s: &DesktopState) -> u64 {
     s.app.user.name.hash(&mut h);
     crate::ui::account::rail_avatar_memo_key(s).hash(&mut h);
     s.workspace_board.is_some().hash(&mut h);
+    matches!(
+        s.workspace_board,
+        Some(crate::app_state::WorkspaceBoard::Running)
+    )
+    .hash(&mut h);
+    matches!(
+        s.workspace_board,
+        Some(crate::app_state::WorkspaceBoard::Subagents)
+    )
+    .hash(&mut h);
     (s.app.inspector == InspectorTab::Design).hash(&mut h);
+    (s.app.inspector as u8).hash(&mut h);
+    s.rail_pins.hash(&mut h);
+    matches!(
+        s.app.active_modal,
+        Some(pp_state::ActiveModal::Extensions) | Some(pp_state::ActiveModal::Artifacts)
+    )
+    .hash(&mut h);
     design_count(s, s.app.active_session).hash(&mut h);
     if s.app.sidebar_folded {
         // The folded rail lists the first sessions in shortcut order with their unread dots.

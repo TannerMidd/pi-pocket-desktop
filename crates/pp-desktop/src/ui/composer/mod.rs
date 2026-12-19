@@ -4,6 +4,7 @@ mod bars;
 mod mode;
 #[cfg(test)]
 pub(crate) use mode::open_mode_menu_without_focus_for_test;
+mod more;
 mod toolbar;
 mod trust_bar;
 
@@ -21,11 +22,12 @@ use rune_kit::{
     Badge, Kit, TextAreaMetrics, TextRole, headless,
 };
 
-use crate::app_state::{DesktopState, mentions_files};
+use crate::app_state::{DICTATION_HINT_TEXT, DesktopState, mentions_files};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
+pub(crate) use self::attachments::render_attachment_chips_for;
 use self::attachments::{render_inline_files_strip, render_pending_attachments_row};
 use self::autocomplete::{
     active_autocomplete_option_key, handle_composer_key_preview, render_autocomplete_popup,
@@ -39,6 +41,7 @@ use self::bars::{
     render_plan_bar, render_queued_inbox_strip_for_state, render_quote_strips,
 };
 pub(crate) use self::bars::{note_quote_selection, render_pip_quote_strip, render_reply_pill};
+pub(crate) use self::toolbar::render_mic_button;
 use self::toolbar::render_composer_toolbar;
 use self::trust_bar::render_trust_bar;
 
@@ -258,7 +261,10 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
     }
 
     // Native Rune multi-line TextArea
-    let placeholder = if busy {
+    let dictating = s.is_dictating_session(room_id);
+    let placeholder = if dictating {
+        "Listening…"
+    } else if busy {
         "Steer or queue a follow-up…"
     } else {
         "Ask Pi anything…"
@@ -275,6 +281,29 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
     );
 
     inner = inner.child(el().w_full().child(editor));
+
+    if dictating {
+        inner = inner.child(
+            row()
+                .key("composer-dictation-hint")
+                .role("status")
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .pt(4.0)
+                .child(
+                    el().size(7.0, 7.0)
+                        .radius(3.5)
+                        .fill(t.brand)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(DICTATION_HINT_TEXT)
+                        .font(k.ty.small)
+                        .color(t.muted),
+                ),
+        );
+    }
 
     // Inline `@file` "Send along" toggle chip when text contains @file path or file pill
     if shell_mode.is_none() && mentions_files(&s.composer_edit) {

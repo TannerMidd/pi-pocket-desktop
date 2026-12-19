@@ -1,15 +1,15 @@
 # Feature parity with the Pi Pocket web app
 
-Measured 2026-12-18 on `v0.1.0-alpha.1`, against the web app of `pi-pocket@0.36.1`.
+Measured 2026-12-19 on `v0.1.0-alpha.4` (commit `a9368a6`), against the web app of `pi-pocket@0.36.1`.
 
-**Overall: 90 %** (419 full, 23 partial, and 36 missing, of 478 measured features).
+**Overall: 96 %** (457 full, 13 partial, and 8 missing, of 478 measured features).
 
 ## Method
 
-- The base is a feature list made by reading the code of the web app and of this app. Each feature is 1 row: 499 rows. 20 rows are browser-only and do not apply, so 479 rows are web features.
+- The base is a feature list made by reading the code of the web app and of this app. Each feature is 1 row: 499 rows. 19 rows are browser-only and do not apply (20 originally; "Open in new tab" is counted as missing), leaving 480 web features.
 - A feature that is present counts 1, a partial feature counts 0.5, and a missing or broken feature counts 0.
-- 2 features were not checked and are not in the figure. If they counted as missing, the figure is 89 %.
-- Some features are counted lower than their fix suggests, because the desktop does only part of what the web does: third-party extension web pages (0: the app shows a notice and opens the web app), the design preview (0.5: a static picture, with Open in Browser), HTML and SVG code blocks (0.5: SVG has a preview, HTML does not run), and theme fonts (0.5: no ligatures).
+- 2 features were not checked and are not in the figure. If they counted as missing, the figure is still 96 % (96.56 %, rounded down).
+- Some features are counted lower than their fix suggests, because the desktop does only part of what the web does: third-party extension browser-JS UI (0: the app shows a notice and opens the web app; declarative slots and native ports count where present and stay 0.5 where third-party JS hooks remain unsupported), the Design canvas preview (0.5: a static picture, with Open in Browser) and interactive DOM editing tools (comments element pin picker, click-to-edit on rendered HTML, full-screen present mode: 0.5 each), HTML and SVG code blocks (0.5: SVG has a preview, HTML does not run), theme fonts (0.5: no code ligatures, a Rune upstream limit), and Appearance layout/motion options (0.5: PiP floating/board mode and Fluid spring motion omitted).
 - "Open in new tab" counts as missing.
 - Each percentage is (full + 0.5 × partial) ÷ measured features, rounded down.
 - The figure counts features, not defects. Defects found after the count (layout, keyboard, and platform details) are not in it. A 100 % area can still have defects.
@@ -20,21 +20,22 @@ Measured 2026-12-18 on `v0.1.0-alpha.1`, against the web app of `pi-pocket@0.36.
 |---|---:|---:|---:|---:|---:|---|
 | Models, providers, usage | 27 | 27 | 0 | 0 | 100 % | nothing in the list |
 | Inspector panels (Browser, Files, Changes) | 31 | 31 | 0 | 0 | 100 % | nothing in the list |
-| Composer | 40 | 38 | 1 | 1 | 96 % | extension buttons in the message box |
-| Transcript, approvals, and cards | 129 | 117 | 10 | 2 | 94 % | reactions, the Ask someone sheet, parts of extension surfaces |
-| Settings, account, people | 46 | 42 | 2 | 2 | 93 % | notification settings, the local models sheet |
-| Linked sessions and agents | 49 | 45 | 2 | 2 | 93 % | PiP attachments, voice assistant mode |
-| App shell, Home, launcher, shortcuts, notifications | 39 | 35 | 2 | 2 | 92 % | rail pins, panel layout for each session |
-| Sessions and sidebar | 64 | 57 | 2 | 5 | 90 % | folder picker options, extension row actions |
-| Extensions (sheet, gallery, extension UI) | 22 | 15 | 0 | 7 | 68 % | third-party extension UI, gallery share and review |
-| Looks and themes | 10 | 6 | 1 | 3 | 65 % | layout options, ligatures, status line order |
-| Design canvas | 15 | 6 | 3 | 6 | 50 % | editing tools, design system editor |
-| Voice and speech | 6 | 0 | 0 | 6 | 0 % | not in this alpha |
+| App shell, Home, launcher, shortcuts, notifications | 39 | 39 | 0 | 0 | 100 % | nothing in the measured list (2 rows unmeasured) |
+| Composer | 40 | 39 | 1 | 0 | 98 % | third-party composer extension buttons, UI order editor |
+| Transcript, approvals, and cards | 129 | 126 | 2 | 1 | 98 % | voice assistant turns, HTML code-fence execution, third-party surface components |
+| Settings, account, people | 46 | 44 | 2 | 0 | 97 % | Pocket Models sheet (Pippen, local Pulse classifier), third-party extension menu hooks |
+| Linked sessions and agents | 49 | 48 | 0 | 1 | 97 % | voice assistant mode |
+| Sessions and sidebar | 64 | 61 | 1 | 2 | 96 % | "Open in new tab", third-party extension row and select-bar actions |
+| Extensions (sheet, gallery, extension UI) | 22 | 20 | 1 | 1 | 93 % | third-party browser-JS extension UI, direct `?ext=` web screen addresses |
+| Looks and themes | 10 | 8 | 2 | 0 | 90 % | code ligatures, PiP floating/board mode, Fluid spring motion |
+| Design canvas | 15 | 11 | 4 | 0 | 86 % | interactive HTML preview, DOM element pin picker, click-to-edit on rendered HTML, full-screen present mode |
+| Voice and speech | 6 | 3 | 0 | 3 | 50 % | spoken replies (Pippen), voice assistant mode settings, Pippen setup sheet (Hush dictation, Hush setup sheet, and the PiP attachments draft row in this section are present) |
 
 ## Not in this alpha
 
-- Voice: dictation, spoken replies, the voice assistant mode, and the local models (Pocket Models) sheet.
-- The Design canvas editing tools: device sizes, compare, present, comments, the text edit and tweak docks, and design system publish and export.
-- Third-party extension web pages: the app shows a notice and opens the web app. The extension page address is also not in this alpha.
+- Voice beyond Hush dictation: spoken replies (TTS / Pippen), voice assistant mode (`/api/pip/ask`, hold-to-talk shortcut), the Pippen setup sheet, and the unified Pocket Models sheet (local Pulse classifier setup). Native Hush dictation (mic button, `Alt+V`, streaming) and the Hush setup sheet (Lite Moonshine, Accurate Parakeet v2, and Multilingual Parakeet TDT 0.6B v3 tiers) are in this alpha.
+- Interactive browser-side Design canvas tools: live interactive HTML preview, DOM element pin picker for comments, click-to-edit text on rendered HTML, and full-screen present mode (handled via Open in Browser / Present in Browser). Native Design Studio tools (viewports/swap/zoom, version compare, Tweaks and Text edits docks, deck slide bar, batch comment resolve, design system editor, publish docs, and export code) are in this alpha.
+- Third-party extension browser-JS UI: the app shows a notice and opens the web app. Direct `?ext=` extension page addresses are also not in this alpha.
+- "Open in new tab" / split view, HTML code-fence execution, code ligatures (Rune upstream), and Appearance PiP floating/board mode and Fluid spring motion.
 
-Planned for the next release: the design system editor, notification settings, and the status line item order.
+Being worked on or deferred: spoken replies and voice assistant mode (deferred until the owner says otherwise), direct `?ext=` web addresses in `pi-pocket`, and code ligatures in Rune.

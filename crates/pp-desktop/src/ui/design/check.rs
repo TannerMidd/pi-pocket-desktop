@@ -62,7 +62,7 @@ pub(super) fn render_check_tab(
     };
 
     let ver = active_version.unwrap_or_else(|| art.latest_version());
-    let vp_str = s.design.viewport.as_api_str().to_string();
+    let vp_str = s.design.check_viewport_api_str().to_string();
     let scheme_opt = s.design.backdrop.color_scheme_arg().map(str::to_string);
 
     let mut actions = row()
@@ -147,7 +147,10 @@ pub(super) fn render_check_tab(
                     st.insert_into_composer(msg);
                     st.app.push_notice(
                         "info",
-                        format!("Placed {} design findings in composer", findings_cloned.len()),
+                        format!(
+                            "Placed {} design findings in composer",
+                            findings_cloned.len()
+                        ),
                     );
                 },
             ));
@@ -394,7 +397,14 @@ fn render_finding_card(
         .gap(6.0)
         .items_center()
         .flex_wrap()
-        .child(pill_badge(&finding.rule, accent, soft, accent.alpha(0.38), k, t));
+        .child(pill_badge(
+            &finding.rule,
+            accent,
+            soft,
+            accent.alpha(0.38),
+            k,
+            t,
+        ));
 
     if finding.fixable && !is_accepted {
         head = head.child(pill_badge(
@@ -458,7 +468,14 @@ fn render_finding_card(
         .gap(5.0)
         .radius(t.r_card)
         .fill(if is_accepted { t.well } else { t.card })
-        .border(1.0, if is_accepted { t.hair } else { accent.alpha(0.32) })
+        .border(
+            1.0,
+            if is_accepted {
+                t.hair
+            } else {
+                accent.alpha(0.32)
+            },
+        )
         .child(head)
         .child(
             text(&finding.message)
@@ -468,7 +485,11 @@ fn render_finding_card(
                 .flow(),
         );
 
-    if let Some(sug) = finding.suggestion.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(sug) = finding
+        .suggestion
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         card = card.child(
             row()
                 .w_full()
@@ -477,7 +498,14 @@ fn render_finding_card(
                 .flex_wrap()
                 .items_center()
                 .child(text("Suggestion:").font(k.ty.small_medium).color(t.muted))
-                .child(pill_badge(sug, t.brand, t.brand_soft, t.brand.alpha(0.4), k, t)),
+                .child(pill_badge(
+                    sug,
+                    t.brand,
+                    t.brand_soft,
+                    t.brand.alpha(0.4),
+                    k,
+                    t,
+                )),
         );
     }
 

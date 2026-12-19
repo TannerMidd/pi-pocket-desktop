@@ -4,13 +4,12 @@ use pp_state::{AppAction, Priority, SidebarTab};
 use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
-use crate::app_state::{DesktopState, Overlay};
+use crate::app_state::DesktopState;
+use crate::ext_ui::slots::{run_session_ext_action, session_select_actions};
 use crate::theme_kit::PocketTokens;
 use crate::ui::boards::can_steer;
 use crate::ui::icons;
-use crate::ui::overlays::is_owner;
 use crate::ui::sheets_settings::widgets::sheet_button;
-use crate::worker::BackendCommand;
 
 use super::groups::mark_group_all_read;
 use super::row::clear_selection_anchor;
@@ -53,10 +52,11 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
 
     let action_btn = |key: &'static str,
                       label: &'static str,
+                      help: Option<String>,
                       danger: bool,
                       on_click: Box<dyn Fn(&mut DesktopState)>|
      -> El {
-        let visual = el()
+        let mut visual = el()
             .key(key)
             .min_h(24.0)
             .px(7.0)
@@ -82,6 +82,9 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                     .font(k.ty.small_medium)
                     .color(if danger { t.err } else { t.text }),
             );
+        if let Some(tip) = help {
+            visual = visual.help(tip);
+        }
         sheet_button(visual, label, false, k, move |st: &mut DesktopState| {
             on_click(st);
         })
@@ -94,6 +97,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
         actions_row = actions_row.child(action_btn(
             "select-bar-archive",
             if restoring { "Unarchive" } else { "Archive" },
+            None,
             false,
             Box::new(move |st: &mut DesktopState| {
                 let target_archived = !restoring;
@@ -119,6 +123,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
         actions_row = actions_row.child(action_btn(
             "select-bar-pin",
             if all_pinned { "Unpin" } else { "Pin" },
+            None,
             false,
             Box::new(move |st: &mut DesktopState| {
                 if all_pinned {
@@ -140,6 +145,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
         actions_row = actions_row.child(action_btn(
             "select-bar-mark-read",
             "Mark read",
+            None,
             false,
             Box::new(move |st: &mut DesktopState| {
                 let had_local_unread = unread_ids
@@ -156,31 +162,20 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
         ));
     }
 
-    let ids_tags = selected_ids.clone();
-    actions_row = actions_row.child(action_btn(
-        "select-bar-tags",
-        "Tags",
-        false,
-        Box::new(move |st: &mut DesktopState| {
-            st.tag_edit_ids = ids_tags.clone();
-            st.tag_edit_input.clear();
-            st.open_overlay(Overlay::EditTags);
-        }),
-    ));
-
-    if is_owner(s) {
-        let ids_cleanup = selected_ids;
+    // Extension bulk actions (`pocket.sessionAction`, P-013)
+    for action in session_select_actions(s) {
+        let ids_for_action = selected_ids.clone();
+        let kind = action.kind;
         actions_row = actions_row.child(action_btn(
-            "select-bar-cleanup",
-            "Clean up",
-            true,
+            action.key,
+            action.label,
+            Some(action.select_bar_tooltip()),
+            action.danger,
             Box::new(move |st: &mut DesktopState| {
-                st.open_overlay(Overlay::SessionCleanup);
-                st.send_command(BackendCommand::CleanupPlan {
-                    ids: Some(ids_cleanup.clone()),
-                    older_than_days: None,
-                });
-                st.send_command(BackendCommand::CleanupJob);
+                st.app.multi_selected.clear();
+                clear_selection_anchor();
+                st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                run_session_ext_action(st, kind, ids_for_action.clone());
             }),
         ));
     }

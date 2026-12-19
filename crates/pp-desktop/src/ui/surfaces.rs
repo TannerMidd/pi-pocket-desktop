@@ -90,6 +90,25 @@ pub fn render_surface_card(
         .child(header)
         .child(body);
 
+    if let Some(err) = s.surface_error.get(&surface.id) {
+        card_col = card_col.child(
+            row()
+                .key(format!("{pane_key}-surf-{}-error", surface.id))
+                .role("alert")
+                .w_full()
+                .min_w(0.0)
+                .px(16.0)
+                .py(9.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .child(
+                    text(err.as_str())
+                        .font(k.ty.small)
+                        .color(t.err)
+                        .wrap(),
+                ),
+        );
+    }
+
     if let Some(footer_el) = render_surface_footer(surface, pane_key, k, &t) {
         card_col = card_col.child(footer_el);
     }
@@ -162,6 +181,11 @@ impl<'a> SurfaceRenderCtx<'a> {
             state.enabled = false;
         }
         state
+    }
+
+    /// Whether a request for `key` on this surface is on its way (P-112).
+    fn busy(&self, key: &str) -> bool {
+        self.state.surface_is_busy(&self.surface.id, key)
     }
 
     /// The visible line that says why a control is off, or nothing.
@@ -400,24 +424,71 @@ fn render_surface_footer(
         None
     };
 
-    hint.map(|(icon, msg, color)| {
-        row()
-            .key(format!("{pane_key}-surf-{}-foot", surface.id))
-            .w_full()
-            .px(16.0)
-            .py(9.0)
-            .gap(7.0)
+    let has_unsupported_ext =
+        crate::ext_ui::surfaces::has_unsupported_extension_component(surface);
+    if hint.is_none() && !has_unsupported_ext {
+        return None;
+    }
+
+    let mut foot = row()
+        .key(format!("{pane_key}-surf-{}-foot", surface.id))
+        .w_full()
+        .min_w(0.0)
+        .px(16.0)
+        .py(9.0)
+        .gap(7.0)
+        .items_center()
+        .flex_wrap()
+        .fill(t.well.alpha(0.65))
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
+
+    if let Some((icon, msg, color)) = hint {
+        foot = foot.child(icons::svg(icon, 12.5, color)).child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(msg).font(k.ty.small).color(color).wrap()),
+        );
+    } else {
+        foot = foot.child(
+            col().grow(1.0).min_w(0.0).child(
+                text("This card includes an extension component that runs in the web app.")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .wrap(),
+            ),
+        );
+    }
+
+    if has_unsupported_ext {
+        let open_body = row()
+            .key(format!("{pane_key}-surf-{}-open-web", surface.id))
+            .min_h(24.0)
+            .px(9.0)
+            .py(4.0)
+            .gap(5.0)
             .items_center()
-            .fill(t.well.alpha(0.65))
-            .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-            .child(icons::svg(icon, 12.5, color))
+            .radius(t.r_control)
+            .fill(t.card_raised)
+            .border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover)
+            .help("Open this session in the web app")
+            .child(icons::svg(&icons::ARROW_UP_RIGHT, 11.5, t.link).a11y_hidden())
             .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .child(text(msg).font(k.ty.small).color(color).wrap()),
-            )
-    })
+                text(crate::ext_ui::OPEN_IN_WEB_LABEL)
+                    .font(k.ty.small_medium)
+                    .color(t.text),
+            );
+        foot = foot.child(crate::ui::sheets_settings::widgets::sheet_button(
+            open_body,
+            crate::ext_ui::OPEN_IN_WEB_LABEL,
+            false,
+            k,
+            crate::ext_ui::open_in_web_app,
+        ));
+    }
+
+    Some(foot)
 }
 
 fn extract_final_note_text(val: &Value) -> Option<String> {
@@ -466,7 +537,28 @@ fn render_node(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, depth: usize) -> El {
         "TextField" => render_text_field(ctx, comp_id, comp),
         "Table" => render_table(ctx, comp_id, comp),
         "Status" => render_status(ctx, comp_id, comp),
-        _ => render_extension_fallback(ctx, comp_id, comp, comp_type),
+        _ => {
+            if comp_type.starts_with("x.") {
+                let ControlState { enabled, why } = ctx.control(comp_id, comp);
+                if let Some(rendered) = crate::ext_ui::surfaces::try_render_extension_component(
+                    ctx.state,
+                    ctx.conv_id,
+                    ctx.surface,
+                    ctx.scope,
+                    comp_id,
+                    comp,
+                    comp_type,
+                    enabled,
+                    &why,
+                    ctx.pane_key,
+                    ctx.k,
+                    ctx.t,
+                ) {
+                    return with_why(ctx, comp_id, rendered, &why);
+                }
+            }
+            render_extension_fallback(ctx, comp_id, comp, comp_type)
+        }
     }
 }
 
@@ -654,6 +746,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
     }
 
     let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let busy = ctx.busy(comp_id);
     let confirm_text = comp
         .get("action")
         .and_then(|a| a.get("event"))
@@ -698,6 +791,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
         .role("button")
         .label(label.clone())
         .disabled(!enabled)
+        .busy(busy)
         .px(12.0)
         .py(9.0)
         .gap(9.0)
@@ -919,12 +1013,14 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
     let pv = ctx.surface.pv;
     let bind_owned = bind.to_string();
 
+    let busy = ctx.busy(bind);
     let mut item = row()
         .key(ctx.key(comp_id, "chk"))
         .role("checkbox")
         .label(label.clone())
         .checked(checked)
         .disabled(!enabled)
+        .busy(busy)
         .w_full()
         .min_w(0.0)
         .px(6.0)
@@ -1029,11 +1125,13 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
         label.clone()
     };
 
+    let busy = ctx.busy(bind);
     let mut wrapper = col()
         .key(ctx.key(comp_id, "picker"))
         .w_full()
         .min_w(0.0)
-        .gap(6.0);
+        .gap(6.0)
+        .busy(busy);
 
     if !label.is_empty() {
         wrapper = wrapper.child(
@@ -1365,11 +1463,13 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
             });
     }
 
+    let busy = ctx.busy(bind);
     let mut field = col()
         .key(ctx.key(comp_id, "field"))
         .w_full()
         .min_w(0.0)
-        .gap(5.0);
+        .gap(5.0)
+        .busy(busy);
 
     if !label.is_empty() {
         field = field.child(
@@ -1514,12 +1614,14 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
             let surface_id = ctx.surface.id.clone();
             let pv = ctx.surface.pv;
 
+            let busy = ctx.busy(&cell_path);
             let mut pick_cell = row()
                 .key(ctx.key(comp_id, &format!("sel-{r_idx}")))
                 .role("checkbox")
                 .label(format!("Select row {}", r_idx + 1))
                 .checked(checked)
                 .disabled(!enabled)
+                .busy(busy)
                 .size(24.0, 24.0)
                 .center()
                 .child(checkbox_glyph(checked, enabled, ctx.k, ctx.t));
@@ -1781,6 +1883,12 @@ fn set_surface_value(
         .entry(surface_id.clone())
         .or_default()
         .insert(path.clone(), value.clone());
+    st.surface_pending_until
+        .entry(surface_id.clone())
+        .or_default()
+        .remove(&path);
+    st.set_surface_busy(&surface_id, &path);
+    st.surface_error.remove(&surface_id);
     let mut set = HashMap::new();
     set.insert(path, value);
     st.dispatch(AppAction::ActSurface {
@@ -1799,6 +1907,9 @@ fn flush_and_dispatch_event(
     pv: u64,
     comp_id: String,
 ) {
+    if st.surface_is_busy(&surface_id, &comp_id) {
+        return;
+    }
     let mut merged: HashMap<String, Value> = st
         .surface_pending
         .get(&surface_id)
@@ -1843,6 +1954,8 @@ fn flush_and_dispatch_event(
     }
 
     let set_payload = (!merged.is_empty()).then_some(merged);
+    st.set_surface_busy(&surface_id, &comp_id);
+    st.surface_error.remove(&surface_id);
     st.dispatch(AppAction::ActSurface {
         id: conv_id,
         surface_id,
@@ -2462,5 +2575,91 @@ mod tests {
         assert_eq!(slash.label.as_deref(), Some("Open good.com"));
         rt.click(&format!("t-surf-{SID}-slash-open-btn"));
         assert_eq!(rt.take_url_requests(), ["https://good.com/.evil.com/"]);
+    }
+
+    #[test]
+    fn p112_pending_value_clears_by_server_rev_not_every_view() {
+        let mut rt = run(fixture(&all(true)), 900.0);
+        rt.click(&format!("t-surf-{SID}-chk-chk"));
+        rt.frame(2.0);
+        assert!(rt.state.surface_is_busy(SID, "/ok"));
+        assert_eq!(
+            rt.state.surface_pending.get(SID).and_then(|p| p.get("/ok")),
+            Some(&Value::Bool(true))
+        );
+
+        // A view of the old revision keeps the optimistic value.
+        rt.update(|st, _| st.prune_surface_pending());
+        assert_eq!(
+            rt.state.surface_pending.get(SID).and_then(|p| p.get("/ok")),
+            Some(&Value::Bool(true)),
+            "a view before the server accepted the set must not drop it"
+        );
+
+        // The accepted revision has not arrived on the surface yet.
+        rt.update(|st, _| {
+            st.apply_backend_event(crate::worker::BackendEvent::SurfaceActed {
+                conv_id: ROOM,
+                surface_id: SID.into(),
+                rev: 2,
+            });
+        });
+        assert!(!rt.state.surface_is_busy(SID, "/ok"));
+        assert_eq!(
+            rt.state.surface_pending.get(SID).and_then(|p| p.get("/ok")),
+            Some(&Value::Bool(true)),
+            "pending stays until the view reaches the accepted rev"
+        );
+
+        // The surface reaches rev 2: the value is cleared.
+        rt.update(|st, _| {
+            if let Some(room) = st.app.rooms.get_mut(&ROOM)
+                && let Some(surface) = room.surfaces.get_mut(SID)
+            {
+                surface.rev = 2;
+            }
+            st.prune_surface_pending();
+        });
+        assert!(
+            rt.state
+                .surface_pending
+                .get(SID)
+                .is_none_or(HashMap::is_empty),
+            "the server rev clears the pending value"
+        );
+    }
+
+    #[test]
+    fn p112_failed_action_clears_pending_and_shows_error_line() {
+        let mut rt = run(fixture(&all(true)), 900.0);
+        rt.click(&format!("t-surf-{SID}-chk-chk"));
+        rt.frame(2.0);
+        assert!(rt.state.surface_pending.contains_key(SID));
+        rt.update(|st, _| {
+            st.apply_backend_event(crate::worker::BackendEvent::SurfaceActionFailed {
+                conv_id: ROOM,
+                surface_id: SID.into(),
+                error: "That did not work".into(),
+            });
+        });
+        assert!(
+            rt.state
+                .surface_pending
+                .get(SID)
+                .is_none_or(HashMap::is_empty),
+            "a failed request drops its pending value"
+        );
+        assert!(!rt.state.surface_is_busy(SID, "/ok"));
+        rt.invalidate();
+        rt.frame(2.5);
+        let err = find(&rt, "error");
+        assert_eq!(err.role, "alert");
+        assert!(
+            texts(&rt)
+                .iter()
+                .any(|t| t == "That did not work"),
+            "the error line shows the failure: {:?}",
+            texts(&rt)
+        );
     }
 }

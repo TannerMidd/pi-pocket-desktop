@@ -138,6 +138,16 @@ pub(super) fn render_approval_card(
         );
     }
 
+    if !crate::ui::boards::can_steer(s) {
+        return card.child(
+            text("Waiting for someone who can steer to answer.")
+                .key(format!("{pane_key}-appr-{aid}-waiting"))
+                .font(k.ty.small)
+                .color(t.muted)
+                .wrap(),
+        );
+    }
+
     let deny_id = approval.id.clone();
     let allow_id = approval.id.clone();
 
@@ -239,6 +249,7 @@ pub(super) fn respond_approval_with_values(
     for room in state.app.rooms.values_mut() {
         room.approvals.retain(|a| a.id != id);
     }
+    state.save_prefs();
     for sess in &mut state.app.sessions {
         if sess.approval.as_ref().is_some_and(|a| a.id == id) {
             sess.approval = None;
@@ -511,6 +522,37 @@ mod a11y4_tests {
         check_tab_order_focus_ring_and_return_deny();
         check_space_activates_allow();
         check_own_call_disabled_allow_uses_t121_pattern();
+    }
+
+    #[test]
+    fn p110_viewer_cannot_see_approval_buttons() {
+        let (mut st, _rx) = chat_approval_state();
+        st.app.user.role = "viewer".into();
+        let rt = run(st, VIEW);
+        let keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .collect();
+        for key in ["primary-appr-appr-901-deny", "primary-appr-appr-901-allow"] {
+            assert!(
+                !keys.iter().any(|k| k == key),
+                "a viewer must not see the approval button `{key}`"
+            );
+        }
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text.clone())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Waiting for someone who can steer to answer."),
+            "a viewer sees who answers: {texts:?}"
+        );
     }
 
     #[inline(never)]

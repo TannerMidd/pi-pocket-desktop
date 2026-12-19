@@ -1,11 +1,13 @@
-use pp_protocol::types::{ConversationId, SessionListItem};
-use pp_state::AppAction;
+use std::collections::{HashMap, HashSet};
+
+use pp_protocol::types::{ConversationId, PeekSummary, SessionListItem};
+use pp_state::{AppAction, Priority, folder_color_hex};
 use rune::{Color, Cursor, El, Icon, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::boards::{can_steer, is_own_call, whole_on_tile};
 use crate::ui::icons;
 
@@ -18,24 +20,342 @@ use super::widgets::{
 // Peeks Tab
 // ---------------------------------------------------------------------------
 
-/// The sessions that the Peeks tab shows: up to 12 non-archived sessions other than the active one.
-pub(crate) fn peek_candidate_ids(s: &DesktopState) -> Vec<ConversationId> {
-    s.app
-        .sessions
-        .iter()
-        .filter(|sess| !sess.is_archived() && Some(sess.id) != s.app.active_session)
-        .take(12)
-        .map(|sess| sess.id)
-        .collect()
+/// At most this many subagent rows show under a tile; the rest are counted.
+const PEEK_AGENT_ROWS: usize = 3;
+
+fn subagent_count(sess: &SessionListItem, state: &str) -> u32 {
+    sess.subagents
+        .as_ref()
+        .and_then(|counts| counts.get(state).copied())
+        .unwrap_or(0)
 }
 
-pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
-    let candidates: Vec<&SessionListItem> = s
+/// Where a session's tile sits: what needs a person, what works, what finished unseen, pinned, then
+/// the session just left (web `peeks.js` `rank`).
+fn peek_rank(sess: &SessionListItem, priority: &Priority<'_>, pinned: bool) -> u8 {
+    if sess.waiting || subagent_count(sess, "waiting") > 0 {
+        0
+    } else if sess.busy || subagent_count(sess, "working") > 0 {
+        1
+    } else if priority.finished_unseen(sess) {
+        2
+    } else if pinned {
+        3
+    } else {
+        4
+    }
+}
+
+/// The sessions that the Peeks tab shows (web `peeks.js` `peekTiles`): non-archived sessions other
+/// than the active one that wait, work, have subagents at work, finished unseen, are pinned, or
+/// were just left. The order stays stable while tiles remain, as web's `slots`.
+pub(crate) fn peek_candidate_ids(s: &DesktopState) -> Vec<ConversationId> {
+    let priority = Priority::new(&s.app);
+    let pinned: HashSet<ConversationId> = s.app.pinned_sessions.iter().copied().collect();
+    let shown: Vec<&SessionListItem> = s
         .app
         .sessions
         .iter()
-        .filter(|sess| !sess.is_archived() && Some(sess.id) != s.app.active_session)
-        .take(12)
+        .filter(|sess| {
+            !sess.is_archived()
+                && Some(sess.id) != s.app.active_session
+                && (sess.busy
+                    || sess.waiting
+                    || subagent_count(sess, "working") > 0
+                    || subagent_count(sess, "waiting") > 0
+                    || priority.finished_unseen(sess)
+                    || pinned.contains(&sess.id)
+                    || Some(sess.id) == s.last_left_session)
+        })
+        .collect();
+    let shown_ids: HashSet<ConversationId> = shown.iter().map(|sess| sess.id).collect();
+    let mut slots = s.peek_slots.borrow_mut();
+
+    // The active session may still have a slot: put the session just left in its place.
+    if let Some(open) = s.app.active_session
+        && let Some(left) = s.last_left_session
+        && left != open
+        && let Some(at) = slots.iter().position(|id| *id == open)
+    {
+        slots[at] = left;
+    }
+
+    slots.retain(|id| shown_ids.contains(id));
+    let placed: HashSet<ConversationId> = slots.iter().copied().collect();
+    let mut fresh: Vec<&SessionListItem> = shown
+        .iter()
+        .copied()
+        .filter(|sess| !placed.contains(&sess.id))
+        .collect();
+    fresh.sort_by_key(|sess| peek_rank(sess, &priority, pinned.contains(&sess.id)));
+    slots.extend(fresh.iter().map(|sess| sess.id));
+
+    slots.clone()
+}
+
+/// One subagent at work in a peek tile.
+struct PeekAgentRow {
+    conversation_id: ConversationId,
+    name: String,
+    waiting: bool,
+    doing: String,
+    asks: usize,
+}
+
+fn value_conversation_id(value: &serde_json::Value) -> Option<ConversationId> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+/// The conversation ids of the subagents at work in `peek`, in display order: those waiting on
+/// an approval first, as the tile's calls list them.
+pub(crate) fn peek_agent_ids(peek: &PeekSummary) -> Vec<ConversationId> {
+    let mut agents: Vec<(usize, usize, ConversationId)> = peek
+        .agents
+        .iter()
+        .enumerate()
+        .filter_map(|(index, agent)| {
+            let cid = agent.get("conversationId").and_then(value_conversation_id)?;
+            let asks = peek
+                .approvals
+                .iter()
+                .position(|a| a.conversation_id == cid)
+                .unwrap_or(usize::MAX);
+            Some((asks, index, cid))
+        })
+        .collect();
+    agents.sort_by_key(|(asks, index, _)| (*asks, *index));
+    agents.into_iter().map(|(_, _, cid)| cid).collect()
+}
+
+fn approval_words(tool: &str, subject: &str) -> String {
+    if subject.trim().is_empty() {
+        tool.trim().to_string()
+    } else {
+        format!("{} {}", tool.trim(), subject.trim())
+    }
+}
+
+/// The subagents at work in `peek`, with what each does now (web `peeks.js` `agentsOf` and
+/// `agent-now.js` `nowDoing`). Those waiting on an approval come first, in the order the tile
+/// lists the session's calls.
+fn peek_agent_rows(s: &DesktopState, peek: &PeekSummary) -> Vec<PeekAgentRow> {
+    let mut rows = Vec::new();
+    for agent in &peek.agents {
+        let Some(conversation_id) = agent.get("conversationId").and_then(value_conversation_id)
+        else {
+            continue;
+        };
+        let name = agent
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("Subagent")
+            .to_string();
+        let asked = agent
+            .get("asked")
+            .and_then(|v| v.as_str())
+            .filter(|a| !a.trim().is_empty());
+        let asks = peek
+            .approvals
+            .iter()
+            .position(|a| a.conversation_id == conversation_id);
+        let parent_call = asks.map(|idx| &peek.approvals[idx]);
+        let embedded_call = agent
+            .get("approval")
+            .filter(|v| v.is_object())
+            .map(|v| {
+                let tool = v.get("tool").and_then(|t| t.as_str()).unwrap_or("");
+                let subject = v.get("subject").and_then(|t| t.as_str()).unwrap_or("");
+                approval_words(tool, subject)
+            })
+            .filter(|text| !text.is_empty());
+        let own_peek = s.app.peeks.get(&conversation_id);
+        let own_call = own_peek.and_then(|p| p.approvals.first());
+        let embedded_waiting = agent.get("waiting").and_then(|v| v.as_bool()) == Some(true);
+        let waiting = parent_call.is_some()
+            || embedded_waiting
+            || embedded_call.is_some()
+            || own_call.is_some();
+        let doing = if let Some(call) = parent_call {
+            approval_words(&call.tool, &call.subject)
+        } else if let Some(words) = embedded_call {
+            words
+        } else if let Some(call) = own_call {
+            approval_words(&call.tool, &call.subject)
+        } else if agent.get("limited").is_some_and(|v| !v.is_null()) {
+            "Waiting to retry".to_string()
+        } else if let Some(own) = own_peek {
+            if let Some(line) = own.lines.last()
+                && let Some((source, preview)) = peek_line_preview(line)
+            {
+                match source {
+                    Some(source) => format!("{source}: {preview}"),
+                    None => preview,
+                }
+            } else {
+                "Thinking…".to_string()
+            }
+        } else if let Some(asked) = asked {
+            format!("Working on: {asked}")
+        } else {
+            "Working…".to_string()
+        };
+        rows.push(PeekAgentRow {
+            conversation_id,
+            name,
+            waiting,
+            doing,
+            asks: asks.unwrap_or(usize::MAX),
+        });
+    }
+    rows.sort_by_key(|row| (row.asks == usize::MAX && row.waiting, row.asks));
+    rows
+}
+
+fn render_peek_agents(
+    s: &DesktopState,
+    sid: ConversationId,
+    sess: &SessionListItem,
+    peek: Option<&PeekSummary>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
+    let rows = peek
+        .map(|p| peek_agent_rows(s, p))
+        .filter(|rows| !rows.is_empty())?;
+    let folder = color_u32(folder_color_hex(&sess.cwd));
+    let shown_count = rows.len().min(PEEK_AGENT_ROWS);
+    let mut list = col()
+        .key(format!("peek-agents-{sid}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0);
+    for agent in &rows[..shown_count] {
+        let cid = agent.conversation_id;
+        let dot = if agent.waiting { t.warn } else { folder };
+        let state_label = if agent.waiting {
+            "needs approval"
+        } else {
+            "working"
+        };
+        let doing = truncate_chars(&agent.doing, 140);
+        let row_label = format!("{}: {} — {}", agent.name, state_label, doing);
+        list = list.child(
+            col()
+                .key(format!("peek-agent-{sid}-{cid}"))
+                .w_full()
+                .min_w(0.0)
+                .px(7.0)
+                .py(5.0)
+                .gap(3.0)
+                .radius(t.r_row)
+                .fill(t.card_raised)
+                .hover_fill(t.card)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(row_label)
+                .on_press(move |st: &mut DesktopState| st.open_subagent(cid))
+                .child(
+                    row()
+                        .key(format!("peek-agent-head-{sid}-{cid}"))
+                        .w_full()
+                        .gap(5.0)
+                        .items_center()
+                        .child(el().size(6.0, 6.0).radius(t.r_pill).fill(dot))
+                        .child(
+                            text(agent.name.clone())
+                                .font(k.ty.small_medium)
+                                .color(t.text)
+                                .grow(1.0)
+                                .fluid()
+                                .truncate(),
+                        )
+                        .child(
+                            text(state_label)
+                                .font(k.ty.small)
+                                .color(if agent.waiting { t.warn } else { t.muted })
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    text(doing)
+                        .key(format!("peek-agent-doing-{sid}-{cid}"))
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                ),
+        );
+    }
+    if rows.len() > shown_count {
+        let more = &rows[shown_count..];
+        let waiting_more = more.iter().filter(|row| row.waiting).count();
+        let first_more = more[0].conversation_id;
+        let count_label = format!("{} more", more.len());
+        let wait_label = if waiting_more > 0 {
+            format!(
+                "{waiting_more} {} approval",
+                if waiting_more == 1 { "needs" } else { "need" }
+            )
+        } else {
+            String::new()
+        };
+        let row_label = if wait_label.is_empty() {
+            format!("{} — see all subagents", count_label)
+        } else {
+            format!("{} — {} — see all subagents", count_label, wait_label)
+        };
+        let mut more_row = row()
+            .key(format!("peek-agents-more-{sid}"))
+            .w_full()
+            .gap(6.0)
+            .items_center()
+            .px(7.0)
+            .py(4.0)
+            .radius(t.r_row)
+            .fill(t.card_raised)
+            .hover_fill(t.card)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(row_label)
+            .on_press(move |st: &mut DesktopState| {
+                st.subagents_board_selected = Some(first_more);
+                st.open_workspace_board(WorkspaceBoard::Subagents);
+            })
+            .child(
+                text(count_label)
+                    .font(k.ty.small_medium)
+                    .color(t.body)
+                    .fluid()
+                    .truncate(),
+            );
+        if !wait_label.is_empty() {
+            more_row = more_row.child(
+                text(wait_label)
+                    .font(k.ty.small)
+                    .color(t.warn)
+                    .truncate(),
+            );
+        }
+        list = list.child(more_row);
+    }
+    Some(list)
+}
+
+pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let candidate_ids = peek_candidate_ids(s);
+    let by_id: HashMap<ConversationId, &SessionListItem> =
+        s.app.sessions.iter().map(|sess| (sess.id, sess)).collect();
+    let candidates: Vec<&SessionListItem> = candidate_ids
+        .iter()
+        .filter_map(|id| by_id.get(id).copied())
         .collect();
 
     let peek_ids: Vec<ConversationId> = candidates.iter().map(|sess| sess.id).collect();
@@ -282,6 +602,10 @@ fn render_peek_card(
                     .child(body),
             );
         }
+    }
+
+    if let Some(agents) = render_peek_agents(s, sid, sess, peek, k, t) {
+        card = card.child(agents);
     }
 
     let mut showed_approval_open = false;
@@ -546,7 +870,11 @@ fn render_peek_card(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use pp_protocol::types::{ConversationId, PeekSummary, SessionApprovalBrief, SessionListItem};
+
+    use super::peek_candidate_ids;
     use pp_state::{AppAction, InspectorTab, RoomState};
     use rune::{Env, Runtime};
     use serde_json::json;
@@ -618,6 +946,7 @@ mod tests {
         let mut st = DesktopState::new_with_demo(Some(tx), None, false);
         st.app.active_session = Some(ACTIVE_ID);
         st.app.inspector = InspectorTab::Peeks;
+        st.app.server_meta.peeks = true;
         st.app.user.id = "u-owner".into();
         st.app.user.role = "owner".into();
 
@@ -641,7 +970,7 @@ mod tests {
             cwd: "/tmp/work".into(),
             model: Some("claude-sonnet-4-6".into()),
             waiting,
-            busy: waiting,
+            busy: true,
             approval,
             updated_at: 1_765_970_000_000,
             ..Default::default()
@@ -1119,4 +1448,174 @@ mod tests {
         );
         assert!(!texts.iter().any(|t| t.contains("<svg")), "{texts:?}");
     }
+    fn selection_session(id: ConversationId) -> SessionListItem {
+        SessionListItem {
+            id,
+            title: Some(format!("Session {id}")),
+            cwd: "/tmp/work".into(),
+            updated_at: 1_765_970_000_000,
+            ..Default::default()
+        }
+    }
+
+    /// P-114: the Peeks tab selects working, waiting, subagent-working, finished-unseen, pinned,
+    /// and just-left sessions, never idle or archived ones, in web tile rank order.
+    #[test]
+    fn p114_peek_selection_matches_web_tile_rules() {
+        let (mut st, _rx) = peeks_state(None);
+        st.app.sessions.clear();
+        st.app.active_session = Some(10);
+        st.app.inspector = InspectorTab::None;
+        st.app.seen_clock.since = Some(1);
+
+        let mut idle = selection_session(20);
+        idle.title = Some("Idle".into());
+        st.app.sessions.push(idle);
+        let mut pinned = selection_session(26);
+        pinned.title = Some("Pinned".into());
+        st.app.sessions.push(pinned);
+        st.app.pinned_sessions.push(26);
+        let mut sub_working = selection_session(24);
+        sub_working.subagents = Some(HashMap::from([("working".to_string(), 2)]));
+        st.app.sessions.push(sub_working);
+        let mut busy = selection_session(21);
+        busy.busy = true;
+        st.app.sessions.push(busy);
+        let mut waiting = selection_session(22);
+        waiting.waiting = true;
+        st.app.sessions.push(waiting);
+        let mut sub_waiting = selection_session(23);
+        sub_waiting.subagents = Some(HashMap::from([("waiting".to_string(), 1)]));
+        st.app.sessions.push(sub_waiting);
+        let mut unseen = selection_session(25);
+        unseen.ended_at = Some(100);
+        st.app.sessions.push(unseen);
+        let mut archived = selection_session(27);
+        archived.busy = true;
+        archived.archived = Some(true);
+        st.app.sessions.push(archived);
+        let left = selection_session(10);
+        st.app.sessions.push(left);
+
+        st.dispatch(AppAction::SwitchSession(Some(20)));
+        assert_eq!(st.app.active_session, Some(20));
+        assert_eq!(st.last_left_session, Some(10));
+        assert_eq!(
+            peek_candidate_ids(&st),
+            vec![22, 23, 24, 21, 25, 26, 10],
+            "waiting, working, unseen, pinned, then just-left; no idle or archived"
+        );
+
+        // A newly opened session that was a tile leaves its slot to the session just left.
+        let before: Vec<ConversationId> = peek_candidate_ids(&st);
+        let pinned_at = before.iter().position(|id| *id == 26).unwrap();
+        st.dispatch(AppAction::SwitchSession(Some(26)));
+        let after = peek_candidate_ids(&st);
+        assert_eq!(
+            after[pinned_at], 20,
+            "just-left session takes the opened tile's old slot"
+        );
+    }
+
+    /// P-114: a tile lists up to three subagents at work, waiting calls first, each with what it
+    /// does now; the rest are counted and open the Subagents board.
+    #[test]
+    fn p114_peek_tile_shows_subagent_rows_and_more() {
+        let (mut st, _rx) = peeks_state(None);
+        st.app.peeks.insert(
+            PEEK_ID,
+            PeekSummary {
+                conversation_id: PEEK_ID,
+                lines: vec![json!({ "kind": "text", "text": "Coordinating the work" })],
+                agents: vec![
+                    json!({ "name": "Researcher", "conversationId": 501, "asked": "Check API" }),
+                    json!({ "name": "Writer", "conversationId": 502, "asked": "Draft report" }),
+                    json!({ "name": "Tester", "conversationId": 503 }),
+                    json!({ "name": "Reviewer", "conversationId": 504 }),
+                ],
+                approvals: vec![brief(
+                    "appr-agent",
+                    503,
+                    "bash",
+                    "cargo test",
+                    None,
+                    None,
+                )],
+            },
+        );
+        st.app.peeks.insert(
+            501,
+            PeekSummary {
+                conversation_id: 501,
+                lines: vec![json!({ "kind": "shell", "command": "cargo test -p api" })],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        st.app.peeks.insert(
+            502,
+            PeekSummary {
+                conversation_id: 502,
+                lines: vec![json!({ "kind": "text", "text": "Comparing results" })],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        let ids = st.wanted_peek_ids();
+        assert_eq!(
+            ids,
+            vec![PEEK_ID, 503, 501, 502, 504],
+            "tiles first, then the subagent peeks in tile order"
+        );
+
+        let mut rt = run_app(st, (1280.0, 960.0));
+        assert!(t57_has_text(&rt, "Tester"));
+        assert!(t57_has_text(&rt, "needs approval"));
+        assert!(t57_has_text(&rt, "bash cargo test"));
+        assert!(t57_has_text(&rt, "Researcher"));
+        assert!(t57_has_text(&rt, "$ cargo test -p api"));
+        assert!(t57_has_text(&rt, "Comparing results"));
+        assert!(!t57_has_text(&rt, "Reviewer"), "fourth agent is counted");
+        assert!(t57_has_text(&rt, "1 more"));
+        assert!(has_key(&rt, &format!("peek-agent-{PEEK_ID}-503")));
+        assert!(has_key(&rt, &format!("peek-agents-more-{PEEK_ID}")));
+        assert_no_horizontal_overflow(&rt, "peeks-tab", "peek tile subagent rows");
+
+        rt.click(&format!("peek-agent-{PEEK_ID}-501"));
+        rt.frame(0.08);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(501),
+            "clicking a subagent row opens its conversation"
+        );
+    }
+
+    #[test]
+    fn p114_more_subagents_opens_subagents_board_at_first_remaining() {
+        let (mut st, _rx) = peeks_state(None);
+        st.app.peeks.insert(
+            PEEK_ID,
+            PeekSummary {
+                conversation_id: PEEK_ID,
+                lines: vec![json!({ "kind": "text", "text": "Working" })],
+                agents: vec![
+                    json!({ "name": "One", "conversationId": 601 }),
+                    json!({ "name": "Two", "conversationId": 602 }),
+                    json!({ "name": "Three", "conversationId": 603 }),
+                    json!({ "name": "Four", "conversationId": 604 }),
+                    json!({ "name": "Five", "conversationId": 605 }),
+                ],
+                approvals: Vec::new(),
+            },
+        );
+        let mut rt = run_app(st, (1280.0, 960.0));
+        rt.click(&format!("peek-agents-more-{PEEK_ID}"));
+        rt.frame(0.08);
+        assert_eq!(rt.state.subagents_board_selected, Some(604));
+        assert_eq!(
+            rt.state.workspace_board,
+            Some(crate::app_state::WorkspaceBoard::Subagents)
+        );
+    }
+
 }

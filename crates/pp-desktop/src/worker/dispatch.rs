@@ -35,16 +35,8 @@ pub(crate) async fn execute_command(
             emit_srv(super::tag_server_notice(ev, &origin));
         })
     };
-    if let Err(err) = handle_command(
-        client,
-        conn_id,
-        seq,
-        bg_attempt_ids,
-        cmd,
-        emit,
-        &tagged_srv,
-    )
-    .await
+    if let Err(err) =
+        handle_command(client, conn_id, seq, bg_attempt_ids, cmd, emit, &tagged_srv).await
     {
         if passive {
             warn!("Passive backend command failed: {err}");
@@ -80,14 +72,16 @@ async fn handle_command(
         // ── lane: sessions.list ───────────────────────────────────────────
         //    sessions.list: add new items at the end of this lane.
         // ── end of sessions.list lane header ──
-        cmd @ (BackendCommand::MarkSeen { .. } | BackendCommand::SetVisibility { .. }) => {
-            cmd_sessions::handle(client, emit_srv, cmd).await?;
+        cmd @ (BackendCommand::MarkSeen { .. }
+        | BackendCommand::SetVisibility { .. }
+        | BackendCommand::LoadPiSessionPreview { .. }) => {
+            cmd_sessions::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: sessions.actions ────────────────────────────────────────
         //    sessions.actions: add new items at the end of this lane.
         // ── end of sessions.actions lane header ──
         cmd @ (BackendCommand::SetFolderFavorite { .. } | BackendCommand::CreateFolder { .. }) => {
-            cmd_sessions::handle(client, emit_srv, cmd).await?;
+            cmd_sessions::handle(client, emit, emit_srv, cmd).await?;
         }
         cmd @ (BackendCommand::LoadSessionTags
         | BackendCommand::UpdateSessionTags { .. }
@@ -305,8 +299,7 @@ async fn handle_command(
         //    panels.files_browser: add new items at the end of this lane.
         // ── end of panels.files_browser lane header ──
         // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
-        BackendCommand::StartBrowserFrames { .. }
-        | BackendCommand::StopBrowserFrames => {}
+        BackendCommand::StartBrowserFrames { .. } | BackendCommand::StopBrowserFrames => {}
         cmd @ (BackendCommand::SendBrowserInput { .. }
         | BackendCommand::FetchFileImage { .. }
         | BackendCommand::DownloadSessionFile { .. }
@@ -346,7 +339,8 @@ async fn handle_command(
         | BackendCommand::DuplicateTheme { .. }
         | BackendCommand::SetThemeFonts { .. }
         | BackendCommand::EditThemeWithPi { .. }
-        | BackendCommand::DeleteTheme { .. }) => {
+        | BackendCommand::DeleteTheme { .. }
+        | BackendCommand::FetchThemeWallpaper { .. }) => {
             super::cmd_themes::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: extensions.ui ───────────────────────────────────────────
@@ -355,9 +349,19 @@ async fn handle_command(
         cmd @ BackendCommand::OpenInWebApp { .. } => {
             cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
         }
+        cmd @ BackendCommand::LoadClassifierActivity => {
+            super::cmd_classifier_hub::handle(client, emit, cmd).await?;
+        }
         // ── lane: extensions.gallery ──────────────────────────────────────
         //    extensions.gallery: add new items at the end of this lane.
         // ── end of extensions.gallery lane header ──
+        cmd @ (BackendCommand::LoadGallerySource { .. }
+        | BackendCommand::StartGalleryReview { .. }
+        | BackendCommand::LoadGallerySettings
+        | BackendCommand::SaveGallerySettings { .. }
+        | BackendCommand::LoadGalleryShare { .. }) => {
+            cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
+        }
         // ── lane: extensions.relay ────────────────────────────────────────
         //    extensions.relay: add new items at the end of this lane.
         // ── end of extensions.relay lane header ──
@@ -381,6 +385,15 @@ async fn handle_command(
         | BackendCommand::ApplySandbox { .. }) => {
             super::cmd_sandbox::handle(client, emit, emit_srv, cmd).await?;
         }
+        // ── lane: extensions.hush ────────────────────────────────────────
+        //    extensions.hush: add new items at the end of this lane.
+        // ── end of extensions.hush lane header ──
+        cmd @ (BackendCommand::LoadHushStatus
+        | BackendCommand::HushSetup
+        | BackendCommand::HushRemove
+        | BackendCommand::HushSetTier { .. }) => {
+            super::cmd_hush::handle(client, emit, cmd).await?;
+        }
         // ── lane: design ──────────────────────────────────────────────────
         //    design: add new items at the end of this lane.
         // ── end of design lane header ──
@@ -397,7 +410,12 @@ async fn handle_command(
         | BackendCommand::LoadDesignSystem { .. }
         | BackendCommand::RunDesignCheck { .. }
         | BackendCommand::FixDesignExact { .. }
-        | BackendCommand::SaveDesignSystem { .. }) => {
+        | BackendCommand::SaveDesignSystem { .. }
+        | BackendCommand::PublishDesignSystemDocs { .. }
+        | BackendCommand::ExportDesignSystem { .. }
+        | BackendCommand::ResolveDesignCommentsBatch { .. }
+        | BackendCommand::SaveDesignTweaks { .. }
+        | BackendCommand::LoadDesignSource { .. }) => {
             cmd_design::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: agy ─────────────────────────────────────────────────────
@@ -407,16 +425,20 @@ async fn handle_command(
         | BackendCommand::LoadAgySteps { .. }
         | BackendCommand::LoadAgyDiff { .. }
         | BackendCommand::LoadAgyRawOutput { .. }
+        | BackendCommand::LoadAgyCatalogs { .. }
         | BackendCommand::StopAgyRun { .. }
         | BackendCommand::SteerAgyRun { .. }) => {
             cmd_agy::handle(client, emit, emit_srv, cmd).await?;
         }
         // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
-        BackendCommand::StartAgyPolling { .. }
-        | BackendCommand::StopAgyPolling => {}
+        BackendCommand::StartAgyPolling { .. } | BackendCommand::StopAgyPolling => {}
         // ── lane: pip_voice ───────────────────────────────────────────────
         //    pip_voice: add new items at the end of this lane.
         // ── end of pip_voice lane header ──
+        // Handled in the worker loop (`spawn/mod.rs`); they never reach this dispatcher.
+        BackendCommand::StartDictation { .. }
+        | BackendCommand::StopDictation { .. }
+        | BackendCommand::AbortDictation { .. } => {}
         // ── lane: notify ──────────────────────────────────────────────────
         //    notify: add new items at the end of this lane.
         // ── end of notify lane header ──

@@ -22,6 +22,8 @@ use crate::worker::{BackendCommand, BackendEvent};
 mod agy;
 mod composer;
 mod design;
+mod design_tools;
+mod dictation;
 mod events;
 mod history;
 mod images;
@@ -32,26 +34,65 @@ mod notices;
 mod prefs_saver;
 mod sessions;
 mod slash;
-mod viewer;
 #[cfg(test)]
 mod tests;
+mod viewer;
 
-pub use agy::{AgyRunViewerState, merge_agy_steps_response};
-pub use composer::{
-    ComposerInputState, PipQuote, ReplySelection, SendingMessage, SessionAttachments,
+/// An unsaved shared-notes edit and the notes revision it started from (`web/notes-drafts.js`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesDraft {
+    pub text: String,
+    pub base: u64,
+}
+
+/// Device-local transcript snapshot cache state (P-061, `web/view-cache.js`).
+#[derive(Debug, Default)]
+pub struct ViewCacheUiState {
+    /// Cache folder; `None` in tests until a test sets a temp folder, and when disabled.
+    pub dir: Option<std::path::PathBuf>,
+    /// Conversations currently showing a cached snapshot until the server's `View` arrives.
+    pub stale: HashSet<ConversationId>,
+}
+
+/// Preview of a Pi CLI session before it is continued (P-027, `web/sheets/pi-sessions.js`).
+#[derive(Default)]
+pub struct PiSessionsUiState {
+    pub selected: String,
+    pub preview: Option<pp_protocol::types::PiSessionPreview>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+use agy::format_agy_diff_value;
+pub use agy::{
+    AGY_CUSTOM, AGY_SETTINGS_SLUG, AgyDefaultsState, AgyInvalidField, AgyRunViewerState,
+    agy_has_baked_effort, agy_model_groups, merge_agy_steps_response,
 };
 #[cfg(test)]
 pub(crate) use composer::broken_pastes;
+pub use composer::{
+    ComposerInputState, PipQuote, ReplySelection, SendingMessage, SessionAttachments,
+};
 pub(crate) use composer::{
     mentions_files, restored_attachment_preview_key, restored_image_upload_path,
 };
-use agy::format_agy_diff_value;
 pub use design::{
     DesignBackdrop, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
     design_mode_name_error, design_token_raw_text,
 };
-pub use sessions::FindState;
+#[cfg(test)]
+pub use design_tools::DesignTweakOption;
+pub use design_tools::{
+    DesignCanvasDock, DesignTextEdit, DesignTweakKind, DesignTweakKnob, DesignZoom,
+    coerce_tweak_value, design_preview_cache_key, format_tweak_display, is_valid_tweak_name,
+};
+pub use dictation::{
+    DICTATION_HINT_TEXT, DictationState, DictationTarget, MIC_ARIA_LABEL, MicButtonState,
+};
+#[cfg(test)]
+pub use dictation::{MIC_TITLE_LISTENING, MIC_TITLE_READY};
 pub(crate) use sessions::FIND_FULL_READS_LIMIT;
+pub use sessions::FindState;
 
 fn normalized_peek_ids(ids: &[ConversationId]) -> Vec<ConversationId> {
     let mut out = ids.to_vec();
@@ -67,10 +108,7 @@ pub fn has_extension_named(extensions: &[String], base: &str) -> bool {
     let pocket_prefixed = format!("pocket-{base_lower}");
     let dash_suffix = format!("-{base_lower}");
     extensions.iter().any(|raw| {
-        let name = raw
-            .strip_suffix(".ts")
-            .unwrap_or(raw)
-            .to_ascii_lowercase();
+        let name = raw.strip_suffix(".ts").unwrap_or(raw).to_ascii_lowercase();
         name == base_lower || name == pocket_prefixed || name.ends_with(&dash_suffix)
     })
 }
@@ -174,6 +212,23 @@ pub struct ArtifactViewerState {
     pub share_follow_newest: bool,
 }
 
+/// Snapshot of a session's list summary when the user last viewed or left it (web `view-cache.js`
+/// `seenOf`, P-055).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RoomSeenSnapshot {
+    pub updated_at: u64,
+    pub ended_at: Option<u64>,
+    pub busy: bool,
+}
+
+/// Tracks kept-room update snapshots and whether the active session is waiting for fresh updates
+/// before displaying a cached transcript (Appearance "Wait for updates", P-055).
+#[derive(Default, Debug)]
+pub(crate) struct SessionHoldState {
+    pub seen_snapshots: HashMap<ConversationId, RoomSeenSnapshot>,
+    pub holding: Option<ConversationId>,
+}
+
 /// Desktop overlays extending `pp_state::ActiveModal` for full web parity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
@@ -190,13 +245,13 @@ pub enum Overlay {
     FilterTags,
     AgyRuns,
     AgyRunView,
+    AgyDefaults,
     AskSomeone,
     Updates,
     SessionCleanup,
     Worktree,
     HistorySearch,
     Trust,
-
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
@@ -270,6 +325,7 @@ pub enum Overlay {
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
+    ClassifierHub,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -312,6 +368,8 @@ pub struct ActiveResizeGuide {
     pub max_width: f32,
 }
 
+type AskDraftMap = HashMap<String, HashMap<String, String>>;
+
 pub struct DesktopState {
     pub app: Box<AppState>,
 
@@ -322,6 +380,18 @@ pub struct DesktopState {
 
     // Rich parity overlays
     pub overlay: Option<Overlay>,
+    /// Show hidden folders in the folder picker (P-020).
+    pub show_hidden_folders: bool,
+    /// Open new sessions in the server's default workspace (P-021).
+    pub always_default_folder: bool,
+    /// Per-session inspector tab memory, oldest first (P-044).
+    pub session_inspectors: Vec<(ConversationId, pp_state::InspectorTab)>,
+    /// Shortcut ids pinned to the rail, in pin order (P-040).
+    pub rail_pins: Vec<String>,
+    /// The session just left when the active session changed (web `lastLeft`, P-114).
+    pub last_left_session: Option<ConversationId>,
+    /// The Peeks tab's tile order, kept while sessions stay selected (web `slots`, P-114).
+    pub peek_slots: std::cell::RefCell<Vec<ConversationId>>,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -372,6 +442,10 @@ pub struct DesktopState {
     pub artifact_viewer: Option<ArtifactViewerState>,
     pub artifact_contents: HashMap<String, String>,
     pub agy_run_viewer: Option<Box<AgyRunViewerState>>,
+    /// Owner-wide Antigravity defaults sheet state (P-229).
+    pub agy_defaults: Box<AgyDefaultsState>,
+    /// Device-local session transcript snapshot cache (P-061).
+    pub view_cache: Box<ViewCacheUiState>,
     pub agy_expanded_steps: HashSet<String>,
     pub agy_step_diffs: HashMap<String, String>,
     pub agy_stop_armed: bool,
@@ -411,6 +485,10 @@ pub struct DesktopState {
     pub launcher_edit: Box<TextEdit>,
     pub chat_edit: Box<TextEdit>,
     pub notes_edit: Box<TextEdit>,
+    /// Unsaved shared-notes drafts by conversation (`web/notes-drafts.js`).
+    pub notes_drafts: HashMap<ConversationId, NotesDraft>,
+    /// A notes save on its way to the server: `(conversation_id, submitted_text)`.
+    pub notes_saving: Option<(ConversationId, String)>,
     pub connect_url_edit: Box<TextEdit>,
     pub connect_token_edit: Box<TextEdit>,
     pub new_session_title_edit: Box<TextEdit>,
@@ -441,9 +519,17 @@ pub struct DesktopState {
     pub hook_name_edit: Box<TextEdit>,
     pub hook_instructions_edit: Box<TextEdit>,
     pub pi_sessions_search_edit: Box<TextEdit>,
+    /// Chosen Pi CLI session and its preview (P-027).
+    pub pi_sessions_ui: Box<PiSessionsUiState>,
     pub browser_url_edit: Box<TextEdit>,
     pub pip_edit: Box<TextEdit>,
     pub surface_pending: HashMap<String, HashMap<String, serde_json::Value>>,
+    /// Server revision that takes over each pending surface value by path (P-112).
+    pub surface_pending_until: HashMap<String, HashMap<String, u64>>,
+    /// Keys of surface requests on their way, per surface id (P-112).
+    pub surface_busy: HashMap<String, std::collections::HashSet<String>>,
+    /// The error line under a surface card (P-112).
+    pub surface_error: HashMap<String, String>,
     pub surface_text_edits: HashMap<String, TextEdit>,
     pub surface_confirm: Option<(String, String, u64, String)>,
 
@@ -593,7 +679,8 @@ pub struct DesktopState {
     pub live_retry_inflight: HashSet<ConversationId>,
     /// Per-conversation turn-exit hand-off state `(active_user_id, Option<(ending_user_id, started_frame_secs)>)` (P-083).
     #[allow(clippy::type_complexity)]
-    pub live_turn_exit: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, Option<(u64, f64)>)>>,
+    pub live_turn_exit:
+        std::cell::RefCell<HashMap<ConversationId, (Option<u64>, Option<(u64, f64)>)>>,
     /// A `Resync` was sent and no new connection (`hello`) came since (ST-08): later misfits of
     /// the old stream ask for no second one.
     pub(crate) live_resync_asked: bool,
@@ -710,14 +797,20 @@ pub struct DesktopState {
     // ── end of appearance lane header ──
     /// The server themes section of Appearance (P-051, X-35), on the heap.
     pub(crate) theme_ui: Box<crate::ui::overlays::appearance::ThemeUiState>,
+    /// Kept-room update snapshots and hold state for Appearance's "Wait for updates" (P-055).
+    pub(crate) session_hold: Box<SessionHoldState>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
     /// Per-server dismissed unsupported-extension start-up notices (X-209), on the heap.
     pub(crate) ext_notices: Box<crate::ext_ui::ExtensionNoticeState>,
+    /// Classifier Hub sheet state (P-271), on the heap.
+    pub(crate) classifier_hub: Box<crate::ext_ui::classifier_hub::ClassifierHubState>,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
+    /// Gallery sub-views (View source, Share drop-in, index settings, review busy), on the heap.
+    pub(crate) gallery_ui: Box<crate::ui::sheets_extensions::GalleryUiState>,
     // ── lane: extensions.relay ────────────────────────────────────────
     //    extensions.relay: add new items at the end of this lane.
     // ── end of extensions.relay lane header ──
@@ -728,6 +821,11 @@ pub struct DesktopState {
     // ── end of extensions.sandbox lane header ──
     /// Sandbox (Gondolin) sheet state (B3-33a: P-231). Boxed to keep `DesktopState` compact.
     pub(crate) sandbox_ui: Box<crate::ui::sheets_sandbox::SandboxSheetState>,
+    // ── lane: extensions.hush ────────────────────────────────────────
+    //    extensions.hush: add new items at the end of this lane.
+    // ── end of extensions.hush lane header ──
+    /// Hush dictation setup sheet state (P-151). Boxed to keep `DesktopState` compact.
+    pub(crate) hush_ui: Box<crate::ui::sheets_extensions::HushSheetState>,
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -737,6 +835,8 @@ pub struct DesktopState {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    /// Native Hush dictation state and status (P-148). Boxed to keep `DesktopState` compact.
+    pub dictation: Box<DictationState>,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -808,12 +908,22 @@ impl DesktopState {
         let mut app = AppState::new();
         app.server_url = "http://127.0.0.1:8787".to_string();
         app.demo_mode = demo_mode;
+        // The bundled demo behaves like a current server that sends peeks.
+        if demo_mode {
+            app.server_meta.peeks = true;
+        }
 
         let mut st = Self {
             theme_id: palette_at(app.palette_index).id.to_string(),
             presentation_mode: PresentationModes::new(),
             last_synced_palette_index: app.palette_index,
             overlay: None,
+            show_hidden_folders: false,
+            always_default_folder: false,
+            session_inspectors: Vec::new(),
+            rail_pins: Vec::new(),
+            last_left_session: None,
+            peek_slots: std::cell::RefCell::new(Vec::new()),
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -851,6 +961,8 @@ impl DesktopState {
             artifact_viewer: None,
             artifact_contents: HashMap::new(),
             agy_run_viewer: None,
+            agy_defaults: Box::default(),
+            view_cache: Box::default(),
             agy_expanded_steps: HashSet::new(),
             agy_step_diffs: HashMap::new(),
             agy_stop_armed: false,
@@ -889,6 +1001,8 @@ impl DesktopState {
             launcher_edit: Box::default(),
             chat_edit: Box::default(),
             notes_edit: Box::default(),
+            notes_drafts: HashMap::new(),
+            notes_saving: None,
             model_filter_edit: Box::default(),
             file_filter_edit: Box::default(),
             auto_compact_edit: Box::default(),
@@ -913,9 +1027,13 @@ impl DesktopState {
             hook_name_edit: Box::default(),
             hook_instructions_edit: Box::default(),
             pi_sessions_search_edit: Box::default(),
+            pi_sessions_ui: Box::default(),
             browser_url_edit: Box::default(),
             pip_edit: Box::default(),
             surface_pending: HashMap::new(),
+            surface_pending_until: HashMap::new(),
+            surface_busy: HashMap::new(),
+            surface_error: HashMap::new(),
             surface_text_edits: HashMap::new(),
             surface_confirm: None,
             design: Box::default(),
@@ -1084,13 +1202,16 @@ impl DesktopState {
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
             theme_ui: Box::default(),
+            session_hold: Box::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
             ext_notices: Box::default(),
+            classifier_hub: Box::default(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
+            gallery_ui: Box::default(),
             // ── lane: extensions.relay ────────────────────────────────────────
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──
@@ -1099,6 +1220,10 @@ impl DesktopState {
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
             sandbox_ui: Box::default(),
+            // ── lane: extensions.hush ────────────────────────────────────────
+            //    extensions.hush: add new items at the end of this lane.
+            // ── end of extensions.hush lane header ──
+            hush_ui: Box::default(),
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
@@ -1108,6 +1233,7 @@ impl DesktopState {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            dictation: Box::default(),
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1135,6 +1261,9 @@ impl DesktopState {
             local_start_try: false,
         };
         st.connect_url_origin = pp_state::normalize_origin(&st.connect_url_edit.text);
+        if !demo_mode && !cfg!(test) {
+            st.view_cache.dir = pp_state::view_cache::default_view_cache_dir();
+        }
 
         if !demo_mode && !cfg!(test) {
             st.hydrate_from_prefs(LocalPrefs::load());
@@ -1168,6 +1297,20 @@ impl DesktopState {
             self.app.font_size = prefs.font_size.clamp(10.0, 28.0);
         }
         self.app.set_pinned_sessions(prefs.pinned_sessions);
+        self.ask_drafts = prefs.ask_drafts;
+        self.ask_other_drafts = prefs.ask_other_drafts;
+        self.session_inspectors = prefs
+            .session_inspector_tabs
+            .into_iter()
+            .filter_map(|(id, tab)| {
+                inspector_tab_from_id(&tab).map(|tab| (id, tab))
+            })
+            .collect();
+        self.rail_pins = prefs
+            .rail_pins
+            .into_iter()
+            .filter(|id| is_rail_pin_id(id))
+            .collect();
         self.app.favorite_models = prefs.favorite_models.into_iter().collect();
         self.app.viewed_diffs = prefs
             .viewed_diff_files
@@ -1212,7 +1355,8 @@ impl DesktopState {
         // ── lane: composer.input ──────────────────────────────────────────
         //    composer.input: add new items at the end of this lane.
         // ── end of composer.input lane header ──
-        self.composer_input.load_legacy_drafts(self.app.drafts.clone());
+        self.composer_input
+            .load_legacy_drafts(self.app.drafts.clone());
         // ── lane: composer.slash ──────────────────────────────────────────
         //    composer.slash: add new items at the end of this lane.
         // ── end of composer.slash lane header ──
@@ -1267,11 +1411,23 @@ impl DesktopState {
         self.app.quote_style = prefs.quote_style;
         self.app.status_order = prefs.status_order;
         self.app.status_hidden = prefs.status_hidden;
+        self.show_hidden_folders = prefs.show_hidden_folders;
+        self.always_default_folder = prefs.always_default_folder;
+        self.app.tiling = prefs.tiling;
+        self.app.wallpaper = prefs.wallpaper;
+        self.app.show_session_tabs = prefs.show_session_tabs;
+        self.app.sidebar_folded = prefs.sidebar_folded;
+        self.app.fold_activity = prefs.fold_activity;
+        self.app.motion = prefs.motion;
+        self.app.folded_lessons = prefs.folded_lessons;
+        self.app.wait_for_updates = prefs.wait_for_updates;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
         self.ext_notices
             .load_from_prefs(&prefs.dismissed_extension_notices);
+        self.app.composer_order = prefs.composer_order;
+        self.app.composer_hidden = prefs.composer_hidden;
         // ── lane: extensions.gallery ──────────────────────────────────────
         //    extensions.gallery: add new items at the end of this lane.
         // ── end of extensions.gallery lane header ──
@@ -1300,6 +1456,111 @@ impl DesktopState {
     }
 
     /// Snapshots current desktop state into a [`LocalPrefs`] value.
+    /// Drafts of waiting ask cards that may be saved: no secret fields, only live approvals
+    /// (P-111; web `keptAsks` in `web/transcript-approvals.js`).
+    fn ask_drafts_for_prefs(&self) -> (AskDraftMap, AskDraftMap) {
+        let mut live: HashMap<String, Vec<String>> = HashMap::new();
+        let mut secret_fields: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        for room in self.app.rooms.values() {
+            for approval in &room.approvals {
+                live.entry(approval.id.clone()).or_default();
+                if let Some(form) = approval.parsed_form() {
+                    for field in form.fields {
+                        if field.secret {
+                            secret_fields
+                                .entry(approval.id.clone())
+                                .or_default()
+                                .insert(field.name);
+                        }
+                    }
+                }
+            }
+        }
+        let filter = |source: &HashMap<String, HashMap<String, String>>| {
+            source
+                .iter()
+                .filter(|(id, _)| live.contains_key(*id))
+                .filter_map(|(id, fields)| {
+                    let secrets = secret_fields.get(id);
+                    let kept: HashMap<String, String> = fields
+                        .iter()
+                        .filter(|(name, _)| !secrets.is_some_and(|s| s.contains(*name)))
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect();
+                    (!kept.is_empty()).then(|| (id.clone(), kept))
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        (filter(&self.ask_drafts), filter(&self.ask_other_drafts))
+    }
+
+    /// Whether shortcut `id` is pinned to the rail (P-040, `isRailPinned`).
+    pub fn is_rail_pinned(&self, id: &str) -> bool {
+        self.rail_pins.iter().any(|each| each == id)
+    }
+
+    /// Pins or unpins shortcut `id` on the rail, keeping pin order (P-040, `toggleRailPin`).
+    pub fn toggle_rail_pin(&mut self, id: &str) {
+        if !is_rail_pin_id(id) {
+            return;
+        }
+        if let Some(pos) = self.rail_pins.iter().position(|each| each == id) {
+            self.rail_pins.remove(pos);
+        } else {
+            self.rail_pins.push(id.to_string());
+        }
+        self.save_prefs();
+    }
+
+    /// Remembers the inspector tab of `conversation` as the newest kept one (P-044).
+    pub(crate) fn remember_inspector(&mut self, conversation: ConversationId, tab: pp_state::InspectorTab) {
+        self.session_inspectors.retain(|(id, _)| *id != conversation);
+        self.session_inspectors.push((conversation, tab));
+        const KEPT: usize = 200;
+        if self.session_inspectors.len() > KEPT {
+            let drop = self.session_inspectors.len() - KEPT;
+            self.session_inspectors.drain(..drop);
+        }
+    }
+
+    /// The inspector tab kept for `conversation`, if it has one (P-044).
+    pub(crate) fn kept_inspector(
+        &self,
+        conversation: ConversationId,
+    ) -> Option<pp_state::InspectorTab> {
+        self.session_inspectors
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == conversation)
+            .map(|(_, tab)| *tab)
+    }
+
+    fn inspector_tabs_for_prefs(&self) -> Vec<(ConversationId, String)> {
+        let mut pairs = self.session_inspectors.clone();
+        if let Some(active) = self.app.active_session
+            && matches!(
+                self.app.inspector,
+                pp_state::InspectorTab::Files
+                    | pp_state::InspectorTab::Changes
+                    | pp_state::InspectorTab::Browser
+                    | pp_state::InspectorTab::People
+                    | pp_state::InspectorTab::Design
+            )
+        {
+            pairs.retain(|(id, _)| *id != active);
+            pairs.push((active, self.app.inspector));
+        }
+        pairs
+            .into_iter()
+            .rev()
+            .take(200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|(id, tab)| (id, inspector_tab_id(tab).to_string()))
+            .collect()
+    }
+
     pub fn to_local_prefs(&self) -> LocalPrefs {
         let pinned_sessions = self.unscoped_pinned_for_prefs();
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
@@ -1417,10 +1678,26 @@ impl DesktopState {
             quote_style: self.app.quote_style,
             status_order: self.app.status_order.clone(),
             status_hidden: self.app.status_hidden.clone(),
+            show_hidden_folders: self.show_hidden_folders,
+            always_default_folder: self.always_default_folder,
+            ask_drafts: self.ask_drafts_for_prefs().0,
+            ask_other_drafts: self.ask_drafts_for_prefs().1,
+            session_inspector_tabs: self.inspector_tabs_for_prefs(),
+            rail_pins: self.rail_pins.clone(),
+            tiling: self.app.tiling,
+            wallpaper: self.app.wallpaper,
+            show_session_tabs: self.app.show_session_tabs,
+            sidebar_folded: self.app.sidebar_folded,
+            fold_activity: self.app.fold_activity,
+            motion: self.app.motion,
+            folded_lessons: self.app.folded_lessons,
+            wait_for_updates: self.app.wait_for_updates,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
             dismissed_extension_notices: self.ext_notices.to_prefs(),
+            composer_order: self.app.composer_order.clone(),
+            composer_hidden: self.app.composer_hidden.clone(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -1484,9 +1761,7 @@ impl DesktopState {
     pub fn select_theme_id(&mut self, theme_id: impl Into<String>) {
         let id = theme_id.into();
         let is_desktop = id == "desktop";
-        if !is_desktop
-            && let Some((idx, _)) = palette_by_id(&id)
-        {
+        if !is_desktop && let Some((idx, _)) = palette_by_id(&id) {
             self.app.palette_index = idx;
         }
         self.theme_id = id;
@@ -1510,6 +1785,10 @@ impl DesktopState {
         let theme = PocketTheme::from_state(self);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         theme.stamp.hash(&mut hasher);
+        self.app.tiling.hash(&mut hasher);
+        self.app.wallpaper.hash(&mut hasher);
+        self.app.motion.hash(&mut hasher);
+        self.app.folded_lessons.hash(&mut hasher);
         if let Some((id, until)) = &self.code_copied
             && self.now_secs < *until
         {
@@ -1694,6 +1973,11 @@ impl DesktopState {
         self.composer_edit.replace_text("");
         self.pip_edit.clear();
         self.pip_quote = None;
+        self.notes_drafts.clear();
+        self.notes_saving = None;
+        self.view_cache.stale.clear();
+        self.stop_dictation(true);
+        self.dictation.hush_status = None;
         self.overlay = None;
         self.decoded_images.clear();
         self.image_requests_inflight.clear();
@@ -1727,8 +2011,11 @@ impl DesktopState {
         self.cleanup_plan = None;
         self.cleanup_job = None;
         *self.cleanup_ui = Default::default();
+        *self.gallery_ui = Default::default();
         *self.relay_ui = Default::default();
         *self.sandbox_ui = Default::default();
+        *self.classifier_hub = Default::default();
+        *self.hush_ui = Default::default();
         self.invite_qr_pixels = None;
         self.tag_edit_ids.clear();
         self.undo_archive_ids.clear();
@@ -1738,6 +2025,9 @@ impl DesktopState {
         self.ext_setting_drafts.clear();
         self.ext_confirm_toggle = None;
         self.surface_pending.clear();
+        self.surface_pending_until.clear();
+        self.surface_busy.clear();
+        self.surface_error.clear();
         self.surface_text_edits.clear();
         self.surface_confirm = None;
         *self.design = DesignStudioState::default();
@@ -1748,6 +2038,8 @@ impl DesktopState {
         self.retry_requests.clear();
         self.changes_revert_pending.clear();
         self.last_peeks_sent = None;
+        self.last_left_session = None;
+        self.peek_slots.borrow_mut().clear();
         self.file_viewer_wrap.clear();
         self.file_viewer_preview.clear();
         self.queue_interrupt_pending = None;
@@ -1758,6 +2050,38 @@ impl DesktopState {
     }
 
     /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
+    fn switch_session_inspector(&mut self, next: Option<ConversationId>) {
+        if self.app.active_session == next {
+            return;
+        }
+        let prev_tab = self.app.inspector;
+        if !inspector_is_session_panel(prev_tab) {
+            return;
+        }
+        if let Some(prev) = self.app.active_session {
+            self.remember_inspector(prev, prev_tab);
+        }
+        let next_tab = next
+            .and_then(|cid| self.kept_inspector(cid))
+            .unwrap_or(pp_state::InspectorTab::None);
+        self.app.inspector = next_tab;
+        self.leave_inspector_tab(prev_tab, next_tab);
+        match next_tab {
+            pp_state::InspectorTab::Subagents => {
+                self.send_command(BackendCommand::LoadSubagentsBoard);
+                self.send_command(BackendCommand::SubscribeSubagents { on: true });
+            }
+            pp_state::InspectorTab::Running => {
+                self.send_command(BackendCommand::LoadRunningBoard);
+            }
+            pp_state::InspectorTab::Pip => {
+                self.dispatch(AppAction::TogglePip(true));
+            }
+            _ => {}
+        }
+        self.save_prefs();
+    }
+
     pub fn dispatch(&mut self, action: AppAction) {
         if self.app.demo_mode || self.cmd_tx.is_none() {
             self.apply_local_fallback(&action);
@@ -1807,10 +2131,16 @@ impl DesktopState {
                 }
             }
             AppAction::SwitchSession(id) => {
-                let changed = self.app.active_session != *id;
+                let prev = self.app.active_session;
+                let changed = prev != *id;
+                self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
+                    if prev.is_some() {
+                        self.last_left_session = prev;
+                    }
+                    self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
                     self.app.people_quote = None;
                 }
                 if let Some(cid) = *id {
@@ -1831,6 +2161,7 @@ impl DesktopState {
                         self.app.rooms.insert(cid, placeholder);
                     }
                 }
+                self.view_cache_on_switch(prev, *id);
                 self.load_current_draft();
                 self.sync_notes_editor();
                 self.sync_diff_state();
@@ -1847,17 +2178,20 @@ impl DesktopState {
                 }
                 self.app.push_notice(
                     "info",
-                    if *allow { "Approval allowed" } else { "Approval denied" },
+                    if *allow {
+                        "Approval allowed"
+                    } else {
+                        "Approval denied"
+                    },
                 );
             }
             AppAction::SubscribePeeks(ids) => {
-                self.last_peeks_sent = if ids.is_empty()
-                    && self.app.inspector != pp_state::InspectorTab::Peeks
-                {
-                    None
-                } else {
-                    Some(normalized_peek_ids(ids))
-                };
+                self.last_peeks_sent =
+                    if ids.is_empty() && self.app.inspector != pp_state::InspectorTab::Peeks {
+                        None
+                    } else {
+                        Some(normalized_peek_ids(ids))
+                    };
             }
             AppAction::ViewFile { id, .. } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
@@ -1876,13 +2210,35 @@ impl DesktopState {
         }
     }
 
+    /// Whether the connected server sends peeks (`server.peeks` in web `peeksWanted`).
+    pub(crate) fn supports_peeks(&self) -> bool {
+        self.app.server_meta.peeks
+            || self
+                .app
+                .server_meta
+                .extra
+                .get("peeks")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+    }
+
     /// The sessions whose peeks the app shows now (`web/peeks.js` `screenIds`): the Peeks tab's
     /// tiles while it is open, then the working members of the open session's team bar, whose
     /// rows say what each one does now (`web/team-bar.js` `Bar` watches its rows, CG-01). At
     /// most 20, the server's limit (`MAX_PEEKS`).
     pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
+        if !self.supports_peeks() {
+            return Vec::new();
+        }
         let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
-            crate::ui::inspector::peek_candidate_ids(self)
+            let candidates = crate::ui::inspector::peek_candidate_ids(self);
+            let mut all = candidates.clone();
+            for id in &candidates {
+                if let Some(peek) = self.app.peeks.get(id) {
+                    all.extend(crate::ui::inspector::peek_agent_ids(peek));
+                }
+            }
+            all
         } else {
             Vec::new()
         };
@@ -1934,10 +2290,16 @@ impl DesktopState {
     fn apply_local_fallback(&mut self, action: &AppAction) {
         match action {
             AppAction::SwitchSession(id) => {
-                let changed = self.app.active_session != *id;
+                let prev = self.app.active_session;
+                let changed = prev != *id;
+                self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
+                    if prev.is_some() {
+                        self.last_left_session = prev;
+                    }
+                    self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
                     self.app.people_quote = None;
                 }
                 if let Some(cid) = *id {
@@ -1958,6 +2320,7 @@ impl DesktopState {
                         self.app.rooms.insert(cid, placeholder);
                     }
                 }
+                self.view_cache_on_switch(prev, *id);
                 self.load_current_draft();
                 self.sync_notes_editor();
                 self.sync_diff_state();
@@ -2007,7 +2370,11 @@ impl DesktopState {
                 }
                 self.app.push_notice(
                     "info",
-                    if *allow { "Approved command" } else { "Denied command" },
+                    if *allow {
+                        "Approved command"
+                    } else {
+                        "Denied command"
+                    },
                 );
             }
             AppAction::SetPlan { id, on } => {
@@ -2089,7 +2456,8 @@ impl DesktopState {
             }
             AppAction::TogglePin { id, entry_id } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
-                    if let Some(pos) = room.pins.iter().position(|p| p.entry_id == Some(*entry_id)) {
+                    if let Some(pos) = room.pins.iter().position(|p| p.entry_id == Some(*entry_id))
+                    {
                         room.pins.remove(pos);
                     } else {
                         room.pins.push(pp_protocol::types::PinItem {
@@ -2101,7 +2469,11 @@ impl DesktopState {
                     }
                 }
             }
-            AppAction::ToggleReaction { id, entry_id, emoji } => {
+            AppAction::ToggleReaction {
+                id,
+                entry_id,
+                emoji,
+            } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
                     let key = entry_id.to_string();
                     let by_emoji = room.reactions.entry(key).or_default();
@@ -2123,6 +2495,11 @@ impl DesktopState {
                         by: Some(self.app.user.name.clone()),
                         at: None,
                     });
+                }
+                if self.notes_saving.as_ref().is_some_and(|(cid, _)| cid == id) {
+                    self.notes_saving = None;
+                    self.notes_drafts.remove(id);
+                    self.sync_notes_editor();
                 }
                 self.app.push_notice("info", "Notes saved");
             }
@@ -2149,7 +2526,8 @@ impl DesktopState {
                 self.app.server_url = url.clone();
                 self.app.server_token = token.clone();
                 self.app.pending_connect_token = None;
-                self.app.push_notice("warning", "Network worker inactive in demo mode");
+                self.app
+                    .push_notice("warning", "Network worker inactive in demo mode");
             }
             AppAction::ViewFile { id, .. } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
@@ -2176,6 +2554,11 @@ impl DesktopState {
             Overlay::Shortcuts => {
                 self.overlay = None;
                 self.app.active_modal = Some(ActiveModal::Shortcuts);
+            }
+            Overlay::AgyDefaults => {
+                self.app.active_modal = None;
+                self.overlay = Some(Overlay::AgyDefaults);
+                self.reset_agy_defaults_sheet();
             }
             other => {
                 self.app.active_modal = None;
@@ -2218,6 +2601,57 @@ impl DesktopState {
             }
             self.ext_setting_drafts.remove(slug);
         }
+        if slug == AGY_SETTINGS_SLUG || slug == "pocket-antigravity" {
+            self.sync_agy_defaults_from_schema();
+        }
+    }
+
+    /// Drops each pending surface value that the surface's revision has reached (P-112,
+    /// `prunePending` in `web/surfaces-model.js`).
+    pub(crate) fn prune_surface_pending(&mut self) {
+        let mut latest: HashMap<String, u64> = HashMap::new();
+        for room in self.app.rooms.values() {
+            for (sid, surf) in &room.surfaces {
+                latest.insert(sid.clone(), surf.rev);
+            }
+        }
+        let pending = &mut self.surface_pending;
+        let untils = &mut self.surface_pending_until;
+        pending.retain(|sid, paths| {
+            if let Some(&rev) = latest.get(sid) {
+                paths.retain(|path, _| {
+                    untils
+                        .get(sid)
+                        .and_then(|m| m.get(path))
+                        .is_none_or(|&until| rev < until)
+                });
+                if let Some(m) = untils.get_mut(sid) {
+                    m.retain(|path, &mut until| paths.contains_key(path) && rev < until);
+                }
+                !paths.is_empty()
+            } else if let Some(m) = untils.get(sid) {
+                paths.retain(|path, _| !m.contains_key(path));
+                !paths.is_empty()
+            } else {
+                true
+            }
+        });
+        untils.retain(|_, m| !m.is_empty());
+    }
+
+    /// Marks `key` busy on surface `surface_id` (P-112).
+    pub(crate) fn set_surface_busy(&mut self, surface_id: &str, key: &str) {
+        self.surface_busy
+            .entry(surface_id.to_string())
+            .or_default()
+            .insert(key.to_string());
+    }
+
+    /// Whether a surface request for `key` is on its way (P-112).
+    pub(crate) fn surface_is_busy(&self, surface_id: &str, key: &str) -> bool {
+        self.surface_busy
+            .get(surface_id)
+            .is_some_and(|keys| keys.contains(key))
     }
 
     pub fn sync_auto_compact_edit(&mut self) {
@@ -2230,7 +2664,9 @@ impl DesktopState {
             .as_deref()
             .and_then(|k| self.app.server_meta.model_auto_compact_at.get(k))
             .copied();
-        let text = existing.map(pp_state::format_token_count).unwrap_or_default();
+        let text = existing
+            .map(pp_state::format_token_count)
+            .unwrap_or_default();
         self.auto_compact_edit.replace_text(&text);
     }
 
@@ -2238,6 +2674,9 @@ impl DesktopState {
         self.workspace_board = None;
         self.overlay = None;
         self.surface_pending.clear();
+        self.surface_pending_until.clear();
+        self.surface_busy.clear();
+        self.surface_error.clear();
         self.surface_confirm = None;
         self.team_bar_open.clear();
         self.team_bar_show_finished.clear();
@@ -2468,4 +2907,66 @@ pub(crate) fn format_trust_notice(
         ""
     };
     format!("Trusted {where_str}.{skills}{defaults}")
+}
+
+
+fn inspector_is_session_panel(tab: pp_state::InspectorTab) -> bool {
+    use pp_state::InspectorTab;
+    matches!(
+        tab,
+        InspectorTab::None
+            | InspectorTab::Files
+            | InspectorTab::Changes
+            | InspectorTab::Browser
+            | InspectorTab::People
+            | InspectorTab::Design
+    )
+}
+
+fn inspector_tab_id(tab: pp_state::InspectorTab) -> &'static str {
+    use pp_state::InspectorTab;
+    match tab {
+        InspectorTab::None => "none",
+        InspectorTab::Files => "files",
+        InspectorTab::Changes => "changes",
+        InspectorTab::People => "people",
+        InspectorTab::Peeks => "peeks",
+        InspectorTab::Subagents => "subagents",
+        InspectorTab::Running => "running",
+        InspectorTab::Browser => "browser",
+        InspectorTab::Pip => "pip",
+        InspectorTab::Design => "design",
+    }
+}
+
+fn inspector_tab_from_id(id: &str) -> Option<pp_state::InspectorTab> {
+    use pp_state::InspectorTab;
+    Some(match id {
+        "none" => InspectorTab::None,
+        "files" => InspectorTab::Files,
+        "changes" => InspectorTab::Changes,
+        "people" => InspectorTab::People,
+        "peeks" => InspectorTab::Peeks,
+        "subagents" => InspectorTab::Subagents,
+        "running" => InspectorTab::Running,
+        "browser" => InspectorTab::Browser,
+        "pip" => InspectorTab::Pip,
+        "design" => InspectorTab::Design,
+        _ => return None,
+    })
+}
+
+
+/// The shortcut ids that can be pinned to the rail (`web/rail-pins.js`).
+pub(crate) const RAIL_PIN_IDS: &[&str] = &[
+    "core:running",
+    "core:subagents",
+    "core:pip",
+    "core:peeks",
+    "core:extensions",
+    "core:all-artifacts",
+];
+
+fn is_rail_pin_id(id: &str) -> bool {
+    RAIL_PIN_IDS.contains(&id)
 }

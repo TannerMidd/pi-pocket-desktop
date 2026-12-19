@@ -106,11 +106,19 @@ pub(super) async fn handle(
             mode,
             about,
             request_id,
+            attachments,
         } => {
             // The answer goes to PiP's box, which gives words and quote back on a failure (X-297):
             // so a failure is no `ActionError` banner too.
             let sent = client
-                .submit_about(id, &text, &request_id, Some(mode.as_api_str()), about)
+                .submit_about_with_attachments(
+                    id,
+                    &text,
+                    &request_id,
+                    Some(mode.as_api_str()),
+                    about,
+                    &attachments,
+                )
                 .await;
             emit(match sent {
                 Ok(_) => BackendEvent::SubmitAccepted {

@@ -16,7 +16,7 @@ use super::widgets::{pill_badge, small_action_btn};
 /// Builds the safe `http(s)` address for opening the active design in the real browser
 /// (`/a/<conv>/<id>/<ver>`), stripped of any query/fragment/userinfo so no token ever enters
 /// the URL.
-fn design_browser_url(
+pub(super) fn design_browser_url(
     server_url: &str,
     conv_id: ConversationId,
     selected_art: Option<&DesignArtifactSummary>,
@@ -62,18 +62,42 @@ pub(super) fn render_studio_header(
                 st,
                 crate::ui::server_compat::ServerFeature::DesignSystem,
             ) {
-                st.send_command(BackendCommand::LoadDesignSystem { conv_id });
+                st.send_command(BackendCommand::LoadDesignSystem {
+                    conv_id,
+                    revision: None,
+                });
             }
             if let Some(aid) = st.design.selected_artifact.clone() {
                 let ver_num = st.design.selected_version.unwrap_or(0);
-                let vp = st.design.viewport.as_api_str();
-                let key = format!("design:{conv_id}:{aid}:{ver_num}:{vp}");
+                let vp = st.design.effective_viewport_api_str();
+                let is_deck = st
+                    .design_artifacts_for(conv_id)
+                    .iter()
+                    .find(|a| a.id == aid)
+                    .is_some_and(DesignArtifactSummary::is_deck);
+                let slide = is_deck.then_some(st.design.deck_slide.max(1));
+                let tweaks = st.design.active_tweaks_value(conv_id, &aid);
+                let key = crate::app_state::design_preview_cache_key(
+                    conv_id,
+                    &aid,
+                    ver_num,
+                    &vp,
+                    slide,
+                    tweaks.as_ref(),
+                );
                 st.decoded_images.remove(&key);
                 st.send_command(BackendCommand::LoadDesignDetail {
                     conv_id,
-                    artifact_id: aid,
+                    artifact_id: aid.clone(),
                 });
-                st.render_active_design_preview();
+                if ver_num > 0 {
+                    st.send_command(BackendCommand::LoadDesignSource {
+                        conv_id,
+                        artifact_id: aid,
+                        version: ver_num,
+                    });
+                }
+                st.refresh_active_design_previews();
             }
         },
     );
@@ -229,18 +253,15 @@ pub(super) fn render_studio_header(
                 .fluid()
                 .radius(t.r_pill)
                 .fill(if is_sel { t.brand_soft } else { t.card })
-                .border(
-                    1.0,
-                    if is_sel {
-                        t.brand.alpha(0.55)
-                    } else {
-                        t.hair
-                    },
-                )
+                .border(1.0, if is_sel { t.brand.alpha(0.55) } else { t.hair })
                 .hover_fill(if is_sel { t.brand_soft } else { t.card_raised })
                 .child(
                     text(title)
-                        .font(if is_sel { k.ty.small_medium } else { k.ty.small })
+                        .font(if is_sel {
+                            k.ty.small_medium
+                        } else {
+                            k.ty.small
+                        })
                         .color(if is_sel { t.brand } else { t.text })
                         .truncate()
                         .fluid()
@@ -256,9 +277,8 @@ pub(super) fn render_studio_header(
                 ));
 
             if let Some(grp) = grp_opt {
-                pill = pill.child(
-                    pill_badge(grp, t.link, t.well, t.link.alpha(0.35), k, t).max_w(96.0),
-                );
+                pill = pill
+                    .child(pill_badge(grp, t.link, t.well, t.link.alpha(0.35), k, t).max_w(96.0));
             }
 
             pill = pill.child(
@@ -328,7 +348,11 @@ pub(super) fn render_mode_tabs(
         specs.push((DesignTab::Check, "Check", check_badge));
     }
 
-    let nav = TabNav::new(specs.iter().map(|(tab, _, _)| format!("design-tab-{tab:?}")));
+    let nav = TabNav::new(
+        specs
+            .iter()
+            .map(|(tab, _, _)| format!("design-tab-{tab:?}")),
+    );
 
     let mut strip = row()
         .key("design-mode-tabs")
@@ -356,7 +380,11 @@ pub(super) fn render_mode_tabs(
             .gap(5.0)
             .items_center()
             .radius(t.r_control)
-            .fill(if is_on { t.card_raised } else { Color::TRANSPARENT })
+            .fill(if is_on {
+                t.card_raised
+            } else {
+                Color::TRANSPARENT
+            })
             .border(
                 1.0,
                 if is_on {
@@ -376,9 +404,11 @@ pub(super) fn render_mode_tabs(
             item = item.child(pill_badge(btxt, bfg, bbg, bfg.alpha(0.35), k, t));
         }
 
-        strip = strip.child(nav.tab(index, item, name, is_on, k, move |st: &mut DesktopState| {
-            st.design.tab = tab;
-        }));
+        strip = strip.child(
+            nav.tab(index, item, name, is_on, k, move |st: &mut DesktopState| {
+                st.design.tab = tab;
+            }),
+        );
     }
 
     tab_list(strip, "Design modes")

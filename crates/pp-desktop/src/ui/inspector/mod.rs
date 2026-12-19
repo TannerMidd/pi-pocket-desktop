@@ -8,9 +8,7 @@ mod subagents;
 mod widgets;
 
 use pp_state::{InspectorTab, RoomState};
-use rune::{
-    El, col, text,
-};
+use rune::{El, col, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
@@ -22,11 +20,11 @@ use self::files::render_files_tab;
 use self::header::{
     HeaderCounts, HeaderLayout, header_layout, online_presence_count, render_inspector_header,
 };
+pub(crate) use self::peeks::{peek_agent_ids, peek_candidate_ids};
 use self::peeks::render_peeks_tab;
-pub(crate) use self::peeks::peek_candidate_ids;
-pub(crate) use self::widgets::peek_tool_label;
 use self::people::render_people_tab;
 use self::subagents::render_subagents_tab;
+pub(crate) use self::widgets::peek_tool_label;
 
 /// How the inspector window sits in the workspace.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,19 +116,22 @@ pub fn render_inspector(s: &DesktopState, k: &Kit, frame: InspectorFrame) -> El 
                 rune::Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.45 }),
             )
             .clip_x()
-    } else {
+    } else if s.app.tiling {
         window
             .radius(t.r_window)
             .border(1.0, t.window_border)
             .clip_rounded(t.r_window)
+    } else {
+        window.border_sides([0.0, 0.0, 0.0, 1.0], t.hair)
     };
     window.child(header).child(body)
 }
 
-
 #[cfg(test)]
 mod tests {
-    use super::file_viewer::{FILE_PREVIEW_MAX_BYTES, FILE_PREVIEW_MAX_LINES, truncate_preview_code};
+    use super::file_viewer::{
+        FILE_PREVIEW_MAX_BYTES, FILE_PREVIEW_MAX_LINES, truncate_preview_code,
+    };
 
     #[test]
     fn truncate_preview_code_caps_lines_and_bytes_safely() {
