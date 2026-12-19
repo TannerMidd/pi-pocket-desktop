@@ -227,9 +227,16 @@ async fn download_and_apply(
     let file = super::download_verified(&asset, release, &cache, &progress).await?;
     emit(BackendEvent::AppUpdateInstalling);
     let release = release.clone();
-    tokio::task::spawn_blocking(move || super::apply(&kind, &file, &release))
+    let kept = file.clone();
+    let result = tokio::task::spawn_blocking(move || super::apply(&kind, &file, &release))
         .await
-        .map_err(|e| UpdateError::Io(e.to_string()))?
+        .map_err(|e| UpdateError::Io(e.to_string()))
+        .and_then(|r| r);
+    if result.is_err() {
+        // A refused file is of no use: it never stays in the cache.
+        let _ = std::fs::remove_file(&kept);
+    }
+    result
 }
 
 /// The command for `cmd` that outlives the app: its own process group (Unix), no window

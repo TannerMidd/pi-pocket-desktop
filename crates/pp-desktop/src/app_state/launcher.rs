@@ -482,7 +482,10 @@ impl DesktopState {
             }
             "updates" => {
                 self.open_overlay(Overlay::Updates);
-                self.send_command(BackendCommand::LoadUpdatesStatus);
+                // CU-02: only the owner manages the server; every person updates this app.
+                if self.app.user.role.eq_ignore_ascii_case("owner") {
+                    self.send_command(BackendCommand::LoadUpdatesStatus);
+                }
             }
             "cleanup" => {
                 self.cleanup_plan = None;
