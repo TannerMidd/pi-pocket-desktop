@@ -271,6 +271,7 @@ mod tests {
             snapshot_for_room("https://pocket.example", "u1", 7, &room, 100).expect("snapshot");
         save_snapshot(&dir, &snapshot).expect("save");
         let path = dir.join(cache_file_name("https://pocket.example", "u1", 7));
+        assert!(path.exists(), "cache file must exist");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
