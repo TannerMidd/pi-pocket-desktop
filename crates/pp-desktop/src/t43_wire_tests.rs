@@ -28,9 +28,15 @@ fn cfg() -> LaunchConfig {
     }
 }
 
-/// The real app (with `poll`) in the chat scene, at 1280x900.
+/// The real app (with `poll`) in the chat scene, at 1280x900 of content: on macOS the
+/// window is that much taller, since the titlebar band sits above the content there.
 fn app_runtime() -> Runtime<DesktopState> {
-    let mut rt = crate::build_app(cfg()).headless_runtime((1280.0, 900.0), Env::new(true, 1.0));
+    let height = 900.0 + if cfg!(target_os = "macos") {
+        crate::ui::MAC_TITLEBAR_HEIGHT
+    } else {
+        0.0
+    };
+    let mut rt = crate::build_app(cfg()).headless_runtime((1280.0, height), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }
