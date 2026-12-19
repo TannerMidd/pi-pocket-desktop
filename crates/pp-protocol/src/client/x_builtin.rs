@@ -1012,4 +1012,144 @@ mod tests {
         );
         server.abort();
     }
+
+    #[tokio::test]
+    async fn hush_listen_carries_stream_id_in_order_and_ends() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let responses = vec![
+            r#"{"stream":"stream-42","final":[],"partial":"hel"}"#,
+            r#"{"stream":"stream-42","final":["hello"],"partial":"wor"}"#,
+            r#"{"stream":"stream-42","final":["world"],"partial":""}"#,
+        ];
+
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for body in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let n = stream.read(&mut tmp).await.unwrap();
+                    assert!(n > 0);
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let content_len: usize = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_len {
+                    let n = stream.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let req_body: Value = serde_json::from_slice(&buf[header_end..]).unwrap();
+                seen.push((head, req_body));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+            }
+            seen
+        });
+
+        let client = PocketClient::new(format!("http://{addr}"), "tok").unwrap();
+
+        let r1 = client.hush_listen(None, "AQAC", false).await.unwrap();
+        assert_eq!(r1.stream, "stream-42");
+        assert!(r1.final_text.is_empty());
+        assert_eq!(r1.partial, "hel");
+
+        let r2 = client
+            .hush_listen(Some(&r1.stream), "AwAE", false)
+            .await
+            .unwrap();
+        assert_eq!(r2.stream, "stream-42");
+        assert_eq!(r2.final_text, vec!["hello"]);
+        assert_eq!(r2.partial, "wor");
+
+        let r3 = client
+            .hush_listen(Some(&r2.stream), "", true)
+            .await
+            .unwrap();
+        assert_eq!(r3.stream, "stream-42");
+        assert_eq!(r3.final_text, vec!["world"]);
+        assert_eq!(r3.partial, "");
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.len(), 3);
+        for (head, _) in &seen {
+            assert!(head.starts_with("POST /api/x/hush/listen HTTP/1.1\r\n"));
+            assert!(head.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+        }
+        assert_eq!(seen[0].1, json!({ "pcm": "AQAC", "end": false }));
+        assert_eq!(
+            seen[1].1,
+            json!({ "stream": "stream-42", "pcm": "AwAE", "end": false })
+        );
+        assert_eq!(
+            seen[2].1,
+            json!({ "stream": "stream-42", "pcm": "", "end": true })
+        );
+    }
+
+    #[tokio::test]
+    async fn hush_listen_propagates_400_409_429_503_messages() {
+        let cases = [
+            (
+                "400 Bad Request",
+                400u16,
+                "pcm is base64 audio, 4 seconds at most.",
+            ),
+            (
+                "409 Conflict",
+                409u16,
+                "Hush is not set up. The owner sets it up in Menu → Pocket Models.",
+            ),
+            (
+                "429 Too Many Requests",
+                429u16,
+                "Send one piece of a dictation at a time.",
+            ),
+            (
+                "503 Service Unavailable",
+                503u16,
+                "Too many people dictate at once. Try again in a moment.",
+            ),
+        ];
+
+        for (http_status, expected_code, expected_msg) in cases {
+            let body = json!({ "error": expected_msg }).to_string().into_bytes();
+            let (client, handle) = mock_with(http_status, "application/json", body).await;
+            let err = client
+                .hush_listen(None, "AAAA", false)
+                .await
+                .expect_err("expected HTTP error");
+            let _ = handle.await.unwrap();
+            match err {
+                ProtocolError::Api { status, message } => {
+                    assert_eq!(status, expected_code);
+                    assert_eq!(message, expected_msg);
+                }
+                other => panic!("expected ProtocolError::Api({expected_code}), got {other:?}"),
+            }
+        }
+    }
 }

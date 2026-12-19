@@ -18,5 +18,6 @@
 | <kbd>F6</kbd> / <kbd>Shift</kbd>+<kbd>F6</kbd> | Next or previous pane |
 | <kbd>Mod</kbd>+<kbd>Enter</kbd> | Send with the other mode (Steer or Queue) |
 | <kbd>Mod</kbd>+<kbd>R</kbd> | Search what you sent before |
+| <kbd>Alt</kbd>+<kbd>V</kbd> | Start or stop dictation |
 | <kbd>Esc</kbd> <kbd>Esc</kbd> | Stop Pi while it works |
 | <kbd>Esc</kbd> | Close what is open |

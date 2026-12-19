@@ -417,6 +417,15 @@ async fn handle_command(
         // ── lane: pip_voice ───────────────────────────────────────────────
         //    pip_voice: add new items at the end of this lane.
         // ── end of pip_voice lane header ──
+        BackendCommand::LoadHushStatus => {
+            if let Ok(status) = client.hush_status().await {
+                emit(BackendEvent::HushStatusLoaded(Box::new(status)));
+            }
+        }
+        // Handled in the worker loop (`spawn/mod.rs`); they never reach this dispatcher.
+        BackendCommand::StartDictation { .. }
+        | BackendCommand::StopDictation { .. }
+        | BackendCommand::AbortDictation { .. } => {}
         // ── lane: notify ──────────────────────────────────────────────────
         //    notify: add new items at the end of this lane.
         // ── end of notify lane header ──

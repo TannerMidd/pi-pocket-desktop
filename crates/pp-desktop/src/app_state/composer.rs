@@ -881,6 +881,7 @@ impl DesktopState {
 
     /// Loads the draft and the attachments of the session on screen into the composer.
     pub fn load_current_draft(&mut self) {
+        self.stop_session_dictation_if_leaving();
         if let Some(prev) = self.composer_input.last_typing
             && prev.place.is_some()
             && Some(prev.conv_id) != self.app.active_session
@@ -996,6 +997,7 @@ impl DesktopState {
         if let Some(cmd) = expanded.strip_prefix("!!") {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
+                self.stop_dictation_for_target(super::DictationTarget::Session(id), true);
                 self.remember_sent_prompt(id, &expanded);
                 self.reset_history_browsing();
                 self.composer_edit.clear();
@@ -1012,6 +1014,7 @@ impl DesktopState {
         } else if let Some(cmd) = expanded.strip_prefix('!') {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
+                self.stop_dictation_for_target(super::DictationTarget::Session(id), true);
                 self.remember_sent_prompt(id, &expanded);
                 self.reset_history_browsing();
                 self.composer_edit.clear();
@@ -1034,6 +1037,7 @@ impl DesktopState {
                 if std::mem::take(&mut self.slash_keep_text) {
                     return;
                 }
+                self.stop_dictation_for_target(super::DictationTarget::Session(id), true);
                 self.remember_sent_prompt(id, &expanded);
                 self.reset_history_browsing();
                 self.composer_edit.clear();
@@ -1066,6 +1070,9 @@ impl DesktopState {
         if self.app.send_mode == SendMode::Interrupt {
             self.app.send_mode = SendMode::Steer;
         }
+
+        // What shows is what goes: stop dictation before clearing the box (`web/composer.js:1224`).
+        self.stop_dictation_for_target(super::DictationTarget::Session(id), true);
 
         let inline_files = self.composer_inline_files && mentions_files(&self.composer_edit);
         let quotes = self.app.take_quoted_entries(id);

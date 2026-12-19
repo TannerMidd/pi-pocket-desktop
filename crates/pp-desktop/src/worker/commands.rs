@@ -707,6 +707,20 @@ pub enum BackendCommand {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    /// GET `/api/x/hush/status` to discover whether Hush dictation is set up (P-148).
+    LoadHushStatus,
+    /// Opens microphone capture and streams 16 kHz PCM chunks to `/api/x/hush/listen` (P-148).
+    StartDictation {
+        session_id: u64,
+    },
+    /// Stops capture immediately and flushes queued PCM with `end: true` (P-148).
+    StopDictation {
+        session_id: u64,
+    },
+    /// Aborts dictation immediately, releases the microphone, and drops pending results (P-148).
+    AbortDictation {
+        session_id: u64,
+    },
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -1161,6 +1175,10 @@ impl BackendCommand {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            Self::LoadHushStatus
+            | Self::StartDictation { .. }
+            | Self::StopDictation { .. }
+            | Self::AbortDictation { .. } => true,
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1807,6 +1825,23 @@ pub enum BackendEvent {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    /// Latest Hush extension status from `GET /api/x/hush/status` (P-148).
+    HushStatusLoaded(Box<pp_protocol::types::HushStatus>),
+    /// Cumulative `final_text` and latest `partial` from `/api/x/hush/listen` (P-148).
+    DictationResult {
+        session_id: u64,
+        final_text: Vec<String>,
+        partial: String,
+    },
+    /// Plain user-facing error notice that stops the active dictation session (P-148).
+    DictationError {
+        session_id: u64,
+        message: String,
+    },
+    /// The dictation session closed and released its microphone (P-148).
+    DictationEnded {
+        session_id: u64,
+    },
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──

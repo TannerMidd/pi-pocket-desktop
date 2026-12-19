@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app_state;
+mod dictation;
 mod ext_ui;
 mod file_dialogs;
 mod keys;
@@ -328,6 +329,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
         .on_focus(on_focus)
         .on_modifiers(on_modifiers)
         .on_quit_cleanup(QUIT_SERVER_WAIT + Duration::from_secs(1), |st, cleanup, _| {
+            st.stop_dictation(true);
             // X-116: the newest snapshot goes to the one writer, which writes it once.
             st.save_prefs();
             // CONN-FIX-7b: the servers that this app started stop with it (bounded).

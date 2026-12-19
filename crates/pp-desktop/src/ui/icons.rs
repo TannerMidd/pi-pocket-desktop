@@ -124,6 +124,7 @@ lucide!(CPU, "cpu", "M7 7h10v10H7zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9
 // Transcript, composer & collaboration
 lucide!(SEND, "send", "M12 19V5M5 12l7-7 7 7");
 lucide!(STOP, "stop", "M7 7h10v10H7z");
+lucide!(MIC, "mic", "M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM19 11a7 7 0 01-14 0M12 18v3");
 lucide!(CLIP, "clip", "M21 11.5l-8.6 8.6a5 5 0 01-7.1-7.1l8.6-8.6a3.3 3.3 0 014.7 4.7l-8.6 8.6a1.7 1.7 0 01-2.4-2.4l7.9-7.9");
 lucide!(PLAN, "plan", "M6 3h9l4 4v14H6zM9 12h7M9 16h5");
 lucide!(CHAT, "chat", "M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z");
