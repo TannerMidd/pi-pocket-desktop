@@ -1210,6 +1210,7 @@ fn t19_hello(connection: &str, ui: Vec<pp_protocol::types::ExtensionUiModuleInfo
         guard: pp_protocol::types::GuardStatus::default(),
         server: pp_protocol::types::ServerMeta {
             ui,
+            peeks: true,
             ..Default::default()
         },
         folder_favorites: Vec::new(),
@@ -1301,6 +1302,11 @@ fn t19_tr04_new_hello_subscribes_subagents_again() {
 #[test]
 fn t19_tr04_new_hello_subscribes_peeks_again() {
     let (mut st, mut rx) = t19_connected();
+    for sess in &mut st.app.sessions {
+        if sess.id == 11 || sess.id == 12 {
+            sess.busy = true;
+        }
+    }
     st.open_inspector(InspectorTab::Peeks);
     t19_drain(&mut rx);
     st.apply_backend_event(t19_hello("conn-2", Vec::new()));
@@ -2165,6 +2171,7 @@ fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
     let session_item = |id: pp_protocol::ConversationId| pp_protocol::SessionListItem {
         id,
+        busy: true,
         ..Default::default()
     };
     st.app.sessions = vec![session_item(10), session_item(1), session_item(2)];
@@ -4535,6 +4542,11 @@ fn cg01_subagent_and_peeks_tab_share_one_list() {
     st.sync_peeks_subscription();
     assert_eq!(cg01_peek_cmds(&mut rx), vec![vec![77]]);
 
+    for sess in &mut st.app.sessions {
+        if sess.id == 11 || sess.id == 12 {
+            sess.busy = true;
+        }
+    }
     st.open_inspector(InspectorTab::Peeks);
     st.sync_peeks_subscription();
     let sent = cg01_peek_cmds(&mut rx);

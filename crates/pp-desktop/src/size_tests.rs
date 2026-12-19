@@ -159,6 +159,8 @@ fn t72_x168_measure_state_sizes() {
             browser_url_edit,
             pip_edit,
             rail_pins,
+            last_left_session,
+            peek_slots,
             surface_pending,
             surface_pending_until,
             surface_busy,

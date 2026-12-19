@@ -332,6 +332,10 @@ pub struct DesktopState {
     pub session_inspectors: Vec<(ConversationId, pp_state::InspectorTab)>,
     /// Shortcut ids pinned to the rail, in pin order (P-040).
     pub rail_pins: Vec<String>,
+    /// The session just left when the active session changed (web `lastLeft`, P-114).
+    pub last_left_session: Option<ConversationId>,
+    /// The Peeks tab's tile order, kept while sessions stay selected (web `slots`, P-114).
+    pub peek_slots: std::cell::RefCell<Vec<ConversationId>>,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -834,6 +838,8 @@ impl DesktopState {
             always_default_folder: false,
             session_inspectors: Vec::new(),
             rail_pins: Vec::new(),
+            last_left_session: None,
+            peek_slots: std::cell::RefCell::new(Vec::new()),
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -1901,6 +1907,8 @@ impl DesktopState {
         self.retry_requests.clear();
         self.changes_revert_pending.clear();
         self.last_peeks_sent = None;
+        self.last_left_session = None;
+        self.peek_slots.borrow_mut().clear();
         self.file_viewer_wrap.clear();
         self.file_viewer_preview.clear();
         self.queue_interrupt_pending = None;
@@ -1993,10 +2001,15 @@ impl DesktopState {
             }
             AppAction::SwitchSession(id) => {
                 let changed = self.app.active_session != *id;
+                let prev = self.app.active_session;
                 self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
+                    if prev.is_some() {
+                        self.last_left_session = prev;
+                    }
+                    self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
                     self.app.people_quote = None;
                 }
                 if let Some(cid) = *id {
@@ -2068,7 +2081,14 @@ impl DesktopState {
     /// most 20, the server's limit (`MAX_PEEKS`).
     pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
         let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
-            crate::ui::inspector::peek_candidate_ids(self)
+            let candidates = crate::ui::inspector::peek_candidate_ids(self);
+            let mut all = candidates.clone();
+            for id in &candidates {
+                if let Some(peek) = self.app.peeks.get(id) {
+                    all.extend(crate::ui::inspector::peek_agent_ids(peek));
+                }
+            }
+            all
         } else {
             Vec::new()
         };
@@ -2121,10 +2141,15 @@ impl DesktopState {
         match action {
             AppAction::SwitchSession(id) => {
                 let changed = self.app.active_session != *id;
+                let prev = self.app.active_session;
                 self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
+                    if prev.is_some() {
+                        self.last_left_session = prev;
+                    }
+                    self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
                     self.app.people_quote = None;
                 }
                 if let Some(cid) = *id {
