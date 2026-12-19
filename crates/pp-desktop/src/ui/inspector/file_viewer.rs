@@ -61,8 +61,8 @@ fn is_downloadable_view(view: &FileViewResponse) -> bool {
 
 fn suggested_download_name(display_path: &str, fallback_path: &str) -> String {
     for candidate in [display_path, fallback_path] {
-        let trimmed = candidate.trim().trim_end_matches('/');
-        if let Some(name) = trimmed.rsplit('/').next()
+        let trimmed = candidate.trim().trim_end_matches(['/', '\\']);
+        if let Some(name) = trimmed.rsplit(['/', '\\']).next()
             && !name.is_empty()
             && name != "."
             && name != ".."
@@ -1006,6 +1006,15 @@ pub(super) fn render_file_viewer(
 
 #[cfg(test)]
 mod tests {
+    /// SEC-FIX-1 (finding 4): a `\\` is a separator too, so the name never carries a path.
+    #[test]
+    fn sec4_download_name_splits_on_both_separators() {
+        assert_eq!(super::suggested_download_name("..\\..\\evil.exe", ""), "evil.exe");
+        assert_eq!(super::suggested_download_name("C:\\x\\a.txt", ""), "a.txt");
+        assert_eq!(super::suggested_download_name("dir/sub\\b.md", ""), "b.md");
+        assert_eq!(super::suggested_download_name("dir\\..\\", "x/.."), "file");
+    }
+
     use pp_protocol::types::{ConversationId, FileViewResponse};
     use pp_state::InspectorTab;
     use rune::{Env, Runtime};

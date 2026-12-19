@@ -74,6 +74,7 @@ pub(crate) fn refusal_notice(prefix: &str, raw: &str) -> String {
 /// A path in `dir` for `name` that no file uses yet: `name.ext`, then `name (1).ext`,
 /// `name (2).ext`, as a browser names downloads.
 pub(crate) fn free_download_path(dir: &Path, name: &str) -> PathBuf {
+    let name = if is_one_plain_name(name) { name } else { "file" };
     let first = dir.join(name);
     if !first.exists() {
         return first;
@@ -92,6 +93,16 @@ pub(crate) fn free_download_path(dir: &Path, name: &str) -> PathBuf {
         }
     }
     first
+}
+
+/// True when `name` is 1 normal path component, with no separator of any platform (SEC-FIX-1).
+fn is_one_plain_name(name: &str) -> bool {
+    use std::path::Component;
+    !name.contains(['/', '\\', ':'])
+        && matches!(
+            Path::new(name).components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        )
 }
 
 /// Reads a probe tool's result: success means a chooser. Only an error that says the bus, the
@@ -493,6 +504,16 @@ mod tests {
             "Attach must say that no file chooser is there: {:?}",
             notices(&rt)
         );
+    }
+
+    /// SEC-FIX-1 (finding 4): a name with a path in it never leaves `dir`.
+    #[test]
+    fn sec4_free_download_path_stays_in_the_folder() {
+        let dir = Path::new("/nonexistent-ppd-sec4");
+        for bad in ["../x.txt", "..\\x.txt", "a/b", "a\\b", "C:\\x", "C:x", "/etc/passwd", "..", ".", ""] {
+            assert_eq!(free_download_path(dir, bad), dir.join("file"), "{bad:?}");
+        }
+        assert_eq!(free_download_path(dir, "a b.txt"), dir.join("a b.txt"));
     }
 
     #[test]
