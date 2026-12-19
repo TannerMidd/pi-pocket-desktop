@@ -4540,3 +4540,199 @@ fn cg01_subagent_and_peeks_tab_share_one_list() {
     let sent = cg01_peek_cmds(&mut rx);
     assert_eq!(sent.last(), Some(&vec![11, 12, 77]), "{sent:?}");
 }
+
+// ── P-061: view cache (instant redraw from device after restart) ──────────────
+
+fn p061_temp_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "pp-desktop-view-cache-{label}-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn p061_entry(id: u64, text: &str) -> pp_protocol::types::ClientEntry {
+    serde_json::from_value(serde_json::json!({"kind": "user", "id": id, "text": text}))
+        .expect("client entry")
+}
+
+fn p061_room_with(entries: &[(u64, &str)]) -> pp_state::RoomState {
+    let mut room = pp_state::RoomState::default();
+    room.header.id = 7;
+    for (id, text) in entries {
+        room.order.push(*id);
+        room.entries.insert(*id, p061_entry(*id, text));
+    }
+    room
+}
+
+fn p061_state(server: &str, person: &str, dir: &std::path::Path) -> DesktopState {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new(Some(tx), None);
+    st.app.user.id = person.into();
+    st.app.user.name = "Owner".into();
+    st.app.user.role = "owner".into();
+    st.app.server_url = server.into();
+    st.view_cache.dir = Some(dir.to_path_buf());
+    st.app.sessions.push(pp_protocol::types::SessionListItem {
+        id: 7,
+        title: Some("Cached session".into()),
+        cwd: "/w".into(),
+        ..Default::default()
+    });
+    st.app.sessions.push(pp_protocol::types::SessionListItem {
+        id: 8,
+        title: Some("Other session".into()),
+        cwd: "/other".into(),
+        ..Default::default()
+    });
+    st
+}
+
+#[test]
+fn p061_cached_transcript_redraws_before_server_view() {
+    let dir = p061_temp_dir("redraw");
+    let seed = p061_room_with(&[(1, "cached one"), (2, "cached two")]);
+    let snapshot =
+        pp_state::view_cache::snapshot_for_room("https://pocket.example:443", "u1", 7, &seed, 1)
+            .expect("snapshot");
+    pp_state::view_cache::save_snapshot(&dir, &snapshot).expect("save snapshot");
+
+    let mut st = p061_state("https://pocket.example", "u1", &dir);
+    st.dispatch(AppAction::SwitchSession(Some(7)));
+
+    let room = st.app.rooms.get(&7).expect("cached room drawn at once");
+    assert_eq!(room.order, vec![1, 2]);
+    assert_eq!(
+        room.entries.get(&1).map(|e| e.id()),
+        Some(1),
+        "cached entries are drawn before any server View"
+    );
+    assert!(st.view_cache.stale.contains(&7));
+
+    let mut rt = rune::Runtime::new(
+        st,
+        crate::ui::render_root,
+        (1280.0, 900.0),
+        rune::Env::new(true, 1.0),
+    );
+    for step in 0..3 {
+        rt.frame(step as f64 * 0.016);
+    }
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("view-cache-banner")),
+        "P-061: stale cached transcript must show the loading banner"
+    );
+
+    let payload: pp_protocol::types::ViewPayload = serde_json::from_value(serde_json::json!({
+        "full": true,
+        "conversation": {"id": 7, "title": "Cached session", "cwd": "/w"},
+        "order": [2, 3],
+        "entries": [
+            {"kind": "user", "id": 2, "text": "server two"},
+            {"kind": "user", "id": 3, "text": "server three"}
+        ]
+    }))
+    .expect("view payload");
+    rt.update(|s, _| {
+        s.apply_backend_event(crate::worker::BackendEvent::Server(
+            pp_protocol::types::ServerEvent::View(Box::new(payload)),
+        ));
+    });
+
+    assert!(
+        !rt.state.view_cache.stale.contains(&7),
+        "P-061: server View clears the stale marker"
+    );
+    let room = rt.state.app.rooms.get(&7).expect("room after view");
+    assert_eq!(room.order, vec![2, 3], "P-061: server window wins");
+    let text_of = |id: u64| match room.entries.get(&id) {
+        Some(pp_protocol::types::ClientEntry::User { text, .. }) => text.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(text_of(2), "server two");
+    assert_eq!(text_of(3), "server three");
+    let updated = pp_state::view_cache::load_snapshot(&dir, "https://pocket.example:443", "u1", 7)
+        .expect("fresh view saved");
+    assert_eq!(
+        updated.entries.last().map(|e| e.id()),
+        Some(3),
+        "P-061: server view updates the device snapshot"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn p061_cache_is_scoped_by_server_person_and_room() {
+    let dir = p061_temp_dir("scope");
+    let seed = p061_room_with(&[(1, "cached one")]);
+    let snapshot =
+        pp_state::view_cache::snapshot_for_room("https://pocket.example:443", "u1", 7, &seed, 1)
+            .expect("snapshot");
+    pp_state::view_cache::save_snapshot(&dir, &snapshot).expect("save snapshot");
+
+    let mut other_server = p061_state("https://other.example", "u1", &dir);
+    other_server.dispatch(AppAction::SwitchSession(Some(7)));
+    assert!(
+        other_server
+            .app
+            .rooms
+            .get(&7)
+            .is_none_or(|r| r.order.is_empty()),
+        "P-061: snapshot from another server must not show"
+    );
+    assert!(other_server.view_cache.stale.is_empty());
+
+    let mut other_room = p061_state("https://pocket.example", "u1", &dir);
+    other_room.app.sessions.push(pp_protocol::types::SessionListItem {
+        id: 9,
+        title: Some("Room nine".into()),
+        cwd: "/w".into(),
+        ..Default::default()
+    });
+    other_room.dispatch(AppAction::SwitchSession(Some(9)));
+    assert!(
+        other_room
+            .app
+            .rooms
+            .get(&9)
+            .is_none_or(|r| r.order.is_empty()),
+        "P-061: snapshot for room 7 must not show in room 9"
+    );
+
+    let mut other_person = p061_state("https://pocket.example", "u2", &dir);
+    other_person.dispatch(AppAction::SwitchSession(Some(7)));
+    assert!(
+        other_person
+            .app
+            .rooms
+            .get(&7)
+            .is_none_or(|r| r.order.is_empty()),
+        "P-061: another person's snapshot must not show"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn p061_switching_away_saves_the_server_synced_room() {
+    let dir = p061_temp_dir("switch");
+    let mut st = p061_state("https://pocket.example", "u1", &dir);
+    let room = st.app.rooms.entry(7).or_default();
+    room.header.id = 7;
+    room.order = vec![10, 11];
+    room.entries.insert(10, p061_entry(10, "synced ten"));
+    room.entries.insert(11, p061_entry(11, "synced eleven"));
+    st.app.active_session = Some(7);
+
+    st.dispatch(AppAction::SwitchSession(Some(8)));
+
+    let saved = pp_state::view_cache::load_snapshot(&dir, "https://pocket.example:443", "u1", 7)
+        .expect("leaving room saved to device");
+    assert_eq!(saved.entries.len(), 2);
+    assert_eq!(saved.entries[0].id(), 10);
+    assert_eq!(saved.entries[1].id(), 11);
+    let _ = std::fs::remove_dir_all(&dir);
+}

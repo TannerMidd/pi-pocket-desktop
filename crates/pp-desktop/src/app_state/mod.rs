@@ -43,6 +43,15 @@ pub struct NotesDraft {
     pub base: u64,
 }
 
+/// Device-local transcript snapshot cache state (P-061, `web/view-cache.js`).
+#[derive(Debug, Default)]
+pub struct ViewCacheUiState {
+    /// Cache folder; `None` in tests until a test sets a temp folder, and when disabled.
+    pub dir: Option<std::path::PathBuf>,
+    /// Conversations currently showing a cached snapshot until the server's `View` arrives.
+    pub stale: HashSet<ConversationId>,
+}
+
 /// Preview of a Pi CLI session before it is continued (P-027, `web/sheets/pi-sessions.js`).
 #[derive(Default)]
 pub struct PiSessionsUiState {
@@ -394,6 +403,8 @@ pub struct DesktopState {
     pub agy_run_viewer: Option<Box<AgyRunViewerState>>,
     /// Owner-wide Antigravity defaults sheet state (P-229).
     pub agy_defaults: Box<AgyDefaultsState>,
+    /// Device-local session transcript snapshot cache (P-061).
+    pub view_cache: Box<ViewCacheUiState>,
     pub agy_expanded_steps: HashSet<String>,
     pub agy_step_diffs: HashMap<String, String>,
     pub agy_stop_armed: bool,
@@ -880,6 +891,7 @@ impl DesktopState {
             artifact_contents: HashMap::new(),
             agy_run_viewer: None,
             agy_defaults: Box::default(),
+            view_cache: Box::default(),
             agy_expanded_steps: HashSet::new(),
             agy_step_diffs: HashMap::new(),
             agy_stop_armed: false,
@@ -1167,6 +1179,9 @@ impl DesktopState {
             local_start_try: false,
         };
         st.connect_url_origin = pp_state::normalize_origin(&st.connect_url_edit.text);
+        if !demo_mode && !cfg!(test) {
+            st.view_cache.dir = pp_state::view_cache::default_view_cache_dir();
+        }
 
         if !demo_mode && !cfg!(test) {
             st.hydrate_from_prefs(LocalPrefs::load());
@@ -1728,6 +1743,7 @@ impl DesktopState {
         self.pip_quote = None;
         self.notes_drafts.clear();
         self.notes_saving = None;
+        self.view_cache.stale.clear();
         self.overlay = None;
         self.decoded_images.clear();
         self.image_requests_inflight.clear();
@@ -1841,7 +1857,8 @@ impl DesktopState {
                 }
             }
             AppAction::SwitchSession(id) => {
-                let changed = self.app.active_session != *id;
+                let prev_session = self.app.active_session;
+                let changed = prev_session != *id;
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
@@ -1865,6 +1882,7 @@ impl DesktopState {
                         self.app.rooms.insert(cid, placeholder);
                     }
                 }
+                self.view_cache_on_switch(prev_session, *id);
                 self.load_current_draft();
                 self.sync_notes_editor();
                 self.sync_diff_state();
@@ -1968,7 +1986,8 @@ impl DesktopState {
     fn apply_local_fallback(&mut self, action: &AppAction) {
         match action {
             AppAction::SwitchSession(id) => {
-                let changed = self.app.active_session != *id;
+                let prev_session = self.app.active_session;
+                let changed = prev_session != *id;
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
@@ -1992,6 +2011,7 @@ impl DesktopState {
                         self.app.rooms.insert(cid, placeholder);
                     }
                 }
+                self.view_cache_on_switch(prev_session, *id);
                 self.load_current_draft();
                 self.sync_notes_editor();
                 self.sync_diff_state();

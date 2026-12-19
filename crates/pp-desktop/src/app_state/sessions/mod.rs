@@ -520,6 +520,111 @@ impl DesktopState {
         }
     }
 
+    /// Normalized server origin and person id that own this device's view cache (P-061).
+    fn view_cache_identity(&self) -> Option<(String, String)> {
+        let server = pp_state::normalize_origin(&self.app.server_url)
+            .unwrap_or_else(|| pp_state::normalize_server_url(&self.app.server_url));
+        if server.is_empty() {
+            return None;
+        }
+        let person = self.app.user.id.trim().to_string();
+        if person.is_empty() {
+            return None;
+        }
+        Some((server, person))
+    }
+
+    /// Saves the leaving room's cache and restores the arriving room's snapshot before the
+    /// server view arrives (`web/view-cache.js`, P-061).
+    pub fn view_cache_on_switch(
+        &mut self,
+        prev: Option<ConversationId>,
+        next: Option<ConversationId>,
+    ) {
+        if self.app.demo_mode || self.view_cache.dir.is_none() {
+            return;
+        }
+        if let Some(prev) = prev
+            && Some(prev) != next
+        {
+            self.save_view_cache_for(prev);
+        }
+        if let Some(cid) = next
+            && Some(cid) != prev
+        {
+            self.restore_view_cache_for(cid);
+        }
+    }
+
+    /// Writes the newest entries of `conv_id` to the device cache. Rooms still showing a stale
+    /// snapshot are not saved over the last server-synced copy.
+    pub fn save_view_cache_for(&self, conv_id: ConversationId) {
+        if self.app.demo_mode {
+            return;
+        }
+        if self.view_cache.stale.contains(&conv_id) {
+            return;
+        }
+        let Some(dir) = self.view_cache.dir.as_deref() else {
+            return;
+        };
+        let Some((server, person)) = self.view_cache_identity() else {
+            return;
+        };
+        let Some(room) = self.app.rooms.get(&conv_id) else {
+            return;
+        };
+        let Some(snapshot) = pp_state::view_cache::snapshot_for_room(
+            &server,
+            &person,
+            conv_id,
+            room,
+            crate::notify::now_ms(),
+        ) else {
+            return;
+        };
+        let _ = pp_state::view_cache::save_snapshot(dir, &snapshot);
+    }
+
+    /// Draws a matching device snapshot at once in an empty room and marks it stale until the
+    /// server's `View` replaces it (P-061).
+    pub fn restore_view_cache_for(&mut self, cid: ConversationId) {
+        if self.app.demo_mode {
+            return;
+        }
+        let Some(dir) = self.view_cache.dir.as_deref() else {
+            return;
+        };
+        let Some((server, person)) = self.view_cache_identity() else {
+            return;
+        };
+        if self.app.rooms.get(&cid).is_some_and(|room| {
+            !room.order.is_empty() || !room.entries.is_empty()
+        }) {
+            return;
+        }
+        let Some(snapshot) = pp_state::view_cache::load_snapshot(dir, &server, &person, cid) else {
+            return;
+        };
+        let room = self.app.rooms.entry(cid).or_default();
+        if room.header.id == 0 {
+            room.header.id = cid;
+        }
+        room.order = snapshot.entries.iter().map(|e| e.id()).collect();
+        room.entries = snapshot.entries.into_iter().map(|e| (e.id(), e)).collect();
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+        self.view_cache.stale.insert(cid);
+    }
+
+    /// A server `View` arrived for `cid`: the cached copy is no longer stale, and the active
+    /// room's fresh view is saved to the device cache.
+    pub fn on_server_view_for_cache(&mut self, cid: ConversationId) {
+        self.view_cache.stale.remove(&cid);
+        if self.app.active_session == Some(cid) {
+            self.save_view_cache_for(cid);
+        }
+    }
+
     pub fn sync_diff_state(&mut self) {
         let Some(id) = self.app.active_session else {
             return;

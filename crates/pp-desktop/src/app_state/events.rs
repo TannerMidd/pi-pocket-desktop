@@ -129,6 +129,9 @@ impl DesktopState {
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                if let Some(cid) = view_conv_id {
+                    self.on_server_view_for_cache(cid);
+                }
                 if is_action_error {
                     self.notes_saving = None;
                     self.agy_defaults.saving = false;
