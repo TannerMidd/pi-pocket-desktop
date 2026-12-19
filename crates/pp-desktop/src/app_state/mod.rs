@@ -326,6 +326,8 @@ pub struct DesktopState {
     pub show_hidden_folders: bool,
     /// Open new sessions in the server's default workspace (P-021).
     pub always_default_folder: bool,
+    /// Per-session inspector tab memory, oldest first (P-044).
+    pub session_inspectors: Vec<(ConversationId, pp_state::InspectorTab)>,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -826,6 +828,7 @@ impl DesktopState {
             overlay: None,
             show_hidden_folders: false,
             always_default_folder: false,
+            session_inspectors: Vec::new(),
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -1185,6 +1188,13 @@ impl DesktopState {
         self.app.set_pinned_sessions(prefs.pinned_sessions);
         self.ask_drafts = prefs.ask_drafts;
         self.ask_other_drafts = prefs.ask_other_drafts;
+        self.session_inspectors = prefs
+            .session_inspector_tabs
+            .into_iter()
+            .filter_map(|(id, tab)| {
+                inspector_tab_from_id(&tab).map(|tab| (id, tab))
+            })
+            .collect();
         self.app.favorite_models = prefs.favorite_models.into_iter().collect();
         self.app.viewed_diffs = prefs
             .viewed_diff_files
@@ -1362,6 +1372,46 @@ impl DesktopState {
         (filter(&self.ask_drafts), filter(&self.ask_other_drafts))
     }
 
+    /// Remembers the inspector tab of `conversation` as the newest kept one (P-044).
+    pub(crate) fn remember_inspector(&mut self, conversation: ConversationId, tab: pp_state::InspectorTab) {
+        self.session_inspectors.retain(|(id, _)| *id != conversation);
+        self.session_inspectors.push((conversation, tab));
+        const KEPT: usize = 200;
+        if self.session_inspectors.len() > KEPT {
+            let drop = self.session_inspectors.len() - KEPT;
+            self.session_inspectors.drain(..drop);
+        }
+    }
+
+    /// The inspector tab kept for `conversation`, if it has one (P-044).
+    pub(crate) fn kept_inspector(
+        &self,
+        conversation: ConversationId,
+    ) -> Option<pp_state::InspectorTab> {
+        self.session_inspectors
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == conversation)
+            .map(|(_, tab)| *tab)
+    }
+
+    fn inspector_tabs_for_prefs(&self) -> Vec<(ConversationId, String)> {
+        let mut pairs = self.session_inspectors.clone();
+        if let Some(active) = self.app.active_session {
+            pairs.retain(|(id, _)| *id != active);
+            pairs.push((active, self.app.inspector));
+        }
+        pairs
+            .into_iter()
+            .rev()
+            .take(200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|(id, tab)| (id, inspector_tab_id(tab).to_string()))
+            .collect()
+    }
+
     pub fn to_local_prefs(&self) -> LocalPrefs {
         let pinned_sessions = self.unscoped_pinned_for_prefs();
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
@@ -1483,6 +1533,7 @@ impl DesktopState {
             always_default_folder: self.always_default_folder,
             ask_drafts: self.ask_drafts_for_prefs().0,
             ask_other_drafts: self.ask_drafts_for_prefs().1,
+            session_inspector_tabs: self.inspector_tabs_for_prefs(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1827,6 +1878,35 @@ impl DesktopState {
     }
 
     /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
+    fn switch_session_inspector(&mut self, next: Option<ConversationId>) {
+        if self.app.active_session == next {
+            return;
+        }
+        let prev_tab = self.app.inspector;
+        if let Some(prev) = self.app.active_session {
+            self.remember_inspector(prev, prev_tab);
+        }
+        let next_tab = next
+            .and_then(|cid| self.kept_inspector(cid))
+            .unwrap_or(pp_state::InspectorTab::None);
+        self.app.inspector = next_tab;
+        self.leave_inspector_tab(prev_tab, next_tab);
+        match next_tab {
+            pp_state::InspectorTab::Subagents => {
+                self.send_command(BackendCommand::LoadSubagentsBoard);
+                self.send_command(BackendCommand::SubscribeSubagents { on: true });
+            }
+            pp_state::InspectorTab::Running => {
+                self.send_command(BackendCommand::LoadRunningBoard);
+            }
+            pp_state::InspectorTab::Pip => {
+                self.dispatch(AppAction::TogglePip(true));
+            }
+            _ => {}
+        }
+        self.save_prefs();
+    }
+
     pub fn dispatch(&mut self, action: AppAction) {
         if self.app.demo_mode || self.cmd_tx.is_none() {
             self.apply_local_fallback(&action);
@@ -1877,6 +1957,7 @@ impl DesktopState {
             }
             AppAction::SwitchSession(id) => {
                 let changed = self.app.active_session != *id;
+                self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
@@ -2004,6 +2085,7 @@ impl DesktopState {
         match action {
             AppAction::SwitchSession(id) => {
                 let changed = self.app.active_session != *id;
+                self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
@@ -2588,4 +2670,38 @@ pub(crate) fn format_trust_notice(
         ""
     };
     format!("Trusted {where_str}.{skills}{defaults}")
+}
+
+
+fn inspector_tab_id(tab: pp_state::InspectorTab) -> &'static str {
+    use pp_state::InspectorTab;
+    match tab {
+        InspectorTab::None => "none",
+        InspectorTab::Files => "files",
+        InspectorTab::Changes => "changes",
+        InspectorTab::People => "people",
+        InspectorTab::Peeks => "peeks",
+        InspectorTab::Subagents => "subagents",
+        InspectorTab::Running => "running",
+        InspectorTab::Browser => "browser",
+        InspectorTab::Pip => "pip",
+        InspectorTab::Design => "design",
+    }
+}
+
+fn inspector_tab_from_id(id: &str) -> Option<pp_state::InspectorTab> {
+    use pp_state::InspectorTab;
+    Some(match id {
+        "none" => InspectorTab::None,
+        "files" => InspectorTab::Files,
+        "changes" => InspectorTab::Changes,
+        "people" => InspectorTab::People,
+        "peeks" => InspectorTab::Peeks,
+        "subagents" => InspectorTab::Subagents,
+        "running" => InspectorTab::Running,
+        "browser" => InspectorTab::Browser,
+        "pip" => InspectorTab::Pip,
+        "design" => InspectorTab::Design,
+        _ => return None,
+    })
 }

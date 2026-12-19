@@ -538,6 +538,9 @@ pub struct LocalPrefs {
     /// Ask card typed-other drafts kept across a reload or restart (P-111).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub ask_other_drafts: HashMap<String, HashMap<String, String>>,
+    /// The inspector panel each session showed, oldest first (`panel-state.js`, P-044).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_inspector_tabs: Vec<(ConversationId, String)>,
 
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
@@ -688,6 +691,7 @@ impl Default for LocalPrefs {
             always_default_folder: false,
             ask_drafts: HashMap::new(),
             ask_other_drafts: HashMap::new(),
+            session_inspector_tabs: Vec::new(),
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.

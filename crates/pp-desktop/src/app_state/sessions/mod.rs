@@ -277,6 +277,10 @@ impl DesktopState {
         self.app.toggle_inspector(tab);
         let now = self.app.inspector;
         self.leave_inspector_tab(was, now);
+        if let Some(active) = self.app.active_session {
+            self.remember_inspector(active, now);
+        }
+        self.save_prefs();
 
         if now == InspectorTab::None {
             return;
@@ -522,5 +526,65 @@ mod tests {
         check_switch_from_index_resets(WorkspaceBoard::Running, "Family -> Running");
         check_switch_from_index_resets(WorkspaceBoard::Subagents, "Family -> Subagents");
         check_family_to_family_keeps_prepared_index();
+    }
+}
+
+
+#[cfg(test)]
+mod p044_tests {
+    use pp_protocol::types::SessionListItem;
+    use pp_state::InspectorTab;
+
+    use crate::app_state::DesktopState;
+
+    fn with_sessions() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 7,
+                title: Some("Seven".into()),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 8,
+                title: Some("Eight".into()),
+                ..SessionListItem::default()
+            },
+        ];
+        st
+    }
+
+    #[test]
+    fn p044_each_session_keeps_its_inspector_tab() {
+        let mut st = with_sessions();
+        st.app.active_session = Some(7);
+        st.open_inspector(InspectorTab::Files);
+        assert_eq!(st.app.inspector, InspectorTab::Files);
+
+        st.select_session(8);
+        assert_eq!(
+            st.app.inspector,
+            InspectorTab::None,
+            "a session never seen shows no panel"
+        );
+        st.open_inspector(InspectorTab::Changes);
+        assert_eq!(st.app.inspector, InspectorTab::Changes);
+
+        st.select_session(7);
+        assert_eq!(st.app.inspector, InspectorTab::Files);
+        st.select_session(8);
+        assert_eq!(st.app.inspector, InspectorTab::Changes);
+
+        let prefs = st.to_local_prefs();
+        let mut restarted = with_sessions();
+        restarted.hydrate_from_prefs(prefs);
+        restarted.select_session(8);
+        assert_eq!(
+            restarted.app.inspector,
+            InspectorTab::Changes,
+            "the panel comes back after a restart"
+        );
+        restarted.select_session(7);
+        assert_eq!(restarted.app.inspector, InspectorTab::Files);
     }
 }
