@@ -19,6 +19,7 @@ use self::thinking::render_thinking_line;
 use super::inline_artifact::{
     InlineArtifactRef, published as published_inline_artifact, render_inline_artifact_card,
 };
+use super::motion;
 use super::tools::{
     is_clipped_value, memory_extension_enabled, render_folded_waiting_lesson_card,
     render_standalone_tool_result, render_tool_card, request_memory_once,
@@ -284,22 +285,34 @@ pub(crate) fn render_activity_group(
     for card in &inline_cards {
         match card {
             InlineCard::Surface(surface) => {
-                group_col = group_col.child(crate::ui::surfaces::render_surface_card(
+                let surf_card = crate::ui::surfaces::render_surface_card(
                     s,
                     room.header.id,
                     surface,
                     pane_key,
                     k,
+                );
+                group_col = group_col.child(motion::with_segment_entrance(
+                    surf_card,
+                    s,
+                    pane_key,
+                    &motion::inline_surface_key(&surface.id),
                 ));
             }
             InlineCard::Artifact(art) => {
-                group_col = group_col.child(render_inline_artifact_card(
+                let art_card = render_inline_artifact_card(
                     s,
                     room.header.id,
                     art,
                     pane_key,
                     k,
                     t,
+                );
+                group_col = group_col.child(motion::with_segment_entrance(
+                    art_card,
+                    s,
+                    pane_key,
+                    &motion::inline_artifact_key(&art.call_id),
                 ));
             }
         }
@@ -351,7 +364,12 @@ pub(crate) fn render_activity_group(
                         k,
                         t,
                     ) {
-                        rail = rail.child(node);
+                        rail = rail.child(motion::with_segment_entrance(
+                            node,
+                            s,
+                            pane_key,
+                            &motion::thinking_step_key(*entry_id, *block_index),
+                        ));
                         rendered_any = true;
                     }
                 }
@@ -365,7 +383,7 @@ pub(crate) fn render_activity_group(
                     is_error,
                     is_running,
                 } => {
-                    rail = rail.child(render_tool_card(
+                    let tool_card = render_tool_card(
                         s,
                         room,
                         *entry_id,
@@ -380,6 +398,12 @@ pub(crate) fn render_activity_group(
                         pane_key,
                         k,
                         t,
+                    );
+                    rail = rail.child(motion::with_segment_entrance(
+                        tool_card,
+                        s,
+                        pane_key,
+                        &motion::tool_step_key(*entry_id, item_idx, call_id),
                     ));
                     rendered_any = true;
                 }
@@ -396,7 +420,7 @@ pub(crate) fn render_activity_group(
                         ..
                     } = entry
                     {
-                        rail = rail.child(render_standalone_tool_result(
+                        let result_card = render_standalone_tool_result(
                             s,
                             room,
                             *id,
@@ -410,6 +434,12 @@ pub(crate) fn render_activity_group(
                             pane_key,
                             k,
                             t,
+                        );
+                        rail = rail.child(motion::with_segment_entrance(
+                            result_card,
+                            s,
+                            pane_key,
+                            &motion::orphan_tool_key(*id),
                         ));
                         rendered_any = true;
                     }

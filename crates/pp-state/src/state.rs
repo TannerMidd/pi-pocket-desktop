@@ -394,6 +394,10 @@ pub struct RoomState {
     pub entries: HashMap<u64, ClientEntry>,
     pub entry_revs: HashMap<u64, u64>,
     pub entries_rev: u64,
+    /// Incremented whenever a full view snapshot replaces or resyncs this room (`view.full == true`,
+    /// order-misfit reset, or cached snapshot restore) so transcript motion treats reloaded history
+    /// as settled rather than live arrivals.
+    pub full_view_rev: u64,
     pub order: Vec<u64>,
     pub live_blocks: Vec<ClientBlock>,
     pub live: ClientLiveUpdate,

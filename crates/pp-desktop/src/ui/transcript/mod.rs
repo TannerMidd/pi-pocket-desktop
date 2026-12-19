@@ -7,6 +7,9 @@ mod dividers;
 mod entry;
 mod inline_artifact;
 mod live;
+pub(crate) mod motion;
+#[cfg(test)]
+mod motion_tests;
 mod shell;
 #[cfg(test)]
 mod t51_tests;
@@ -310,7 +313,8 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
         .px(metrics.pad_x)
         .pt(metrics.pad_y.max(16.0))
         .pb(metrics.pad_y)
-        .gap(metrics.turn_gap);
+        .gap(metrics.turn_gap)
+        .instant_entrances();
 
     content = match s.app.column_width {
         ColumnWidth::Comfortable => content.max_w(860.0),
@@ -330,7 +334,16 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
         content = content.child(render_workspace_warning(reason, pane_key, k, &t));
     }
 
-    let pending_shells_el = shell::render_pending_shells(s, room, pane_key, k, &t);
+    let pending_shells = shell::pending_shells_for_room(s, room);
+    let run_failure = active_run_failure(s, room);
+    s.transcript_motion.begin_pane_frame(
+        room,
+        pane_key,
+        &pending_shells,
+        run_failure.is_some(),
+    );
+    let pending_shells_el =
+        shell::render_pending_shells_rows(s, room, &pending_shells, pane_key, k, &t);
     let has_live = !room.live_blocks.is_empty()
         || !room.live.tools.is_empty()
         || room.live.busy
@@ -389,6 +402,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
             let segments_ver = (
                 (
                     conv_id,
+                    room.full_view_rev,
                     room.entries_rev,
                     room.order.len(),
                     room.order.first().copied(),
@@ -418,6 +432,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                     s.app.server_meta.reactions.len(),
                     artifacts_sig,
                     theme_key,
+                    motion::is_reduced(s),
                 ),
                 outside_sig,
             );
@@ -466,8 +481,14 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                 .gap(10.0);
             for sid in unanchored_surfaces {
                 if let Some(surface) = room.surfaces.get(sid) {
-                    surfaces_col = surfaces_col.child(crate::ui::surfaces::render_surface_card(
+                    let card = crate::ui::surfaces::render_surface_card(
                         s, conv_id, surface, pane_key, k,
+                    );
+                    surfaces_col = surfaces_col.child(motion::with_live_entrance(
+                        card,
+                        s,
+                        pane_key,
+                        &format!("surface:{sid}"),
                     ));
                 }
             }
@@ -554,13 +575,25 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                 },
             );
         for approval in &room.approvals {
-            approvals_col = approvals_col.child(render_approval_card(s, approval, pane_key, k, &t));
+            let card = render_approval_card(s, approval, pane_key, k, &t);
+            approvals_col = approvals_col.child(motion::with_live_entrance(
+                card,
+                s,
+                pane_key,
+                &format!("appr:{}", approval.id),
+            ));
         }
         content = content.child(approvals_col);
     }
 
-    if let Some(failure) = active_run_failure(s, room) {
-        content = content.child(render_run_failure_box(failure, pane_key, k, &t));
+    if let Some(failure) = run_failure {
+        let box_el = render_run_failure_box(failure, pane_key, k, &t);
+        content = content.child(motion::with_live_entrance(
+            box_el,
+            s,
+            pane_key,
+            "run-failure",
+        ));
     }
 
     // "Stopped." with Continue (P-082) or the turn-exit dot (P-083). While busy it only notes the
@@ -624,6 +657,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
         })
         .on_unmount(move |st: &mut DesktopState, tx: &mut Tx| {
             let removed = st.pane_scroll.get_mut().remove(&pane_for_unmount);
+            st.transcript_motion.on_pane_unmount(&pane_for_unmount);
             if pane_for_unmount == "primary" {
                 st.transcript_places
                     .on_primary_unmount(st.app.active_session, removed.as_ref());
@@ -720,6 +754,9 @@ fn render_transcript_segments_col(
     let parts = loaded_parts(room);
     let total_segments = parts.len();
     let skip_count = total_segments.saturating_sub(s.transcript_limit);
+    s.transcript_motion
+        .sync_segments(room, pane_key, &parts, skip_count);
+    let reduced_motion = motion::is_reduced(s);
     let context_anchor = earlier_anchor(room);
     let first_id = room.order.first().copied();
     let first_is_boundary = first_id
@@ -925,6 +962,9 @@ fn render_transcript_segments_col(
                 // and presented-input modes (B2-18b, X-174).
                 let user_sig = matches!(entry, ClientEntry::User { .. })
                     .then(|| user_entry_sig(s, room, eid, linked_sig, pres_sig));
+                let arrival = s
+                    .transcript_motion
+                    .segment_arrival(pane_key, &motion::entry_item_key(eid));
                 let memo_ver = (
                     (
                         conv_id,
@@ -943,6 +983,8 @@ fn render_transcript_segments_col(
                         subagents_len,
                         user_sig,
                         theme_key,
+                        arrival,
+                        reduced_motion,
                     ),
                 );
                 seg_col = push_seg(
@@ -970,13 +1012,16 @@ fn render_transcript_segments_col(
                             format!("{pane_key}-hl-{eid}"),
                             t,
                         );
-                        col().w_full().min_w(0.0).child(
+                        let row_el = motion::apply_entrance(
                             col()
                                 .key(format!("{pane_key}-entry-{eid}"))
                                 .w_full()
                                 .min_w(0.0)
                                 .child(wrapped),
-                        )
+                            s,
+                            arrival,
+                        );
+                        col().w_full().min_w(0.0).child(row_el)
                     }),
                 );
             }
@@ -1029,6 +1074,9 @@ fn render_transcript_segments_col(
                         format!("{pane_key}-r{tag}"),
                     )
                 };
+                let arrival = s
+                    .transcript_motion
+                    .segment_arrival(pane_key, &motion::reply_item_key(eid, range.start));
                 let memo_ver = (
                     (
                         conv_id,
@@ -1049,6 +1097,8 @@ fn render_transcript_segments_col(
                         is_collab,
                         subagents_len,
                         theme_key,
+                        arrival,
+                        reduced_motion,
                     ),
                 );
                 let slice = blocks.get(range.clone()).unwrap_or(&[]);
@@ -1085,10 +1135,12 @@ fn render_transcript_segments_col(
                         )
                         .unwrap_or_else(|| el().key(empty_key));
                         let wrapped = wrap_highlight_if_needed(rendered, is_highlighted, hl_key, t);
-                        col()
-                            .w_full()
-                            .min_w(0.0)
-                            .child(col().key(entry_key).w_full().min_w(0.0).child(wrapped))
+                        let row_el = motion::apply_entrance(
+                            col().key(entry_key).w_full().min_w(0.0).child(wrapped),
+                            s,
+                            arrival,
+                        );
+                        col().w_full().min_w(0.0).child(row_el)
                     }),
                 );
             }
@@ -1118,25 +1170,32 @@ fn render_transcript_segments_col(
                                     .any(|sv| !sv.call_id.is_empty() && sv.call_id == *call_id)
                         )
                     });
+                let group_arrival = s
+                    .transcript_motion
+                    .segment_arrival(pane_key, &motion::group_item_key(id));
                 if has_inline_surface {
                     seg_col = push_seg(
                         seg_col,
                         &mut has_visible_child,
                         format!("{pane_key}-gap-grp-{id}"),
                         false,
-                        render_activity_group(
+                        motion::apply_entrance(
+                            render_activity_group(
+                                s,
+                                room,
+                                id,
+                                seg_idx,
+                                items,
+                                *total_tools,
+                                *has_error,
+                                *has_running,
+                                pane_key,
+                                metrics,
+                                k,
+                                t,
+                            ),
                             s,
-                            room,
-                            id,
-                            seg_idx,
-                            items,
-                            *total_tools,
-                            *has_error,
-                            *has_running,
-                            pane_key,
-                            metrics,
-                            k,
-                            t,
+                            group_arrival,
                         ),
                     );
                 } else {
@@ -1162,6 +1221,8 @@ fn render_transcript_segments_col(
                             extras_sig,
                             theme_key,
                             group_second,
+                            group_arrival,
+                            reduced_motion,
                         ),
                     );
                     seg_col = push_seg(
@@ -1170,19 +1231,23 @@ fn render_transcript_segments_col(
                         format!("{pane_key}-gap-grp-{id}"),
                         false,
                         rune::memo(format!("{pane_key}-seg-grp-{id}"), memo_ver, || {
-                            render_activity_group(
+                            motion::apply_entrance(
+                                render_activity_group(
+                                    s,
+                                    room,
+                                    id,
+                                    seg_idx,
+                                    items,
+                                    *total_tools,
+                                    *has_error,
+                                    *has_running,
+                                    pane_key,
+                                    metrics,
+                                    k,
+                                    t,
+                                ),
                                 s,
-                                room,
-                                id,
-                                seg_idx,
-                                items,
-                                *total_tools,
-                                *has_error,
-                                *has_running,
-                                pane_key,
-                                metrics,
-                                k,
-                                t,
+                                group_arrival,
                             )
                         }),
                     );

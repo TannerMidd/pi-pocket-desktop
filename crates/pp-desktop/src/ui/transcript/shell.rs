@@ -11,6 +11,7 @@ use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
+use super::motion;
 use super::util::truncate_chars;
 
 // ---------------------------------------------------------------------------
@@ -168,6 +169,7 @@ pub(crate) fn pending_shells_for_room(s: &DesktopState, room: &RoomState) -> Vec
 
 /// Renders pending `!` shell rows for `room`, each showing `"Running <cmd>…"` and a **Stop**
 /// button that dispatches [`BackendCommand::StopShell`] (P-088).
+#[allow(dead_code)]
 pub(crate) fn render_pending_shells(
     s: &DesktopState,
     room: &RoomState,
@@ -176,12 +178,26 @@ pub(crate) fn render_pending_shells(
     t: &PocketTokens,
 ) -> Option<El> {
     let pending = pending_shells_for_room(s, room);
+    render_pending_shells_rows(s, room, &pending, pane_key, k, t)
+}
+
+/// Renders pre-collected pending `!` shell rows for `room` so callers can share the scan with
+/// transcript motion tracking.
+pub(crate) fn render_pending_shells_rows(
+    s: &DesktopState,
+    room: &RoomState,
+    pending: &[PendingShellRow],
+    pane_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
     if pending.is_empty() {
         return None;
     }
 
     let conv_id = room.header.id;
     let can_stop = !s.app.user.role.eq_ignore_ascii_case("viewer");
+    let animate_height = !motion::is_reduced(s);
 
     let mut stack = col()
         .key(format!("{pane_key}-sh-pending"))
@@ -260,10 +276,13 @@ pub(crate) fn render_pending_shells(
             .radius(t.r_card)
             .fill(t.card)
             .border(1.0, mix(t.hair, t.brand, 0.45))
-            .clip_rounded(t.r_card)
-            .child(hdr);
+            .clip_rounded(t.r_card);
+        if animate_height {
+            card = card.growth(motion::tool_card_growth());
+        }
+        card = card.child(hdr);
 
-        if let Some(out) = item.output.as_deref() {
+        let output_body = item.output.as_deref().map(|out| {
             let lines: Vec<&str> = out.split('\n').collect();
             let shown = if lines.len() > SHELL_SHOWN_LINES {
                 format!(
@@ -273,15 +292,31 @@ pub(crate) fn render_pending_shells(
             } else {
                 out.to_string()
             };
-            card = card.child(render_shell_output_body(
-                format!("{pane_key}-sh-pend-{task_id}"),
-                shown,
-                k,
-                t,
-            ));
+            render_shell_output_body(format!("{pane_key}-sh-pend-{task_id}"), shown, k, t)
+        });
+
+        if animate_height {
+            let mut slot_el = col()
+                .key(format!("{pane_key}-sh-pend-{task_id}-body-slot"))
+                .w_full()
+                .min_w(0.0)
+                .streaming(true);
+            if let Some(body) = output_body {
+                slot_el = slot_el.child(body);
+            } else {
+                slot_el = slot_el.h(0.0);
+            }
+            card = card.child(slot_el);
+        } else if let Some(body) = output_body {
+            card = card.child(body);
         }
 
-        stack = stack.child(card);
+        stack = stack.child(motion::with_live_entrance(
+            card,
+            s,
+            pane_key,
+            &format!("pend-shell:{task_id}"),
+        ));
     }
 
     Some(stack)

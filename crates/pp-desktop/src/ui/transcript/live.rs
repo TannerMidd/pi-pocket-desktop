@@ -18,6 +18,7 @@ use crate::worker::BackendCommand;
 
 use super::TranscriptMetrics;
 use super::activity::render_thinking_item;
+use super::motion;
 use super::tools::{extract_tool_subject, friendly_tool_label, tool_icon};
 use super::wells::{render_ansi_well, status_pill};
 
@@ -40,7 +41,8 @@ pub(super) fn render_live_section(
         .key(format!("{pane_key}-live-sec"))
         .w_full()
         .min_w(0.0)
-        .gap(metrics.block_gap);
+        .gap(metrics.block_gap)
+        .transition(rune::Transition::none());
 
     let mut paired_calls: HashSet<&str> = HashSet::new();
     for entry in room.entries.values() {
@@ -73,7 +75,12 @@ pub(super) fn render_live_section(
                     k,
                     t,
                 ) {
-                    section = section.child(node);
+                    section = section.child(motion::with_live_entrance(
+                        node,
+                        s,
+                        pane_key,
+                        &format!("live-thought:{idx}"),
+                    ));
                     any = true;
                 }
             }
@@ -93,16 +100,20 @@ pub(super) fn render_live_section(
                             .font(TextStyle::new(15.0, 700.0).lh(22.0))
                             .color(t.brand),
                     );
-                section = section.child(
-                    row()
-                        .key(format!("{pane_key}-live-{idx}-row"))
-                        .w_full()
-                        .min_w(0.0)
-                        .items_start()
-                        .gap(8.0)
-                        .child(pi_avatar)
-                        .child(col().grow(1.0).min_w(0.0).child(md)),
-                );
+                let live_row = row()
+                    .key(format!("{pane_key}-live-{idx}-row"))
+                    .w_full()
+                    .min_w(0.0)
+                    .items_start()
+                    .gap(8.0)
+                    .child(pi_avatar)
+                    .child(col().grow(1.0).min_w(0.0).child(md));
+                section = section.child(motion::with_live_entrance(
+                    live_row,
+                    s,
+                    pane_key,
+                    &format!("live-text:{idx}"),
+                ));
                 any = true;
             }
             ClientBlock::ToolCall {
@@ -113,38 +124,47 @@ pub(super) fn render_live_section(
                     let (icon, icon_color) = tool_icon(name, t);
                     let display_name = friendly_tool_label(name, args);
                     let subj = extract_tool_subject(name, args);
-                    section = section.child(
-                        row()
-                            .key(format!("{pane_key}-live-tc-{idx}"))
-                            .w_full()
-                            .min_w(0.0)
-                            .items_center()
-                            .gap(8.0)
-                            .px(10.0)
-                            .py(7.0)
-                            .radius(t.r_card)
-                            .fill(t.card)
-                            .border(1.0, mix(t.hair, t.brand, 0.4))
-                            .child(icons::svg(icon, 13.5, icon_color))
-                            .child(text(display_name).font(k.ty.ui_medium).color(t.text).truncate())
-                            .child(
-                                text(subj)
-                                    .font(k.ty.mono)
-                                    .color(t.muted)
-                                    .grow(1.0)
-                                    .shrink()
-                                    .min_w(0.0)
-                                    .truncate(),
-                            )
-                            .child(status_pill(
-                                format!("{pane_key}-live-tc-{idx}-st"),
-                                "preparing",
-                                t.brand,
-                                t.brand_soft,
-                                k,
-                                t,
-                            )),
-                    );
+                    let tc_motion_key = if id.is_empty() {
+                        format!("live-tc:{idx}")
+                    } else {
+                        format!("live-tc:{id}")
+                    };
+                    let tc_row = row()
+                        .key(format!("{pane_key}-live-tc-{idx}"))
+                        .w_full()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(8.0)
+                        .px(10.0)
+                        .py(7.0)
+                        .radius(t.r_card)
+                        .fill(t.card)
+                        .border(1.0, mix(t.hair, t.brand, 0.4))
+                        .child(icons::svg(icon, 13.5, icon_color))
+                        .child(text(display_name).font(k.ty.ui_medium).color(t.text).truncate())
+                        .child(
+                            text(subj)
+                                .font(k.ty.mono)
+                                .color(t.muted)
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(status_pill(
+                            format!("{pane_key}-live-tc-{idx}-st"),
+                            "preparing",
+                            t.brand,
+                            t.brand_soft,
+                            k,
+                            t,
+                        ));
+                    section = section.child(motion::with_live_entrance(
+                        tc_row,
+                        s,
+                        pane_key,
+                        &tc_motion_key,
+                    ));
                     any = true;
                 }
             }
@@ -160,7 +180,18 @@ pub(super) fn render_live_section(
         if is_shell_task_slot(slot) {
             continue;
         }
-        section = section.child(render_live_tool_slot(slot, idx, pane_key, k, t));
+        let slot_id = if slot.call_id.is_empty() {
+            format!("slot-{idx}")
+        } else {
+            slot.call_id.clone()
+        };
+        let card = render_live_tool_slot(s, slot, idx, pane_key, k, t);
+        section = section.child(motion::with_live_entrance(
+            card,
+            s,
+            pane_key,
+            &format!("live-slot:{slot_id}"),
+        ));
         any = true;
     }
 
@@ -191,6 +222,7 @@ pub(super) fn render_live_tail(
 }
 
 fn render_live_tool_slot(
+    s: &DesktopState,
     slot: &ClientToolSlot,
     idx: usize,
     pane_key: &str,
@@ -236,6 +268,7 @@ fn render_live_tool_slot(
             t,
         ));
 
+    let animate_height = !motion::is_reduced(s);
     let mut card = col()
         .key(format!("{pane_key}-lt-{slot_id}"))
         .w_full()
@@ -243,11 +276,17 @@ fn render_live_tool_slot(
         .radius(t.r_card)
         .fill(t.card)
         .border(1.0, mix(t.hair, border_tint, 0.45))
-        .clip_rounded(t.r_card)
-        .child(header);
+        .clip_rounded(t.r_card);
+    if animate_height {
+        card = card.growth(motion::tool_card_growth());
+    }
+    card = card.child(header);
 
-    if let Some(output) = slot.output.as_deref().filter(|o| !o.trim().is_empty()) {
-        card = card.child(
+    let output_body = slot
+        .output
+        .as_deref()
+        .filter(|o| !o.trim().is_empty())
+        .map(|output| {
             col()
                 .key(format!("{pane_key}-lt-{slot_id}-body"))
                 .w_full()
@@ -261,8 +300,23 @@ fn render_live_tool_slot(
                     output,
                     k,
                     t,
-                )),
-        );
+                ))
+        });
+
+    if animate_height {
+        let mut slot_el = col()
+            .key(format!("{pane_key}-lt-{slot_id}-body-slot"))
+            .w_full()
+            .min_w(0.0)
+            .streaming(true);
+        if let Some(body) = output_body {
+            slot_el = slot_el.child(body);
+        } else {
+            slot_el = slot_el.h(0.0);
+        }
+        card = card.child(slot_el);
+    } else if let Some(body) = output_body {
+        card = card.child(body);
     }
 
     card

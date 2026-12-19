@@ -656,6 +656,8 @@ pub struct DesktopState {
         std::cell::RefCell<HashMap<String, crate::ui::transcript::PaneScrollState>>,
     /// Saved reading place per session for `primary-scroll` (X-145).
     pub(crate) transcript_places: Box<crate::ui::transcript::TranscriptScrollPlaces>,
+    /// Per-pane arrival tracker for transcript item entrance motion.
+    pub(crate) transcript_motion: Box<crate::ui::transcript::motion::TranscriptMotionState>,
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.
     // ── end of transcript.tools lane header ──
@@ -1110,6 +1112,7 @@ impl DesktopState {
             pip_quote: None,
             pane_scroll: std::cell::RefCell::new(HashMap::new()),
             transcript_places: Box::default(),
+            transcript_motion: Box::default(),
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.
             // ── end of transcript.tools lane header ──
@@ -1999,6 +2002,7 @@ impl DesktopState {
         self.scroll_to_entry_id = None;
         self.pending_scroll_to_entry = None;
         self.transcript_places.clear();
+        self.transcript_motion.clear();
         self.lightbox_image_key = None;
         self.artifact_viewer = None;
         self.artifact_contents.clear();
@@ -2680,6 +2684,7 @@ impl DesktopState {
         self.surface_confirm = None;
         self.team_bar_open.clear();
         self.team_bar_show_finished.clear();
+        self.transcript_motion.clear();
         let scene_lower = scene.trim().to_ascii_lowercase();
         if scene_lower == "stress" {
             apply_demo_scene(&mut self.app, "chat");
