@@ -437,7 +437,7 @@ impl DesktopState {
                 self.open_inspector(InspectorTab::Browser);
             }
             "toggle-pip" => {
-                self.open_inspector(InspectorTab::Pip);
+                self.toggle_pip();
             }
             "design" | "toggle-design" | "open-design" => {
                 if self.app.inspector == InspectorTab::Design {

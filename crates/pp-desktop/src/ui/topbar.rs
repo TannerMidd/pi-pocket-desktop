@@ -1574,7 +1574,12 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         items.insert(at, (Slot::Subagents, w));
     }
 
-    let menu_w = 16.0 + 15.0 + 5.0 + text_w("Menu", 13.0, false);
+    let pip_board = s.is_pip_board_open();
+    let menu_w = 16.0
+        + 15.0
+        + 5.0
+        + text_w("Menu", 13.0, false)
+        + if pip_board { 28.0 + RIGHT_GAP } else { 0.0 };
     let fit = fit_buttons(bar_w, &items, changes_widths, menu_w);
 
     let mut right = row()
@@ -1714,6 +1719,27 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     );
 
     right = right.child(menu_btn);
+
+    // PiP opened as a board (Appearance → PiP → Board): its × closes it, returning to the prior
+    // session (`web/app.js` `core:pip-close`).
+    if pip_board {
+        let close_pip_btn = crate::ui::sheets_settings::widgets::sheet_button(
+            row()
+                .key(format!("topbar-pip-close-{room_id}"))
+                .size(28.0, 28.0)
+                .center()
+                .radius(7.0)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.card_raised)
+                .help("Close PiP")
+                .child(icons::svg(&icons::CLOSE, 15.0, t.muted).a11y_hidden()),
+            "Close PiP",
+            false,
+            k,
+            |s: &mut DesktopState| s.close_pip(),
+        );
+        right = right.child(close_pip_btn);
+    }
 
     let mut bar = row()
         .key(row_key)

@@ -139,6 +139,8 @@ impl DesktopState {
                     crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
                 let files_event = crate::ui::composer::capture_files_event(&self.app, &sev);
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
+                let pip_event = is_hello
+                    || matches!(sev, ServerEvent::PipUpdated(_) | ServerEvent::PipView(_));
                 let usage_arrived = matches!(sev, ServerEvent::UsageSnapshotLoaded(_))
                     || matches!(&sev, ServerEvent::Usage(val) if val.get("providers").is_some());
                 let auth_succeeded = matches!(
@@ -165,6 +167,9 @@ impl DesktopState {
                 }
                 if themes_listed {
                     self.request_theme_stylesheets();
+                }
+                if pip_event {
+                    self.sync_pip_after_server_event(is_hello);
                 }
                 if self.app.memory_rev != memory_rev_before {
                     crate::ui::sheets_tools::on_memory_changed(self);

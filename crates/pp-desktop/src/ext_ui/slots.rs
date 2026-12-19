@@ -528,6 +528,77 @@ pub(crate) fn arranged_composer_slot(
         .collect()
 }
 
+/// Returns true when the user has customized composer toolbar order or visibility (`web/slots.js`).
+pub(crate) fn has_custom_composer_layout(
+    custom_order: &[String],
+    hidden: &BTreeSet<String>,
+) -> bool {
+    !custom_order.is_empty() || !hidden.is_empty()
+}
+
+/// Moves a non-fixed composer slot item one step earlier (`-1`) or later (`1`) among movable items.
+/// Clears `custom_order` when the order returns to default.
+pub(crate) fn move_composer_slot(
+    custom_order: &mut Vec<String>,
+    ext_items: Vec<ComposerSlotItem>,
+    slot_id: &str,
+    delta: isize,
+) {
+    let default_movable: Vec<String> =
+        arranged_composer_slot(&[], &BTreeSet::new(), ext_items.clone())
+            .into_iter()
+            .filter(|e| !e.item.fixed)
+            .map(|e| e.item.id)
+            .collect();
+    let mut current: Vec<String> =
+        arranged_composer_slot(custom_order, &BTreeSet::new(), ext_items)
+            .into_iter()
+            .filter(|e| !e.item.fixed)
+            .map(|e| e.item.id)
+            .collect();
+    let Some(at) = current.iter().position(|id| id == slot_id) else {
+        return;
+    };
+    let to = at as isize + delta;
+    if to < 0 || to >= current.len() as isize {
+        return;
+    }
+    current.swap(at, to as usize);
+    if current == default_movable {
+        custom_order.clear();
+    } else {
+        *custom_order = current;
+    }
+}
+
+/// Shows or hides a non-fixed composer slot item (`web/slots.js` `setShown`).
+pub(crate) fn set_composer_slot_shown(
+    hidden: &mut BTreeSet<String>,
+    slot_id: &str,
+    fixed: bool,
+    shown: bool,
+) {
+    if fixed {
+        return;
+    }
+    if shown {
+        hidden.remove(slot_id);
+    } else {
+        hidden.insert(slot_id.to_string());
+    }
+}
+
+/// Restores default composer toolbar order and visibility (`web/slots.js` `resetSlot`).
+pub(crate) fn reset_composer_slots(order: &mut Vec<String>, hidden: &mut BTreeSet<String>) {
+    order.clear();
+    hidden.clear();
+}
+
+/// Stable element-key slug for a composer slot id (`"core:attach"` -> `"core-attach"`).
+pub(crate) fn composer_slot_key_slug(slot_id: &str) -> String {
+    sanitize_key_slug(slot_id)
+}
+
 /// Executes an [`ExtComposerAction`].
 pub(crate) fn run_ext_composer_action(st: &mut DesktopState, action: &ExtComposerAction) {
     match action {

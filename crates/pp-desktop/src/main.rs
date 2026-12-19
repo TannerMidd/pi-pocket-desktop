@@ -147,6 +147,27 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
         "follow_theme_fonts",
         crate::theme_kit::follow_theme_fonts(s, tx),
     );
+    if s.pip_float.focus_wanted {
+        s.pip_float.focus_wanted = false;
+        if s.pip_float.open
+            && s.app.active_modal.is_none()
+            && s.overlay.is_none()
+            && !s.app.launcher_open
+        {
+            tx.focus("pip-input-slot", false);
+        }
+    }
+    if s.pip_float.return_focus_wanted {
+        s.pip_float.return_focus_wanted = false;
+        if !s.pip_float.open
+            && s.app.active_session.is_some()
+            && s.app.active_modal.is_none()
+            && s.overlay.is_none()
+            && !s.app.launcher_open
+        {
+            tx.focus("composer-card-inner", false);
+        }
+    }
     changed |= trace.note("flush_pending_clipboard", s.flush_pending_clipboard(tx));
     s.tick_notify();
 
@@ -598,13 +619,13 @@ mod tests {
         rt.frame(0.080);
         assert_eq!(rt.state.app.inspector, InspectorTab::Browser);
 
-        // Alt+A toggles PiP inspector
+        // Alt+A toggles PiP (opens floating PiP by default)
         rt.key(KeyEvent {
             key: Key::Text("a".into()),
             mods: rune::Mods::ALT,
         });
         rt.frame(0.096);
-        assert_eq!(rt.state.app.inspector, InspectorTab::Pip);
+        assert!(rt.state.is_pip_shown() && rt.state.pip_float.open);
 
         // Home screen `1` jumps to first recent session
         let mut home_cfg = test_cfg();

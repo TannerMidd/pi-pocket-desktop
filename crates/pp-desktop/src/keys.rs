@@ -725,6 +725,7 @@ fn has_escape_layer(s: &DesktopState) -> bool {
     s.app.launcher_open
         || s.overlay.is_some()
         || s.app.active_modal.is_some()
+        || s.pip_float.open
         || s.workspace_board.is_some()
         || !s.app.multi_selected.is_empty()
 }
@@ -835,7 +836,7 @@ fn dispatch_bubble_entry(
         }
         ShortcutId::AltPip if alt_only => {
             if alt_key == Some('a') {
-                s.open_inspector(InspectorTab::Pip);
+                s.toggle_pip();
                 return true;
             }
             false
@@ -909,6 +910,10 @@ fn dispatch_bubble_entry(
             if s.app.active_modal.is_some() {
                 s.app.active_modal = None;
                 s.app.preview_palette_id = None;
+                return true;
+            }
+            if s.pip_float.open {
+                s.close_pip();
                 return true;
             }
             if s.workspace_board.is_some() {

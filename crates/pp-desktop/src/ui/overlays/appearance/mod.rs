@@ -1,3 +1,4 @@
+mod composer_items;
 mod palettes;
 mod status_items;
 mod themes;
@@ -252,7 +253,8 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 )
                 .children(quote_controls),
         )
-        .child(self::status_items::render_status_items_section(s, k, t));
+        .child(self::status_items::render_status_items_section(s, k, t))
+        .child(self::composer_items::render_composer_items_section(s, k, t));
 
     let card = col().w_full().min_h(0.0).child(header).child(
         col()

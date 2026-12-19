@@ -139,11 +139,12 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     let sys_reduced = cx.system_reduced_motion();
     match s.app.motion {
         pp_state::MotionPref::Auto => {}
-        pp_state::MotionPref::Full => cx.reduced_motion(false),
+        pp_state::MotionPref::Full | pp_state::MotionPref::Fluid => cx.reduced_motion(false),
         pp_state::MotionPref::Reduced => cx.reduced_motion(true),
     }
     working_mark::follow_motion(s.app.motion);
     transcript::motion::follow_system_reduced_motion(sys_reduced);
+    transcript::motion::follow_motion_pref(s.app.motion);
     let k = build_kit_cached_for_state(s);
     crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();
@@ -538,7 +539,17 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .child(slot);
     }
 
-    let mut overlay_layer = overlays::render_overlays(s, &k);
+    let mut overlay_layer = Vec::new();
+    // Floating PiP window sits beneath modals/launcher/overlays so Appearance & Model picker draw
+    // cleanly above it while floating PiP stays above the workspace (`web/pip.js` z-index 18).
+    if s.pip_float.open {
+        let top_inset = titlebar_band.map_or(0.0, |b| b.height);
+        let (win_w, win_h) = cx.window_size();
+        overlay_layer.extend(sheets_tools::render_floating_pip_overlay(
+            s, &k, win_w, win_h, top_inset,
+        ));
+    }
+    overlay_layer.extend(overlays::render_overlays(s, &k));
     // SH-02: an overlay that opened while nothing had focus gives focus to the composer when
     // it closes. With an opener, Rune's modal layer gives focus back to it.
     if !s.workspace_had_focus && s.app.active_session.is_some() {
@@ -651,7 +662,10 @@ fn note_workspace_focus(s: &mut DesktopState, within: bool, tx: &mut rune::Tx) {
 /// value stays: focus goes nowhere for a moment when a menu row opens a sheet in the menu's
 /// place, and the sheet keeps the menu's opener.
 fn note_window_focus(s: &mut DesktopState, within: bool, _tx: &mut rune::Tx) {
-    let overlay_open = s.app.active_modal.is_some() || s.overlay.is_some() || s.app.launcher_open;
+    let overlay_open = s.app.active_modal.is_some()
+        || s.overlay.is_some()
+        || s.app.launcher_open
+        || s.pip_float.open;
     if !within && !overlay_open {
         s.workspace_had_focus = false;
     }

@@ -1136,7 +1136,10 @@ mod tests {
             Some(passage.trim()),
             "PiP's quote strip holds the passage (X-289)"
         );
-        assert_eq!(rt.state.app.inspector, pp_state::InspectorTab::Pip, "PiP opens");
+        assert!(
+            rt.state.is_pip_shown() && rt.state.pip_float.open,
+            "PiP opens"
+        );
         assert!(rt.state.pip_edit.focused, "PiP's box takes the focus");
         assert!(rt.state.app.active_quoted_entry().is_none(), "nothing goes to the session's box");
         assert!(pill(&rt).is_none());

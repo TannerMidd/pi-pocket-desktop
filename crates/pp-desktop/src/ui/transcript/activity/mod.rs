@@ -330,7 +330,7 @@ pub(crate) fn render_activity_group(
         .min_w(0.0)
         .child(header_pill);
     if !reduced_motion {
-        group_col = group_col.growth(motion::tool_card_growth());
+        group_col = group_col.growth(motion::tool_card_growth_for(s));
     }
 
     for card in &inline_cards {
@@ -393,7 +393,7 @@ pub(crate) fn render_activity_group(
         .min_w(0.0)
         .transition(rune::Transition::none());
     if !reduced_motion {
-        rail_wrap = rail_wrap.fold_glide(motion::TOOL_BODY_SPRING);
+        rail_wrap = rail_wrap.fold_glide(motion::tool_body_spring_for(s));
     }
     if is_expanded {
         let mut rail = col()

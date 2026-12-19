@@ -33,7 +33,7 @@ use pp_protocol::types::{ClientBlock, ClientEntry, ConversationId};
 use pp_state::{
     ActivityItem, MotionPref, RoomState, ToolCallsPref, TranscriptPart, TranscriptSegment,
 };
-use rune::{Beat, Easing, El, GrowthSpec, Sequence, Spring, StreamEdge, Transition, edge};
+use rune::{Beat, Easing, El, GrowthSpec, Sequence, Spring, SpringPair, StreamEdge, Transition, edge};
 
 use crate::app_state::DesktopState;
 
@@ -67,6 +67,22 @@ pub(crate) const VISIBLE_ENTRANCE_WINDOW: usize = 12;
 /// Critically damped (bounce 0) spring for smooth tool-card and activity-group height glides.
 pub(crate) const TOOL_BODY_SPRING: Spring = Spring::new(0.20, 0.0);
 
+/// Web `--ease-glide` (`cubic-bezier(0.16, 1, 0.3, 1)`): slows smoothly to rest without overshoot.
+pub(crate) const FLUID_EASE_GLIDE: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
+
+/// Web Fluid spring (`web/style.css` `--ease-spring`, damping ratio ζ = 0.78 -> bounce = 0.22,
+/// ~2 % overshoot) for floating surfaces, overlays, and Fluid UI entrances.
+pub(crate) const FLUID_SPRING: Spring = Spring::new(0.36, 0.22);
+
+/// Fast critically damped exit spring matching web `--t-exit: 150ms`.
+pub(crate) const FLUID_EXIT_SPRING: Spring = Spring::new(0.15, 0.0);
+
+/// Fluid spring for tool-card and activity-group height glides (gentle overshoot, settles fast).
+pub(crate) const FLUID_TOOL_BODY_SPRING: Spring = Spring::new(0.28, 0.16);
+
+/// Stagger step between simultaneous arrivals in Fluid mode (`web/style.css` `--stagger: 24ms`).
+pub(crate) const FLUID_STAGGER_SECS: f64 = 0.024;
+
 /// Standard item entrance: opacity `0 -> 1` and `+14 pt -> 0` rise.
 const ITEM_ENTER_BEATS: &[Beat] = &[
     Beat::new(0.0).opacity(0.0).translate(0.0, 14.0),
@@ -94,9 +110,56 @@ const STEP_ENTER_BEATS: &[Beat] = &[
         .easing(WEB_EASE_OUT),
 ];
 
+/// Fluid item entrance (`web/style.css` `fluid-rise` / `--ease-spring` 2 % overshoot, finite).
+const FLUID_ITEM_ENTER_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0).translate(0.0, 16.0).scale(0.985),
+    Beat::new(0.24)
+        .opacity(1.0)
+        .translate(0.0, -1.2)
+        .scale(1.003)
+        .easing(FLUID_EASE_GLIDE),
+    Beat::new(0.42)
+        .opacity(1.0)
+        .translate(0.0, 0.0)
+        .scale(1.0)
+        .easing(WEB_EASE_OUT),
+];
+
+/// Fluid user prompt entrance (`web/style.css` `.user-row.sent > .prompt` `--t-spring`, finite).
+const FLUID_USER_ENTER_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0).translate(0.0, 20.0).scale(0.98),
+    Beat::new(0.26)
+        .opacity(1.0)
+        .translate(0.0, -1.6)
+        .scale(1.005)
+        .easing(FLUID_EASE_GLIDE),
+    Beat::new(0.46)
+        .opacity(1.0)
+        .translate(0.0, 0.0)
+        .scale(1.0)
+        .easing(WEB_EASE_OUT),
+];
+
+/// Fluid compact step entrance (gentle spring settle, finite).
+const FLUID_STEP_ENTER_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0).translate(0.0, 12.0).scale(0.99),
+    Beat::new(0.20)
+        .opacity(1.0)
+        .translate(0.0, -0.8)
+        .scale(1.002)
+        .easing(FLUID_EASE_GLIDE),
+    Beat::new(0.36)
+        .opacity(1.0)
+        .translate(0.0, 0.0)
+        .scale(1.0)
+        .easing(WEB_EASE_OUT),
+];
+
 thread_local! {
     /// Latest OS reduced-motion setting sampled in `ui::render_root`.
     static SYSTEM_REDUCED: Cell<bool> = const { Cell::new(false) };
+    /// Latest Appearance motion preference sampled in `ui::render_root`.
+    static CURRENT_MOTION: Cell<MotionPref> = const { Cell::new(MotionPref::Auto) };
 }
 
 /// Records the host OS reduced-motion preference for this frame (`ui::render_root`).
@@ -104,29 +167,94 @@ pub(crate) fn follow_system_reduced_motion(reduced: bool) {
     SYSTEM_REDUCED.set(reduced);
 }
 
+/// Records the Appearance motion preference for this frame (`ui::render_root`).
+pub(crate) fn follow_motion_pref(motion: MotionPref) {
+    CURRENT_MOTION.set(motion);
+}
+
 /// Effective reduced-motion state combining `App::motion` and OS reduced-motion:
 /// - `Reduced`: always true (no animations, no wakes)
-/// - `Full`: always false (animate even if OS prefers reduced motion)
+/// - `Full` / `Fluid`: always false (animate even if OS prefers reduced motion)
 /// - `Auto`: follows OS reduced-motion
 pub(crate) fn is_reduced(s: &DesktopState) -> bool {
     match s.app.motion {
         MotionPref::Reduced => true,
-        MotionPref::Full => false,
+        MotionPref::Full | MotionPref::Fluid => false,
         MotionPref::Auto => SYSTEM_REDUCED.get(),
     }
 }
 
-/// Growth spec for tool cards and activity groups whose body expands smoothly without overshooting
-/// or text line-lag.
-pub(crate) const fn tool_card_growth() -> GrowthSpec {
+/// Whether Fluid spring motion is active (`Appearance → Motion → Fluid`, never chosen by Auto).
+pub(crate) fn is_fluid(s: &DesktopState) -> bool {
+    s.app.motion == MotionPref::Fluid
+}
+
+/// Compact memo key for the effective motion level (`0 = reduced`, `1 = full`, `2 = fluid`).
+pub(crate) fn motion_mode_key(s: &DesktopState) -> u8 {
+    if is_reduced(s) {
+        0
+    } else if is_fluid(s) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Tool-body and activity-group fold/expand spring for the active motion preference.
+pub(crate) fn tool_body_spring_for(s: &DesktopState) -> Spring {
+    if is_fluid(s) {
+        FLUID_TOOL_BODY_SPRING
+    } else {
+        TOOL_BODY_SPRING
+    }
+}
+
+/// Growth spec for tool cards and activity groups matching the active motion preference
+/// (critically damped in Full/Auto, springy in Fluid).
+pub(crate) fn tool_card_growth_for(s: &DesktopState) -> GrowthSpec {
     GrowthSpec {
-        spring: TOOL_BODY_SPRING,
+        spring: tool_body_spring_for(s),
         edge: StreamEdge {
             clip: true,
             mask_max: 0.0,
             line_lag: false,
             ..edge::NO_MASK
         },
+    }
+}
+
+/// Transition for modals/sheets based on the current frame's motion preference (`ui::render_root`):
+/// - `Reduced` (or `Auto` with OS reduced motion): `Transition::none()` (instant, zero wakes)
+/// - `Fluid`: spring float-in (`FLUID_SPRING`, ~2 % overshoot) and crisp exit (`FLUID_EXIT_SPRING`)
+/// - `Full` / `Auto`: `None` (preserves Rune default modal behavior)
+pub(crate) fn modal_transition() -> Option<Transition> {
+    match CURRENT_MOTION.get() {
+        MotionPref::Reduced => Some(Transition::none()),
+        MotionPref::Auto if SYSTEM_REDUCED.get() => Some(Transition::none()),
+        MotionPref::Fluid => Some(
+            Transition::offset(0.0, 12.0)
+                .combined(Transition::scale(0.97))
+                .springs(SpringPair::new(FLUID_SPRING, FLUID_EXIT_SPRING)),
+        ),
+        MotionPref::Full | MotionPref::Auto => None,
+    }
+}
+
+/// Transition for the floating PiP panel (`web/style.css` `.pip-panel` / `data-motion="fluid"`):
+/// - `Reduced` (or `Auto` with OS reduced motion): `Transition::none()` (instant, zero wakes)
+/// - `Fluid`: spring float-in from bottom-right with gentle overshoot (`FLUID_SPRING`)
+/// - `Full` / `Auto`: crisp damped fade + rise (`Spring::new(0.24, 0.0)`)
+pub(crate) fn floating_pip_transition(s: &DesktopState) -> Transition {
+    if is_reduced(s) {
+        Transition::none()
+    } else if is_fluid(s) {
+        Transition::offset(0.0, 12.0)
+            .combined(Transition::scale(0.96))
+            .springs(SpringPair::new(FLUID_SPRING, FLUID_EXIT_SPRING))
+    } else {
+        Transition::offset(0.0, 8.0)
+            .combined(Transition::scale(0.96))
+            .springs(SpringPair::new(Spring::new(0.24, 0.0), FLUID_EXIT_SPRING))
     }
 }
 
@@ -195,18 +323,27 @@ pub(crate) struct Arrival {
 }
 
 impl Arrival {
-    /// Builds the Rune one-shot [`Sequence`] for this arrival.
+    /// Builds the Rune one-shot [`Sequence`] for this arrival, using the Fluid spring-overshoot
+    /// profile when `fluid` is true.
     ///
     /// Uses `Hold` mode (the default) rather than `.release()` so staggered items hold opacity 0
     /// during their brief delay instead of flashing at opacity 1 before fading in; the final beat
     /// is identity `(opacity: 1.0, translate: [0, 0], scale: 1.0, rotate: 0.0)`.
-    pub(crate) fn sequence(self) -> Sequence {
-        let beats = match self.kind {
-            EntranceKind::Item => ITEM_ENTER_BEATS,
-            EntranceKind::User => USER_ENTER_BEATS,
-            EntranceKind::Step => STEP_ENTER_BEATS,
+    pub(crate) fn sequence_for(self, fluid: bool) -> Sequence {
+        let beats = match (fluid, self.kind) {
+            (false, EntranceKind::Item) => ITEM_ENTER_BEATS,
+            (false, EntranceKind::User) => USER_ENTER_BEATS,
+            (false, EntranceKind::Step) => STEP_ENTER_BEATS,
+            (true, EntranceKind::Item) => FLUID_ITEM_ENTER_BEATS,
+            (true, EntranceKind::User) => FLUID_USER_ENTER_BEATS,
+            (true, EntranceKind::Step) => FLUID_STEP_ENTER_BEATS,
         };
-        let delay = f64::from(self.stagger.min(MAX_STAGGER_INDEX)) * STAGGER_SECS;
+        let stagger_step = if fluid {
+            FLUID_STAGGER_SECS
+        } else {
+            STAGGER_SECS
+        };
+        let delay = f64::from(self.stagger.min(MAX_STAGGER_INDEX)) * stagger_step;
         if delay > 0.0 {
             Sequence::new(beats).delay(delay)
         } else {
@@ -821,7 +958,7 @@ pub(crate) fn apply_entrance(el: El, s: &DesktopState, arrival: Option<Arrival>)
         return el;
     }
     match arrival {
-        Some(arr) => el.sequence(arr.sequence()),
+        Some(arr) => el.sequence(arr.sequence_for(is_fluid(s))),
         None => el,
     }
 }

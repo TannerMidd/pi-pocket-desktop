@@ -101,11 +101,12 @@ fn option_letter_opens_its_panel(platform: KeyPlatform) {
         "{platform:?}: Alt+B outside a text field must open the browser panel"
     );
     alt_letter(&mut rt, platform, 'a', "å");
-    assert_eq!(
-        rt.state.app.inspector,
-        InspectorTab::Pip,
+    assert!(
+        rt.state.is_pip_shown() && rt.state.pip_float.open,
         "{platform:?}: Alt+A outside a text field must open PiP"
     );
+    // Floating PiP autofocuses its composer input; blur before testing the next outside-input key.
+    blur(&mut rt);
     alt_letter(&mut rt, platform, 'e', "´");
     assert_eq!(
         rt.state.app.inspector,

@@ -331,6 +331,10 @@ impl DesktopState {
             return;
         }
         let was = self.app.inspector;
+        if tab == InspectorTab::Pip && was != InspectorTab::Pip && self.pip_float.open {
+            self.pip_float.open = false;
+            self.pip_float.drag_origin = None;
+        }
         self.app.toggle_inspector(tab);
         let now = self.app.inspector;
         self.leave_inspector_tab(was, now);
@@ -436,7 +440,7 @@ impl DesktopState {
     /// them again when its `streamId` changes (`web/pip.js`, `web/subagents-board.js`,
     /// `web/peeks.js`).
     pub(super) fn resubscribe_open_panels(&mut self) {
-        if self.app.inspector == InspectorTab::Pip {
+        if self.app.inspector == InspectorTab::Pip || self.pip_float.open {
             self.dispatch(AppAction::TogglePip(true));
         }
         if self.app.inspector == InspectorTab::Subagents
