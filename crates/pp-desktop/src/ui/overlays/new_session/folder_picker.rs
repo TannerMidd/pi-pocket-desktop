@@ -1,13 +1,13 @@
 use pp_protocol::types::ConversationId;
 use pp_state::{AppAction, paths};
-use rune::{Cursor, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use super::super::widgets::{
@@ -48,6 +48,7 @@ pub(crate) fn open_change_folder(st: &mut DesktopState, conv_id: ConversationId)
 pub(crate) fn close_change_folder(st: &mut DesktopState) {
     st.change_folder_session = None;
     st.surface_text_edits.remove(KEY_NEW_FOLDER);
+    clear_picker_state(st);
     crate::ui::overlays_parity::close_parity_overlay(st);
 }
 
@@ -87,6 +88,7 @@ pub(crate) fn push_change_folder_modal(
             let raw = st.new_session_cwd_edit.text.trim().to_string();
             if !raw.is_empty() {
                 let p = resolve_typed_path(st, &raw);
+                clear_picker_state(st);
                 st.app.new_session_cwd = p.clone();
                 st.new_session_cwd_edit.replace_text(&p);
                 st.dispatch(AppAction::BrowseFs {
@@ -178,6 +180,7 @@ pub(crate) fn push_change_folder_modal(
         |st: &mut DesktopState| {
             let raw = st.new_session_cwd_edit.text.trim().to_string();
             let p = resolve_typed_path(st, &raw);
+            clear_picker_state(st);
             if !raw.is_empty() {
                 st.app.new_session_cwd = p.clone();
                 st.new_session_cwd_edit.replace_text(&p);
@@ -190,6 +193,7 @@ pub(crate) fn push_change_folder_modal(
     );
 
     let cwd_field = col()
+        .key(CWD_FIELD_SCOPE)
         .w_full()
         .gap(4.0)
         .child(
@@ -277,22 +281,7 @@ pub(crate) fn push_change_folder_modal(
         !can_apply,
         k,
         move |st: &mut DesktopState| {
-            let raw = st.new_session_cwd_edit.text.trim().to_string();
-            let path = if raw.is_empty() {
-                st.app.new_session_cwd.trim().to_string()
-            } else {
-                resolve_typed_path(st, &raw)
-            };
-            if path.is_empty() {
-                return;
-            }
-            st.dispatch(AppAction::Configure {
-                id: conv_id,
-                model: None,
-                thinking_level: None,
-                cwd: Some(path),
-            });
-            close_change_folder(st);
+            confirm_change_folder_for(st, conv_id, None);
         },
     );
 
@@ -409,15 +398,7 @@ pub(super) fn append_folder_picker_sections(
                             None,
                             active,
                             k,
-                            move |st: &mut DesktopState| {
-                                st.app.new_session_cwd = fav_path.clone();
-                                st.new_session_cwd_edit.replace_text(&fav_path);
-                                st.dispatch(AppAction::BrowseFs {
-                                    path: Some(fav_path.clone()),
-                                    hidden: false,
-                                });
-                                maybe_reload_worktree_preview(st, &fav_path);
-                            },
+                            move |st: &mut DesktopState| open_folder(st, &fav_path),
                         )
                     })
                     .child({
@@ -497,13 +478,20 @@ pub(super) fn append_folder_picker_sections(
 
     // Browsable directory list from `s.app.fs_browse`
     if let Some(browse) = s.app.fs_browse.as_ref() {
-        let mut dir_rows = col().w_full().padding(6.0).gap(2.0);
+        let selected_now = selected_path(s, &browse.path);
+        let mut dir_rows = col()
+            .key(LIST_KEY)
+            .w_full()
+            .padding(6.0)
+            .gap(2.0)
+            .role("listbox")
+            .label("Folders")
+            .focusable(true);
         let parent_here = browse
             .parent
             .clone()
             .or_else(|| paths::parent_of(&browse.path));
         if let Some(parent) = parent_here.as_ref() {
-            let parent_path = parent.clone();
             // X-265: named keyboard button with kit focus ring for navigating up one folder.
             dir_rows = dir_rows.child(sheet_button(
                 row()
@@ -531,15 +519,7 @@ pub(super) fn append_folder_picker_sections(
                 "Up one folder",
                 false,
                 k,
-                move |st: &mut DesktopState| {
-                    st.app.new_session_cwd = parent_path.clone();
-                    st.new_session_cwd_edit.replace_text(&parent_path);
-                    st.dispatch(AppAction::BrowseFs {
-                        path: Some(parent_path.clone()),
-                        hidden: false,
-                    });
-                    maybe_reload_worktree_preview(st, &parent_path);
-                },
+                move |_st: &mut DesktopState| browse_up(_st),
             ));
         }
         if browse.dirs.is_empty() {
@@ -555,6 +535,7 @@ pub(super) fn append_folder_picker_sections(
                 let target_path = dir.path.clone();
                 let fav_path = dir.path.clone();
                 let is_fav = s.app.folder_favorites.iter().any(|f| f == &dir.path);
+                let is_selected = selected_now.as_deref() == Some(dir.path.as_str());
                 let dir_label = if dir.name.trim().is_empty() {
                     path_basename(&dir.path)
                 } else {
@@ -589,7 +570,20 @@ pub(super) fn append_folder_picker_sections(
                                     .gap(6.0)
                                     .items_center()
                                     .radius(t.r_row)
-                                    .hover_fill(k.c.hover)
+                                    .fill(if is_selected {
+                                        t.brand_soft
+                                    } else {
+                                        Color::TRANSPARENT
+                                    })
+                                    .border(
+                                        1.0,
+                                        if is_selected {
+                                            t.brand.alpha(0.45)
+                                        } else {
+                                            Color::TRANSPARENT
+                                        },
+                                    )
+                                    .hover_fill(if is_selected { t.brand_soft } else { k.c.hover })
                                     .help(open_label.clone())
                                     .child(icons::svg(&icons::FOLDER, 12.5, t.muted).a11y_hidden())
                                     .child(
@@ -603,7 +597,8 @@ pub(super) fn append_folder_picker_sections(
                                 false,
                                 k,
                                 move |st: &mut DesktopState| open_folder(st, &target_path),
-                            ),
+                            )
+                            .a11y_selected(is_selected),
                         )
                         .child(
                             // SK-03: named, focusable keyboard button with kit focus ring for folder star.
@@ -704,9 +699,12 @@ pub(super) fn append_folder_picker_sections(
                         .child(text("Directories").font(k.ty.small_medium).color(t.muted))
                         .child(crumb_row),
                 )
-                .child(
+                .child({
+                    if let Some(path) = selected_now.as_deref() {
+                        dir_rows = dir_rows.active_descendant(format!("fs-dir-open-{path}"));
+                    }
                     col()
-                        .key("new-session-fs-scroll")
+                        .key(SCROLL_KEY)
                         .w_full()
                         .h(160.0)
                         .min_h(0.0)
@@ -714,13 +712,475 @@ pub(super) fn append_folder_picker_sections(
                         .fill(t.well)
                         .border(1.0, t.hair)
                         .scroll(ScrollSpec::default())
-                        .child(dir_rows)
-                        .pocket_scroll_bar(k),
-                ),
+                        .child(kit_focus_ring(dir_rows, k))
+                        .pocket_scroll_bar(k)
+                }),
         );
     }
 
-    form_body
+    form_body.on_key_preview(handle_folder_picker_key)
+}
+
+const LIST_KEY: &str = "fs-list";
+const SCROLL_KEY: &str = "new-session-fs-scroll";
+const CWD_FIELD_SCOPE: &str = "folder-picker-cwd";
+const SCOPE_FOLDER_PICKER: &str = "__overlay__:folder_picker";
+const KEY_SELECTED: &str = "selected";
+const KEY_SELECTED_IN: &str = "selected_in";
+const KEY_TYPED: &str = "typed";
+const KEY_TYPED_IN: &str = "typed_in";
+const KEY_TYPED_AT: &str = "typed_at";
+const TYPEAHEAD_WINDOW_SECS: f64 = 0.8;
+
+/// What a key press does to the folder picker's directory list (web `web/sheets/folder.js`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FolderKeyAction {
+    /// Move the highlighted row by -1 or +1.
+    Step(isize),
+    First,
+    Last,
+    /// Plain Return: open the highlighted folder, or confirm the current one when none is highlighted.
+    OpenOrConfirm,
+    /// Mod+Return: confirm the highlighted folder, or the current one.
+    Confirm,
+    /// Backspace: one folder up.
+    Up,
+    /// Mod+L (None: current folder's path) or `/` / `~` (Some: start a path with that character).
+    EditPath(Option<char>),
+    TypeAhead(char),
+    Ignore,
+}
+
+/// The pure key decision of the folder picker, apart from UI focus.
+pub(super) fn folder_key_action(ev: &KeyEvent) -> FolderKeyAction {
+    let primary = ev.mods.cmd || ev.mods.ctrl || ev.mods.primary();
+
+    if primary {
+        if matches!(&ev.key, Key::Command('l' | 'L'))
+            || (matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("l"))
+                && !ev.mods.alt)
+        {
+            return FolderKeyAction::EditPath(None);
+        }
+
+        if matches!(ev.key, Key::Enter) {
+            return FolderKeyAction::Confirm;
+        }
+
+        return FolderKeyAction::Ignore;
+    }
+
+    if ev.mods.alt {
+        if matches!(ev.key, Key::Up) {
+            return FolderKeyAction::Up;
+        }
+
+        if matches!(ev.key, Key::Down) {
+            return FolderKeyAction::Step(1);
+        }
+
+        return FolderKeyAction::Ignore;
+    }
+
+    match &ev.key {
+        Key::Down => FolderKeyAction::Step(1),
+        Key::Up => FolderKeyAction::Step(-1),
+        Key::Home => FolderKeyAction::First,
+        Key::End => FolderKeyAction::Last,
+        Key::Enter => FolderKeyAction::OpenOrConfirm,
+        Key::Backspace => FolderKeyAction::Up,
+        Key::Text(t) if t == "/" => FolderKeyAction::EditPath(Some('/')),
+        Key::Text(t) if t == "~" => FolderKeyAction::EditPath(Some('~')),
+        Key::Text(t) => {
+            let mut chars = t.chars();
+
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) if !ch.is_control() => FolderKeyAction::TypeAhead(ch),
+                _ => FolderKeyAction::Ignore,
+            }
+        }
+        _ => FolderKeyAction::Ignore,
+    }
+}
+
+/// The next highlighted index for ArrowUp / ArrowDown on a list of `len` folders, as the web does:
+/// with none highlighted, Down starts at the first and Up at the last; otherwise it stays in range.
+pub(super) fn stepped_selection(
+    current: Option<usize>,
+    len: usize,
+    delta: isize,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+
+    match current.filter(|&index| index < len) {
+        Some(index) if delta > 0 => Some((index + delta as usize).min(len - 1)),
+        Some(index) => Some(index.saturating_sub((-delta) as usize)),
+        None if delta < 0 => Some(len - 1),
+        None => Some(0),
+    }
+}
+
+/// Home (`end == false`) or End (`end == true`) on the list.
+pub(super) fn edge_selection(len: usize, end: bool) -> Option<usize> {
+    if len == 0 {
+        None
+    } else if end {
+        Some(len - 1)
+    } else {
+        Some(0)
+    }
+}
+
+/// The letters type-ahead matches: the first key starts a new search, and another key within the
+/// window adds to it (web: 800 ms). The search is lowercase.
+pub(super) fn typeahead_text(previous: &str, within_window: bool, ch: char) -> String {
+    let mut text = if within_window {
+        previous.to_lowercase()
+    } else {
+        String::new()
+    };
+    text.extend(ch.to_lowercase());
+    text
+}
+
+/// The first folder whose name starts with the type-ahead text.
+pub(super) fn typeahead_match(names: &[String], query: &str) -> Option<usize> {
+    if query.is_empty() {
+        return None;
+    }
+
+    names
+        .iter()
+        .position(|name| name.to_lowercase().starts_with(query))
+}
+
+fn pending_str(s: &DesktopState, key: &str) -> Option<String> {
+    s.surface_pending
+        .get(SCOPE_FOLDER_PICKER)
+        .and_then(|map| map.get(key))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+fn set_pending_value(st: &mut DesktopState, key: &str, value: serde_json::Value) {
+    st.surface_pending
+        .entry(SCOPE_FOLDER_PICKER.to_string())
+        .or_default()
+        .insert(key.to_string(), value);
+}
+
+fn clear_picker_state(st: &mut DesktopState) {
+    st.surface_pending.remove(SCOPE_FOLDER_PICKER);
+}
+
+/// The highlighted folder for the listing at `browse_path`, when it is still one of its folders.
+fn selected_path(s: &DesktopState, browse_path: &str) -> Option<String> {
+    if pending_str(s, KEY_SELECTED_IN).as_deref() != Some(browse_path) {
+        return None;
+    }
+
+    let selected = pending_str(s, KEY_SELECTED)?;
+    let present = s
+        .app
+        .fs_browse
+        .as_ref()
+        .is_some_and(|browse| browse.dirs.iter().any(|dir| dir.path == selected));
+
+    present.then_some(selected)
+}
+
+fn set_selected_for(st: &mut DesktopState, browse_path: &str, selected: Option<&str>) {
+    set_pending_value(
+        st,
+        KEY_SELECTED_IN,
+        serde_json::Value::from(browse_path),
+    );
+    set_pending_value(
+        st,
+        KEY_SELECTED,
+        match selected {
+            Some(path) => serde_json::Value::from(path),
+            None => serde_json::Value::Null,
+        },
+    );
+}
+
+fn browse_dirs(s: &DesktopState) -> Vec<(String, String)> {
+    s.app
+        .fs_browse
+        .as_ref()
+        .map(|browse| {
+            browse
+                .dirs
+                .iter()
+                .map(|dir| (dir.name.clone(), dir.path.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn select_index(st: &mut DesktopState, index: Option<usize>, tx: &mut Tx) -> bool {
+    let browse_path = st
+        .app
+        .fs_browse
+        .as_ref()
+        .map(|browse| browse.path.clone())
+        .unwrap_or_default();
+    let dirs = browse_dirs(st);
+
+    if let Some(path) = index.and_then(|idx| dirs.get(idx)).map(|(_, path)| path.clone()) {
+        set_selected_for(st, &browse_path, Some(&path));
+        let key = format!("fs-dir-open-{path}");
+        tx.focus(key.clone(), true);
+        tx.scroll_into_view_in(SCROLL_KEY, key);
+        maybe_reload_worktree_preview(st, &path);
+    } else {
+        set_selected_for(st, &browse_path, None);
+    }
+
+    true
+}
+
+fn handle_folder_picker_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let action = folder_key_action(ev);
+    let focus_in_list = tx.focus_within(LIST_KEY) || tx.focused() == Some(LIST_KEY);
+
+    match action {
+        FolderKeyAction::EditPath(None) => {
+            let browse_path = st
+                .app
+                .fs_browse
+                .as_ref()
+                .map(|browse| browse.path.clone())
+                .filter(|path| !path.is_empty())
+                .unwrap_or_else(|| st.new_session_cwd_edit.text.clone());
+            st.app.new_session_cwd = browse_path.clone();
+            st.new_session_cwd_edit.replace_text(&browse_path);
+            tx.focus_in(CWD_FIELD_SCOPE, "input", true);
+            true
+        }
+        FolderKeyAction::Confirm => {
+            let browse_path = st
+                .app
+                .fs_browse
+                .as_ref()
+                .map(|browse| browse.path.clone())
+                .unwrap_or_default();
+            let chosen = selected_path(st, &browse_path);
+            confirm_picker_target(st, chosen.as_deref());
+            true
+        }
+        FolderKeyAction::EditPath(Some(ch)) if focus_in_list => {
+            let text = ch.to_string();
+            st.app.new_session_cwd = text.clone();
+            st.new_session_cwd_edit.replace_text(&text);
+            tx.focus_in(CWD_FIELD_SCOPE, "input", true);
+            true
+        }
+        FolderKeyAction::OpenOrConfirm if tx.focused() == Some(LIST_KEY) => {
+            let browse_path = st
+                .app
+                .fs_browse
+                .as_ref()
+                .map(|browse| browse.path.clone())
+                .unwrap_or_default();
+            let chosen = selected_path(st, &browse_path);
+
+            if let Some(path) = chosen {
+                open_folder(st, &path);
+            } else {
+                confirm_picker_target(st, None);
+            }
+
+            true
+        }
+        FolderKeyAction::Step(_)
+        | FolderKeyAction::First
+        | FolderKeyAction::Last
+        | FolderKeyAction::Up
+        | FolderKeyAction::TypeAhead(_)
+            if focus_in_list =>
+        {
+            let browse_path = st
+                .app
+                .fs_browse
+                .as_ref()
+                .map(|browse| browse.path.clone())
+                .unwrap_or_default();
+            let dirs = browse_dirs(st);
+            let current = selected_path(st, &browse_path)
+                .and_then(|path| dirs.iter().position(|(_, p)| *p == path));
+
+            match action {
+                FolderKeyAction::Step(delta) => {
+                    select_index(st, stepped_selection(current, dirs.len(), delta), tx)
+                }
+                FolderKeyAction::First => select_index(st, edge_selection(dirs.len(), false), tx),
+                FolderKeyAction::Last => select_index(st, edge_selection(dirs.len(), true), tx),
+                FolderKeyAction::Up => {
+                    browse_up(st);
+                    true
+                }
+                FolderKeyAction::TypeAhead(ch) => {
+                    if ch == ' ' && tx.focused() != Some(LIST_KEY) {
+                        return false;
+                    }
+                    let now = st.now_secs;
+                    let same_folder = pending_str(st, KEY_TYPED_IN).as_deref() == Some(&browse_path);
+                    let previous = if same_folder {
+                        pending_str(st, KEY_TYPED).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let at = st
+                        .surface_pending
+                        .get(SCOPE_FOLDER_PICKER)
+                        .and_then(|map| map.get(KEY_TYPED_AT))
+                        .and_then(serde_json::Value::as_f64);
+                    let within = same_folder
+                        && at.is_some_and(|at| now - at < TYPEAHEAD_WINDOW_SECS);
+                    let query = typeahead_text(&previous, within, ch);
+                    set_pending_value(st, KEY_TYPED_IN, serde_json::Value::from(browse_path));
+                    set_pending_value(st, KEY_TYPED, serde_json::Value::from(query.clone()));
+                    set_pending_value(st, KEY_TYPED_AT, serde_json::Value::from(now));
+                    let names: Vec<String> = dirs.iter().map(|(name, _)| name.clone()).collect();
+
+                    if let Some(index) = typeahead_match(&names, &query) {
+                        select_index(st, Some(index), tx)
+                    } else {
+                        true
+                    }
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn browse_up(st: &mut DesktopState) {
+    let Some(browse) = st.app.fs_browse.as_ref() else {
+        return;
+    };
+    let current = browse.path.clone();
+    let parent = browse
+        .parent
+        .clone()
+        .or_else(|| paths::parent_of(&current));
+    let Some(parent) = parent else {
+        return;
+    };
+
+    clear_picker_state(st);
+    st.app.new_session_cwd = parent.clone();
+    st.new_session_cwd_edit.replace_text(&parent);
+    st.dispatch(AppAction::BrowseFs {
+        path: Some(parent.clone()),
+        hidden: false,
+    });
+    maybe_reload_worktree_preview(st, &parent);
+    set_selected_for(st, &parent, Some(&current));
+}
+
+fn session_cwd(st: &DesktopState, conv_id: ConversationId) -> String {
+    st.app
+        .rooms
+        .get(&conv_id)
+        .map(|room| {
+            if !room.agent.cwd.is_empty() {
+                room.agent.cwd.clone()
+            } else {
+                room.header.cwd.clone()
+            }
+        })
+        .unwrap_or_default()
+}
+
+fn confirm_change_folder_for(
+    st: &mut DesktopState,
+    conv_id: ConversationId,
+    chosen: Option<&str>,
+) {
+    let path = match chosen {
+        Some(path) => path.to_string(),
+        None => {
+            let raw = st.new_session_cwd_edit.text.trim().to_string();
+
+            if raw.is_empty() {
+                st.app.new_session_cwd.trim().to_string()
+            } else {
+                resolve_typed_path(st, &raw)
+            }
+        }
+    };
+
+    if path.is_empty() {
+        return;
+    }
+
+    let current = session_cwd(st, conv_id);
+
+    if !current.is_empty() && path == current {
+        return;
+    }
+
+    st.dispatch(AppAction::Configure {
+        id: conv_id,
+        model: None,
+        thinking_level: None,
+        cwd: Some(path),
+    });
+    close_change_folder(st);
+}
+
+/// Confirms the New Session picker (the Start button, or Mod+Enter on the list).
+pub(super) fn confirm_new_session(st: &mut DesktopState) {
+    confirm_picker_target(st, None);
+}
+
+fn confirm_picker_target(st: &mut DesktopState, chosen: Option<&str>) {
+    if let Some(conv_id) = st.change_folder_session {
+        confirm_change_folder_for(st, conv_id, chosen);
+        return;
+    }
+
+    let cwd = match chosen {
+        Some(path) => path.to_string(),
+        None => {
+            let raw = super::worktree::effective_cwd(st);
+            resolve_typed_path(st, &raw)
+        }
+    };
+
+    if cwd.is_empty() {
+        st.app
+            .push_notice("warning", "Choose a workspace directory first");
+        return;
+    }
+
+    let worktree = st.app.new_session_worktree;
+
+    if worktree && !super::worktree::worktree_preview_ready(st, &cwd) {
+        super::worktree::request_worktree_preview(st, &cwd);
+        return;
+    }
+
+    let raw_title = st.new_session_title_edit.text.trim().to_string();
+    let title = (!raw_title.is_empty()).then_some(raw_title);
+    st.dispatch(AppAction::CreateSession {
+        cwd,
+        title,
+        worktree,
+    });
+    st.app.active_modal = None;
+    st.surface_text_edits.remove(KEY_NEW_FOLDER);
+    clear_picker_state(st);
+}
+
+pub(super) fn clear_picker_selection(st: &mut DesktopState) {
+    clear_picker_state(st);
 }
 
 /// Resolves a typed path against the folder the picker shows, with the web app's rules:
@@ -737,6 +1197,7 @@ pub(super) fn resolve_typed_path(st: &DesktopState, text: &str) -> String {
 }
 
 fn open_folder(st: &mut DesktopState, path: &str) {
+    clear_picker_state(st);
     st.app.new_session_cwd = path.to_string();
     st.new_session_cwd_edit.replace_text(path);
     st.dispatch(AppAction::BrowseFs {
@@ -1866,6 +2327,478 @@ mod tests {
             keys.contains(&"fs-crumb-//host/share/a/b".to_string()),
             "UNC path crumb missing: {keys:?}"
         );
+    }
+
+    fn p022_key(key: Key, mods: rune::Mods) -> KeyEvent {
+        KeyEvent { key, mods }
+    }
+
+    fn p022_state() -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let (mut st, rx) = modal_state(false);
+        st.app.fs_browse = Some(FsBrowseResponse {
+            path: "/home/dev/shop-web".into(),
+            parent: Some("/home/dev".into()),
+            home: "/home/dev".into(),
+            dirs: vec![
+                FsDir {
+                    name: "src".into(),
+                    path: "/home/dev/shop-web/src".into(),
+                },
+                FsDir {
+                    name: "test".into(),
+                    path: "/home/dev/shop-web/test".into(),
+                },
+                FsDir {
+                    name: "docs".into(),
+                    path: "/home/dev/shop-web/docs".into(),
+                },
+            ],
+            recent: Vec::new(),
+        });
+        st.now_secs = 10.0;
+        (st, rx)
+    }
+
+    fn p022_run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    #[test]
+    fn p022_folder_key_decision_matches_web() {
+        use rune::Mods;
+
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Text("l".into()), Mods::CMD)),
+            FolderKeyAction::EditPath(None)
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Command('l'), Mods::CMD)),
+            FolderKeyAction::EditPath(None)
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Text("/".into()), Mods::NONE)),
+            FolderKeyAction::EditPath(Some('/'))
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Text("~".into()), Mods::SHIFT)),
+            FolderKeyAction::EditPath(Some('~'))
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Backspace, Mods::NONE)),
+            FolderKeyAction::Up
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Home, Mods::NONE)),
+            FolderKeyAction::First
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::End, Mods::NONE)),
+            FolderKeyAction::Last
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Down, Mods::NONE)),
+            FolderKeyAction::Step(1)
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Up, Mods::NONE)),
+            FolderKeyAction::Step(-1)
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Enter, Mods::NONE)),
+            FolderKeyAction::OpenOrConfirm
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Enter, Mods::CMD)),
+            FolderKeyAction::Confirm
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Text("S".into()), Mods::SHIFT)),
+            FolderKeyAction::TypeAhead('S')
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Text("x".into()), Mods::CTRL)),
+            FolderKeyAction::Ignore
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Up, Mods::ALT)),
+            FolderKeyAction::Up
+        );
+        assert_eq!(
+            folder_key_action(&p022_key(Key::Escape, Mods::NONE)),
+            FolderKeyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn p022_selection_and_typeahead_helpers_match_web() {
+        assert_eq!(stepped_selection(None, 3, 1), Some(0));
+        assert_eq!(stepped_selection(None, 3, -1), Some(2));
+        assert_eq!(stepped_selection(Some(0), 3, -1), Some(0));
+        assert_eq!(stepped_selection(Some(2), 3, 1), Some(2));
+        assert_eq!(stepped_selection(Some(1), 3, 1), Some(2));
+        assert_eq!(stepped_selection(None, 0, 1), None);
+        assert_eq!(edge_selection(3, false), Some(0));
+        assert_eq!(edge_selection(3, true), Some(2));
+        assert_eq!(edge_selection(0, true), None);
+        assert_eq!(typeahead_text("", false, 'S'), "s");
+        assert_eq!(typeahead_text("s", true, 'r'), "sr");
+        assert_eq!(typeahead_text("s", false, 'r'), "r");
+
+        let names: Vec<String> = ["src", "test", "docs"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        assert_eq!(typeahead_match(&names, "t"), Some(1));
+        assert_eq!(typeahead_match(&names, "sr"), Some(0));
+        assert_eq!(typeahead_match(&names, "z"), None);
+        assert_eq!(typeahead_match(&names, ""), None);
+    }
+
+    #[test]
+    fn p022_list_selection_moves_with_arrows_home_end_and_typeahead() {
+        use rune::Mods;
+
+        let (st, mut rx) = p022_state();
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = p022_run(st);
+        rt.update(|_, tx| tx.focus("fs-list", true));
+        let mut clock = 2.0;
+        clock += 0.25;
+        rt.frame(clock);
+
+        let list = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("fs-list"))
+            .expect("directory list box must render");
+        assert_eq!(list.role, "listbox", "P-022: folder list must be a listbox");
+        assert_eq!(
+            list.accessible_name.or(list.label).as_deref(),
+            Some("Folders"),
+            "P-022: folder list must be named"
+        );
+        assert!(list.focusable, "P-022: folder list must be a Tab stop");
+
+        let issues = rt.a11y_audit();
+        let bad: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                i.key.as_deref().is_some_and(|k| {
+                    k == "fs-list"
+                        || k.starts_with("fs-dir-open-")
+                        || k.starts_with("fs-dir-star-")
+                })
+            })
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::SmallTarget
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "P-022: folder list and rows must have zero a11y audit issues: {bad:#?}"
+        );
+
+        // Down from no selection starts at the first folder, highlights it and focuses its row.
+        rt.key(p022_key(Key::Down, Mods::NONE));
+        clock += 0.25;
+        rt.frame(clock);
+        let src_open = "fs-dir-open-/home/dev/shop-web/src";
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/src"),
+            "P-022: Down must highlight the first folder"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(src_open),
+            "P-022: moving the highlight must focus the row"
+        );
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "P-022: the focused folder row must paint the kit focus ring"
+        );
+        let row = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(src_open))
+            .expect("selected folder row must render");
+        assert_eq!(row.role, "button");
+        assert_eq!(
+            row.accessible_name.or(row.label).as_deref(),
+            Some("Open src")
+        );
+        assert!(
+            row.rect[2] >= 24.0 && row.rect[3] >= 24.0,
+            "P-022: folder row must be at least 24x24 pt, got {:?}",
+            row.rect
+        );
+
+        // Down -> test, Up -> src, Home -> src, End -> docs.
+        rt.key(p022_key(Key::Down, Mods::NONE));
+        rt.frame(clock + 0.25);
+        clock += 0.25;
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/test")
+        );
+        rt.key(p022_key(Key::Up, Mods::NONE));
+        rt.frame(clock + 0.25);
+        clock += 0.25;
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/src")
+        );
+        rt.key(p022_key(Key::Down, Mods::NONE));
+        rt.frame(clock + 0.25);
+        clock += 0.25;
+        rt.key(p022_key(Key::Down, Mods::NONE));
+        rt.frame(clock + 0.25);
+        clock += 0.25;
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/docs")
+        );
+        rt.key(p022_key(Key::Home, Mods::NONE));
+        rt.frame(clock + 0.25);
+        clock += 0.25;
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/src")
+        );
+        rt.key(p022_key(Key::End, Mods::NONE));
+        rt.frame(clock + 0.25);
+        clock += 0.25;
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/docs")
+        );
+
+        // Type-ahead: "t" jumps to test; a second key within 800 ms extends it ("te"); after the
+        // window a new key starts a new search ("s" -> src).
+        rt.update(|st, _| st.now_secs = 20.0);
+        rt.key(p022_key(Key::Text("t".into()), Mods::NONE));
+        rt.frame(clock + 0.25);
+        clock += 0.25;
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/test")
+        );
+        rt.update(|st, _| st.now_secs = 20.3);
+        rt.key(p022_key(Key::Text("e".into()), Mods::NONE));
+        rt.frame(clock + 0.25);
+        clock += 0.25;
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/test")
+        );
+        rt.update(|st, _| st.now_secs = 30.0);
+        rt.key(p022_key(Key::Text("s".into()), Mods::NONE));
+        rt.frame(clock + 0.25);
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/src")
+        );
+
+        // Type-ahead did not confirm or open anything yet.
+        while let Ok(cmd) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    cmd,
+                    BackendCommand::App(
+                        AppAction::CreateSession { .. }
+                            | AppAction::BrowseFs { .. }
+                            | AppAction::Configure { .. }
+                    )
+                ),
+                "P-022: selection keys must not confirm or navigate: {cmd:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn p022_enter_opens_selected_mod_enter_confirms_and_backspace_goes_up() {
+        use rune::Mods;
+
+        // Plain Return on the focused selected row opens the folder.
+        let (st, mut rx) = p022_state();
+        let mut rt = p022_run(st);
+        rt.update(|_, tx| tx.focus("fs-list", true));
+        rt.frame(2.0);
+        rt.key(p022_key(Key::Down, Mods::NONE));
+        rt.frame(2.25);
+        rt.key(p022_key(Key::Enter, Mods::NONE));
+        rt.frame(2.5);
+        assert_eq!(rt.state.app.new_session_cwd, "/home/dev/shop-web/src");
+        assert_eq!(
+            rt.state.new_session_cwd_edit.text,
+            "/home/dev/shop-web/src"
+        );
+        let browsed = std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd| {
+            matches!(
+                cmd,
+                BackendCommand::App(AppAction::BrowseFs { path: Some(ref p), .. })
+                    if p == "/home/dev/shop-web/src"
+            )
+        });
+        assert!(browsed, "P-022: Return on the selected row must open it");
+
+        // Backspace goes up one folder and highlights the folder it came from.
+        let (st, mut rx) = p022_state();
+        let mut rt = p022_run(st);
+        rt.update(|_, tx| tx.focus("fs-list", true));
+        rt.frame(2.0);
+        rt.key(p022_key(Key::Backspace, Mods::NONE));
+        rt.frame(2.25);
+        assert_eq!(rt.state.app.new_session_cwd, "/home/dev");
+        assert_eq!(rt.state.new_session_cwd_edit.text, "/home/dev");
+        assert_eq!(
+            pending_str(&rt.state, KEY_SELECTED).as_deref(),
+            Some("/home/dev/shop-web"),
+            "P-022: going up must highlight the folder it came from"
+        );
+        assert_eq!(
+            pending_str(&rt.state, KEY_SELECTED_IN).as_deref(),
+            Some("/home/dev")
+        );
+        let browsed = std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd| {
+            matches!(
+                cmd,
+                BackendCommand::App(AppAction::BrowseFs { path: Some(ref p), .. })
+                    if p == "/home/dev"
+            )
+        });
+        assert!(browsed, "P-022: Backspace must load the parent folder");
+
+        // Mod+Enter confirms the highlighted folder.
+        let (st, mut rx) = p022_state();
+        let mut rt = p022_run(st);
+        rt.update(|_, tx| tx.focus("fs-list", true));
+        rt.frame(2.0);
+        rt.key(p022_key(Key::Down, Mods::NONE));
+        rt.frame(2.25);
+        rt.key(p022_key(Key::Down, Mods::NONE));
+        rt.frame(2.5);
+        rt.key(p022_key(Key::Enter, Mods::CMD));
+        rt.frame(2.75);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "P-022: Mod+Enter must confirm and close the picker"
+        );
+        let created = std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd| {
+            matches!(
+                cmd,
+                BackendCommand::App(AppAction::CreateSession { ref cwd, .. })
+                    if cwd == "/home/dev/shop-web/test"
+            )
+        });
+        assert!(
+            created,
+            "P-022: Mod+Enter must create the session in the highlighted folder"
+        );
+    }
+
+    #[test]
+    fn p022_mod_l_slash_and_tilde_focus_the_path_field() {
+        use rune::Mods;
+
+        let (st, _rx) = p022_state();
+        let mut rt = p022_run(st);
+        rt.update(|_, tx| tx.focus("fs-list", true));
+        rt.frame(2.0);
+        rt.key(p022_key(Key::Text("l".into()), Mods::CMD));
+        rt.frame(2.25);
+        assert_eq!(
+            rt.state.new_session_cwd_edit.text, "/home/dev/shop-web",
+            "P-022: Mod+L must put the current folder's path in the field"
+        );
+        rt.key(p022_key(Key::Text("x".into()), Mods::NONE));
+        rt.frame(2.5);
+        assert_eq!(
+            rt.state.new_session_cwd_edit.text, "/home/dev/shop-webx",
+            "P-022: Mod+L must focus the path field so typing goes into it"
+        );
+
+        let (st, _rx) = p022_state();
+        let mut rt = p022_run(st);
+        rt.update(|_, tx| tx.focus("fs-list", true));
+        rt.frame(2.0);
+        rt.key(p022_key(Key::Text("/".into()), Mods::NONE));
+        rt.frame(2.25);
+        assert_eq!(rt.state.new_session_cwd_edit.text, "/");
+        rt.key(p022_key(Key::Text("tmp".into()), Mods::NONE));
+        rt.frame(2.5);
+        assert_eq!(rt.state.new_session_cwd_edit.text, "/tmp");
+
+        let (st, _rx) = p022_state();
+        let mut rt = p022_run(st);
+        rt.update(|_, tx| tx.focus("fs-list", true));
+        rt.frame(2.0);
+        rt.key(p022_key(Key::Text("~".into()), Mods::SHIFT));
+        rt.frame(2.25);
+        assert_eq!(rt.state.new_session_cwd_edit.text, "~");
+    }
+
+    #[test]
+    fn p022_mod_enter_confirms_change_folder_selection() {
+        use rune::Mods;
+
+        let (mut st, mut rx) = t115_change_folder_state();
+        st.app.fs_browse.as_mut().unwrap().dirs.push(FsDir {
+            name: "docs".into(),
+            path: "/home/dev/shop-web/docs".into(),
+        });
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        rt.update(|_, tx| tx.focus("fs-list", true));
+        clock += 0.25;
+        rt.frame(clock);
+        rt.key(p022_key(Key::Down, Mods::NONE));
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            selected_path(&rt.state, "/home/dev/shop-web").as_deref(),
+            Some("/home/dev/shop-web/src")
+        );
+        rt.key(p022_key(Key::Enter, Mods::CMD));
+        clock += 0.25;
+        rt.frame(clock);
+        let configured = std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd| {
+            matches!(
+                cmd,
+                BackendCommand::App(AppAction::Configure { cwd: Some(ref p), .. })
+                    if p == "/home/dev/shop-web/src"
+            )
+        });
+        assert!(
+            configured,
+            "P-022: Mod+Enter in change-folder mode must move the session to the highlighted folder"
+        );
+        assert_eq!(rt.state.change_folder_session, None);
     }
 
     #[test]
