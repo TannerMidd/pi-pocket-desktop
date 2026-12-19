@@ -261,26 +261,20 @@ impl ResumeTracker {
     }
 }
 
-/// Runs the SSE event loop of `client`: it forwards every event to `emit_cb` and refetches
-/// extension data (theme, tags, updates, Antigravity runs, ask-someone) on the events that need it.
-/// Each connect names the session of `link` (TR-02) and carries its kept `have` cursor when
-/// resuming (P-272). `conn_id_slot` holds the id of the open connection only: a dropped stream
-/// clears it, so no switch goes to a closed connection.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_sse_loop(
-    client: PocketClient,
-    tab: String,
+type EventCallback = Arc<dyn Fn(ServerEvent) + Send + Sync>;
+
+/// Builds the event callback shared by both transports: keeps the resume cursor in step, tracks
+/// the connection id and the server build stamp, and refreshes extension data on its events.
+fn make_event_callback(
     link: SseLink,
-    sd_rx: watch::Receiver<bool>,
-    emit_cb: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    resume: Arc<Mutex<ResumeTracker>>,
     conn_id_slot: Arc<Mutex<Option<String>>>,
     stamp_slot: Arc<Mutex<Option<String>>>,
     sse_client: PocketClient,
-) {
-    tokio::spawn(async move {
-        let link_for_cb = link.clone();
-        let resume = Mutex::new(ResumeTracker::default());
-        run_linked_sse_loop(client, tab, link, sd_rx, move |ev| {
+    emit_cb: EventCallback,
+) -> EventCallback {
+    let link_for_cb = link.clone();
+    Arc::new(move |ev: ServerEvent| {
             match &ev {
                 ServerEvent::Reconnecting { .. } | ServerEvent::Disconnected { .. } => {
                     if let Ok(mut guard) = conn_id_slot.lock() {
@@ -390,8 +384,152 @@ pub(super) fn spawn_sse_loop(
                 _ => {}
             }
             emit_cb(ev);
-        })
-        .await;
+    })
+}
+
+/// What the SSE side of a remote connection tells the transport watchdog.
+enum SseStatus {
+    /// The first view, the session list, or a missing session arrived: SSE works.
+    Settled,
+    /// The stream dropped and is backing off.
+    Reconnecting,
+}
+
+/// Runs the event loop of `client`, choosing SSE or long polling (P-254). On this computer SSE is
+/// always used. Away from it, SSE is used until it fails (no first batch in 6 s, or two dropped
+/// streams in a row) or the link asks for polling; then `/api/poll` carries the same events and
+/// the link keeps that choice for later connections to the same server.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_sse_loop(
+    client: PocketClient,
+    tab: String,
+    link: SseLink,
+    sd_rx: watch::Receiver<bool>,
+    emit_cb: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    conn_id_slot: Arc<Mutex<Option<String>>>,
+    stamp_slot: Arc<Mutex<Option<String>>>,
+    sse_client: PocketClient,
+) {
+    tokio::spawn(async move {
+        let resume = Arc::new(Mutex::new(ResumeTracker::default()));
+        let handle = make_event_callback(
+            link.clone(),
+            resume,
+            conn_id_slot.clone(),
+            stamp_slot,
+            sse_client,
+            emit_cb,
+        );
+        let local = pp_protocol::poll::is_local_address(client.base_url());
+
+        if local {
+            let cb = handle;
+            run_linked_sse_loop(client, tab, link, sd_rx, move |ev| cb(ev)).await;
+            return;
+        }
+
+        if link.prefer_poll() {
+            let cb = handle;
+            pp_protocol::poll::run_linked_poll_loop(client, tab, link, sd_rx, move |ev| cb(ev))
+                .await;
+            return;
+        }
+
+        let (inner_tx, inner_rx) = watch::channel(false);
+        let mut outer_sd = sd_rx;
+        let mut forward_rx = outer_sd.clone();
+        let forwarder = tokio::spawn(async move {
+            loop {
+                if *forward_rx.borrow() {
+                    let _ = inner_tx.send(true);
+                    return;
+                }
+
+                if forward_rx.changed().await.is_err() {
+                    let _ = inner_tx.send(true);
+                    return;
+                }
+            }
+        });
+
+        let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel::<SseStatus>();
+        let sse_client_loop = client.clone();
+        let tab_sse = tab.clone();
+        let link_sse = link.clone();
+        let cb_sse = handle.clone();
+        let mut sse_task = tokio::spawn(async move {
+            run_linked_sse_loop(
+                sse_client_loop,
+                tab_sse,
+                link_sse,
+                inner_rx,
+                move |ev| {
+                    match &ev {
+                        ServerEvent::View(_)
+                        | ServerEvent::Missing(_)
+                        | ServerEvent::Sessions(_) => {
+                            let _ = status_tx.send(SseStatus::Settled);
+                        }
+                        ServerEvent::Reconnecting { .. } => {
+                            let _ = status_tx.send(SseStatus::Reconnecting);
+                        }
+                        _ => {}
+                    }
+                    cb_sse(ev);
+                },
+            )
+            .await;
+        });
+
+        let mut settled = false;
+        let mut failures: u32 = 0;
+        let first_deadline = tokio::time::sleep(std::time::Duration::from_secs(6));
+        tokio::pin!(first_deadline);
+        loop {
+            tokio::select! {
+                biased;
+                changed = outer_sd.changed() => {
+                    if changed.is_err() || *outer_sd.borrow() {
+                        sse_task.abort();
+                        forwarder.abort();
+                        return;
+                    }
+                }
+                _ = &mut sse_task => {
+                    forwarder.abort();
+                    return;
+                }
+                msg = status_rx.recv() => {
+                    match msg {
+                        Some(SseStatus::Settled) => {
+                            settled = true;
+                            failures = 0;
+                        }
+                        Some(SseStatus::Reconnecting) => {
+                            failures += 1;
+                            if failures >= 2 {
+                                break;
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                _ = &mut first_deadline, if !settled => {
+                    break;
+                }
+            }
+        }
+
+        sse_task.abort();
+        let _ = sse_task.await;
+        forwarder.abort();
+        if let Ok(mut guard) = conn_id_slot.lock() {
+            *guard = None;
+        }
+        link.set_prefer_poll(true);
+        let cb = handle;
+        pp_protocol::poll::run_linked_poll_loop(client, tab, link, outer_sd, move |ev| cb(ev))
+            .await;
     });
 }
 

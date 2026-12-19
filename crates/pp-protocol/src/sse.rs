@@ -515,7 +515,7 @@ fn parse_vec_tolerant<T: serde::de::DeserializeOwned>(
     }
 }
 
-fn backoff_delay(attempt: u32) -> Duration {
+pub(crate) fn backoff_delay(attempt: u32) -> Duration {
     let shift = attempt.saturating_sub(1).min(5);
     let ms = INITIAL_BACKOFF_MS
         .saturating_mul(1u64 << shift)
@@ -544,6 +544,9 @@ pub struct SseLink {
     have: Arc<std::sync::Mutex<Option<SseHave>>>,
     /// The `have` cursor actually sent on the latest connection attempt, if any.
     sent_have: Arc<std::sync::Mutex<Option<SseHave>>>,
+    /// Poll transport (`/api/poll`) instead of SSE for this link, set by a setting or when
+    /// SSE failed.
+    prefer_poll: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for SseLink {
@@ -560,7 +563,20 @@ impl SseLink {
             person: Arc::default(),
             have: Arc::default(),
             sent_have: Arc::default(),
+            prefer_poll: Arc::default(),
         }
+    }
+
+    /// Whether this link asks for the long-poll transport instead of SSE.
+    pub fn prefer_poll(&self) -> bool {
+        self.prefer_poll
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Sets the long-poll transport for this link (a setting, or SSE failed on this server).
+    pub fn set_prefer_poll(&self, on: bool) {
+        self.prefer_poll
+            .store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The session that the next connection names.
@@ -621,7 +637,7 @@ impl SseLink {
             .cloned()
     }
 
-    fn record_sent_have(&self, have: Option<SseHave>) {
+    pub(crate) fn record_sent_have(&self, have: Option<SseHave>) {
         *self
             .sent_have
             .lock()
@@ -682,6 +698,7 @@ impl SseLink {
     pub fn reset(&self) {
         self.want(None);
         self.clear_have();
+        self.set_prefer_poll(false);
         *self
             .person
             .lock()
@@ -698,6 +715,11 @@ impl SseLink {
     /// Takes a reconnect that was asked and that no loop took yet. Returns `true` when there was one.
     pub fn take_reconnect(&self) -> bool {
         self.wake.notified().now_or_never().is_some()
+    }
+
+    /// Waits until the owner asks for a new connection ([`SseLink::reconnect`]).
+    pub async fn wait_wake(&self) {
+        self.wake.notified().await;
     }
 }
 

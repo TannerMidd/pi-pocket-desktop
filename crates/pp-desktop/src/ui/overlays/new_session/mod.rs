@@ -13,7 +13,7 @@ use crate::worker::BackendCommand;
 
 use super::KEY_NEW_FOLDER;
 use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, secondary_button};
-use self::folder_picker::append_folder_picker_sections;
+use self::folder_picker::{append_folder_picker_sections, resolve_typed_path};
 use self::worktree::{
     append_worktree_section, effective_cwd, request_worktree_preview, worktree_preview_ready,
 };
@@ -65,8 +65,11 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
             st.app.new_session_cwd = st.new_session_cwd_edit.text.clone();
         })
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
-            let p = st.new_session_cwd_edit.text.trim().to_string();
-            if !p.is_empty() {
+            let raw = st.new_session_cwd_edit.text.trim().to_string();
+            if !raw.is_empty() {
+                let p = resolve_typed_path(st, &raw);
+                st.app.new_session_cwd = p.clone();
+                st.new_session_cwd_edit.replace_text(&p);
                 st.dispatch(AppAction::BrowseFs {
                     path: Some(p.clone()),
                     hidden: false,
@@ -132,7 +135,12 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     );
 
     let browse_btn = secondary_button("Browse", k, t, |st: &mut DesktopState| {
-        let p = effective_cwd(st);
+        let raw = effective_cwd(st);
+        let p = resolve_typed_path(st, &raw);
+        if !raw.is_empty() {
+            st.app.new_session_cwd = p.clone();
+            st.new_session_cwd_edit.replace_text(&p);
+        }
         st.dispatch(AppAction::BrowseFs {
             path: (!p.is_empty()).then_some(p.clone()),
             hidden: false,
@@ -207,7 +215,8 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         worktree_blocked,
         k,
         |st: &mut DesktopState| {
-            let cwd = effective_cwd(st);
+            let raw = effective_cwd(st);
+            let cwd = resolve_typed_path(st, &raw);
             if cwd.is_empty() {
                 st.app
                     .push_notice("warning", "Choose a workspace directory first");

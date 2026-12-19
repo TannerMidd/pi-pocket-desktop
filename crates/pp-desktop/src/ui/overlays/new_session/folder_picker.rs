@@ -1,5 +1,5 @@
 use pp_protocol::types::ConversationId;
-use pp_state::AppAction;
+use pp_state::{AppAction, paths};
 use rune::{Cursor, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
@@ -84,8 +84,11 @@ pub(crate) fn push_change_folder_modal(
             st.app.new_session_cwd = st.new_session_cwd_edit.text.clone();
         })
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
-            let p = st.new_session_cwd_edit.text.trim().to_string();
-            if !p.is_empty() {
+            let raw = st.new_session_cwd_edit.text.trim().to_string();
+            if !raw.is_empty() {
+                let p = resolve_typed_path(st, &raw);
+                st.app.new_session_cwd = p.clone();
+                st.new_session_cwd_edit.replace_text(&p);
                 st.dispatch(AppAction::BrowseFs {
                     path: Some(p),
                     hidden: false,
@@ -173,7 +176,12 @@ pub(crate) fn push_change_folder_modal(
         false,
         k,
         |st: &mut DesktopState| {
-            let p = st.new_session_cwd_edit.text.trim().to_string();
+            let raw = st.new_session_cwd_edit.text.trim().to_string();
+            let p = resolve_typed_path(st, &raw);
+            if !raw.is_empty() {
+                st.app.new_session_cwd = p.clone();
+                st.new_session_cwd_edit.replace_text(&p);
+            }
             st.dispatch(AppAction::BrowseFs {
                 path: (!p.is_empty()).then_some(p),
                 hidden: false,
@@ -273,7 +281,7 @@ pub(crate) fn push_change_folder_modal(
             let path = if raw.is_empty() {
                 st.app.new_session_cwd.trim().to_string()
             } else {
-                raw
+                resolve_typed_path(st, &raw)
             };
             if path.is_empty() {
                 return;
@@ -490,7 +498,11 @@ pub(super) fn append_folder_picker_sections(
     // Browsable directory list from `s.app.fs_browse`
     if let Some(browse) = s.app.fs_browse.as_ref() {
         let mut dir_rows = col().w_full().padding(6.0).gap(2.0);
-        if let Some(parent) = browse.parent.as_ref() {
+        let parent_here = browse
+            .parent
+            .clone()
+            .or_else(|| paths::parent_of(&browse.path));
+        if let Some(parent) = parent_here.as_ref() {
             let parent_path = parent.clone();
             // X-265: named keyboard button with kit focus ring for navigating up one folder.
             dir_rows = dir_rows.child(sheet_button(
@@ -590,15 +602,7 @@ pub(super) fn append_folder_picker_sections(
                                 open_label,
                                 false,
                                 k,
-                                move |st: &mut DesktopState| {
-                                    st.app.new_session_cwd = target_path.clone();
-                                    st.new_session_cwd_edit.replace_text(&target_path);
-                                    st.dispatch(AppAction::BrowseFs {
-                                        path: Some(target_path.clone()),
-                                        hidden: false,
-                                    });
-                                    maybe_reload_worktree_preview(st, &target_path);
-                                },
+                                move |st: &mut DesktopState| open_folder(st, &target_path),
                             ),
                         )
                         .child(
@@ -642,6 +646,51 @@ pub(super) fn append_folder_picker_sections(
             }
         }
 
+        let crumbs = paths::crumbs_of(
+            &browse.path,
+            (!browse.home.is_empty()).then_some(browse.home.as_str()),
+        );
+        let mut crumb_row = row()
+            .key("fs-crumbs")
+            .grow(1.0)
+            .min_w(0.0)
+            .items_center()
+            .gap(2.0)
+            .scroll_x();
+        for (index, crumb) in crumbs.iter().enumerate() {
+            if index > 0 {
+                crumb_row = crumb_row.child(
+                    text("/")
+                        .font(k.ty.small)
+                        .color(t.faint)
+                        .a11y_hidden(),
+                );
+            }
+            let target = crumb.path.clone();
+            let last = index + 1 == crumbs.len();
+            crumb_row = crumb_row.child(sheet_button(
+                row()
+                    .key(format!("fs-crumb-{}", crumb.path))
+                    .min_h(24.0)
+                    .items_center()
+                    .px(5.0)
+                    .py(2.0)
+                    .radius(t.r_row)
+                    .hover_fill(k.c.hover)
+                    .help(format!("Go to {}", crumb.path))
+                    .child(
+                        text(&crumb.name)
+                            .font(k.ty.small)
+                            .color(if last { t.text } else { t.link })
+                            .truncate()
+                            .a11y_hidden(),
+                    ),
+                crumb.name.clone(),
+                false,
+                k,
+                move |st: &mut DesktopState| open_folder(st, &target),
+            ));
+        }
         form_body = form_body.child(
             col()
                 .w_full()
@@ -653,13 +702,7 @@ pub(super) fn append_folder_picker_sections(
                         .justify_between()
                         .gap(8.0)
                         .child(text("Directories").font(k.ty.small_medium).color(t.muted))
-                        .child(
-                            text(&browse.path)
-                                .font(k.ty.mono)
-                                .color(t.faint)
-                                .fluid()
-                                .truncate(),
-                        ),
+                        .child(crumb_row),
                 )
                 .child(
                     col()
@@ -680,6 +723,29 @@ pub(super) fn append_folder_picker_sections(
     form_body
 }
 
+/// Resolves a typed path against the folder the picker shows, with the web app's rules:
+/// whole paths (`/`, `~`, a drive, a UNC share) stay as typed (a bare `D:` becomes `D:\`),
+/// and a relative name joins the listed folder.
+pub(super) fn resolve_typed_path(st: &DesktopState, text: &str) -> String {
+    let folder = st
+        .app
+        .fs_browse
+        .as_ref()
+        .map(|browse| browse.path.as_str())
+        .unwrap_or("");
+    paths::typed_path(text, (!folder.is_empty()).then_some(folder))
+}
+
+fn open_folder(st: &mut DesktopState, path: &str) {
+    st.app.new_session_cwd = path.to_string();
+    st.new_session_cwd_edit.replace_text(path);
+    st.dispatch(AppAction::BrowseFs {
+        path: Some(path.to_string()),
+        hidden: false,
+    });
+    maybe_reload_worktree_preview(st, path);
+}
+
 fn maybe_reload_worktree_preview(st: &mut DesktopState, path: &str) {
     if st.change_folder_session.is_none() && st.app.new_session_worktree {
         super::worktree::request_worktree_preview(st, path);
@@ -695,10 +761,10 @@ fn submit_create_folder(st: &mut DesktopState, base_dir: &str) {
     if raw.is_empty() {
         return;
     }
-    let full_path = if raw.starts_with('/') || base_dir.is_empty() {
+    let full_path = if base_dir.is_empty() || paths::whole(&raw) {
         raw
     } else {
-        format!("{}/{}", base_dir.trim_end_matches('/'), raw)
+        paths::joined(base_dir, &raw)
     };
     if let Some(ed) = st.surface_text_edits.get_mut(KEY_NEW_FOLDER) {
         ed.clear();
@@ -1628,6 +1694,177 @@ mod tests {
         assert_eq!(
             rt.state.change_folder_session, None,
             "X-265: Space on `change-folder-cancel` must close change-folder modal"
+        );
+    }
+
+    #[test]
+    fn p185_typed_paths_follow_platform_rules_and_keep_posix() {
+        let (mut st, _rx) = modal_state(false);
+
+        assert_eq!(resolve_typed_path(&st, "sub"), "/home/dev/shop-web/sub");
+        assert_eq!(resolve_typed_path(&st, "/srv/app"), "/srv/app");
+        assert_eq!(resolve_typed_path(&st, "~/code"), "~/code");
+        assert_eq!(resolve_typed_path(&st, "D:"), "D:\\");
+        assert_eq!(
+            resolve_typed_path(&st, "\\\\host\\share"),
+            "\\\\host\\share"
+        );
+
+        st.app.fs_browse.as_mut().unwrap().path = "C:\\Users\\me".into();
+        assert_eq!(resolve_typed_path(&st, "work"), "C:\\Users\\me\\work");
+        assert_eq!(resolve_typed_path(&st, "D:"), "D:\\");
+        assert_eq!(
+            resolve_typed_path(&st, "\\\\host\\share\\x"),
+            "\\\\host\\share\\x"
+        );
+
+        st.app.fs_browse.as_mut().unwrap().path = "\\\\host\\share".into();
+        assert_eq!(
+            resolve_typed_path(&st, "repo"),
+            "\\\\host\\share\\repo"
+        );
+    }
+
+    #[test]
+    fn p185_create_folder_joins_names_with_the_folders_separator() {
+        let (mut st, _rx) = modal_state(false);
+        fn set_name(st: &mut DesktopState, name: &str) {
+            st.surface_text_edits
+                .entry(KEY_NEW_FOLDER.to_string())
+                .or_default()
+                .replace_text(name);
+        }
+
+        set_name(&mut st, "fresh");
+        submit_create_folder(&mut st, "R:\\work");
+        assert_eq!(st.app.new_session_cwd, "R:\\work\\fresh");
+
+        set_name(&mut st, "repo");
+        submit_create_folder(&mut st, "\\\\host\\share");
+        assert_eq!(st.app.new_session_cwd, "\\\\host\\share\\repo");
+
+        set_name(&mut st, "fresh");
+        submit_create_folder(&mut st, "C:\\");
+        assert_eq!(st.app.new_session_cwd, "C:\\fresh");
+
+        set_name(&mut st, "fresh");
+        submit_create_folder(&mut st, "/home/dev/shop-web");
+        assert_eq!(st.app.new_session_cwd, "/home/dev/shop-web/fresh");
+    }
+
+    #[test]
+    fn p185_crumbs_show_and_navigate_and_parent_uses_path_rules() {
+        let (mut st, mut rx) = modal_state(false);
+        st.app.fs_browse.as_mut().unwrap().parent = None;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let crumb_keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .filter(|k| k.starts_with("fs-crumb-"))
+            .collect();
+        assert!(
+            crumb_keys.contains(&"fs-crumb-/home/dev".to_string()),
+            "crumbs must show home: {crumb_keys:?}"
+        );
+        assert!(
+            crumb_keys.contains(&"fs-crumb-/home/dev/shop-web".to_string()),
+            "crumbs must show the current folder: {crumb_keys:?}"
+        );
+
+        let parent = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("fs-parent-row"))
+            .expect("parent row must exist via paths::parent_of when the server sends none");
+        assert!(parent.rect[3] >= 24.0);
+
+        rt.click("fs-crumb-/home/dev");
+        rt.frame(2.5);
+        assert_eq!(rt.state.app.new_session_cwd, "/home/dev");
+        assert_eq!(rt.state.new_session_cwd_edit.text, "/home/dev");
+        let browsed = std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd| {
+            matches!(
+                cmd,
+                BackendCommand::App(AppAction::BrowseFs { path: Some(ref p), .. })
+                    if p == "/home/dev"
+            )
+        });
+        assert!(browsed, "crumb click must browse its folder");
+    }
+
+    #[test]
+    fn p185_windows_drive_and_unc_paths_render_crumbs_and_parent() {
+        let (mut st, _rx) = modal_state(false);
+        st.app.fs_browse = Some(FsBrowseResponse {
+            path: "C:\\Users\\me\\docs".into(),
+            parent: None,
+            home: "C:\\Users\\me".into(),
+            dirs: vec![],
+            recent: Vec::new(),
+        });
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .collect();
+        assert!(keys.contains(&"fs-crumb-C:/Users/me".to_string()), "{keys:?}");
+        assert!(
+            keys.contains(&"fs-crumb-C:/Users/me/docs".to_string()),
+            "{keys:?}"
+        );
+        assert!(keys.contains(&"fs-parent-row".to_string()), "{keys:?}");
+
+        let (mut st, _rx) = modal_state(false);
+        st.app.fs_browse = Some(FsBrowseResponse {
+            path: "\\\\host\\share\\a\\b".into(),
+            parent: None,
+            home: "C:\\Users\\me".into(),
+            dirs: vec![],
+            recent: Vec::new(),
+        });
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .collect();
+        assert!(
+            keys.contains(&"fs-crumb-//host/share/".to_string()),
+            "UNC share crumb missing: {keys:?}"
+        );
+        assert!(
+            keys.contains(&"fs-crumb-//host/share/a/b".to_string()),
+            "UNC path crumb missing: {keys:?}"
         );
     }
 
