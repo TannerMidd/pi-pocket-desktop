@@ -401,7 +401,12 @@ async fn handle_command(
         | BackendCommand::LoadDesignSystem { .. }
         | BackendCommand::RunDesignCheck { .. }
         | BackendCommand::FixDesignExact { .. }
-        | BackendCommand::SaveDesignSystem { .. }) => {
+        | BackendCommand::SaveDesignSystem { .. }
+        | BackendCommand::PublishDesignSystemDocs { .. }
+        | BackendCommand::ExportDesignSystem { .. }
+        | BackendCommand::ResolveDesignCommentsBatch { .. }
+        | BackendCommand::SaveDesignTweaks { .. }
+        | BackendCommand::LoadDesignSource { .. }) => {
             cmd_design::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: agy ─────────────────────────────────────────────────────

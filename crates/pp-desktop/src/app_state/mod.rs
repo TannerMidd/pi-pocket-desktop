@@ -22,6 +22,7 @@ use crate::worker::{BackendCommand, BackendEvent};
 mod agy;
 mod composer;
 mod design;
+mod design_tools;
 mod events;
 mod history;
 mod images;
@@ -77,6 +78,12 @@ pub(crate) use composer::{
 pub use design::{
     DesignBackdrop, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
     design_mode_name_error, design_token_raw_text,
+};
+#[cfg(test)]
+pub use design_tools::DesignTweakOption;
+pub use design_tools::{
+    DesignCanvasDock, DesignTextEdit, DesignTweakKind, DesignTweakKnob, DesignZoom,
+    coerce_tweak_value, design_preview_cache_key, format_tweak_display, is_valid_tweak_name,
 };
 pub(crate) use sessions::FIND_FULL_READS_LIMIT;
 pub use sessions::FindState;

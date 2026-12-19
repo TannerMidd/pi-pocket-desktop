@@ -134,6 +134,10 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         | B::UnacceptDesignFinding { conv_id, .. }
         | B::FixDesignExact { conv_id, .. }
         | B::SaveDesignSystem { conv_id, .. }
+        | B::PublishDesignSystemDocs { conv_id }
+        | B::ExportDesignSystem { conv_id }
+        | B::ResolveDesignCommentsBatch { conv_id, .. }
+        | B::SaveDesignTweaks { conv_id, .. }
         | B::StopAgyRun { conv_id, .. }
         | B::SteerAgyRun { conv_id, .. }
         | B::StopShell { conv_id, .. }

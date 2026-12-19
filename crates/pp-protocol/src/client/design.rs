@@ -19,10 +19,8 @@ impl PocketClient {
         artifact_id: &str,
     ) -> Result<DesignDetailResponse, ProtocolError> {
         let encoded = percent_encode_segment(artifact_id);
-        self.get_json_with_pocket_header(&format!(
-            "/api/x/design/c/{conv_id}/designs/{encoded}"
-        ))
-        .await
+        self.get_json_with_pocket_header(&format!("/api/x/design/c/{conv_id}/designs/{encoded}"))
+            .await
     }
 
     /// POST `/api/x/design/c/:id/designs/:artifact/comments`
@@ -202,6 +200,22 @@ impl PocketClient {
         format: &str,
         viewport: Option<&str>,
     ) -> Result<DesignExportResponse, ProtocolError> {
+        self.export_design_with_options(conv_id, artifact_id, version, format, viewport, None, None)
+            .await
+    }
+
+    /// POST `/api/x/design/c/:id/export` with optional tweaks and deck slide number (1-based).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn export_design_with_options(
+        &self,
+        conv_id: ConversationId,
+        artifact_id: &str,
+        version: Option<u32>,
+        format: &str,
+        viewport: Option<&str>,
+        tweaks: Option<&Value>,
+        slide: Option<u32>,
+    ) -> Result<DesignExportResponse, ProtocolError> {
         let mut map = serde_json::Map::new();
         map.insert("id".to_string(), Value::String(artifact_id.to_string()));
         map.insert("format".to_string(), Value::String(format.to_string()));
@@ -211,8 +225,17 @@ impl PocketClient {
         if let Some(vp) = viewport {
             map.insert("viewport".to_string(), Value::String(vp.to_string()));
         }
-        self.post_json_long(&format!("/api/x/design/c/{conv_id}/export"), &Value::Object(map))
-            .await
+        if let Some(tw) = tweaks.filter(|v| v.as_object().is_some_and(|o| !o.is_empty())) {
+            map.insert("tweaks".to_string(), tw.clone());
+        }
+        if let Some(s) = slide.filter(|s| *s >= 1) {
+            map.insert("slide".to_string(), Value::Number(s.into()));
+        }
+        self.post_json_long(
+            &format!("/api/x/design/c/{conv_id}/export"),
+            &Value::Object(map),
+        )
+        .await
     }
 
     /// GET `/api/x/design/c/:id/system`
@@ -220,8 +243,30 @@ impl PocketClient {
         &self,
         conv_id: ConversationId,
     ) -> Result<DesignSystemResponse, ProtocolError> {
-        self.get_json_with_pocket_header(&format!("/api/x/design/c/{conv_id}/system"))
-            .await
+        self.get_design_system_with_revision(conv_id, None).await
+    }
+
+    /// GET `/api/x/design/c/:id/system` with an optional `?revision=` query (X-325).
+    /// When the revision matches the server's current system, the server answers
+    /// `{ "unchanged": true, "revision": "..." }`.
+    pub async fn get_design_system_with_revision(
+        &self,
+        conv_id: ConversationId,
+        revision: Option<&str>,
+    ) -> Result<DesignSystemResponse, ProtocolError> {
+        match revision.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(rev) => {
+                self.get_json_with_pocket_header(&format!(
+                    "/api/x/design/c/{conv_id}/system?revision={}",
+                    percent_encode_segment(rev)
+                ))
+                .await
+            }
+            None => {
+                self.get_json_with_pocket_header(&format!("/api/x/design/c/{conv_id}/system"))
+                    .await
+            }
+        }
     }
 
     /// POST `/api/x/design/c/:id/system/check`
@@ -242,10 +287,7 @@ impl PocketClient {
             map.insert("viewport".to_string(), Value::String(vp.to_string()));
         }
         if let Some(scheme) = color_scheme {
-            map.insert(
-                "colorScheme".to_string(),
-                Value::String(scheme.to_string()),
-            );
+            map.insert("colorScheme".to_string(), Value::String(scheme.to_string()));
         }
         self.post_json_long(
             &format!("/api/x/design/c/{conv_id}/system/check"),
@@ -273,10 +315,7 @@ impl PocketClient {
             map.insert("viewport".to_string(), Value::String(vp.to_string()));
         }
         if let Some(scheme) = color_scheme {
-            map.insert(
-                "colorScheme".to_string(),
-                Value::String(scheme.to_string()),
-            );
+            map.insert("colorScheme".to_string(), Value::String(scheme.to_string()));
         }
         self.post_json_long(
             &format!("/api/x/design/c/{conv_id}/system/fix"),
@@ -430,5 +469,56 @@ mod tests {
         );
         assert_eq!(resp.relative, "exports/pocket-ui-tokens.zip");
         assert_eq!(resp.size, 2048);
+    }
+
+    #[tokio::test]
+    async fn get_design_system_with_revision_sends_query_and_decodes_unchanged() {
+        let (client, handle) = mock(r#"{ "unchanged": true, "revision": "rev-abc" }"#).await;
+        let resp = client
+            .get_design_system_with_revision(12, Some("rev-abc"))
+            .await
+            .unwrap();
+        let call = handle.await.unwrap();
+        assert_eq!(call.method, "GET");
+        assert_eq!(call.target, "/api/x/design/c/12/system?revision=rev-abc");
+        assert!(call.has_header("x-pocket: 1"));
+        assert!(resp.unchanged);
+        assert!(resp.system.is_none());
+        assert_eq!(resp.revision.as_deref(), Some("rev-abc"));
+    }
+
+    #[tokio::test]
+    async fn export_design_with_options_sends_tweaks_slide_and_wxh_viewport() {
+        let (client, handle) = mock(
+            r#"{ "path": "/w/exports/deck-v2.png", "relative": "exports/deck-v2.png",
+                 "name": "deck-v2.png", "size": 4096 }"#,
+        )
+        .await;
+        let tweaks = json!({ "--accent": "#e85d3c", "density": 12 });
+        let resp = client
+            .export_design_with_options(
+                12,
+                "deck",
+                Some(2),
+                "png",
+                Some("844x390"),
+                Some(&tweaks),
+                Some(3),
+            )
+            .await
+            .unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/design/c/12/export",
+            Some(json!({
+                "id": "deck",
+                "format": "png",
+                "version": 2,
+                "viewport": "844x390",
+                "tweaks": { "--accent": "#e85d3c", "density": 12 },
+                "slide": 3
+            })),
+        );
+        assert_eq!(resp.name, "deck-v2.png");
     }
 }

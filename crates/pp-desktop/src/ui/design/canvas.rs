@@ -1,15 +1,19 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::format_bytes;
 use rune::{Align, Cursor, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Kit, headless};
+use rune_kit::{Kit, TextInput, headless};
 
-use crate::app_state::{DesignBackdrop, DesignTab, DesignViewport, DesktopState};
+use crate::app_state::{
+    DesignBackdrop, DesignCanvasDock, DesignTab, DesignViewport, DesignZoom, DesktopState,
+    design_preview_cache_key,
+};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
+use super::docks;
 use super::format_variation_for_pi;
 use super::widgets::{seg_btn, small_action_btn};
 
@@ -24,7 +28,18 @@ pub(super) fn render_canvas_tab(
 ) -> El {
     let mut inner = col().w_full().min_w(0.0).padding(12.0).gap(10.0);
 
-    // 1. Canvas toolbar: Viewport switcher, Backdrop toggle, Render Preview, Export actions
+    // 1. Canvas toolbar: Viewport switcher + Swap + Zoom, Backdrop toggle, Render, Docks, Export
+    let is_deck = selected_art.is_some_and(DesignArtifactSummary::is_deck);
+    let mut vp_list = vec![
+        DesignViewport::Desktop,
+        DesignViewport::Tablet,
+        DesignViewport::Mobile,
+    ];
+    if is_deck || s.design.viewport == DesignViewport::Slide {
+        vp_list.push(DesignViewport::Slide);
+    }
+    vp_list.push(DesignViewport::Custom);
+
     let mut vp_group = row()
         .key("design-vp-group")
         .role("group")
@@ -36,11 +51,7 @@ pub(super) fn render_canvas_tab(
         .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair);
-    for vp in [
-        DesignViewport::Desktop,
-        DesignViewport::Tablet,
-        DesignViewport::Mobile,
-    ] {
+    for vp in vp_list {
         let active = s.design.viewport == vp;
         vp_group = vp_group.child(
             seg_btn(
@@ -52,13 +63,120 @@ pub(super) fn render_canvas_tab(
                 move |st: &mut DesktopState| {
                     if st.design.viewport != vp {
                         st.design.viewport = vp;
-                        st.render_active_design_preview();
+                        st.design.viewport_swapped = false;
+                        st.refresh_active_design_previews();
                     }
                 },
             )
             .help(format!("{} ({})", vp.label(), vp.dimensions_label())),
         );
     }
+
+    let swap_btn = sheet_button(
+        el().key("design-vp-swap")
+            .min_w(24.0)
+            .h(24.0)
+            .px(7.0)
+            .center()
+            .radius(t.r_control)
+            .fill(if s.design.viewport_swapped {
+                t.brand_soft
+            } else {
+                t.card
+            })
+            .border(
+                1.0,
+                if s.design.viewport_swapped {
+                    t.brand.alpha(0.45)
+                } else {
+                    t.hair_strong
+                },
+            )
+            .hover_fill(t.card_raised)
+            .help("Swap width and height")
+            .child(
+                text("⇄")
+                    .font(k.ty.small_medium)
+                    .color(if s.design.viewport_swapped {
+                        t.brand
+                    } else {
+                        t.text
+                    }),
+            ),
+        "Swap width and height",
+        false,
+        k,
+        |st: &mut DesktopState| {
+            st.swap_design_viewport();
+        },
+    );
+
+    let zoom_label = s.design.zoom.label();
+    let zoom_group = row()
+        .key("design-zoom-group")
+        .role("group")
+        .label("Zoom")
+        .min_w(0.0)
+        .gap(2.0)
+        .padding(2.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.well)
+        .border(1.0, t.hair)
+        .child(sheet_button(
+            el().key("design-zoom-out")
+                .size(24.0, 24.0)
+                .center()
+                .radius(t.r_control)
+                .fill(t.card)
+                .hover_fill(t.card_raised)
+                .help("Zoom out")
+                .child(text("−").font(k.ty.small_medium).color(t.text)),
+            "Zoom out",
+            false,
+            k,
+            |st: &mut DesktopState| {
+                st.design.zoom = st.design.zoom.step_out();
+            },
+        ))
+        .child(sheet_button(
+            el().key("design-zoom-fit")
+                .min_w(38.0)
+                .h(24.0)
+                .px(6.0)
+                .center()
+                .radius(t.r_control)
+                .fill(t.card)
+                .hover_fill(t.card_raised)
+                .help("Toggle fit and 100% zoom")
+                .child(
+                    text(&zoom_label)
+                        .font(TextStyle::new(10.5, 600.0).mono().lh(13.0))
+                        .color(t.text),
+                ),
+            format!("{zoom_label}, toggle fit and 100% zoom"),
+            false,
+            k,
+            |st: &mut DesktopState| {
+                st.design.zoom = st.design.zoom.toggle_fit_100();
+            },
+        ))
+        .child(sheet_button(
+            el().key("design-zoom-in")
+                .size(24.0, 24.0)
+                .center()
+                .radius(t.r_control)
+                .fill(t.card)
+                .hover_fill(t.card_raised)
+                .help("Zoom in")
+                .child(text("+").font(k.ty.small_medium).color(t.text)),
+            "Zoom in",
+            false,
+            k,
+            |st: &mut DesktopState| {
+                st.design.zoom = st.design.zoom.step_in();
+            },
+        ));
 
     let mut bd_group = row()
         .key("design-backdrop-group")
@@ -97,15 +215,20 @@ pub(super) fn render_canvas_tab(
         .flex_wrap()
         .items_center()
         .child(vp_group)
+        .child(swap_btn)
+        .child(zoom_group)
         .child(bd_group);
 
     if let Some(art) = selected_art {
         let aid = art.id.clone();
         let ver = active_version.unwrap_or_else(|| art.latest_version());
-        let vp_str = s.design.viewport.as_api_str().to_string();
+        let vp_str = s.design.effective_viewport_api_str();
+        let slide = art.is_deck().then_some(s.design.deck_slide.max(1));
+        let tweaks = s.design.active_tweaks_value(conv_id, &art.id);
+        let cache_key_render =
+            design_preview_cache_key(conv_id, &aid, ver, &vp_str, slide, tweaks.as_ref());
 
         let aid_render = aid.clone();
-        let vp_render = vp_str.clone();
         toolbar = toolbar.child(
             small_action_btn(
                 "design-render-btn",
@@ -119,20 +242,110 @@ pub(super) fn render_canvas_tab(
                 k,
                 t,
                 move |st: &mut DesktopState| {
-                    let key = format!("design:{conv_id}:{aid_render}:{ver}:{vp_render}");
-                    st.decoded_images.remove(&key);
-                    st.design.preview_loading = true;
-                    st.design.preview_error = None;
-                    st.send_command(BackendCommand::RenderDesignPreview {
-                        conv_id,
-                        artifact_id: aid_render.clone(),
-                        version: Some(ver),
-                        viewport: vp_render.clone(),
-                    });
+                    st.decoded_images.remove(&cache_key_render);
+                    st.render_design_preview_for(conv_id, aid_render.clone(), Some(ver));
                 },
             )
             .help("Render Chromium preview on server"),
         );
+
+        // Compare toggle when multiple versions exist (P-221)
+        if art.versions.len() > 1 {
+            let cmp_on = s.design.compare.active;
+            let latest = art.latest_version();
+            let before = art
+                .versions
+                .iter()
+                .map(|v| v.version)
+                .filter(|&v| v != latest)
+                .max()
+                .unwrap_or(1);
+            let cmp_body = row()
+                .key("design-compare-toggle")
+                .min_w(24.0)
+                .h(26.0)
+                .px(8.5)
+                .gap(5.0)
+                .items_center()
+                .fluid()
+                .radius(t.r_control)
+                .fill(if cmp_on { t.brand_soft } else { t.card })
+                .border(
+                    1.0,
+                    if cmp_on {
+                        t.brand.alpha(0.5)
+                    } else {
+                        t.hair_strong
+                    },
+                )
+                .hover_fill(if cmp_on { t.brand_soft } else { t.card_raised })
+                .child(
+                    icons::svg(&icons::SPLIT, 12.5, if cmp_on { t.brand } else { t.muted })
+                        .a11y_hidden(),
+                )
+                .child(text("Compare").font(k.ty.small_medium).color(if cmp_on {
+                    t.brand
+                } else {
+                    t.text
+                }));
+            toolbar = toolbar.child(sheet_toggle(
+                cmp_body,
+                "Compare versions",
+                None,
+                cmp_on,
+                k,
+                move |st: &mut DesktopState| {
+                    if st.design.compare.active {
+                        st.close_design_compare();
+                    } else {
+                        st.open_design_compare(before, latest);
+                    }
+                },
+            ));
+        }
+
+        // Tweaks & Text edits dock toggles (P-225, P-224)
+        let tweaks_on = s.design.canvas_dock == DesignCanvasDock::Tweaks;
+        let edits_on = s.design.canvas_dock == DesignCanvasDock::Edits;
+        let edits_count = s
+            .design
+            .text_edits_by_key
+            .get(&(conv_id, art.id.clone(), ver))
+            .map_or(0, Vec::len);
+        let edits_label = if edits_count > 0 {
+            format!("Text edits ({edits_count})")
+        } else {
+            "Text edits".to_string()
+        };
+        toolbar = toolbar
+            .child(seg_btn(
+                "design-dock-tweaks",
+                "Tweaks",
+                tweaks_on,
+                k,
+                t,
+                |st: &mut DesktopState| {
+                    st.design.canvas_dock = if st.design.canvas_dock == DesignCanvasDock::Tweaks {
+                        DesignCanvasDock::None
+                    } else {
+                        DesignCanvasDock::Tweaks
+                    };
+                },
+            ))
+            .child(seg_btn(
+                "design-dock-edits",
+                &edits_label,
+                edits_on,
+                k,
+                t,
+                |st: &mut DesktopState| {
+                    st.design.canvas_dock = if st.design.canvas_dock == DesignCanvasDock::Edits {
+                        DesignCanvasDock::None
+                    } else {
+                        DesignCanvasDock::Edits
+                    };
+                },
+            ));
 
         // Export quick actions
         let mut export_row = row()
@@ -155,6 +368,7 @@ pub(super) fn render_canvas_tab(
             let aid_exp = aid.clone();
             let vp_exp = vp_str.clone();
             let fmt_owned = fmt.to_string();
+            let tw_exp = tweaks.clone();
             export_row = export_row.child(small_action_btn(
                 format!("design-exp-{fmt}"),
                 &icons::EXTERNAL,
@@ -169,6 +383,8 @@ pub(super) fn render_canvas_tab(
                         version: Some(ver),
                         format: fmt_owned.clone(),
                         viewport: Some(vp_exp.clone()),
+                        tweaks: tw_exp.clone(),
+                        slide,
                     });
                 },
             ));
@@ -177,6 +393,58 @@ pub(super) fn render_canvas_tab(
     }
 
     inner = inner.child(toolbar);
+
+    // Custom W×H inputs row when Custom viewport is active (P-220)
+    if s.design.viewport == DesignViewport::Custom {
+        let w_input = TextInput::new(&s.design.custom_width_edit)
+            .label("Custom viewport width")
+            .placeholder("Width (320–2560)")
+            .width(Some(84.0))
+            .on_edit(|st: &mut DesktopState| &mut st.design.custom_width_edit)
+            .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
+                st.apply_custom_design_viewport();
+            })
+            .build(k);
+        let h_input = TextInput::new(&s.design.custom_height_edit)
+            .label("Custom viewport height")
+            .placeholder("Height (240–2560)")
+            .width(Some(84.0))
+            .on_edit(|st: &mut DesktopState| &mut st.design.custom_height_edit)
+            .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
+                st.apply_custom_design_viewport();
+            })
+            .build(k);
+        inner = inner.child(
+            row()
+                .key("design-vp-custom-bar")
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(6.0)
+                .gap(6.0)
+                .flex_wrap()
+                .items_center()
+                .radius(t.r_row)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .child(text("W").font(k.ty.small_medium).color(t.muted))
+                .child(w_input)
+                .child(text("× H").font(k.ty.small_medium).color(t.muted))
+                .child(h_input)
+                .child(text("px").font(k.ty.small).color(t.muted))
+                .child(small_action_btn(
+                    "design-vp-custom-apply",
+                    &icons::CHECK,
+                    "Apply size",
+                    false,
+                    k,
+                    t,
+                    |st: &mut DesktopState| {
+                        st.apply_custom_design_viewport();
+                    },
+                )),
+        );
+    }
 
     // Last export notice banner
     if let Some(exp) = s.design.last_export.as_ref() {
@@ -264,223 +532,256 @@ pub(super) fn render_canvas_tab(
     if let Some(art) = selected_art {
         let ver = active_version.unwrap_or_else(|| art.latest_version());
         let vp = s.design.viewport;
-        let expected_key = format!("design:{conv_id}:{}:{ver}:{}", art.id, vp.as_api_str());
-        let img_opt = s
-            .decoded_images
-            .get(&expected_key)
-            .or_else(|| {
+        let vp_api = s.design.effective_viewport_api_str();
+        let dims_label = s.design.effective_dimensions_label();
+        let slide = art.is_deck().then_some(s.design.deck_slide.max(1));
+        let tweaks = s.design.active_tweaks_value(conv_id, &art.id);
+        let expected_key =
+            design_preview_cache_key(conv_id, &art.id, ver, &vp_api, slide, tweaks.as_ref());
+
+        if s.design.compare.active && art.versions.len() > 1 {
+            inner = inner.child(docks::render_compare_view(
+                s, conv_id, art, canvas_bg, canvas_fg, k, t,
+            ));
+        } else {
+            let img_opt = s.decoded_images.get(&expected_key).or_else(|| {
                 s.design
                     .preview_key
                     .as_deref()
                     .and_then(|pk| s.decoded_images.get(pk))
             });
 
-        let bezel_chrome = row()
-            .w_full()
-            .min_w(0.0)
-            .px(10.0)
-            .py(6.0)
-            .gap(8.0)
-            .items_center()
-            .fill(t.card)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-            .child(
-                row()
-                    .gap(4.0)
-                    .items_center()
-                    .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.err.alpha(0.65)))
-                    .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn.alpha(0.65)))
-                    .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok.alpha(0.65))),
-            )
-            .child(
-                text(format!(
-                    "{} · v{ver} · {} ({})",
-                    if art.title.is_empty() {
-                        &art.id
-                    } else {
-                        &art.title
-                    },
-                    vp.label(),
-                    vp.dimensions_label()
-                ))
-                .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
-                .color(t.muted)
-                .truncate()
-                .grow(1.0)
-                .fluid(),
-            );
-
-        let frame_h = match vp {
-            DesignViewport::Desktop => 420.0,
-            DesignViewport::Tablet => 460.0,
-            DesignViewport::Mobile => 480.0,
-        };
-
-        let viewport_content = if let Some(img) = img_opt {
-            col()
-                .key(format!("design-preview-img-{expected_key}"))
+            let bezel_chrome = row()
                 .w_full()
                 .min_w(0.0)
-                .child(
-                    el().w_full()
-                        .h(frame_h)
-                        .padding(10.0)
-                        .fill(canvas_bg)
-                        .child(
-                            el().w_full()
-                                .h_full()
-                                .radius(t.r_row)
-                                .border(1.0, t.hair_strong)
-                                .pixels_fit(img.pixels(), SurfaceFit::Fit),
-                        ),
-                )
-                .child(
-                    col()
-                        .key("design-preview-caption")
-                        .w_full()
-                        .min_w(0.0)
-                        .px(10.0)
-                        .py(6.0)
-                        .fill(t.card)
-                        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-                        .child(
-                            text("Static picture. Open in Browser to scroll, click and run it.")
-                                .font(k.ty.small)
-                                .color(t.muted)
-                                .w_full()
-                                .flow(),
-                        ),
-                )
-        } else if s.design.preview_loading {
-            col()
-                .key("design-preview-loading")
-                .w_full()
-                .min_w(0.0)
-                .h(340.0)
-                .padding(20.0)
-                .center()
+                .px(10.0)
+                .py(6.0)
                 .gap(8.0)
-                .fill(canvas_bg)
-                .child(icons::svg(&icons::SPARKLE, 24.0, t.brand))
+                .items_center()
+                .fill(t.card)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
                 .child(
-                    text("Rendering Chromium preview…")
-                        .font(k.ty.ui_medium)
-                        .color(t.text)
-                        .w_full()
-                        .align(Align::Center)
-                        .flow(),
+                    row()
+                        .gap(4.0)
+                        .items_center()
+                        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.err.alpha(0.65)))
+                        .child(
+                            el().size(7.0, 7.0)
+                                .radius(t.r_pill)
+                                .fill(t.warn.alpha(0.65)),
+                        )
+                        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok.alpha(0.65))),
                 )
                 .child(
                     text(format!(
-                        "Capturing {} ({}) screenshot on Pi Pocket server",
+                        "{} · v{ver} · {} ({}) · {}",
+                        if art.title.is_empty() {
+                            &art.id
+                        } else {
+                            &art.title
+                        },
                         vp.label(),
-                        vp.dimensions_label()
+                        dims_label,
+                        s.design.zoom.label(),
                     ))
-                    .font(k.ty.small)
-                    .color(canvas_fg)
-                    .w_full()
-                    .align(Align::Center)
-                    .flow(),
-                )
-        } else if let Some(err) = s.design.preview_error.as_deref() {
-            let aid_retry = art.id.clone();
-            let vp_retry = vp.as_api_str().to_string();
-            col()
-                .key("design-preview-error")
-                .w_full()
-                .min_w(0.0)
-                .h(300.0)
-                .padding(20.0)
-                .center()
-                .gap(8.0)
-                .fill(canvas_bg)
-                .child(icons::svg(&icons::ALERT, 22.0, t.warn))
-                .child(
-                    text("Preview unavailable")
-                        .font(k.ty.ui_medium)
-                        .color(t.text)
-                        .w_full()
-                        .align(Align::Center)
-                        .flow(),
-                )
-                .child(
-                    text(err)
-                        .font(k.ty.small)
-                        .color(canvas_fg)
-                        .w_full()
-                        .align(Align::Center)
-                        .flow(),
-                )
-                .child(small_action_btn(
-                    "design-preview-retry",
-                    &icons::RELOAD,
-                    "Retry preview",
-                    true,
-                    k,
-                    t,
-                    move |st: &mut DesktopState| {
-                        st.design.preview_loading = true;
-                        st.design.preview_error = None;
-                        st.send_command(BackendCommand::RenderDesignPreview {
-                            conv_id,
-                            artifact_id: aid_retry.clone(),
-                            version: Some(ver),
-                            viewport: vp_retry.clone(),
-                        });
-                    },
-                ))
-        } else {
-            let aid_go = art.id.clone();
-            let vp_go = vp.as_api_str().to_string();
-            col()
-                .key("design-preview-idle")
-                .w_full()
-                .min_w(0.0)
-                .h(300.0)
-                .padding(20.0)
-                .center()
-                .gap(8.0)
-                .fill(canvas_bg)
-                .child(icons::svg(&icons::EYE, 22.0, t.muted))
-                .child(
-                    text("Ready to capture preview")
-                        .font(k.ty.ui_medium)
-                        .color(t.text)
-                        .w_full()
-                        .align(Align::Center)
-                        .flow(),
-                )
-                .child(small_action_btn(
-                    "design-preview-capture",
-                    &icons::EYE,
-                    "Render Preview",
-                    true,
-                    k,
-                    t,
-                    move |st: &mut DesktopState| {
-                        st.design.preview_loading = true;
-                        st.design.preview_error = None;
-                        st.send_command(BackendCommand::RenderDesignPreview {
-                            conv_id,
-                            artifact_id: aid_go.clone(),
-                            version: Some(ver),
-                            viewport: vp_go.clone(),
-                        });
-                    },
-                ))
-        };
+                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                    .color(t.muted)
+                    .truncate()
+                    .grow(1.0)
+                    .fluid(),
+                );
 
-        inner = inner.child(
-            col()
-                .key("design-device-bezel")
-                .w_full()
-                .min_w(0.0)
-                .radius(t.r_card)
-                .border(1.0, t.hair_strong)
-                .clip_rounded(t.r_card)
-                .child(bezel_chrome)
-                .child(viewport_content),
-        );
+            let frame_h = match vp {
+                DesignViewport::Desktop | DesignViewport::Slide => 420.0,
+                DesignViewport::Tablet | DesignViewport::Custom => 460.0,
+                DesignViewport::Mobile => 480.0,
+            };
+
+            let viewport_content =
+                if let Some(img) = img_opt {
+                    let preview_box = match s.design.zoom {
+                        DesignZoom::Fit => el()
+                            .w_full()
+                            .h(frame_h)
+                            .padding(10.0)
+                            .fill(canvas_bg)
+                            .child(
+                                el().w_full()
+                                    .h_full()
+                                    .radius(t.r_row)
+                                    .border(1.0, t.hair_strong)
+                                    .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                            ),
+                        DesignZoom::Scale(scale) => {
+                            let [iw, ih] = img.size().unwrap_or([800, 600]);
+                            let scaled_w = (iw as f32 * scale).clamp(160.0, 4096.0);
+                            let scaled_h = (ih as f32 * scale).clamp(120.0, 4096.0);
+                            el().key("design-preview-zoom-scroll")
+                                .w_full()
+                                .h(frame_h)
+                                .padding(10.0)
+                                .fill(canvas_bg)
+                                .scroll_xy()
+                                .child(
+                                    el().size(scaled_w, scaled_h)
+                                        .radius(t.r_row)
+                                        .border(1.0, t.hair_strong)
+                                        .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                                )
+                        }
+                    };
+                    col()
+                    .key(format!("design-preview-img-{expected_key}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .child(preview_box)
+                    .child(
+                        col()
+                            .key("design-preview-caption")
+                            .w_full()
+                            .min_w(0.0)
+                            .px(10.0)
+                            .py(6.0)
+                            .fill(t.card)
+                            .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                            .child(
+                                text("Static picture. Open in Browser to scroll, click and run it.")
+                                    .font(k.ty.small)
+                                    .color(t.muted)
+                                    .w_full()
+                                    .flow(),
+                            ),
+                    )
+                } else if s.design.preview_loading {
+                    col()
+                        .key("design-preview-loading")
+                        .w_full()
+                        .min_w(0.0)
+                        .h(340.0)
+                        .padding(20.0)
+                        .center()
+                        .gap(8.0)
+                        .fill(canvas_bg)
+                        .child(icons::svg(&icons::SPARKLE, 24.0, t.brand))
+                        .child(
+                            text("Rendering Chromium preview…")
+                                .font(k.ty.ui_medium)
+                                .color(t.text)
+                                .w_full()
+                                .align(Align::Center)
+                                .flow(),
+                        )
+                        .child(
+                            text(format!(
+                                "Capturing {} ({}) screenshot on Pi Pocket server",
+                                vp.label(),
+                                dims_label
+                            ))
+                            .font(k.ty.small)
+                            .color(canvas_fg)
+                            .w_full()
+                            .align(Align::Center)
+                            .flow(),
+                        )
+                } else if let Some(err) = s.design.preview_error.as_deref() {
+                    let aid_retry = art.id.clone();
+                    col()
+                        .key("design-preview-error")
+                        .w_full()
+                        .min_w(0.0)
+                        .h(300.0)
+                        .padding(20.0)
+                        .center()
+                        .gap(8.0)
+                        .fill(canvas_bg)
+                        .child(icons::svg(&icons::ALERT, 22.0, t.warn))
+                        .child(
+                            text("Preview unavailable")
+                                .font(k.ty.ui_medium)
+                                .color(t.text)
+                                .w_full()
+                                .align(Align::Center)
+                                .flow(),
+                        )
+                        .child(
+                            text(err)
+                                .font(k.ty.small)
+                                .color(canvas_fg)
+                                .w_full()
+                                .align(Align::Center)
+                                .flow(),
+                        )
+                        .child(small_action_btn(
+                            "design-preview-retry",
+                            &icons::RELOAD,
+                            "Retry preview",
+                            true,
+                            k,
+                            t,
+                            move |st: &mut DesktopState| {
+                                st.render_design_preview_for(conv_id, aid_retry.clone(), Some(ver));
+                            },
+                        ))
+                } else {
+                    let aid_go = art.id.clone();
+                    col()
+                        .key("design-preview-idle")
+                        .w_full()
+                        .min_w(0.0)
+                        .h(300.0)
+                        .padding(20.0)
+                        .center()
+                        .gap(8.0)
+                        .fill(canvas_bg)
+                        .child(icons::svg(&icons::EYE, 22.0, t.muted))
+                        .child(
+                            text("Ready to capture preview")
+                                .font(k.ty.ui_medium)
+                                .color(t.text)
+                                .w_full()
+                                .align(Align::Center)
+                                .flow(),
+                        )
+                        .child(small_action_btn(
+                            "design-preview-capture",
+                            &icons::EYE,
+                            "Render Preview",
+                            true,
+                            k,
+                            t,
+                            move |st: &mut DesktopState| {
+                                st.render_design_preview_for(conv_id, aid_go.clone(), Some(ver));
+                            },
+                        ))
+                };
+
+            if art.is_deck() {
+                inner = inner.child(docks::render_deck_bar(s, conv_id, art, ver, k, t));
+            }
+
+            inner = inner.child(
+                col()
+                    .key("design-device-bezel")
+                    .w_full()
+                    .min_w(0.0)
+                    .radius(t.r_card)
+                    .border(1.0, t.hair_strong)
+                    .clip_rounded(t.r_card)
+                    .child(bezel_chrome)
+                    .child(viewport_content),
+            );
+        }
+
+        // Auxiliary Canvas docks: Tweaks (P-225) or Text edits (P-224)
+        match s.design.canvas_dock {
+            DesignCanvasDock::Tweaks => {
+                inner = inner.child(docks::render_tweaks_dock(s, conv_id, art, ver, k, t));
+            }
+            DesignCanvasDock::Edits => {
+                inner = inner.child(docks::render_text_edits_dock(s, conv_id, art, ver, k, t));
+            }
+            DesignCanvasDock::None => {}
+        }
 
         // 3. Variation Group strip (when artifacts share a group)
         if let Some(group) = art.group.as_deref().filter(|g| !g.trim().is_empty()) {

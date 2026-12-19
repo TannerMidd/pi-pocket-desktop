@@ -150,7 +150,10 @@ impl DesktopState {
                     self,
                     crate::ui::server_compat::ServerFeature::DesignSystem,
                 ) {
-                    self.send_command(BackendCommand::LoadDesignSystem { conv_id: id });
+                    self.send_command(BackendCommand::LoadDesignSystem {
+                        conv_id: id,
+                        revision: None,
+                    });
                 }
             }
             self.prefetch_visible_entry_images(id);

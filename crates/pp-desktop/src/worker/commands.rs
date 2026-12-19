@@ -625,6 +625,9 @@ pub enum BackendCommand {
         artifact_id: String,
         version: Option<u32>,
         viewport: String,
+        tweaks: Option<Value>,
+        slide: Option<u32>,
+        cache_key: String,
     },
     ExportDesign {
         conv_id: ConversationId,
@@ -632,6 +635,8 @@ pub enum BackendCommand {
         version: Option<u32>,
         format: String,
         viewport: Option<String>,
+        tweaks: Option<Value>,
+        slide: Option<u32>,
     },
     RestoreDesignVersion {
         conv_id: ConversationId,
@@ -670,6 +675,8 @@ pub enum BackendCommand {
     },
     LoadDesignSystem {
         conv_id: ConversationId,
+        /// Optional `?revision=` for quiet reloads (X-325).
+        revision: Option<String>,
     },
     RunDesignCheck {
         conv_id: ConversationId,
@@ -690,6 +697,32 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         change: Box<pp_protocol::types::DesignSystemChange>,
         kind: DesignSaveKind,
+    },
+    /// `POST c/:id/system/docs` (P-227): publishes the design system documentation page as an artifact.
+    PublishDesignSystemDocs {
+        conv_id: ConversationId,
+    },
+    /// `POST c/:id/system/export` (P-227): exports compiled tokens as a zip in the session folder.
+    ExportDesignSystem {
+        conv_id: ConversationId,
+    },
+    /// `POST c/:id/designs/:artifact/resolve` (P-223): resolves multiple comments at once.
+    ResolveDesignCommentsBatch {
+        conv_id: ConversationId,
+        artifact_id: String,
+        ids: Vec<String>,
+    },
+    /// `POST c/:id/designs/:artifact/tweaks` (P-225): saves or clears this person's tweak values.
+    SaveDesignTweaks {
+        conv_id: ConversationId,
+        artifact_id: String,
+        values: Option<Value>,
+    },
+    /// `GET /a/:conv/:artifact/:version` (P-225, P-222): loads HTML source to read tweaks manifest and deck slides.
+    LoadDesignSource {
+        conv_id: ConversationId,
+        artifact_id: String,
+        version: u32,
     },
     // ── lane: agy ─────────────────────────────────────────────────────
     //    agy: add new items at the end of this lane.
@@ -1157,7 +1190,8 @@ impl BackendCommand {
             | Self::LoadDesignDetail { .. }
             | Self::RenderDesignPreview { .. }
             | Self::LoadDesignSystem { .. }
-            | Self::RunDesignCheck { .. } => true,
+            | Self::RunDesignCheck { .. }
+            | Self::LoadDesignSource { .. } => true,
             Self::ExportDesign { .. }
             | Self::RestoreDesignVersion { .. }
             | Self::AddDesignComment { .. }
@@ -1166,7 +1200,11 @@ impl BackendCommand {
             | Self::AcceptDesignFinding { .. }
             | Self::UnacceptDesignFinding { .. }
             | Self::FixDesignExact { .. }
-            | Self::SaveDesignSystem { .. } => false,
+            | Self::SaveDesignSystem { .. }
+            | Self::PublishDesignSystemDocs { .. }
+            | Self::ExportDesignSystem { .. }
+            | Self::ResolveDesignCommentsBatch { .. }
+            | Self::SaveDesignTweaks { .. } => false,
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.
             // ── end of agy lane header ──
@@ -1813,6 +1851,7 @@ pub enum BackendEvent {
         conv_id: ConversationId,
         artifact_id: String,
         viewport: String,
+        key: String,
         error: String,
     },
     DesignExported {
@@ -1862,6 +1901,45 @@ pub enum BackendEvent {
         conv_id: ConversationId,
         kind: DesignSaveKind,
         error: String,
+    },
+    /// `POST c/:id/system/docs` succeeded (P-227).
+    DesignSystemDocsPublished {
+        conv_id: ConversationId,
+        docs: pp_protocol::types::DesignSystemDocsResponse,
+    },
+    /// `POST c/:id/system/docs` failed (P-227).
+    DesignSystemDocsFailed {
+        conv_id: ConversationId,
+        error: String,
+    },
+    /// `POST c/:id/system/export` succeeded (P-227).
+    DesignSystemExported {
+        conv_id: ConversationId,
+        export: pp_protocol::types::DesignSystemExportResponse,
+    },
+    /// `POST c/:id/system/export` failed (P-227).
+    DesignSystemExportFailed {
+        conv_id: ConversationId,
+        error: String,
+    },
+    /// `POST c/:id/designs/:artifact/tweaks` succeeded (P-225).
+    DesignTweaksSaved {
+        conv_id: ConversationId,
+        artifact_id: String,
+        values: Option<Value>,
+    },
+    /// `POST c/:id/designs/:artifact/tweaks` failed (P-225).
+    DesignTweaksSaveFailed {
+        conv_id: ConversationId,
+        artifact_id: String,
+        error: String,
+    },
+    /// HTML source fetched for a design artifact version (P-225 tweaks manifest, P-222 deck slides).
+    DesignSourceLoaded {
+        conv_id: ConversationId,
+        artifact_id: String,
+        version: u32,
+        html: String,
     },
     // ── lane: agy ─────────────────────────────────────────────────────
     //    agy: add new items at the end of this lane.

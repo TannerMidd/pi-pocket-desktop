@@ -90,27 +90,41 @@ fn slash_commands_open_expected_overlays_and_boards() {
     while let Ok(c) = rx.try_recv() {
         cmds.push(c);
     }
-    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::ExportMarkdown { id: 42 })));
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::ExportMarkdown { id: 42 }))
+    );
     assert!(cmds.iter().any(|c| matches!(c, BackendCommand::ListUsers)));
-    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::LoadSubagentsBoard)));
-    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::LoadRunningBoard)));
-    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::LoadUpdatesStatus)));
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::LoadSubagentsBoard))
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::LoadRunningBoard))
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::LoadUpdatesStatus))
+    );
 }
 
 #[test]
 fn open_subagent_auto_unhides_and_dismisses_failure() {
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
-    st.app.subagents_board.push(pp_protocol::SubagentBoardEntry {
-        id: 77,
-        conversation_id: 77,
-        name: "worker".into(),
-        failed: Some(true),
-        dealt: false,
-        hidden: true,
-        answered_at: Some(9999),
-        ..Default::default()
-    });
+    st.app
+        .subagents_board
+        .push(pp_protocol::SubagentBoardEntry {
+            id: 77,
+            conversation_id: 77,
+            name: "worker".into(),
+            failed: Some(true),
+            dealt: false,
+            hidden: true,
+            answered_at: Some(9999),
+            ..Default::default()
+        });
 
     st.open_subagent(77);
     assert_eq!(st.app.active_session, Some(77));
@@ -247,7 +261,10 @@ fn prefetch_visible_entry_images_caps_window_and_indices_and_skips_demo() {
     // Demo mode must never trigger fetches
     let (tx_demo, mut rx_demo) = tokio_mpsc::unbounded_channel();
     let mut st_demo = DesktopState::new_with_demo(Some(tx_demo), None, true);
-    st_demo.app.rooms.insert(55, st.app.rooms.get(&55).unwrap().clone());
+    st_demo
+        .app
+        .rooms
+        .insert(55, st.app.rooms.get(&55).unwrap().clone());
     st_demo.prefetch_visible_entry_images(55);
     assert!(rx_demo.try_recv().is_err());
 }
@@ -261,8 +278,14 @@ fn extension_matching_handles_pocket_prefixed_names_and_triggers_on_hello() {
     assert!(has_extension_named(&exts, "antigravity"));
     assert!(has_extension_named(&exts, "ask-someone"));
     assert!(!has_extension_named(&exts, "other"));
-    assert!(has_extension_named(&["antigravity.ts".into()], "antigravity"));
-    assert!(has_extension_named(&["my-antigravity".into()], "antigravity"));
+    assert!(has_extension_named(
+        &["antigravity.ts".into()],
+        "antigravity"
+    ));
+    assert!(has_extension_named(
+        &["my-antigravity".into()],
+        "antigravity"
+    ));
 
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
@@ -364,7 +387,10 @@ fn agy_steps_incremental_merge_and_polling_lifecycle() {
     while let Ok(c) = rx.try_recv() {
         cmds.push(c);
     }
-    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::StopAgyPolling)));
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::StopAgyPolling))
+    );
 }
 
 #[test]
@@ -398,15 +424,21 @@ fn open_design_studio_widens_inspector_loads_data_and_handles_slash_and_sse() {
     while let Ok(c) = rx.try_recv() {
         cmds.push(c);
     }
-    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::LoadDesignArtifacts { conv_id: 88 })));
-    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::LoadDesignSystem { conv_id: 88 })));
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::LoadDesignArtifacts { conv_id: 88 }))
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::LoadDesignSystem { conv_id: 88, .. }))
+    );
     assert!(cmds.iter().any(|c| matches!(
         c,
         BackendCommand::LoadDesignDetail { conv_id: 88, artifact_id } if artifact_id == "landing-hero"
     )));
     assert!(cmds.iter().any(|c| matches!(
         c,
-        BackendCommand::RenderDesignPreview { conv_id: 88, artifact_id, version: Some(2), viewport }
+        BackendCommand::RenderDesignPreview { conv_id: 88, artifact_id, version: Some(2), viewport, .. }
             if artifact_id == "landing-hero" && viewport == "desktop"
     )));
 
@@ -424,7 +456,10 @@ fn open_design_studio_widens_inspector_loads_data_and_handles_slash_and_sse() {
         st.design.preview_key.as_deref(),
         Some("design:88:landing-hero:2:desktop")
     );
-    assert!(st.decoded_images.contains_key("design:88:landing-hero:2:desktop"));
+    assert!(
+        st.decoded_images
+            .contains_key("design:88:landing-hero:2:desktop")
+    );
 
     // SSE ext event `comments` auto-refreshes detail when Design Studio is open
     st.apply_backend_event(BackendEvent::Server(ServerEvent::ExtEvent(
@@ -456,10 +491,7 @@ fn open_design_studio_widens_inspector_loads_data_and_handles_slash_and_sse() {
 fn select_session_skips_room_extensions_for_subagents_and_pip_and_loads_ordinary() {
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
-    st.app.server_meta.extensions = vec![
-        "pocket-antigravity".into(),
-        "pocket-ask-someone".into(),
-    ];
+    st.app.server_meta.extensions = vec!["pocket-antigravity".into(), "pocket-ask-someone".into()];
     // Catalogue contains only ordinary session 10.
     st.app.sessions.push(pp_protocol::SessionListItem {
         id: 10,
@@ -467,12 +499,14 @@ fn select_session_skips_room_extensions_for_subagents_and_pip_and_loads_ordinary
         ..Default::default()
     });
     // Subagent known from board (header not yet loaded).
-    st.app.subagents_board.push(pp_protocol::SubagentBoardEntry {
-        id: 99,
-        conversation_id: 99,
-        name: "review-agent".into(),
-        ..Default::default()
-    });
+    st.app
+        .subagents_board
+        .push(pp_protocol::SubagentBoardEntry {
+            id: 99,
+            conversation_id: 99,
+            name: "review-agent".into(),
+            ..Default::default()
+        });
     // Subagent with loaded header.
     let mut sub_room = RoomState::default();
     sub_room.header.id = 98;
@@ -689,7 +723,10 @@ fn t07_st02_context_page_joins_without_changing_the_order() {
     });
     let room = st.app.rooms.get(&42).expect("room 42");
     assert_eq!(room.order, (1..=200).collect::<Vec<_>>());
-    assert!(!room.entries.contains_key(&5000), "an id outside the order must not join");
+    assert!(
+        !room.entries.contains_key(&5000),
+        "an id outside the order must not join"
+    );
     assert_eq!(pp_state::loaded_from(room), 60);
     assert_eq!(pp_state::earlier_anchor(room), Some(61));
 }
@@ -1202,20 +1239,22 @@ fn t18_st14_start_local_server_ends_the_wait_for_a_server() {
 
 /// A `hello` of connection `connection`, with the extension screens `ui`.
 fn t19_hello(connection: &str, ui: Vec<pp_protocol::types::ExtensionUiModuleInfo>) -> BackendEvent {
-    BackendEvent::Server(ServerEvent::Hello(Box::new(pp_protocol::types::HelloPayload {
-        connection: connection.into(),
-        user: pp_protocol::types::UserInfo::default(),
-        users: Vec::new(),
-        models: Vec::new(),
-        guard: pp_protocol::types::GuardStatus::default(),
-        server: pp_protocol::types::ServerMeta {
-            ui,
-            peeks: true,
-            ..Default::default()
+    BackendEvent::Server(ServerEvent::Hello(Box::new(
+        pp_protocol::types::HelloPayload {
+            connection: connection.into(),
+            user: pp_protocol::types::UserInfo::default(),
+            users: Vec::new(),
+            models: Vec::new(),
+            guard: pp_protocol::types::GuardStatus::default(),
+            server: pp_protocol::types::ServerMeta {
+                ui,
+                peeks: true,
+                ..Default::default()
+            },
+            folder_favorites: Vec::new(),
+            themes: Vec::new(),
         },
-        folder_favorites: Vec::new(),
-        themes: Vec::new(),
-    })))
+    )))
 }
 
 fn t19_drain(rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
@@ -1589,26 +1628,30 @@ fn t39_x72_goal_and_watch_online_use_submit_with_attachments_and_restore_on_fail
 #[test]
 fn t39_x73_attachment_uploaded_for_session_2_leaves_session_1_unchanged() {
     let (mut st, _rx) = b107a_connected(1);
-    st.pending_attachments.of_mut(1).push(crate::app_state::PendingAttachment {
-        local_id: 7,
-        filename: "one.txt".into(),
-        mime: "text/plain".into(),
-        size: 10,
-        uploading: true,
-        error: None,
-        uploaded: None,
-        preview_key: None,
-    });
-    st.pending_attachments.of_mut(2).push(crate::app_state::PendingAttachment {
-        local_id: 8,
-        filename: "two.txt".into(),
-        mime: "text/plain".into(),
-        size: 20,
-        uploading: true,
-        error: None,
-        uploaded: None,
-        preview_key: None,
-    });
+    st.pending_attachments
+        .of_mut(1)
+        .push(crate::app_state::PendingAttachment {
+            local_id: 7,
+            filename: "one.txt".into(),
+            mime: "text/plain".into(),
+            size: 10,
+            uploading: true,
+            error: None,
+            uploaded: None,
+            preview_key: None,
+        });
+    st.pending_attachments
+        .of_mut(2)
+        .push(crate::app_state::PendingAttachment {
+            local_id: 8,
+            filename: "two.txt".into(),
+            mime: "text/plain".into(),
+            size: 20,
+            uploading: true,
+            error: None,
+            uploaded: None,
+            preview_key: None,
+        });
     st.pending_attachments.show(Some(1));
 
     // A mismatched conv_id (2) with session 1's local_id (7) must NOT touch session 1.
@@ -1925,11 +1968,7 @@ fn t17_st13_pending_prefs_flush_on_exit() {
 
 // ── T-16: Design tab reloads artifacts only when room.artifacts changes (ST-12) ─
 
-fn t16_design_view(
-    conv_id: u64,
-    full: bool,
-    artifacts: Option<serde_json::Value>,
-) -> BackendEvent {
+fn t16_design_view(conv_id: u64, full: bool, artifacts: Option<serde_json::Value>) -> BackendEvent {
     let mut obj = serde_json::json!({
         "full": full,
         "conversation": {"id": conv_id, "title": "Design room", "cwd": "/w"},
@@ -2201,7 +2240,8 @@ fn t22_sec05_tokens_per_origin_in_memory_only_and_stored_on_success() {
     assert_eq!(st.connect_token_edit.text, "");
     assert!(st.connect_token_hint);
 
-    st.connect_url_edit.replace_text("http://127.0.0.1:4001/other");
+    st.connect_url_edit
+        .replace_text("http://127.0.0.1:4001/other");
     st.sync_connect_url_origin();
     assert_eq!(st.connect_token_edit.text, "tok-alpha-99");
     assert!(!st.connect_token_hint);
@@ -2318,7 +2358,10 @@ fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
 
     // Closing Peeks ends the subscription, and subsequent session updates send nothing.
     st.open_inspector(InspectorTab::Peeks);
-    assert_eq!(peek_cmds(&mut rx), vec![Vec::<pp_protocol::ConversationId>::new()]);
+    assert_eq!(
+        peek_cmds(&mut rx),
+        vec![Vec::<pp_protocol::ConversationId>::new()]
+    );
 
     st.apply_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
         session_item(1),
@@ -2491,7 +2534,10 @@ fn b111a_p050_slash_trust_opens_sheet_and_auto_loads_per_cwd() {
 
     // Same cwd does not re-request LoadTrust on repeated non-forced checks, while a new cwd does.
     st.maybe_load_trust(42, false);
-    assert!(rx.try_recv().is_err(), "same cwd must not refetch LoadTrust");
+    assert!(
+        rx.try_recv().is_err(),
+        "same cwd must not refetch LoadTrust"
+    );
 
     st.app.rooms.get_mut(&42).unwrap().agent.cwd = "/home/owner/proj-b".into();
     st.maybe_load_trust(42, false);
@@ -2921,11 +2967,15 @@ fn b223a_p132_watch_does_not_send_chat_message() {
         cmds3.push(c);
     }
     assert!(
-        cmds3.iter().any(|c| matches!(c, BackendCommand::ClearGoal { id: 1 })),
+        cmds3
+            .iter()
+            .any(|c| matches!(c, BackendCommand::ClearGoal { id: 1 })),
         "clear_goal must dispatch ClearGoal, got {cmds3:?}"
     );
     assert!(
-        cmds3.iter().any(|c| matches!(c, BackendCommand::UnwatchPr { id: 1 })),
+        cmds3
+            .iter()
+            .any(|c| matches!(c, BackendCommand::UnwatchPr { id: 1 })),
         "unwatch_pr must dispatch UnwatchPr, got {cmds3:?}"
     );
 }
@@ -3080,7 +3130,9 @@ fn t45_connect(st: &mut DesktopState, url: &str, user: &str, now: u64) {
         st.forget_server_scope();
     }
     st.app.server_url = url.into();
-    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected { url: url.into() }));
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: url.into(),
+    }));
     st.take_backend_event(t45_hello(user, now));
 }
 
@@ -3200,7 +3252,10 @@ fn t45_x154_history_and_drafts_are_scoped_and_survive_restart() {
     let prefs = st.to_local_prefs();
     let kept = prefs.scope("http://127.0.0.1:4001", "alice").unwrap();
     assert_eq!(kept.history.len(), history::HISTORY_MAX);
-    assert!(prefs.sent_history.is_empty(), "the flat list is no longer written");
+    assert!(
+        prefs.sent_history.is_empty(),
+        "the flat list is no longer written"
+    );
 }
 
 #[test]
@@ -3208,18 +3263,30 @@ fn t45_x93_diff_layout_survives_restart() {
     let mut st = t45_window();
     t45_connect(&mut st, T45_A, "alice", 1_000);
     st.app.diff_layout = pp_state::DiffLayout::Split;
-    st.app.mark_diff_viewed(3, "src/a.rs", Some("@@ -1 +1 @@\n-a\n+b\n"), true);
+    st.app
+        .mark_diff_viewed(3, "src/a.rs", Some("@@ -1 +1 @@\n-a\n+b\n"), true);
     assert!(st.app.is_diff_viewed(3, "src/a.rs"));
 
     let mut st = t45_restart(st);
-    assert_eq!(st.app.diff_layout, pp_state::DiffLayout::Split, "X-93: layout");
+    assert_eq!(
+        st.app.diff_layout,
+        pp_state::DiffLayout::Split,
+        "X-93: layout"
+    );
     t45_connect(&mut st, T45_A, "alice", 2_000);
-    assert!(st.app.viewed_diffs.contains("3:src/a.rs"), "X-93: viewed mark");
+    assert!(
+        st.app.viewed_diffs.contains("3:src/a.rs"),
+        "X-93: viewed mark"
+    );
     let hash = pp_state::diff_patch_hash("@@ -1 +1 @@\n-a\n+b\n");
     let key = pp_state::diff_viewed_key(3, "src/a.rs", &hash);
-    assert!(st.app.viewed_diff_keys.contains(&key), "X-93: patch-keyed mark");
+    assert!(
+        st.app.viewed_diff_keys.contains(&key),
+        "X-93: patch-keyed mark"
+    );
     // A changed patch still turns the kept mark stale.
-    st.app.record_diff_patch_loaded(3, "src/a.rs", "@@ -1 +1 @@\n-a\n+c\n");
+    st.app
+        .record_diff_patch_loaded(3, "src/a.rs", "@@ -1 +1 @@\n-a\n+c\n");
     assert!(!st.app.is_diff_viewed(3, "src/a.rs"));
 
     // Another server does not see A's marks.
@@ -3280,12 +3347,19 @@ fn t45_old_prefs_drafts_migrate_once_to_the_current_server() {
         st.to_local_prefs().drafts.get(&7).map(String::as_str),
         Some("old draft")
     );
-    assert!(st.to_local_prefs().viewed_diff_files.contains_key("3:src/a.rs"));
+    assert!(
+        st.to_local_prefs()
+            .viewed_diff_files
+            .contains_key("3:src/a.rs")
+    );
 
     t45_connect(&mut st, T45_A, "alice", 1_000);
     assert_eq!(st.draft_for(7), "old draft");
     let prefs = st.to_local_prefs();
-    assert!(prefs.drafts.is_empty(), "migrated once: the flat field is empty");
+    assert!(
+        prefs.drafts.is_empty(),
+        "migrated once: the flat field is empty"
+    );
     assert!(prefs.viewed_diff_files.is_empty());
     let kept = prefs.scope("http://127.0.0.1:4001", "alice").unwrap();
     assert_eq!(kept.drafts.get(&7).map(String::as_str), Some("old draft"));
@@ -3308,8 +3382,14 @@ fn t45_prefs_never_hold_a_token() {
     st.remember_sent_prompt(7, "hello");
     st.set_draft_for(7, "draft".into());
     let json = serde_json::to_string(&st.to_local_prefs()).unwrap();
-    assert!(!json.contains("SECRET"), "a token reached the prefs: {json}");
-    assert!(json.contains("\"origin\":\"http://127.0.0.1:4001\""), "{json}");
+    assert!(
+        !json.contains("SECRET"),
+        "a token reached the prefs: {json}"
+    );
+    assert!(
+        json.contains("\"origin\":\"http://127.0.0.1:4001\""),
+        "{json}"
+    );
 }
 
 #[test]
@@ -3335,7 +3415,10 @@ fn t45_x116_state_saves_go_to_the_one_writer() {
     // A Mark unread has no save call of its own: the frame's check queues one.
     st.app.seen_clock.set_unread(4, true);
     st.drain_events();
-    assert!(writes.lock().unwrap().is_empty(), "the debounce holds every write");
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "the debounce holds every write"
+    );
     drop(st);
     let writes = writes.lock().unwrap();
     assert_eq!(writes.len(), 1, "one write at quit");
@@ -4218,7 +4301,10 @@ fn t104_x229_load_old_builtin_look(dir: &std::path::Path, json: &str, want: Them
     let bak = dir.join("prefs.json.bak");
     std::fs::write(&path, json).expect("write old prefs");
     let mut st = t104_start_from_file(&path);
-    assert!(!bak.exists(), "X-229: old prefs file must not be marked corrupt");
+    assert!(
+        !bak.exists(),
+        "X-229: old prefs file must not be marked corrupt"
+    );
     assert_eq!(st.app.look, want);
     assert_eq!(st.theme_id, "gruvbox");
     t104_connect_with_themes(&mut st, T45_A, "alice", 1_000, T104_THEMES_WITH_GALLERY);
@@ -4341,7 +4427,9 @@ fn a11y26_x329_check_restart_roundtrip() {
     // Fold a date bucket, a folder group, a Priority group, open Quiet, and add a
     // transcript activity key (which is NOT a sidebar group and must not be persisted).
     st.app.expanded_groups.insert("sb-bucket:today".into());
-    st.app.expanded_groups.insert("sb-folder:/work/alpha".into());
+    st.app
+        .expanded_groups
+        .insert("sb-folder:/work/alpha".into());
     st.app.expanded_groups.insert("sb-group:ready".into());
     st.app.expanded_groups.insert("42:ag-1".into());
     st.quiet_expanded = true;
@@ -4444,7 +4532,9 @@ fn a11y26_x329_check_per_server() {
     let mut st = t45_window();
     t45_connect(&mut st, T45_A, "alice", 1_000);
     st.app.expanded_groups.insert("sb-bucket:today".into());
-    st.app.expanded_groups.insert("sb-folder:/work/alpha".into());
+    st.app
+        .expanded_groups
+        .insert("sb-folder:/work/alpha".into());
     st.quiet_expanded = true;
 
     // Switching to server B clears A's folds and starts B with defaults.
@@ -4511,7 +4601,10 @@ fn pubfix1_new_session_without_server_folder_has_no_hard_coded_home() {
     st.app.server_meta.home = None;
     st.run_named_action("new-session");
     assert_eq!(st.app.active_modal, Some(ActiveModal::NewSession));
-    assert_eq!(st.app.new_session_cwd, "", "no server folder: the field stays empty");
+    assert_eq!(
+        st.app.new_session_cwd, "",
+        "no server folder: the field stays empty"
+    );
     assert_eq!(st.new_session_cwd_edit.text, "");
     let mut browse = None;
     while let Ok(cmd) = rx.try_recv() {
@@ -4519,11 +4612,18 @@ fn pubfix1_new_session_without_server_folder_has_no_hard_coded_home() {
             browse = Some(path);
         }
     }
-    assert_eq!(browse, Some(None), "the browse asks the server for its own default folder");
+    assert_eq!(
+        browse,
+        Some(None),
+        "the browse asks the server for its own default folder"
+    );
 
     st.app.server_meta.home = Some("/home/user".into());
     st.run_named_action("new-session");
-    assert_eq!(st.app.new_session_cwd, "/home/user", "the server home is the fallback");
+    assert_eq!(
+        st.app.new_session_cwd, "/home/user",
+        "the server home is the fallback"
+    );
     let mut browse = None;
     while let Ok(cmd) = rx.try_recv() {
         if let BackendCommand::App(AppAction::BrowseFs { path, .. }) = cmd {
@@ -4533,7 +4633,9 @@ fn pubfix1_new_session_without_server_folder_has_no_hard_coded_home() {
     assert_eq!(browse, Some(Some("/home/user".to_string())));
 }
 
-fn cg01_peek_cmds(rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>) -> Vec<Vec<ConversationId>> {
+fn cg01_peek_cmds(
+    rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>,
+) -> Vec<Vec<ConversationId>> {
     t19_drain(rx)
         .into_iter()
         .filter_map(|c| match c {
@@ -4593,7 +4695,10 @@ fn cg01_team_bar_subscribes_peeks_with_peeks_closed() {
         "the team stopped: an empty list ends the peeks"
     );
     st.drain_events();
-    assert!(cg01_peek_cmds(&mut rx).is_empty(), "idle: nothing more is sent");
+    assert!(
+        cg01_peek_cmds(&mut rx).is_empty(),
+        "idle: nothing more is sent"
+    );
 }
 
 /// CG-01: a working subagent of the open room counts too, and the Peeks tab's tiles come first.

@@ -52,40 +52,55 @@ pub(super) async fn handle(
             artifact_id,
             version,
             viewport,
+            tweaks,
+            slide,
+            cache_key,
         } => {
             let exported = client
-                .export_design(conv_id, &artifact_id, version, "png", Some(&viewport))
+                .export_design_with_options(
+                    conv_id,
+                    &artifact_id,
+                    version,
+                    "png",
+                    Some(&viewport),
+                    tweaks.as_ref(),
+                    slide,
+                )
                 .await;
+            let ver = version.unwrap_or(0);
+            let key = if cache_key.is_empty() {
+                format!("design:{conv_id}:{artifact_id}:{ver}:{viewport}")
+            } else {
+                cache_key
+            };
             match exported {
-                Ok(res) => {
-                    match client.download_session_file(conv_id, &res.relative).await {
-                        Ok(bytes) => {
-                            let ver = version.unwrap_or(0);
-                            let key = format!("design:{conv_id}:{artifact_id}:{ver}:{viewport}");
-                            emit(BackendEvent::DesignPreviewReady {
-                                conv_id,
-                                artifact_id,
-                                version: ver,
-                                viewport,
-                                key,
-                                bytes,
-                            });
-                        }
-                        Err(err) => {
-                            emit(BackendEvent::DesignPreviewFailed {
-                                conv_id,
-                                artifact_id,
-                                viewport,
-                                error: user_facing_error(&err),
-                            });
-                        }
+                Ok(res) => match client.download_session_file(conv_id, &res.relative).await {
+                    Ok(bytes) => {
+                        emit(BackendEvent::DesignPreviewReady {
+                            conv_id,
+                            artifact_id,
+                            version: ver,
+                            viewport,
+                            key,
+                            bytes,
+                        });
                     }
-                }
+                    Err(err) => {
+                        emit(BackendEvent::DesignPreviewFailed {
+                            conv_id,
+                            artifact_id,
+                            viewport,
+                            key,
+                            error: user_facing_error(&err),
+                        });
+                    }
+                },
                 Err(err) => {
                     emit(BackendEvent::DesignPreviewFailed {
                         conv_id,
                         artifact_id,
                         viewport,
+                        key,
                         error: user_facing_error(&err),
                     });
                 }
@@ -97,14 +112,18 @@ pub(super) async fn handle(
             version,
             format,
             viewport,
+            tweaks,
+            slide,
         } => {
             let export = client
-                .export_design(
+                .export_design_with_options(
                     conv_id,
                     &artifact_id,
                     version,
                     &format,
                     viewport.as_deref(),
+                    tweaks.as_ref(),
+                    slide,
                 )
                 .await?;
             emit_srv(ServerEvent::Notice(NoticeEvent {
@@ -150,13 +169,7 @@ pub(super) async fn handle(
             selector,
         } => {
             let _ = client
-                .add_design_comment(
-                    conv_id,
-                    &artifact_id,
-                    version,
-                    &text,
-                    selector.as_deref(),
-                )
+                .add_design_comment(conv_id, &artifact_id, version, &text, selector.as_deref())
                 .await?;
             if let Ok(detail) = client.get_design_detail(conv_id, &artifact_id).await {
                 emit(BackendEvent::DesignDetailLoaded {
@@ -233,8 +246,11 @@ pub(super) async fn handle(
                 });
             }
         }
-        BackendCommand::LoadDesignSystem { conv_id } => {
-            match client.get_design_system(conv_id).await {
+        BackendCommand::LoadDesignSystem { conv_id, revision } => {
+            match client
+                .get_design_system_with_revision(conv_id, revision.as_deref())
+                .await
+            {
                 Ok(response) => {
                     emit(BackendEvent::DesignSystemLoaded { conv_id, response });
                 }
@@ -360,6 +376,113 @@ pub(super) async fn handle(
                         });
                     }
                 }
+            }
+        }
+        BackendCommand::PublishDesignSystemDocs { conv_id } => {
+            match client.publish_design_system_docs(conv_id).await {
+                Ok(docs) => {
+                    emit_srv(ServerEvent::Notice(NoticeEvent {
+                        level: "info".into(),
+                        link: None,
+                        message: format!("Published as {}, version {}.", docs.id, docs.version),
+                        server_origin: super::server_origin_of(client.base_url()),
+                    }));
+                    emit(BackendEvent::DesignSystemDocsPublished { conv_id, docs });
+                    if let Ok(artifacts) = client.get_design_artifacts(conv_id).await {
+                        emit(BackendEvent::DesignArtifactsLoaded { conv_id, artifacts });
+                    }
+                }
+                Err(err) => {
+                    emit(BackendEvent::DesignSystemDocsFailed {
+                        conv_id,
+                        error: user_facing_error(&err),
+                    });
+                }
+            }
+        }
+        BackendCommand::ExportDesignSystem { conv_id } => {
+            match client.export_design_system(conv_id).await {
+                Ok(export) => {
+                    emit_srv(ServerEvent::Notice(NoticeEvent {
+                        level: "info".into(),
+                        link: None,
+                        message: format!("Saved {}. It is also at {}", export.name, export.path),
+                        server_origin: super::server_origin_of(client.base_url()),
+                    }));
+                    emit(BackendEvent::DesignSystemExported { conv_id, export });
+                }
+                Err(err) => {
+                    emit(BackendEvent::DesignSystemExportFailed {
+                        conv_id,
+                        error: user_facing_error(&err),
+                    });
+                }
+            }
+        }
+        BackendCommand::ResolveDesignCommentsBatch {
+            conv_id,
+            artifact_id,
+            ids,
+        } => {
+            let _ = client
+                .resolve_design_comments_batch(conv_id, &artifact_id, &ids)
+                .await?;
+            if let Ok(detail) = client.get_design_detail(conv_id, &artifact_id).await {
+                emit(BackendEvent::DesignDetailLoaded {
+                    conv_id,
+                    artifact_id,
+                    detail,
+                });
+            }
+        }
+        BackendCommand::SaveDesignTweaks {
+            conv_id,
+            artifact_id,
+            values,
+        } => {
+            match client
+                .save_design_tweaks(conv_id, &artifact_id, values.clone())
+                .await
+            {
+                Ok(()) => {
+                    emit(BackendEvent::DesignTweaksSaved {
+                        conv_id,
+                        artifact_id: artifact_id.clone(),
+                        values,
+                    });
+                    if let Ok(detail) = client.get_design_detail(conv_id, &artifact_id).await {
+                        emit(BackendEvent::DesignDetailLoaded {
+                            conv_id,
+                            artifact_id,
+                            detail,
+                        });
+                    }
+                }
+                Err(err) => {
+                    emit(BackendEvent::DesignTweaksSaveFailed {
+                        conv_id,
+                        artifact_id,
+                        error: user_facing_error(&err),
+                    });
+                }
+            }
+        }
+        BackendCommand::LoadDesignSource {
+            conv_id,
+            artifact_id,
+            version,
+        } => {
+            let ver_str = version.to_string();
+            if let Ok(html) = client
+                .get_artifact_content(conv_id, &artifact_id, &ver_str)
+                .await
+            {
+                emit(BackendEvent::DesignSourceLoaded {
+                    conv_id,
+                    artifact_id,
+                    version,
+                    html,
+                });
             }
         }
         other => unreachable!("cmd_design got a command of another area: {other:?}"),
@@ -550,5 +673,172 @@ mod t139_tests {
             BackendEvent::DesignSystemSaveRefused { error, problems, .. }
                 if error == "There is no token “x”." && problems.is_empty()
         ));
+    }
+
+    /// Runs a single command against a mock server that captures `(method, target, body)`.
+    async fn run_one_cmd(
+        status: &'static str,
+        resp_body: &'static str,
+        cmd: BackendCommand,
+    ) -> (Vec<BackendEvent>, String, String, Value) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new((String::new(), String::new(), Value::Null)));
+        let cap_srv = captured.clone();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(pos) = text.find("\r\n\r\n") {
+                    let head = &text[..pos];
+                    let first_line = head.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let target = parts.next().unwrap_or("").to_string();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + len {
+                        let req_body = &buf[pos + 4..pos + 4 + len];
+                        let body = serde_json::from_slice(req_body).unwrap_or(Value::Null);
+                        *cap_srv.lock().unwrap() = (method, target, body);
+                        break;
+                    }
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        });
+        let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+        let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+            let events = events.clone();
+            Arc::new(move |ev| events.lock().unwrap().push(ev))
+        };
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+            let emit = emit.clone();
+            Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+        };
+        execute_command(
+            client,
+            None,
+            1,
+            Arc::new(Mutex::new(HashMap::new())),
+            cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+        let out = events.lock().unwrap().clone();
+        let (m, t, b) = captured.lock().unwrap().clone();
+        (out, m, t, b)
+    }
+
+    #[tokio::test]
+    async fn par1_x325_load_design_system_sends_revision_query() {
+        let (events, method, target, _) = run_one_cmd(
+            "200 OK",
+            r#"{"unchanged":true,"revision":"rev1"}"#,
+            BackendCommand::LoadDesignSystem {
+                conv_id: 12,
+                revision: Some("rev1".into()),
+            },
+        )
+        .await;
+        assert_eq!(method, "GET");
+        assert_eq!(target, "/api/x/design/c/12/system?revision=rev1");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            BackendEvent::DesignSystemLoaded { conv_id: 12, response }
+                if response.unchanged && response.revision.as_deref() == Some("rev1")
+        )));
+    }
+
+    #[tokio::test]
+    async fn par1_p227_publish_docs_and_export_code_worker_commands() {
+        let (events, method, target, body) = run_one_cmd(
+            "200 OK",
+            r#"{"id":"design-system-docs","version":2}"#,
+            BackendCommand::PublishDesignSystemDocs { conv_id: 12 },
+        )
+        .await;
+        assert_eq!(method, "POST");
+        assert_eq!(target, "/api/x/design/c/12/system/docs");
+        assert!(body["key"].as_str().is_some_and(|k| k.len() >= 8));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            BackendEvent::DesignSystemDocsPublished { conv_id: 12, docs }
+                if docs.id == "design-system-docs" && docs.version == 2
+        )));
+
+        let (events, method, target, body) = run_one_cmd(
+            "200 OK",
+            r#"{"path":"/w/exports/ui-tokens.zip","relative":"exports/ui-tokens.zip","name":"ui-tokens.zip","size":1024}"#,
+            BackendCommand::ExportDesignSystem { conv_id: 12 },
+        )
+        .await;
+        assert_eq!(method, "POST");
+        assert_eq!(target, "/api/x/design/c/12/system/export");
+        assert_eq!(body, json!({}));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            BackendEvent::DesignSystemExported { conv_id: 12, export }
+                if export.name == "ui-tokens.zip" && export.size == 1024
+        )));
+    }
+
+    #[tokio::test]
+    async fn par1_p223_p225_batch_resolve_and_save_tweaks_worker_commands() {
+        let (_events, method, target, body) = run_one_cmd(
+            "200 OK",
+            r#"{"resolved":2}"#,
+            BackendCommand::ResolveDesignCommentsBatch {
+                conv_id: 12,
+                artifact_id: "hero".into(),
+                ids: vec!["c1".into(), "c2".into()],
+            },
+        )
+        .await;
+        assert_eq!(method, "POST");
+        assert_eq!(target, "/api/x/design/c/12/designs/hero/resolve");
+        assert_eq!(body, json!({ "ids": ["c1", "c2"] }));
+
+        let (events, method, target, body) = run_one_cmd(
+            "200 OK",
+            r#"{}"#,
+            BackendCommand::SaveDesignTweaks {
+                conv_id: 12,
+                artifact_id: "hero".into(),
+                values: Some(json!({ "--accent": "#e85d3c" })),
+            },
+        )
+        .await;
+        assert_eq!(method, "POST");
+        assert_eq!(target, "/api/x/design/c/12/designs/hero/tweaks");
+        assert_eq!(body, json!({ "values": { "--accent": "#e85d3c" } }));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            BackendEvent::DesignTweaksSaved { conv_id: 12, artifact_id, .. }
+                if artifact_id == "hero"
+        )));
     }
 }
