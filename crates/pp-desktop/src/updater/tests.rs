@@ -114,6 +114,30 @@ fn full_release() -> Release {
 }
 
 #[test]
+fn upd_a_release_without_a_file_for_this_computer_is_not_offered() {
+    let mut alpha3 = full_release();
+    alpha3.assets.retain(|a| !a.name.contains("macos-x64"));
+    let mac = InstallKind::MacApp {
+        bundle: PathBuf::from("/Applications/Pi Pocket Desktop.app"),
+    };
+    assert!(!has_file_for(&mac, "macos", Arch::X86_64, &alpha3), "no Intel .dmg");
+    assert!(has_file_for(&mac, "macos", Arch::Aarch64, &alpha3));
+    assert!(has_file_for(&mac, "macos", Arch::X86_64, &full_release()));
+    assert!(!has_file_for(&InstallKind::Other, "macos", Arch::X86_64, &alpha3), "no Intel archive");
+    assert!(has_file_for(&InstallKind::Other, "macos", Arch::Aarch64, &alpha3));
+    assert!(has_file_for(&InstallKind::Other, "linux", Arch::X86_64, &alpha3));
+    assert!(has_file_for(&InstallKind::Other, "windows", Arch::X86_64, &alpha3));
+    let bsd = has_file_for(&InstallKind::Other, "freebsd", Arch::X86_64, &alpha3);
+    assert!(bsd, "no archive is known there: keep the release");
+    assert!(has_file_for(&InstallKind::Deb, "linux", Arch::X86_64, &alpha3));
+
+    let releases = vec![alpha3];
+    let keep = |r: &Release| has_file_for(&mac, "macos", Arch::X86_64, r);
+    let offered: Vec<Release> = releases.into_iter().filter(keep).collect();
+    assert_eq!(newest_release(offered, "0.1.0-alpha.2"), None, "an Intel Mac sees no update");
+}
+
+#[test]
 fn upd_asset_for_each_install_kind_and_arch() {
     let r = full_release();
     let pick = |kind: InstallKind, arch: Arch| asset_for(&kind, arch, &r).map(|a| a.name.clone());
@@ -286,10 +310,16 @@ async fn upd_check_finds_a_newer_release_and_skips_drafts() {
     )]))
     .await;
     let source = loopback(format!("{base}/releases"));
-    let found = check_latest_from(&source, "0.1.0-alpha.1").await.expect("check");
+    let found = check_latest_from(&source, "0.1.0-alpha.1", |_: &Release| true)
+        .await
+        .expect("check");
     assert_eq!(found.map(|r| r.version), Some("0.2.0".into()), "the draft 0.3.0 is out");
-    let none = check_latest_from(&source, "0.2.0").await.expect("check");
+    let none = check_latest_from(&source, "0.2.0", |_: &Release| true).await.expect("check");
     assert_eq!(none, None, "none is newer");
+    let skipped = check_latest_from(&source, "0.1.0-alpha.1", |r: &Release| r.version != "0.2.0")
+        .await
+        .expect("check");
+    assert_eq!(skipped, None, "a release that `keep` refuses is not offered");
 }
 
 #[tokio::test]
@@ -303,7 +333,7 @@ async fn upd_check_rate_limit_is_a_quiet_could_not_check() {
         },
     )]))
     .await;
-    let err = check_latest_from(&loopback(format!("{base}/releases")), "0.1.0")
+    let err = check_latest_from(&loopback(format!("{base}/releases")), "0.1.0", |_: &Release| true)
         .await
         .expect_err("403");
     assert_eq!(err, UpdateError::RateLimited);
@@ -316,7 +346,9 @@ async fn upd_check_refuses_a_source_on_a_foreign_host() {
         api_url: "http://example.com/releases".into(),
         hosts: Hosts::GitHub,
     };
-    let err = check_latest_from(&source, "0.1.0").await.expect_err("foreign");
+    let err = check_latest_from(&source, "0.1.0", |_: &Release| true)
+        .await
+        .expect_err("foreign");
     assert!(matches!(err, UpdateError::ForeignHost(_)), "{err:?}");
 }
 

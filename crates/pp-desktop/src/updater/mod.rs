@@ -417,15 +417,22 @@ fn network_error(err: &reqwest::Error) -> UpdateError {
     UpdateError::Network("the request failed".to_string())
 }
 
-/// The newest release that is newer than `current`, if any (from [`Source::current`]).
+/// The newest release that is newer than `current` and has a file for this install, if any
+/// (from [`Source::current`]). A release without one (an Intel Mac after alpha.2) is skipped.
 pub(crate) async fn check_latest(current: &str) -> Result<Option<Release>, UpdateError> {
-    check_latest_from(&Source::current(), current).await
+    let kind = detect_install_kind();
+    let arch = Arch::current();
+    check_latest_from(&Source::current(), current, |r: &Release| {
+        has_file_for(&kind, std::env::consts::OS, arch, r)
+    })
+    .await
 }
 
-/// [`check_latest`] against `source`.
+/// [`check_latest`] against `source`, over the releases that `keep` accepts.
 pub(crate) async fn check_latest_from(
     source: &Source,
     current: &str,
+    keep: impl Fn(&Release) -> bool,
 ) -> Result<Option<Release>, UpdateError> {
     source.hosts.check(&source.api_url)?;
     let resp = client(source.hosts, Some(Duration::from_secs(10)))?
@@ -445,7 +452,7 @@ pub(crate) async fn check_latest_from(
     let json: Value = serde_json::from_slice(&body)
         .map_err(|_| UpdateError::BadAnswer("the release list is not JSON".to_string()))?;
     let releases = parse_releases(&json)?;
-    Ok(newest_release(releases, current))
+    Ok(newest_release(releases.into_iter().filter(keep).collect(), current))
 }
 
 /// Reads a whole small body, at most `limit` bytes.
@@ -541,6 +548,23 @@ pub(crate) fn asset_for<'a>(kind: &InstallKind, arch: Arch, release: &'a Release
         _ => return None,
     };
     release.assets.iter().find(|a| a.name == name)
+}
+
+/// Whether `release` has a file for an install of `kind` on `os` (`std::env::consts::OS`) and
+/// `arch`. A copy that no package installed (`Other`) needs the archive of its platform; on a
+/// platform with no archive it keeps every release (its steps are the releases page).
+pub(crate) fn has_file_for(kind: &InstallKind, os: &str, arch: Arch, release: &Release) -> bool {
+    if *kind != InstallKind::Other {
+        return asset_for(kind, arch, release).is_some();
+    }
+    let archive = match (os, arch) {
+        ("linux", Arch::X86_64) => "pi-pocket-desktop-linux-x86_64.tar.gz",
+        ("macos", Arch::Aarch64) => "pi-pocket-desktop-macos-arm64.tar.gz",
+        ("macos", Arch::X86_64) => "pi-pocket-desktop-macos-x64.tar.gz",
+        ("windows", Arch::X86_64) => "pi-pocket-desktop-windows-x64.zip",
+        _ => return true,
+    };
+    release.assets.iter().any(|a| a.name == archive)
 }
 
 /// The SHA-256 of the file at `path`, in lower-case hex (the Windows helper checks it again).

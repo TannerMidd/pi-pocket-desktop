@@ -10,7 +10,7 @@ on:
     inputs:
       tag:
         description: "The tag that the dry run checks (notes file, version, pre-release)"
-        default: "v0.1.0-alpha.2"
+        default: "v0.1.0-alpha.3"
         type: string
 
 permissions:
@@ -168,9 +168,6 @@ jobs:
           - arch: arm64
             os: macos-15
             node_sha: aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735
-          - arch: x64
-            os: macos-15-intel
-            node_sha: 82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -382,22 +379,20 @@ jobs:
             exit 1
           fi
 
-          # Exactly the 9 release files, no more and no fewer.
+          # Exactly the 7 release files, no more and no fewer. macOS is Apple silicon only.
           expected=(
             "pi-pocket-desktop-linux-x86_64.tar.gz"
             "pi-pocket-desktop-x86_64.AppImage"
             "pi-pocket-desktop_${version}_amd64.deb"
             "pi-pocket-desktop-macos-arm64.tar.gz"
             "pi-pocket-desktop-macos-arm64.dmg"
-            "pi-pocket-desktop-macos-x64.tar.gz"
-            "pi-pocket-desktop-macos-x64.dmg"
             "pi-pocket-desktop-windows-x64.zip"
             "pi-pocket-desktop-windows-x64-setup.exe"
           )
           found="$(cd release-artifacts && find . -mindepth 1 -printf '%P\n' | sort)"
           wanted="$(printf '%s\n' "${expected[@]}" | sort)"
           if [[ "$found" != "$wanted" ]]; then
-            echo "::error::The release files differ from the 9 expected files."
+            echo "::error::The release files differ from the 7 expected files."
             diff <(echo "$wanted") <(echo "$found") || true
             exit 1
           fi
