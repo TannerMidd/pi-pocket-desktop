@@ -2,20 +2,26 @@ use std::collections::{HashMap, HashSet};
 
 use pp_protocol::ConversationId;
 use pp_protocol::types::{
-    SpendPersonRow, SpendSessionRow, SpendSummary, SpendTeamRow, UsageProvider, UsageWindow,
+    SpendPersonRow, SpendSessionRow, SpendSummary, SpendTeamRow, UsageRefreshResult, UsageWindow,
 };
-use pp_state::AppAction;
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use pp_state::{ActiveModal, AppAction};
+use rune::{El, ScrollSpec, TextEdit, Tx, WakeKey, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::usage_view::{
+    ProviderUsageState, ProviderUsageView, WindowState, ago_words, in_words, model_hold_words,
+    provider_display_name, provider_kind_label, provider_view, refresh_error_fallback,
+    silent_provider_note, sort_provider_views, usage_server_now_ms, window_percent_used,
+    window_state, window_used_share,
+};
 use crate::worker::BackendCommand;
 
 use super::widgets::{
-    badge_pill, compact_icon_btn, modal_header, modal_shell, progress_bar, section_card,
+    badge_pill, compact_icon_btn_disabled, modal_header, modal_shell, progress_bar, section_card,
     sheet_button, sheet_toggle,
 };
 
@@ -30,13 +36,42 @@ pub enum SpendEditTarget {
     Session(ConversationId),
 }
 
-/// UI state for the Spend & Budgets section (inline limit editor and expanded team cards).
+const USAGE_COOLDOWN_WAKE_KEY: WakeKey = WakeKey::new(0x5553_4147_4344);
+
+/// Transient status message for on-demand subscription usage refreshes (`refreshNote` in `web/sheets/usage.js`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UsageRefreshNote {
+    #[default]
+    None,
+    /// Explicit refresh hit the server's per-provider cooldown (`Checked recently · try again in …`).
+    Cooldown,
+    /// One or more providers failed to refresh, or the request failed.
+    Error(String),
+}
+
+/// UI state for the Usage & Spend modal (on-demand subscription refresh state, inline limit editor,
+/// and expanded team cards).
 #[derive(Debug, Default)]
 pub struct UsageSpendUiState {
     pub editing: Option<SpendEditTarget>,
     pub saving: bool,
     pub error: Option<String>,
     pub expanded_teams: HashSet<ConversationId>,
+    /// True while a `POST /api/usage/refresh` call is in flight.
+    pub refreshing: bool,
+    /// Set when the Usage modal opens; triggers a single auto-refresh once `GET /api/usage` lands
+    /// if any provider is `refreshable: true`.
+    pub pending_auto_refresh: bool,
+    /// Whether the in-flight refresh was explicitly requested by the user (vs auto-on-open).
+    pub refresh_explicit: bool,
+    /// Status note from the latest refresh attempt (cooldown or failure).
+    pub refresh_note: UsageRefreshNote,
+    /// Logical app clock (`now_secs`) when the server's refresh cooldown expires.
+    pub cooldown_until_secs: Option<f64>,
+    /// Last whole frame second ticked for the cooldown countdown.
+    pub cooldown_last_tick_sec: Option<i64>,
+    /// Logical app clock (`now_secs`) when the latest `UsageSnapshot` arrived.
+    pub snapshot_received_secs: Option<f64>,
 }
 
 impl UsageSpendUiState {
@@ -77,6 +112,215 @@ impl UsageSpendUiState {
         if !self.expanded_teams.remove(&lead) {
             self.expanded_teams.insert(lead);
         }
+    }
+
+    /// Remaining cooldown in milliseconds at `now_secs`, quantized to whole seconds while active
+    /// so mid-second pointer moves never cause layout/text drift.
+    pub fn cooldown_left_ms(&self, now_secs: f64) -> u64 {
+        let Some(until) = self.cooldown_until_secs else {
+            return 0;
+        };
+        if !now_secs.is_finite() || !until.is_finite() || now_secs >= until {
+            return 0;
+        }
+        let left_secs = (until - now_secs.floor()).max(0.0);
+        (left_secs * 1000.0).round() as u64
+    }
+
+    pub fn clear_cooldown(&mut self) {
+        self.cooldown_until_secs = None;
+        self.cooldown_last_tick_sec = None;
+        if self.refresh_note == UsageRefreshNote::Cooldown {
+            self.refresh_note = UsageRefreshNote::None;
+        }
+    }
+}
+
+impl DesktopState {
+    /// Opens the Usage & Spend modal, loads the cached usage snapshot and spend summary, and arms
+    /// a one-shot auto-refresh of refreshable subscription providers once the snapshot lands.
+    pub fn open_usage_spend_modal(&mut self) {
+        self.app.active_modal = Some(ActiveModal::UsageSpend);
+        self.usage_spend_ui.pending_auto_refresh = true;
+        if !matches!(self.usage_spend_ui.refresh_note, UsageRefreshNote::None) {
+            self.usage_spend_ui.refresh_note = UsageRefreshNote::None;
+        }
+        self.dispatch(AppAction::LoadUsage);
+        self.dispatch(AppAction::LoadSpend);
+    }
+
+    /// Requests an on-demand refresh of refreshable subscription providers (`POST /api/usage/refresh`),
+    /// honoring in-flight deduplication and server cooldowns (mirrors `doRefresh` in `web/sheets/usage.js`).
+    ///
+    /// Returns `true` if a refresh command was dispatched.
+    pub fn request_usage_refresh(&mut self, provider: Option<String>, explicit: bool) -> bool {
+        if self.usage_spend_ui.refreshing {
+            return false;
+        }
+        if self.usage_spend_ui.cooldown_left_ms(self.now_secs) > 0 {
+            return false;
+        }
+        let target_refreshable = self.app.usage_snapshot.as_ref().is_some_and(|snap| {
+            match provider.as_deref() {
+                None => snap.providers.iter().any(|p| p.refreshable == Some(true)),
+                Some(pid) => snap
+                    .providers
+                    .iter()
+                    .any(|p| p.id == pid && p.refreshable == Some(true)),
+            }
+        });
+        if !target_refreshable {
+            return false;
+        }
+
+        self.usage_spend_ui.refresh_note = UsageRefreshNote::None;
+        let has_worker = !self.app.demo_mode && self.cmd_tx.is_some();
+        if has_worker {
+            self.usage_spend_ui.refreshing = true;
+            self.usage_spend_ui.refresh_explicit = explicit;
+        }
+        self.dispatch(AppAction::RefreshUsage(provider));
+        true
+    }
+
+    /// Called whenever a `UsageSnapshot` arrives (from `GET /api/usage`, `POST /api/usage/refresh`,
+    /// or SSE `usage`). Triggers the pending on-open subscription refresh at most once.
+    pub(crate) fn on_usage_snapshot_loaded(&mut self) {
+        self.usage_spend_ui.snapshot_received_secs = Some(self.now_secs);
+        if self.app.active_modal == Some(ActiveModal::UsageSpend) {
+            if std::mem::take(&mut self.usage_spend_ui.pending_auto_refresh) {
+                let _ = self.request_usage_refresh(None, false);
+            }
+        } else {
+            self.usage_spend_ui.pending_auto_refresh = false;
+        }
+    }
+
+    /// Safety net when `BackendEvent::UsageLoaded` arrives right after `UsageSnapshotLoaded`.
+    pub(crate) fn on_usage_loaded(&mut self) {
+        if self.app.active_modal == Some(ActiveModal::UsageSpend) {
+            if std::mem::take(&mut self.usage_spend_ui.pending_auto_refresh) {
+                let _ = self.request_usage_refresh(None, false);
+            }
+        } else {
+            self.usage_spend_ui.pending_auto_refresh = false;
+        }
+    }
+
+    /// Surfaces a `GET /api/usage` transport/HTTP failure without leaving auto-refresh pending.
+    pub(crate) fn on_usage_load_failed(&mut self, _error: &str) {
+        self.usage_spend_ui.pending_auto_refresh = false;
+        self.usage_spend_ui.refreshing = false;
+        let providers = self
+            .app
+            .usage_snapshot
+            .as_ref()
+            .map(|s| s.providers.as_slice())
+            .unwrap_or(&[]);
+        self.usage_spend_ui.refresh_note = UsageRefreshNote::Error(format!(
+            "Couldn’t check right now · {}",
+            refresh_error_fallback(providers)
+        ));
+    }
+
+    /// Applies the full outcome of `POST /api/usage/refresh` (`refreshed`, `cooldownMs`, `failed`),
+    /// matching `doRefresh` in `web/sheets/usage.js`.
+    pub(crate) fn on_usage_refreshed(&mut self, result: &UsageRefreshResult) {
+        self.usage_spend_ui.refreshing = false;
+        self.usage_spend_ui.pending_auto_refresh = false;
+        let explicit = std::mem::take(&mut self.usage_spend_ui.refresh_explicit);
+
+        if result.cooldown_ms > 0 {
+            self.usage_spend_ui.cooldown_until_secs =
+                Some(self.now_secs + (result.cooldown_ms as f64) / 1000.0);
+        }
+
+        let providers = if !result.providers.is_empty() {
+            result.providers.as_slice()
+        } else {
+            self.app
+                .usage_snapshot
+                .as_ref()
+                .map(|s| s.providers.as_slice())
+                .unwrap_or(&[])
+        };
+
+        if !result.failed.is_empty() {
+            let names: Vec<String> = result
+                .failed
+                .iter()
+                .map(|failed_id| {
+                    providers
+                        .iter()
+                        .find(|p| p.id == *failed_id)
+                        .map(|p| provider_display_name(p).to_string())
+                        .unwrap_or_else(|| failed_id.clone())
+                })
+                .collect();
+            let verb = if !result.refreshed.is_empty() {
+                "refresh"
+            } else {
+                "check"
+            };
+            self.usage_spend_ui.refresh_note = UsageRefreshNote::Error(format!(
+                "Couldn’t {verb} {} · {}",
+                names.join(", "),
+                refresh_error_fallback(providers)
+            ));
+        } else if explicit && result.refreshed.is_empty() && result.cooldown_ms > 0 {
+            self.usage_spend_ui.refresh_note = UsageRefreshNote::Cooldown;
+        } else {
+            self.usage_spend_ui.refresh_note = UsageRefreshNote::None;
+        }
+    }
+
+    /// Surfaces a `POST /api/usage/refresh` transport/HTTP failure (`web/sheets/usage.js:347-352`).
+    pub(crate) fn on_usage_refresh_failed(&mut self, _error: &str) {
+        self.usage_spend_ui.refreshing = false;
+        self.usage_spend_ui.refresh_explicit = false;
+        let providers = self
+            .app
+            .usage_snapshot
+            .as_ref()
+            .map(|s| s.providers.as_slice())
+            .unwrap_or(&[]);
+        self.usage_spend_ui.refresh_note = UsageRefreshNote::Error(format!(
+            "Couldn’t check right now · {}",
+            refresh_error_fallback(providers)
+        ));
+    }
+
+    /// Ticks the Usage refresh cooldown countdown once per second while the Usage modal is open.
+    pub(crate) fn tick_usage_cooldown(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if !now.is_finite() {
+            tx.cancel_wake(USAGE_COOLDOWN_WAKE_KEY);
+            return false;
+        }
+        if let Some(until) = self.usage_spend_ui.cooldown_until_secs
+            && now >= until
+        {
+            self.usage_spend_ui.clear_cooldown();
+            tx.cancel_wake(USAGE_COOLDOWN_WAKE_KEY);
+            return self.app.active_modal == Some(ActiveModal::UsageSpend);
+        }
+        if self.app.active_modal != Some(ActiveModal::UsageSpend) {
+            tx.cancel_wake(USAGE_COOLDOWN_WAKE_KEY);
+            self.usage_spend_ui.cooldown_last_tick_sec = None;
+            return false;
+        }
+        let Some(until) = self.usage_spend_ui.cooldown_until_secs else {
+            tx.cancel_wake(USAGE_COOLDOWN_WAKE_KEY);
+            self.usage_spend_ui.cooldown_last_tick_sec = None;
+            return false;
+        };
+        let sec = now.floor() as i64;
+        let next_wake = (sec as f64 + 1.0).min(until);
+        tx.wake_at_key(USAGE_COOLDOWN_WAKE_KEY, next_wake);
+        if self.usage_spend_ui.cooldown_last_tick_sec != Some(sec) {
+            self.usage_spend_ui.cooldown_last_tick_sec = Some(sec);
+            return true;
+        }
+        false
     }
 }
 
@@ -361,15 +605,34 @@ fn render_spend_limit_editor(
 pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
 
-    let header_actions = compact_icon_btn(
+    let can_refresh = s
+        .app
+        .usage_snapshot
+        .as_ref()
+        .is_some_and(|snap| snap.providers.iter().any(|p| p.refreshable == Some(true)));
+    let refreshing = s.usage_spend_ui.refreshing;
+    let cooldown_left_ms = s.usage_spend_ui.cooldown_left_ms(s.now_secs);
+    let refresh_disabled = can_refresh && (refreshing || cooldown_left_ms > 0);
+    let refresh_label = if refreshing {
+        "Checking…"
+    } else {
+        "Refresh Usage"
+    };
+
+    let header_actions = compact_icon_btn_disabled(
         "usage-refresh-all",
         &icons::RELOAD,
         13.5,
-        "Refresh Usage",
+        refresh_label,
+        refresh_disabled,
         k,
         &t,
-        |st: &mut DesktopState| {
-            st.dispatch(AppAction::RefreshUsage(None));
+        move |st: &mut DesktopState| {
+            if can_refresh {
+                st.request_usage_refresh(None, true);
+            } else {
+                st.dispatch(AppAction::LoadUsage);
+            }
             st.dispatch(AppAction::LoadSpend);
         },
     );
@@ -387,35 +650,126 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
     let mut content = col().w_full().min_w(0.0).padding(16.0).gap(16.0);
 
     // --- Section 1: Provider Rate-Limit Windows ---
-    let usage_body = if let Some(snap) = &s.app.usage_snapshot {
+    let section_subtitle = if refreshing {
+        "Checking latest usage…".to_string()
+    } else if s.usage_spend_ui.refresh_note == UsageRefreshNote::Cooldown && cooldown_left_ms > 0 {
+        format!("Checked recently · try again in {}", in_words(cooldown_left_ms))
+    } else if s.app.usage_snapshot.is_some() && !can_refresh {
+        "From last response · sends no requests.".to_string()
+    } else if cooldown_left_ms > 0 {
+        format!("Refresh ready in {}", in_words(cooldown_left_ms))
+    } else {
+        "Live remaining quota across configured subscriptions and API keys.".to_string()
+    };
+
+    let mut usage_col = col().w_full().min_w(0.0).gap(10.0);
+
+    if let UsageRefreshNote::Error(err_msg) = &s.usage_spend_ui.refresh_note {
+        usage_col = usage_col.child(
+            row()
+                .key("usage-refresh-error")
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(7.0)
+                .items_center()
+                .radius(t.r_row)
+                .fill(t.warn_soft)
+                .border(1.0, t.warn.alpha(0.38))
+                .child(icons::svg(&icons::ALERT, 13.0, t.warn).a11y_hidden())
+                .child(
+                    text(err_msg)
+                        .font(k.ty.small)
+                        .color(t.warn)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                ),
+        );
+    }
+
+    let active_model = s.app.active_room().and_then(|r| r.agent.model.as_ref());
+    let active_provider_id = active_model.map(|m| m.provider.as_str());
+    let active_model_id = active_model.map(|m| m.model_id.as_str());
+
+    if let Some(snap) = &s.app.usage_snapshot {
+        let now_ms = usage_server_now_ms(s, snap);
         if snap.providers.is_empty() {
+            usage_col = usage_col.child(
+                col().w_full().min_w(0.0).padding(10.0).child(
+                    text("No provider rate-limit windows reported yet.")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .wrap(),
+                ),
+            );
+        } else {
+            let mut current_view: Option<ProviderUsageView<'_>> = None;
+            let mut other_views: Vec<ProviderUsageView<'_>> = Vec::new();
+            for prov in &snap.providers {
+                let is_current = active_provider_id == Some(prov.id.as_str());
+                let view = provider_view(
+                    prov,
+                    now_ms,
+                    if is_current { active_model_id } else { None },
+                );
+                if is_current && current_view.is_none() {
+                    current_view = Some(view);
+                } else {
+                    other_views.push(view);
+                }
+            }
+            sort_provider_views(&mut other_views);
+
+            if let Some(cur) = current_view {
+                usage_col = usage_col.child(render_usage_provider_card(
+                    &cur,
+                    now_ms,
+                    true,
+                    refreshing,
+                    cooldown_left_ms,
+                    k,
+                    &t,
+                ));
+            }
+            for view in &other_views {
+                usage_col = usage_col.child(render_usage_provider_card(
+                    view,
+                    now_ms,
+                    false,
+                    refreshing,
+                    cooldown_left_ms,
+                    k,
+                    &t,
+                ));
+            }
+        }
+    } else if refreshing {
+        usage_col = usage_col.child(
             col().w_full().min_w(0.0).padding(10.0).child(
-                text("No provider rate-limit windows reported yet.")
+                text("Checking latest usage…")
                     .font(k.ty.small)
                     .color(t.muted)
                     .wrap(),
-            )
-        } else {
-            let mut list = col().w_full().min_w(0.0).gap(10.0);
-            for prov in &snap.providers {
-                list = list.child(render_usage_provider_card(prov, k, &t));
-            }
-            list
-        }
+            ),
+        );
     } else {
-        col().w_full().min_w(0.0).padding(10.0).child(
-            text("Usage snapshot not loaded yet. Click Refresh Usage above to query configured providers.")
-                .font(k.ty.small)
-                .color(t.muted)
-                .wrap(),
-        )
-    };
+        usage_col = usage_col.child(
+            col().w_full().min_w(0.0).padding(10.0).child(
+                text("Usage snapshot not loaded yet. Click Refresh Usage above to query configured providers.")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .wrap(),
+            ),
+        );
+    }
 
     content = content.child(section_card(
         &icons::PULSE,
         "Provider Rate-Limit Windows",
-        "Live remaining quota across configured subscriptions and API keys.",
-        usage_body,
+        &section_subtitle,
+        usage_col,
         k,
         &t,
     ));
@@ -1065,13 +1419,18 @@ fn render_session_spend_row(
     card
 }
 
-fn render_usage_provider_card(prov: &UsageProvider, k: &Kit, t: &PocketTokens) -> El {
-    let kind_label = match prov.kind.to_ascii_lowercase().as_str() {
-        "subscription" | "oauth" | "sub" => "Subscription",
-        "api_key" | "apikey" | "key" => "API Key",
-        "" => "",
-        _ => prov.kind.as_str(),
-    };
+fn render_usage_provider_card(
+    view: &ProviderUsageView<'_>,
+    now_ms: u64,
+    in_session: bool,
+    refreshing: bool,
+    cooldown_left_ms: u64,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let prov = view.provider;
+    let display_name = provider_display_name(prov);
+    let kind_label = provider_kind_label(&prov.kind);
 
     let mut header_left = row()
         .grow(1.0)
@@ -1080,12 +1439,22 @@ fn render_usage_provider_card(prov: &UsageProvider, k: &Kit, t: &PocketTokens) -
         .flex_wrap()
         .items_center()
         .child(
-            text(&prov.name)
+            text(display_name)
                 .font(k.ty.ui_medium)
                 .color(t.text)
                 .fluid()
                 .truncate(),
         );
+
+    if in_session {
+        header_left = header_left.child(badge_pill(
+            "In this session",
+            t.brand,
+            t.brand_soft,
+            k,
+            t,
+        ));
+    }
 
     if !kind_label.is_empty() {
         let is_sub = kind_label.eq_ignore_ascii_case("subscription");
@@ -1098,16 +1467,27 @@ fn render_usage_provider_card(prov: &UsageProvider, k: &Kit, t: &PocketTokens) -
         ));
     }
 
-    if !prov.status.trim().is_empty() {
-        let st_lower = prov.status.to_ascii_lowercase();
-        let (fg, bg) = if st_lower.contains("err") || st_lower.contains("fail") {
-            (t.err, t.err_soft)
-        } else if st_lower.contains("warn") || st_lower.contains("stale") {
-            (t.warn, t.warn_soft)
-        } else {
-            (t.ok, t.ok_soft)
-        };
-        header_left = header_left.child(badge_pill(&prov.status, fg, bg, k, t));
+    let state_badge = match view.state {
+        ProviderUsageState::Limited => Some(("Limited", t.err, t.err_soft)),
+        ProviderUsageState::Low => Some(("Low", t.warn, t.warn_soft)),
+        ProviderUsageState::Reset => Some(("Reset", t.muted, t.card)),
+        ProviderUsageState::NoData => Some(("No data", t.muted, t.card)),
+        ProviderUsageState::NotReported => Some(("Not reported", t.muted, t.card)),
+        ProviderUsageState::Ok => None,
+    };
+    if let Some((label, fg, bg)) = state_badge {
+        header_left = header_left.child(badge_pill(label, fg, bg, k, t));
+    }
+
+    if let Some(as_of) = prov.as_of
+        && now_ms > 0
+        && now_ms >= as_of
+    {
+        header_left = header_left.child(
+            text(format!("as of {}", ago_words(now_ms - as_of)))
+                .font(k.ty.small)
+                .color(t.faint),
+        );
     }
 
     let mut header_row = row()
@@ -1118,17 +1498,20 @@ fn render_usage_provider_card(prov: &UsageProvider, k: &Kit, t: &PocketTokens) -
         .gap(8.0)
         .child(header_left);
 
-    if prov.refreshable == Some(true) {
+    let is_refreshable = prov.refreshable == Some(true);
+    if is_refreshable {
         let pid = prov.id.clone();
-        header_row = header_row.child(compact_icon_btn(
+        let disabled = refreshing || cooldown_left_ms > 0;
+        header_row = header_row.child(compact_icon_btn_disabled(
             format!("usage-prov-refresh-{}", prov.id),
             &icons::RELOAD,
             13.0,
-            "Refresh",
+            if refreshing { "Checking…" } else { "Refresh" },
+            disabled,
             k,
             t,
             move |st: &mut DesktopState| {
-                st.dispatch(AppAction::RefreshUsage(Some(pid.clone())));
+                st.request_usage_refresh(Some(pid.clone()), true);
             },
         ));
     }
@@ -1141,19 +1524,73 @@ fn render_usage_provider_card(prov: &UsageProvider, k: &Kit, t: &PocketTokens) -
         .gap(8.0)
         .radius(t.r_row)
         .fill(t.well)
-        .border(1.0, t.hair)
+        .border(1.0, if in_session { t.brand.alpha(0.32) } else { t.hair })
         .child(header_row);
 
-    if prov.windows.is_empty() {
-        card = card.child(
-            text("No active rate-limit windows reported.")
-                .font(k.ty.small)
-                .color(t.faint),
-        );
-    } else {
+    let show_windows = !prov.windows.is_empty()
+        && !prov.status.eq_ignore_ascii_case("no-data")
+        && !prov.status.eq_ignore_ascii_case("not-reported");
+
+    if show_windows {
         for (idx, win) in prov.windows.iter().enumerate() {
-            card = card.child(render_usage_window_row(&prov.id, idx, win, k, t));
+            card = card.child(render_usage_window_row(&prov.id, idx, win, now_ms, k, t));
         }
+    } else {
+        card = card.child(
+            text(silent_provider_note(&prov.status, is_refreshable, refreshing))
+                .font(k.ty.small)
+                .color(t.muted)
+                .wrap(),
+        );
+    }
+
+    if let Some(held) = view.held {
+        let hold_text = if now_ms > 0 && held.until > now_ms {
+            format!(
+                "{}. Runs wait here and try again in {}.",
+                held.reason,
+                in_words(held.until - now_ms)
+            )
+        } else {
+            format!("{}. Runs wait here.", held.reason)
+        };
+        card = card.child(
+            row()
+                .key(format!("usage-prov-held-{}", prov.id))
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .items_center()
+                .child(icons::svg(&icons::CLOCK, 12.0, t.err).a11y_hidden())
+                .child(
+                    text(hold_text)
+                        .font(k.ty.small)
+                        .color(t.err)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                ),
+        );
+    }
+
+    for (h_idx, words) in model_hold_words(view, now_ms).into_iter().enumerate() {
+        card = card.child(
+            row()
+                .key(format!("usage-prov-model-hold-{}-{h_idx}", prov.id))
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .items_center()
+                .child(icons::svg(&icons::CLOCK, 12.0, t.err).a11y_hidden())
+                .child(
+                    text(words)
+                        .font(k.ty.small)
+                        .color(t.err)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                ),
+        );
     }
 
     card
@@ -1163,6 +1600,7 @@ fn render_usage_window_row(
     prov_id: &str,
     idx: usize,
     win: &UsageWindow,
+    now_ms: u64,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -1174,31 +1612,29 @@ fn render_usage_window_row(
         "Window"
     };
 
-    let state_color = match win.state.to_ascii_lowercase().as_str() {
-        "err" | "error" | "exhausted" | "critical" | "red" | "limited" => t.err,
-        "warn" | "warning" | "low" | "yellow" => t.warn,
-        "ok" | "good" | "green" => t.ok,
-        _ => match win.left {
-            Some(l) if l <= 10 => t.err,
-            Some(l) if l <= 25 => t.warn,
-            _ => t.ok,
-        },
+    let state = window_state(win, now_ms);
+    let stale = state == WindowState::Reset;
+
+    let (state_color, bar_color) = match state {
+        WindowState::Limited => (t.err, t.err),
+        WindowState::Low => (t.warn, t.warn),
+        WindowState::Reset => (t.muted, t.muted),
+        WindowState::Ok => (t.text, t.brand),
     };
 
-    let right_text = match (
-        win.left,
-        win.detail.as_deref().filter(|d| !d.trim().is_empty()),
-    ) {
-        (Some(left), Some(detail)) => format!("{left}% left · {detail}"),
-        (Some(left), None) => format!("{left}% left"),
-        (None, Some(detail)) => detail.to_string(),
-        (None, None) => "—".to_string(),
+    let right_text = if stale {
+        "—".to_string()
+    } else if let Some(pct) = window_percent_used(win) {
+        format!("{pct} used")
+    } else {
+        "—".to_string()
     };
 
     let mut label_row = row()
         .grow(1.0)
         .min_w(0.0)
         .gap(6.0)
+        .flex_wrap()
         .items_center()
         .child(
             text(title)
@@ -1215,6 +1651,18 @@ fn render_usage_window_row(
         && !model.trim().is_empty()
     {
         label_row = label_row.child(badge_pill(model, t.faint, t.card, k, t));
+    }
+    match state {
+        WindowState::Limited => {
+            label_row = label_row.child(badge_pill("Limited", t.err, t.err_soft, k, t));
+        }
+        WindowState::Low => {
+            label_row = label_row.child(badge_pill("Low", t.warn, t.warn_soft, k, t));
+        }
+        WindowState::Reset => {
+            label_row = label_row.child(badge_pill("Reset", t.muted, t.card, k, t));
+        }
+        WindowState::Ok => {}
     }
 
     let mut item = col()
@@ -1233,9 +1681,31 @@ fn render_usage_window_row(
                 .child(text(right_text).font(k.ty.mono).color(state_color)),
         );
 
-    if let Some(left) = win.left {
-        let frac = (left.min(100) as f32) / 100.0;
-        item = item.child(progress_bar(frac, 6.0, state_color, t));
+    if let Some(used_share) = window_used_share(win) {
+        let frac = if stale { 0.0 } else { used_share };
+        item = item.child(progress_bar(frac, 6.0, bar_color, t));
+    }
+
+    let detail = win.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
+    let sub = if stale {
+        Some("Reset · updates on next response".to_string())
+    } else if let Some(reset_at) = win.reset_at
+        && now_ms > 0
+        && reset_at > now_ms
+    {
+        let prefix = detail.map(|d| format!("{d} · ")).unwrap_or_default();
+        Some(format!("{prefix}Resets in {}", in_words(reset_at - now_ms)))
+    } else {
+        detail.map(str::to_string)
+    };
+
+    if let Some(sub_text) = sub {
+        item = item.child(
+            text(sub_text)
+                .font(k.ty.small)
+                .color(t.muted)
+                .wrap(),
+        );
     }
 
     item
@@ -1836,5 +2306,448 @@ mod b212e_tests {
             rt.frame(step as f64 * 0.25);
         }
         assert_no_horizontal_overflow(&rt, "usage-spend-panel", "UsageSpend long server text 900x700");
+    }
+
+    fn drain_cmds(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    fn subscription_snapshot_no_data(at: u64) -> pp_protocol::types::UsageSnapshot {
+        serde_json::from_value(json!({
+            "at": at,
+            "providers": [
+                {
+                    "id": "anthropic",
+                    "name": "Anthropic",
+                    "kind": "subscription",
+                    "status": "no-data",
+                    "refreshable": true,
+                    "windows": []
+                },
+                {
+                    "id": "openrouter",
+                    "name": "OpenRouter",
+                    "kind": "key",
+                    "status": "not-reported",
+                    "windows": []
+                }
+            ]
+        }))
+        .expect("subscription no-data snapshot")
+    }
+
+    fn subscription_snapshot_populated(at: u64) -> pp_protocol::types::UsageSnapshot {
+        serde_json::from_value(json!({
+            "at": at,
+            "providers": [
+                {
+                    "id": "anthropic",
+                    "name": "Anthropic",
+                    "kind": "subscription",
+                    "status": "reported",
+                    "asOf": at,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "5h",
+                            "tag": "5h",
+                            "label": "5-hour window",
+                            "left": 59,
+                            "resetAt": at + 3 * 3_600_000,
+                            "state": "ok"
+                        },
+                        {
+                            "id": "7d_sonnet",
+                            "tag": "7d",
+                            "label": "Weekly window (Sonnet)",
+                            "left": 0,
+                            "tiny": true,
+                            "resetAt": at + 2 * 86_400_000,
+                            "model": "sonnet",
+                            "state": "low"
+                        }
+                    ],
+                    "modelHolds": [
+                        {
+                            "modelId": "claude-opus-4-6",
+                            "until": at + 72 * 60_000,
+                            "reason": "Opus limit"
+                        }
+                    ]
+                },
+                {
+                    "id": "openai-codex",
+                    "name": "Codex",
+                    "kind": "subscription",
+                    "status": "reported",
+                    "asOf": at - 120_000,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "5h",
+                            "tag": "5h",
+                            "label": "5-hour window",
+                            "left": 80,
+                            "resetAt": at - 5_000,
+                            "state": "ok"
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("populated subscription snapshot")
+    }
+
+    #[test]
+    fn subscription_usage_open_loads_then_refreshes_and_renders_windows() {
+        let now = 1_797_500_000_000;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.id = "u-owner".into();
+        st.app.user.role = "owner".into();
+        st.now_secs = 10.0;
+        st.app.active_session = Some(101);
+        st.app.rooms.entry(101).or_default().agent.model = Some(pp_protocol::types::ModelRef {
+            provider: "anthropic".into(),
+            model_id: "claude-sonnet-4-6".into(),
+        });
+
+        // Opening Usage loads snapshot + spend, does NOT refresh before snapshot arrives.
+        st.run_named_action("usage-spend");
+        let cmds_open = drain_cmds(&mut rx);
+        assert!(
+            cmds_open
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::LoadUsage))),
+            "opening Usage must dispatch LoadUsage; got {cmds_open:?}"
+        );
+        assert!(
+            !cmds_open
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::RefreshUsage(_)))),
+            "must not dispatch RefreshUsage before snapshot arrives; got {cmds_open:?}"
+        );
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(10.0);
+
+        // Snapshot arrives with a refreshable subscription provider -> auto-refreshes once.
+        rt.update(|s, _| {
+            s.now_secs = 10.0;
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(
+                subscription_snapshot_no_data(now),
+            )));
+            s.apply_backend_event(BackendEvent::UsageLoaded);
+        });
+        rt.frame(10.1);
+
+        let cmds_after_load = drain_cmds(&mut rx);
+        let refresh_count = cmds_after_load
+            .iter()
+            .filter(|c| matches!(c, BackendCommand::App(AppAction::RefreshUsage(None))))
+            .count();
+        assert_eq!(
+            refresh_count, 1,
+            "refreshable provider must trigger exactly one RefreshUsage(None); got {cmds_after_load:?}"
+        );
+        assert!(rt.state.usage_spend_ui.refreshing);
+        let checking_texts = collect_texts(&rt);
+        assert!(
+            checking_texts.iter().any(|t| t == "Checking latest usage…"),
+            "refreshing state must show 'Checking latest usage…'; got {checking_texts:?}"
+        );
+        let refresh_btn = find_el(&rt, "usage-refresh-all");
+        assert!(
+            !refresh_btn.focusable,
+            "usage-refresh-all must be disabled while checking"
+        );
+
+        // A stray SSE snapshot while refreshing must not trigger a loop.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(
+                subscription_snapshot_no_data(now + 1_000),
+            )));
+        });
+        assert!(
+            drain_cmds(&mut rx).is_empty(),
+            "subsequent snapshot must not re-trigger RefreshUsage"
+        );
+
+        // Refresh completes with live subscription windows + holds.
+        let populated = subscription_snapshot_populated(now + 2_000);
+        let refresh_result = UsageRefreshResult {
+            at: populated.at,
+            providers: populated.providers.clone(),
+            refreshed: vec!["anthropic".into(), "openai-codex".into()],
+            cooldown_ms: 0,
+            failed: vec![],
+        };
+        rt.update(|s, _| {
+            s.now_secs = 12.0;
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(
+                populated,
+            )));
+            s.apply_backend_event(BackendEvent::UsageRefreshed(refresh_result));
+        });
+        rt.frame(12.1);
+
+        assert!(!rt.state.usage_spend_ui.refreshing);
+        let texts = collect_texts(&rt);
+        for expected in [
+            "Anthropic",
+            "In this session",
+            "Subscription",
+            "5-hour window",
+            "41% used",
+            "Weekly window (Sonnet)",
+            ">99% used",
+            "Resets in 3 h",
+            "claude-opus-4-6 limited · 1:12",
+            "Reset · updates on next response",
+            "as of just now",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == expected),
+                "populated subscription modal must contain {expected:?}; got {texts:?}"
+            );
+        }
+        assert_no_horizontal_overflow(&rt, "usage-spend-panel", "subscription windows 1280x800");
+        let bad_a11y: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::LabelInNameMismatch
+                )
+            })
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("usage-")))
+            .collect();
+        assert!(
+            bad_a11y.is_empty(),
+            "subscription usage controls must have zero a11y issues: {bad_a11y:#?}"
+        );
+    }
+
+    #[test]
+    fn subscription_usage_open_does_not_refresh_when_no_provider_refreshable() {
+        let now = 1_797_500_000_000u64;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.role = "owner".into();
+        st.run_named_action("usage-spend");
+        let _ = drain_cmds(&mut rx);
+
+        let key_only: pp_protocol::types::UsageSnapshot = serde_json::from_value(json!({
+            "at": now,
+            "providers": [
+                {
+                    "id": "openrouter",
+                    "name": "OpenRouter",
+                    "kind": "key",
+                    "status": "no-data",
+                    "windows": []
+                }
+            ]
+        }))
+        .unwrap();
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(
+                key_only,
+            )));
+            s.apply_backend_event(BackendEvent::UsageLoaded);
+        });
+        rt.frame(1.0);
+
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::RefreshUsage(_)))),
+            "must NOT dispatch RefreshUsage when no provider is refreshable; got {cmds:?}"
+        );
+        assert!(!rt.state.usage_spend_ui.refreshing);
+        let texts = collect_texts(&rt);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "From last response · sends no requests."),
+            "non-refreshable modal must show static note; got {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "No usage yet. Updates after next request."),
+            "non-refreshable no-data provider must show passive hint; got {texts:?}"
+        );
+    }
+
+    #[test]
+    fn subscription_usage_cooldown_blocks_repeat_refresh_and_clears_after_wait() {
+        let now = 1_797_500_000_000;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.role = "owner".into();
+        st.now_secs = 100.0;
+        st.app.usage_snapshot = Some(subscription_snapshot_populated(now));
+        st.app.active_modal = Some(ActiveModal::UsageSpend);
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(100.0);
+        let _ = drain_cmds(&mut rx);
+
+        // Explicit refresh click dispatches RefreshUsage(None).
+        let mut clock = 100.0;
+        click_key(&mut rt, "usage-refresh-all", &mut clock);
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::RefreshUsage(None)))),
+            "explicit Refresh Usage must dispatch RefreshUsage(None); got {cmds:?}"
+        );
+
+        // Server answers with cooldownMs: 45_000 and refreshed: [].
+        let cooldown_res = UsageRefreshResult {
+            at: now,
+            providers: subscription_snapshot_populated(now).providers,
+            refreshed: vec![],
+            cooldown_ms: 45_000,
+            failed: vec![],
+        };
+        rt.update(|s, _| {
+            s.now_secs = 100.0;
+            s.apply_backend_event(BackendEvent::UsageRefreshed(cooldown_res));
+        });
+        rt.frame(100.2);
+
+        let texts = collect_texts(&rt);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Checked recently · try again in 45 s"),
+            "cooldown note must appear after explicit cooldown response; got {texts:?}"
+        );
+
+        // Repeat manual refresh AND reopening Usage during cooldown are both blocked.
+        rt.update(|s, _| {
+            s.now_secs = 110.0;
+            assert!(
+                !s.request_usage_refresh(None, true),
+                "manual refresh must be blocked during cooldown"
+            );
+            assert!(
+                !s.request_usage_refresh(Some("anthropic".into()), true),
+                "per-provider refresh must be blocked during cooldown"
+            );
+            s.open_usage_spend_modal();
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(
+                subscription_snapshot_populated(now + 10_000),
+            )));
+        });
+        let cmds_blocked = drain_cmds(&mut rx);
+        assert!(
+            !cmds_blocked
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::RefreshUsage(_)))),
+            "reopening Usage during cooldown must not send RefreshUsage; got {cmds_blocked:?}"
+        );
+
+        // Once cooldown elapses, tick_usage_cooldown clears it and refresh works again.
+        rt.update(|s, tx| {
+            s.now_secs = 146.0;
+            assert!(s.tick_usage_cooldown(146.0, tx));
+            assert_eq!(s.usage_spend_ui.cooldown_left_ms(146.0), 0);
+            assert!(s.request_usage_refresh(None, true));
+        });
+        let cmds_after = drain_cmds(&mut rx);
+        assert!(
+            cmds_after
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::RefreshUsage(None)))),
+            "refresh must succeed once cooldown elapses; got {cmds_after:?}"
+        );
+    }
+
+    #[test]
+    fn subscription_usage_errors_surface_inline() {
+        let now = 1_797_500_000_000;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.role = "owner".into();
+        st.app.usage_snapshot = Some(subscription_snapshot_no_data(now));
+        st.app.active_modal = Some(ActiveModal::UsageSpend);
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(1.0);
+
+        // 1) Provider-level failure with no windows known yet.
+        let fail_no_data = UsageRefreshResult {
+            at: now,
+            providers: subscription_snapshot_no_data(now).providers,
+            refreshed: vec![],
+            cooldown_ms: 0,
+            failed: vec!["anthropic".into()],
+        };
+        rt.update(|s, _| {
+            s.usage_spend_ui.refreshing = true;
+            s.apply_backend_event(BackendEvent::UsageRefreshed(fail_no_data));
+        });
+        rt.frame(1.1);
+        assert!(!rt.state.usage_spend_ui.refreshing);
+        let texts1 = collect_texts(&rt);
+        assert!(
+            texts1
+                .iter()
+                .any(|t| t == "Couldn’t check Anthropic · no usage known yet"),
+            "failed provider with no windows must show exact error; got {texts1:?}"
+        );
+
+        // 2) Partial failure when another provider refreshed and windows exist.
+        let partial_fail = UsageRefreshResult {
+            at: now,
+            providers: subscription_snapshot_populated(now).providers,
+            refreshed: vec!["anthropic".into()],
+            cooldown_ms: 0,
+            failed: vec!["openai-codex".into()],
+        };
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::UsageRefreshed(partial_fail));
+        });
+        rt.frame(1.2);
+        let texts2 = collect_texts(&rt);
+        assert!(
+            texts2
+                .iter()
+                .any(|t| t == "Couldn’t refresh Codex · showing last known usage"),
+            "partial failure must use 'refresh' and 'showing last known usage'; got {texts2:?}"
+        );
+
+        // 3) Transport/network error clears refreshing and surfaces fallback note.
+        rt.update(|s, _| {
+            s.usage_spend_ui.refreshing = true;
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(
+                subscription_snapshot_populated(now),
+            )));
+            s.apply_backend_event(BackendEvent::UsageRefreshFailed {
+                error: "connection refused".into(),
+            });
+        });
+        rt.frame(1.3);
+        assert!(!rt.state.usage_spend_ui.refreshing);
+        let texts3 = collect_texts(&rt);
+        assert!(
+            texts3
+                .iter()
+                .any(|t| t == "Couldn’t check right now · showing last known usage"),
+            "transport error must surface inline; got {texts3:?}"
+        );
     }
 }

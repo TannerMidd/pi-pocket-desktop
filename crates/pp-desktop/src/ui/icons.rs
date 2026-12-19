@@ -90,6 +90,7 @@ lucide!(GLOBE, "globe", "M12 21a9 9 0 100-18 9 9 0 000 18zM3.5 9h17M3.5 15h17M12
 lucide!(TERMINAL, "terminal", "M4 5h16v14H4zM8 10l2 2-2 2M12 14h4");
 lucide!(ARTIFACT, "artifact", "M4 5h16v14H4zM4 9h16M8 5v4");
 lucide!(PULSE, "pulse", "M3 12h4l2-6 4 12 2-6h6");
+lucide!(GAUGE, "gauge", "M4 16a8 8 0 1 1 16 0M12 16l4-5");
 lucide_dotted!(
     TAG,
     "tag",

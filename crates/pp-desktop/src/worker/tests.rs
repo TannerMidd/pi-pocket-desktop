@@ -5510,3 +5510,137 @@ async fn t103_x234_refused_loopback_port_blocks_parallel_reuse() {
     );
     drop(reserved);
 }
+
+#[tokio::test]
+async fn subscription_usage_worker_load_refresh_and_error_events() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_srv = fail_next.clone();
+
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let fail = fail_srv.load(std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if fail {
+                    ("503 Service Unavailable", r#"{"error":"upstream down"}"#)
+                } else if first_line.starts_with("GET /api/usage ") {
+                    (
+                        "200 OK",
+                        r#"{"at":1797500000000,"providers":[{"id":"anthropic","name":"Anthropic","kind":"subscription","status":"no-data","refreshable":true,"windows":[]}]}"#,
+                    )
+                } else if first_line.starts_with("POST /api/usage/refresh ") {
+                    (
+                        "200 OK",
+                        r#"{"at":1797500002000,"providers":[{"id":"anthropic","name":"Anthropic","kind":"subscription","status":"reported","asOf":1797500002000,"refreshable":true,"windows":[{"id":"5h","tag":"5h","label":"5-hour window","left":59,"resetAt":1797518000000,"state":"ok"}]}],"refreshed":["anthropic"],"cooldownMs":30000,"failed":[]}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":"not found"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    // 1) LoadUsage emits UsageSnapshotLoaded + UsageLoaded
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        BackendCommand::App(AppAction::LoadUsage),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs1: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(snap))
+                if snap.providers.len() == 1 && snap.providers[0].refreshable == Some(true)
+        )),
+        "LoadUsage must emit UsageSnapshotLoaded, got {evs1:?}"
+    );
+    assert!(
+        evs1.iter().any(|e| matches!(e, BackendEvent::UsageLoaded)),
+        "LoadUsage must emit UsageLoaded, got {evs1:?}"
+    );
+
+    // 2) RefreshUsage(None) emits UsageSnapshotLoaded + UsageRefreshed with cooldownMs
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        BackendCommand::App(AppAction::RefreshUsage(None)),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs2: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(snap))
+                if snap.providers[0].windows.len() == 1
+        )),
+        "RefreshUsage must emit UsageSnapshotLoaded, got {evs2:?}"
+    );
+    assert!(
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::UsageRefreshed(res)
+                if res.refreshed == vec!["anthropic"] && res.cooldown_ms == 30_000 && res.failed.is_empty()
+        )),
+        "RefreshUsage must emit UsageRefreshed with outcome fields, got {evs2:?}"
+    );
+
+    // 3) RefreshUsage HTTP failure emits UsageRefreshFailed
+    fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        3,
+        bg_map.clone(),
+        BackendCommand::App(AppAction::RefreshUsage(None)),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs3: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs3.iter()
+            .any(|e| matches!(e, BackendEvent::UsageRefreshFailed { .. })),
+        "Failed RefreshUsage must emit UsageRefreshFailed, got {evs3:?}"
+    );
+
+    let _ = server.await;
+}

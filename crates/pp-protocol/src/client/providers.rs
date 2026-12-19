@@ -161,7 +161,7 @@ impl PocketClient {
     pub async fn refresh_usage(
         &self,
         provider: Option<&str>,
-    ) -> Result<UsageSnapshot, ProtocolError> {
+    ) -> Result<UsageRefreshResult, ProtocolError> {
         self.post_json("/api/usage/refresh", &RefreshUsageBody { provider })
             .await
     }
@@ -357,6 +357,84 @@ mod tests {
             "POST",
             "/api/custom-providers/discover",
             Some(json!({"baseUrl": "http://gpu:8000/v1", "id": "lab"})),
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_usage_parses_outcome_cooldown_and_holds() {
+        let payload = r#"{
+            "at": 1797500000000,
+            "providers": [
+                {
+                    "id": "anthropic",
+                    "name": "Anthropic",
+                    "kind": "subscription",
+                    "status": "reported",
+                    "asOf": 1797500000000,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "5h",
+                            "tag": "5h",
+                            "label": "5-hour window",
+                            "left": 41,
+                            "resetAt": 1797518000000,
+                            "state": "ok"
+                        },
+                        {
+                            "id": "7d_sonnet",
+                            "tag": "7d",
+                            "label": "Weekly window (Sonnet)",
+                            "left": 0,
+                            "tiny": true,
+                            "resetAt": 1797900000000,
+                            "model": "sonnet",
+                            "state": "low"
+                        }
+                    ],
+                    "held": {
+                        "until": 1797503600000,
+                        "reason": "Rate limited"
+                    },
+                    "modelHolds": [
+                        {
+                            "modelId": "claude-opus-4-6",
+                            "until": 1797507200000,
+                            "reason": "Opus limit"
+                        }
+                    ]
+                }
+            ],
+            "refreshed": ["anthropic"],
+            "cooldownMs": 45000,
+            "failed": ["openai-codex"]
+        }"#;
+
+        let (client, server) = mock(payload).await;
+        let res = client.refresh_usage(None).await.unwrap();
+        assert_eq!(res.at, 1_797_500_000_000);
+        assert_eq!(res.refreshed, vec!["anthropic"]);
+        assert_eq!(res.cooldown_ms, 45_000);
+        assert_eq!(res.failed, vec!["openai-codex"]);
+        assert_eq!(res.providers.len(), 1);
+        let p = &res.providers[0];
+        assert_eq!(p.refreshable, Some(true));
+        assert_eq!(p.held.as_ref().map(|h| h.reason.as_str()), Some("Rate limited"));
+        assert_eq!(p.model_holds.len(), 1);
+        assert_eq!(p.model_holds[0].model_id, "claude-opus-4-6");
+        assert_eq!(p.windows[1].tiny, Some(true));
+        assert_eq!(p.windows[1].model.as_deref(), Some("sonnet"));
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/usage/refresh", Some(json!({})));
+
+        let (client, server) = mock(payload).await;
+        let _ = client.refresh_usage(Some("anthropic")).await.unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/usage/refresh",
+            Some(json!({"provider": "anthropic"})),
         );
     }
 }

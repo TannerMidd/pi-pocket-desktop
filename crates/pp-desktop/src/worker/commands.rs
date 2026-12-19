@@ -1587,6 +1587,18 @@ pub enum BackendEvent {
     SpendBudgetFailed {
         error: String,
     },
+    /// `GET /api/usage` completed (emitted right after `UsageSnapshotLoaded`).
+    UsageLoaded,
+    /// `GET /api/usage` failed with a user-facing message.
+    UsageLoadFailed {
+        error: String,
+    },
+    /// `POST /api/usage/refresh` completed with full refresh outcome (refreshed/cooldownMs/failed).
+    UsageRefreshed(pp_protocol::types::UsageRefreshResult),
+    /// `POST /api/usage/refresh` failed with a user-facing message.
+    UsageRefreshFailed {
+        error: String,
+    },
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──

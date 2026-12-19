@@ -106,6 +106,26 @@ pub struct UsageWindow {
     pub state: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageHold {
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub until: u64,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelHold {
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub until: u64,
+    #[serde(default)]
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageProvider {
@@ -121,6 +141,10 @@ pub struct UsageProvider {
     pub refreshable: Option<bool>,
     #[serde(default)]
     pub windows: Vec<UsageWindow>,
+    #[serde(default)]
+    pub held: Option<UsageHold>,
+    #[serde(default)]
+    pub model_holds: Vec<UsageModelHold>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -130,6 +154,31 @@ pub struct UsageSnapshot {
     pub at: u64,
     #[serde(default)]
     pub providers: Vec<UsageProvider>,
+}
+
+/// Response from `POST /api/usage/refresh` (`UsageRefreshResult` in `src/server/usage.ts`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRefreshResult {
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub at: u64,
+    #[serde(default)]
+    pub providers: Vec<UsageProvider>,
+    #[serde(default)]
+    pub refreshed: Vec<String>,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub cooldown_ms: u64,
+    #[serde(default)]
+    pub failed: Vec<String>,
+}
+
+impl UsageRefreshResult {
+    pub fn snapshot(&self) -> UsageSnapshot {
+        UsageSnapshot {
+            at: self.at,
+            providers: self.providers.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
