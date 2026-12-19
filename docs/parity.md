@@ -1,6 +1,6 @@
 # Feature parity with the Pi Pocket web app
 
-Measured 2026-12-18 on `v0.1.0-alpha.1`, against the web app of `pi-pocket@0.36.1`.
+Measured 2026-12-18 on `v0.1.0-alpha.1`, against the web app of `pi-pocket@0.36.1`. This count predates `v0.1.0-alpha.2` and `v0.1.0-alpha.3`; there is no newer count.
 
 **Overall: 90 %** (419 full, 23 partial, and 36 missing, of 478 measured features).
 
@@ -33,8 +33,8 @@ Measured 2026-12-18 on `v0.1.0-alpha.1`, against the web app of `pi-pocket@0.36.
 
 ## Not in this alpha
 
-- Voice: dictation, spoken replies, the voice assistant mode, and the local models (Pocket Models) sheet.
+- Voice: dictation, spoken replies, the voice assistant mode, and the local models (Pocket Models) sheet. Voice is deferred until the owner says otherwise.
 - The Design canvas editing tools: device sizes, compare, present, comments, the text edit and tweak docks, and design system publish and export.
 - Third-party extension web pages: the app shows a notice and opens the web app. The extension page address is also not in this alpha.
 
-Planned for the next release: the design system editor, notification settings, and the status line item order.
+Being worked on: the design canvas editing tools, third-party extension pages, the design system editor, notification settings, and the status line item order.
