@@ -196,7 +196,9 @@ impl DesktopState {
         let local = pp_state::priority::local_now_ms();
         let now = self.app.seen_clock.server_now(local).unwrap_or(local);
         let event = NotifyEvent::from_embedder(notify, now).with_sessions(&self.app.sessions);
-        self.notify.handle(&event, self.window_focused).is_news()
+        self.notify
+            .handle(&event, self.window_focused, &self.app.notify_prefs)
+            .is_news()
     }
 
     /// The OS notifications follow the server clock of the session list: they start at the first

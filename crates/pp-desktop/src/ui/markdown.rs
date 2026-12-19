@@ -45,7 +45,7 @@ use rune::{
 };
 use rune_kit::markdown::CodeFrame;
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
-use rune_kit::{Kit, Markdown, MarkdownStyle};
+use rune_kit::{FocusRingMetrics, Kit, Markdown, MarkdownStyle, headless};
 
 use crate::app_state::{DesktopState, Overlay, has_extension_named};
 use crate::text_flow::TextFlow;
@@ -93,6 +93,9 @@ struct CodeLook {
     syntax: SyntaxTheme,
     radius: f32,
     button_radius: f32,
+    focus_ring_color: Color,
+    focus_ring_width: f32,
+    focus_ring_offset: f32,
 }
 
 impl Hash for CodeLook {
@@ -106,6 +109,7 @@ impl Hash for CodeLook {
             self.link,
             self.code_text,
             self.syntax,
+            self.focus_ring_color,
         )
             .hash(h);
         for f in [self.label_font, self.button_font, self.code_font] {
@@ -116,7 +120,13 @@ impl Hash for CodeLook {
             )
                 .hash(h);
         }
-        (self.radius.to_bits(), self.button_radius.to_bits()).hash(h);
+        (
+            self.radius.to_bits(),
+            self.button_radius.to_bits(),
+            self.focus_ring_width.to_bits(),
+            self.focus_ring_offset.to_bits(),
+        )
+            .hash(h);
     }
 }
 
@@ -205,6 +215,10 @@ pub struct MdCtx {
 impl MdCtx {
     pub fn new(k: &Kit) -> MdCtx {
         let t = k.ext::<PocketTokens>().into_owned();
+        let fr = k
+            .metrics
+            .focus_ring
+            .unwrap_or_else(|| FocusRingMetrics::kit(k));
         MdCtx {
             on_open_file: None,
             on_open_session: None,
@@ -241,6 +255,9 @@ impl MdCtx {
                 syntax: SyntaxTheme::from_kit(k),
                 radius: t.r_card,
                 button_radius: t.r_control,
+                focus_ring_color: k.c.border_focus,
+                focus_ring_width: fr.width,
+                focus_ring_offset: fr.offset,
             },
             code_state: CodeBarState::default(),
         }
@@ -918,11 +935,14 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
 
     let copy_block_id = block_id.clone();
     let copy_text = if is_copied { "Copied" } else { "Copy" };
+    let copy_label = if is_copied {
+        format!("Copied {label} code")
+    } else {
+        format!("Copy {label} code")
+    };
     let copy_color = if is_copied { look.link } else { look.muted };
-    let copy = row()
+    let copy_body = row()
         .key("copy")
-        .role("button")
-        .label(format!("Copy {label} code"))
         .help("Copy the code")
         .h(24.0)
         .min_w(24.0)
@@ -932,6 +952,15 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
         .hover_fill(look.hover)
         .cursor(Cursor::Pointer)
         .hit()
+        .focus_ring(
+            look.focus_ring_width,
+            look.focus_ring_offset,
+            look.focus_ring_color,
+        )
+        .child(text(copy_text).font(look.button_font).color(copy_color));
+    let copy = headless::Button::new(copy_body)
+        .label(copy_label)
+        .press_on_return(true)
         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
             tx.copy(source.clone());
             tx.announce("Copied", LiveRegion::Polite);
@@ -939,7 +968,7 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
             st.code_copied = Some((copy_block_id.clone(), until));
             tx.wake_at_key(CODE_COPY_WAKE_KEY, until);
         })
-        .child(text(copy_text).font(look.button_font).color(copy_color));
+        .build();
 
     let mut head = row()
         .key("head")
@@ -961,10 +990,8 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
 
     if can_preview_svg {
         let svg_source = c.source.to_owned();
-        let preview = row()
+        let preview_body = row()
             .key("preview")
-            .role("button")
-            .label("Preview SVG")
             .help("Preview this SVG image")
             .h(24.0)
             .min_w(24.0)
@@ -974,6 +1001,15 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
             .hover_fill(look.hover)
             .cursor(Cursor::Pointer)
             .hit()
+            .focus_ring(
+                look.focus_ring_width,
+                look.focus_ring_offset,
+                look.focus_ring_color,
+            )
+            .child(text("Preview").font(look.button_font).color(look.muted));
+        let preview = headless::Button::new(preview_body)
+            .label("Preview SVG")
+            .press_on_return(true)
             .on_press(move |st: &mut DesktopState, _: &mut Tx| {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 svg_source.hash(&mut h);
@@ -983,7 +1019,7 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
                 st.lightbox_title = "SVG Preview".to_owned();
                 st.open_overlay(Overlay::ImageLightbox);
             })
-            .child(text("Preview").font(look.button_font).color(look.muted));
+            .build();
         head = head.child(preview);
     }
 
@@ -1038,10 +1074,8 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
             format!("Show all {total_lines} lines")
         };
         let toggle_id = block_id;
-        let fold_btn = row()
+        let fold_body = row()
             .key("code-more")
-            .role("button")
-            .label(fold_label.clone())
             .help(if expanded {
                 "Fold long code block"
             } else {
@@ -1049,24 +1083,35 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
             })
             .w_full()
             .h(30.0)
+            .min_w(24.0)
             .px(14.0)
             .items_center()
             .justify_center()
             .hover_fill(look.hover)
             .cursor(Cursor::Pointer)
             .hit()
-            .on_press(move |st: &mut DesktopState, _: &mut Tx| {
-                if !st.code_expanded.remove(&toggle_id) {
-                    st.code_expanded.insert(toggle_id.clone());
-                }
-            })
+            .focus_ring(
+                look.focus_ring_width,
+                look.focus_ring_offset,
+                look.focus_ring_color,
+            )
             .child(
-                text(fold_label)
+                text(fold_label.clone())
                     .font(look.button_font)
                     .color(look.muted)
                     .truncate()
                     .fluid(),
             );
+        let fold_btn = headless::Button::new(fold_body)
+            .label(fold_label)
+            .expanded(expanded)
+            .press_on_return(true)
+            .on_press(move |st: &mut DesktopState, _: &mut Tx| {
+                if !st.code_expanded.remove(&toggle_id) {
+                    st.code_expanded.insert(toggle_id.clone());
+                }
+            })
+            .build();
         frame = frame
             .child(el().key("fold-rule").w_full().h(1.0).fill(look.border))
             .child(fold_btn);
@@ -3392,5 +3437,397 @@ mod tests {
     fn t100_x228_citation_loads_history_and_highlights() {
         t100_x228_inline_entry_link_loads_history_and_highlights();
         t100_x228_compaction_citation_loaded_and_unloaded();
+    }
+
+    #[inline(never)]
+    fn a11y25_sm06_check_code_copy_in_code_frame() {
+        let code = "fn answer() -> u32 {\n    42\n}";
+        let mut st = reply_state(&format!("Here is the fix:\n\n```rust\n{code}\n```\n"));
+        st.app.demo_mode = false;
+        st.now_secs = 20.0;
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run_app(st, (1280.0, 800.0));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+
+        let copy_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("copy")
+                    && e.label.as_deref() == Some("Copy rust code")
+            })
+            .expect("SM-06: fenced code block must render a `copy` button");
+        assert_eq!(copy_el.role, "button", "SM-06: code `copy` must be role=button");
+        assert!(
+            copy_el.focusable,
+            "SM-06: code block `copy` button in code_frame must be focusable (Tab stop)"
+        );
+        assert!(
+            copy_el.target[2] >= 24.0 && copy_el.target[3] >= 24.0,
+            "SM-06: code `copy` must be >= 24x24 pt, got {}x{}",
+            copy_el.target[2],
+            copy_el.target[3]
+        );
+
+        let mut clock = 1.0;
+        let mut steps = 0usize;
+        let mut reached = false;
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some("copy") {
+                steps = step;
+                reached = true;
+                break;
+            }
+        }
+        eprintln!(
+            "a11y25_sm06_code_copy_focusable_in_code_frame: reached `copy` in {steps} Tab steps"
+        );
+        assert!(
+            reached,
+            "SM-06: Tab must reach code block `copy` button within 400 steps (last focus: {:?})",
+            rt.presented_focus_key()
+        );
+
+        clock += 0.25;
+        let snap = rt.frame_snapshot(clock);
+        let has_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && (color.r - ring_color.r).abs() < 0.02
+                    && (color.g - ring_color.g).abs() < 0.02
+                    && (color.b - ring_color.b).abs() < 0.02
+            )
+        });
+        assert!(
+            has_ring,
+            "SM-06: focused code block `copy` button must paint the kit focus ring"
+        );
+
+        // Press Return to copy the code block.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some(code),
+            "SM-06: Return on focused code `copy` must copy code to clipboard"
+        );
+
+        // Confirm zero LabelInNameMismatch or other audit issues on `copy` even in Copied state.
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("copy"))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "SM-06: code `copy` button must have zero a11y audit issues after copying, got {bad:#?}"
+        );
+    }
+
+    #[test]
+    fn a11y25_sm06_code_copy_focusable_in_code_frame() {
+        a11y25_sm06_check_code_copy_in_code_frame();
+    }
+
+    fn a11y26_has_kit_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && (color.r - ring_color.r).abs() < 0.02
+                    && (color.g - ring_color.g).abs() < 0.02
+                    && (color.b - ring_color.b).abs() < 0.02
+            )
+        })
+    }
+
+    fn a11y26_tab_to_key(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+        test_name: &str,
+    ) {
+        let mut steps = 0usize;
+        let mut reached = false;
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                steps = step;
+                reached = true;
+                break;
+            }
+        }
+        eprintln!("{test_name}: reached `{target_key}` in {steps} Tab steps");
+        assert!(
+            reached,
+            "X-331: Tab must reach `{target_key}` within 400 steps (last focus: {:?})",
+            rt.presented_focus_key()
+        );
+    }
+
+    #[inline(never)]
+    fn a11y26_x331_check_svg_preview_button() {
+        let svg = "<svg viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>";
+        let mut st = reply_state(&format!("Diagram:\n\n```svg\n{svg}\n```\n"));
+        st.app.demo_mode = false;
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run_app(st, (1280.0, 800.0));
+        let preview_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("preview"))
+            .expect("X-331: SVG code block must render a `preview` button");
+        assert_eq!(
+            preview_el.role, "button",
+            "X-331: `preview` must be role=button"
+        );
+        assert!(
+            preview_el.focusable,
+            "X-331: `preview` must be focusable (Tab stop)"
+        );
+        let name = preview_el
+            .accessible_name
+            .or(preview_el.label)
+            .unwrap_or_default();
+        assert!(
+            name.starts_with("Preview"),
+            "X-331: `preview` name must start with visible text `Preview`, got {name:?}"
+        );
+        assert!(
+            preview_el.target[2] >= 24.0 && preview_el.target[3] >= 24.0,
+            "X-331: `preview` must be >= 24x24 pt, got {}x{}",
+            preview_el.target[2],
+            preview_el.target[3]
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("preview"))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-331: `preview` must have zero a11y audit issues, got {bad:#?}"
+        );
+
+        let mut clock = 1.0;
+        a11y26_tab_to_key(
+            &mut rt,
+            "preview",
+            &mut clock,
+            "a11y26_x331_code_preview_and_more_are_keyboard_buttons",
+        );
+        clock += 0.25;
+        assert!(
+            a11y26_has_kit_ring(&mut rt, clock, ring_color),
+            "X-331: focused `preview` button must paint the kit focus ring"
+        );
+
+        // Return opens the SVG lightbox.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::ImageLightbox),
+            "X-331: Return on `preview` must open ImageLightbox"
+        );
+
+        // Close lightbox via its close button and test Space activation as well.
+        rt.click("modal-close-SVG Preview");
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.overlay, None,
+            "X-331: closing SVG Preview lightbox must clear overlay"
+        );
+        if rt.presented_focus_key() != Some("preview") {
+            a11y26_tab_to_key(
+                &mut rt,
+                "preview",
+                &mut clock,
+                "a11y26_x331_code_preview_space",
+            );
+        }
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::ImageLightbox),
+            "X-331: Space on `preview` must open ImageLightbox"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y26_x331_check_code_more_button() {
+        let mut lines = String::new();
+        for i in 1..=(CODE_FOLD_LINES + 8) {
+            lines.push_str(&format!("let v_{i} = {i};\n"));
+        }
+        let mut st = reply_state(&format!("Long snippet:\n\n```rust\n{lines}```\n"));
+        st.app.demo_mode = false;
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run_app(st, (1280.0, 800.0));
+        let more_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("code-more"))
+            .expect("X-331: long code block must render a `code-more` toggle");
+        assert_eq!(
+            more_el.role, "button",
+            "X-331: `code-more` must be role=button"
+        );
+        assert!(
+            more_el.focusable,
+            "X-331: `code-more` must be focusable (Tab stop)"
+        );
+        assert_eq!(
+            more_el.expanded,
+            Some(false),
+            "X-331: folded `code-more` must expose expanded=false"
+        );
+        let name = more_el
+            .accessible_name
+            .or(more_el.label)
+            .unwrap_or_default();
+        assert!(
+            name.starts_with("Show all"),
+            "X-331: folded `code-more` name must start with `Show all`, got {name:?}"
+        );
+        assert!(
+            more_el.target[2] >= 24.0 && more_el.target[3] >= 24.0,
+            "X-331: `code-more` must be >= 24x24 pt, got {}x{}",
+            more_el.target[2],
+            more_el.target[3]
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("code-more"))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-331: folded `code-more` must have zero a11y audit issues, got {bad:#?}"
+        );
+
+        let mut clock = 1.0;
+        a11y26_tab_to_key(
+            &mut rt,
+            "code-more",
+            &mut clock,
+            "a11y26_x331_code_more_button",
+        );
+        clock += 0.25;
+        assert!(
+            a11y26_has_kit_ring(&mut rt, clock, ring_color),
+            "X-331: focused `code-more` button must paint the kit focus ring"
+        );
+
+        // Return expands the code block and flips expanded to true.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            !rt.state.code_expanded.is_empty(),
+            "X-331: Return on `code-more` must expand the long code block"
+        );
+        let expanded_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("code-more"))
+            .expect("X-331: expanded `code-more` must remain rendered");
+        assert_eq!(
+            expanded_el.expanded,
+            Some(true),
+            "X-331: expanded `code-more` must expose expanded=true"
+        );
+        let expanded_name = expanded_el
+            .accessible_name
+            .or(expanded_el.label)
+            .unwrap_or_default();
+        assert!(
+            expanded_name.starts_with("Show less"),
+            "X-331: expanded `code-more` name must start with `Show less`, got {expanded_name:?}"
+        );
+
+        // Space collapses the code block back to folded.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            rt.state.code_expanded.is_empty(),
+            "X-331: Space on `code-more` must fold the code block back"
+        );
+        let refolded_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("code-more"))
+            .expect("X-331: refolded `code-more` must remain rendered");
+        assert_eq!(
+            refolded_el.expanded,
+            Some(false),
+            "X-331: refolded `code-more` must expose expanded=false"
+        );
+    }
+
+    #[test]
+    fn a11y26_x331_code_preview_and_more_are_keyboard_buttons() {
+        a11y26_x331_check_svg_preview_button();
+        a11y26_x331_check_code_more_button();
     }
 }

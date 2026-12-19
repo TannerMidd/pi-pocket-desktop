@@ -1,12 +1,13 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::format_bytes;
 use rune::{Align, Cursor, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesignBackdrop, DesignTab, DesignViewport, DesktopState};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 use crate::worker::BackendCommand;
 
 use super::format_variation_for_pi;
@@ -26,6 +27,8 @@ pub(super) fn render_canvas_tab(
     // 1. Canvas toolbar: Viewport switcher, Backdrop toggle, Render Preview, Export actions
     let mut vp_group = row()
         .key("design-vp-group")
+        .role("group")
+        .label("Viewport")
         .min_w(0.0)
         .gap(2.0)
         .padding(2.0)
@@ -59,6 +62,8 @@ pub(super) fn render_canvas_tab(
 
     let mut bd_group = row()
         .key("design-backdrop-group")
+        .role("group")
+        .label("Backdrop")
         .min_w(0.0)
         .gap(2.0)
         .padding(2.0)
@@ -213,13 +218,16 @@ pub(super) fn render_canvas_tab(
                                 .fluid(),
                         ),
                 )
-                .child(
-                    row()
+                .child({
+                    let copy_body = row()
                         .key("design-copy-export-path")
+                        .min_w(24.0)
+                        .min_h(24.0)
                         .px(7.0)
                         .py(3.5)
                         .gap(4.0)
                         .items_center()
+                        .justify_center()
                         .fluid()
                         .radius(t.r_control)
                         .fill(t.card)
@@ -227,13 +235,17 @@ pub(super) fn render_canvas_tab(
                         .hover_fill(t.card_raised)
                         .cursor(Cursor::Pointer)
                         .hit()
+                        .child(icons::svg(&icons::COPY, 12.0, t.muted).a11y_hidden())
+                        .child(text("Copy path").font(k.ty.small).color(t.text));
+                    headless::Button::new(kit_focus_ring(copy_body, k))
+                        .label("Copy path")
+                        .press_on_return(true)
                         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                             tx.copy(exp_path.clone());
                             st.app.push_notice("info", "Copied export path");
                         })
-                        .child(icons::svg(&icons::COPY, 12.0, t.muted))
-                        .child(text("Copy path").font(k.ty.small).color(t.text)),
-                ),
+                        .build()
+                }),
         );
     }
 

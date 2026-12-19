@@ -512,6 +512,12 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
             "Webhooks & repository triggers",
         );
     }
+    push_act(
+        &mut rows,
+        "notifications",
+        "Notifications",
+        "OS notification alerts on this device",
+    );
     if access.relay_available {
         rows.push(MenuRowSpec::Relay {
             hint: access.relay_hint.clone(),

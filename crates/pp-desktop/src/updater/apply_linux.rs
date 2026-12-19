@@ -48,7 +48,7 @@ pub(super) fn apply_appimage(
     }
     result?;
     let _ = std::fs::remove_file(file);
-    Ok(ApplyOutcome::RestartInto(restart_command(path)))
+    Ok(ApplyOutcome::RestartInto(restart_command(path, &super::launch_args())))
 }
 
 fn install_new_appimage(
@@ -118,17 +118,20 @@ fn run_for_output(program: &Path, args: &[&str]) -> Option<String> {
     status.filter(|s| s.success()).map(|_| text)
 }
 
-/// A shell line that waits for this app to end, then starts the AppImage at `path`.
-fn restart_command(path: &Path) -> RestartCommand {
+/// A shell line that waits for this app to end, then starts the AppImage at `path` with the
+/// app's own arguments (`launch`), each 1 argument of the shell, never in the script text.
+pub(super) fn restart_command(path: &Path, launch: &[String]) -> RestartCommand {
+    let mut args = vec![
+        "-c".to_string(),
+        "pid=$1; app=$2; shift 2; n=0; while kill -0 \"$pid\" 2>/dev/null && [ $n -lt 300 ]; do sleep 0.2; n=$((n+1)); done; exec \"$app\" \"$@\"".to_string(),
+        "pi-pocket-desktop-restart".to_string(),
+        std::process::id().to_string(),
+        path.display().to_string(),
+    ];
+    args.extend(launch.iter().cloned());
     RestartCommand {
         program: PathBuf::from("/bin/sh"),
-        args: vec![
-            "-c".to_string(),
-            "pid=$1; app=$2; n=0; while kill -0 \"$pid\" 2>/dev/null && [ $n -lt 300 ]; do sleep 0.2; n=$((n+1)); done; exec \"$app\"".to_string(),
-            "pi-pocket-desktop-restart".to_string(),
-            std::process::id().to_string(),
-            path.display().to_string(),
-        ],
+        args,
     }
 }
 

@@ -46,7 +46,10 @@ pub(crate) use composer::{
     mentions_files, restored_attachment_preview_key, restored_image_upload_path,
 };
 use agy::format_agy_diff_value;
-pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
+pub use design::{
+    DesignBackdrop, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
+    design_mode_name_error, design_token_raw_text,
+};
 pub use sessions::FindState;
 pub(crate) use sessions::FIND_FULL_READS_LIMIT;
 
@@ -769,7 +772,7 @@ pub struct DesktopState {
     /// Normalized origin that the current text in `connect_token_edit` belongs to (SEC-05).
     pub connect_token_origin: Option<String>,
     /// True after the Connect URL's origin changed to one with no saved token, so the dialog
-    /// displays "Enter the key for this server" (SEC-05).
+    /// displays "Enter the access key for this server" (SEC-05).
     pub connect_token_hint: bool,
     /// "Start Local Pi Pocket Server" while a connection works: the working connection stays
     /// until the local server answers (`ConnectionStarted`), as a Connect try does (X-161).
@@ -1262,6 +1265,8 @@ impl DesktopState {
         self.app.quote_reply = prefs.quote_reply;
         self.app.ask_pip_quote = prefs.ask_pip_quote;
         self.app.quote_style = prefs.quote_style;
+        self.app.status_order = prefs.status_order;
+        self.app.status_hidden = prefs.status_hidden;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -1288,6 +1293,7 @@ impl DesktopState {
         // ── lane: notify ──────────────────────────────────────────────────
         //    notify: add new items at the end of this lane.
         // ── end of notify lane header ──
+        self.app.notify_prefs = prefs.notify;
         // ── lane: protocol ────────────────────────────────────────────────
         //    protocol: add new items at the end of this lane.
         // ── end of protocol lane header ──
@@ -1409,6 +1415,8 @@ impl DesktopState {
             quote_reply: self.app.quote_reply,
             ask_pip_quote: self.app.ask_pip_quote,
             quote_style: self.app.quote_style,
+            status_order: self.app.status_order.clone(),
+            status_hidden: self.app.status_hidden.clone(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1434,6 +1442,7 @@ impl DesktopState {
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
+            notify: self.app.notify_prefs,
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
@@ -1680,6 +1689,7 @@ impl DesktopState {
         }
         self.stash_kept_scope();
         pp_state::reset_server_scope(&mut self.app);
+        self.quiet_expanded = false;
         self.forget_server_notices();
         self.composer_edit.replace_text("");
         self.pip_edit.clear();

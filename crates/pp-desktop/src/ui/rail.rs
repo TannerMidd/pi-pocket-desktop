@@ -58,7 +58,7 @@ fn session_tile_status_color(
     match mark {
         SessionMark::Waiting => (t.warn, true),
         SessionMark::Limited => (t.warn, false),
-        SessionMark::Working => (t.brand, true),
+        SessionMark::Working => (folder_color, true),
         SessionMark::Failed => (t.err, true),
         SessionMark::FailedSeen => (t.err.alpha(0.65), false),
         SessionMark::Fresh => (folder_color, true),
@@ -145,8 +145,8 @@ fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) +
     button_body = rail_button(button_body, name, spec.tooltip, spec.active);
 
     if let Some((count, badge_fg, badge_bg)) = spec.badge {
-        button_body =
-            button_body.child(render_badge_pill(count, badge_fg, badge_bg, t).absolute(30.0, 2.0));
+        button_body = button_body
+            .child(render_badge_pill(count, badge_fg, badge_bg, t).pin(None, Some(2.0), Some(2.0), None));
     }
 
     row()
@@ -938,5 +938,256 @@ mod tests {
             .find(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Sessions")))
             .expect("Sessions button");
         assert_eq!(sessions.label.as_deref(), Some("Sessions (2)"), "the call and the failure");
+    }
+
+    #[inline(never)]
+    fn a11y26_x332_check_rail_working_mark(palette_id: &str) {
+        use pp_protocol::types::SessionListItem;
+        use pp_state::{SeenClock, folder_color_hex, palette_by_id};
+        use rune::{Color, PaintCommand};
+
+        use crate::theme_kit::color_u32;
+
+        const NOW: u64 = 1_800_000_000_000;
+
+        let color_close = |a: Color, b: Color| {
+            (a.r - b.r).abs() < 0.02
+                && (a.g - b.g).abs() < 0.02
+                && (a.b - b.b).abs() < 0.02
+                && (a.a - b.a).abs() < 0.02
+        };
+
+        let mut st = DesktopState::default();
+        let (pal_idx, _) = palette_by_id(palette_id).expect("built-in palette");
+        st.app.palette_index = pal_idx;
+        st.theme_id = palette_id.into();
+        st.app.sidebar_folded = true;
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+
+        let (cwd, folder) = [
+            "/work/blue-service",
+            "/work/green-api",
+            "/work/violet-lab",
+            "/work/teal-ui",
+        ]
+        .into_iter()
+        .map(|cand| (cand, color_u32(folder_color_hex(cand))))
+        .find(|(_, c)| !color_close(*c, t.brand))
+        .expect("folder cwd with color distinct from t.brand");
+
+        st.app.sessions = vec![SessionListItem {
+            id: 901,
+            title: Some("Running build".into()),
+            cwd: cwd.into(),
+            busy: true,
+            updated_at: NOW - 1_000,
+            ..SessionListItem::default()
+        }];
+        st.app.seen_clock = SeenClock {
+            since: Some(NOW - 40_000),
+            offset_ms: Some(NOW as i64 - pp_state::priority::local_now_ms() as i64),
+            ..SeenClock::default()
+        };
+
+        // OWN-1c: test threads draw the marks still; this test checks the motion.
+        crate::ui::working_mark::draw_still(false);
+        let mut rt = run(st);
+        let all = rt.elements();
+        let tile_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("rail-folded-sess-901"))
+            .expect("X-332: folded rail session tile must render");
+        let children: Vec<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.exiting && e.parent == Some(tile_idx))
+            .map(|(i, _)| i)
+            .collect();
+        let dot_idx = *children
+            .last()
+            .expect("X-332: folded rail tile must have a status mark child");
+
+        let is_descendant = |mut idx: usize, anc: usize| -> bool {
+            if idx == anc {
+                return true;
+            }
+            while let Some(p) = all[idx].parent {
+                if p == anc {
+                    return true;
+                }
+                idx = p;
+            }
+            false
+        };
+
+        let fills_at = |rt: &mut Runtime<DesktopState>, clock: f64| -> Vec<([f32; 4], Color)> {
+            let snap = rt.frame_snapshot(clock);
+            snap.snapshot
+                .commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    PaintCommand::Fill {
+                        element_index: Some(idx),
+                        shape,
+                        color,
+                        ..
+                    } if *idx < all.len()
+                        && !all[*idx].exiting
+                        && is_descendant(*idx, dot_idx)
+                        && color.a > 0.01 =>
+                    {
+                        Some((shape.rect, *color))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // OWN-1c `working_mark` in the folder colour: 4 dim quadrants at 0.28 and exactly 1 lit
+        // quadrant at full folder colour on one of them; nothing in the accent, nothing else.
+        let lit_at = |rt: &mut Runtime<DesktopState>, clock: f64| -> [f32; 4] {
+            let fills = fills_at(rt, clock);
+            assert!(
+                !fills
+                    .iter()
+                    .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
+                "X-332 ({palette_id}): rail Working mark must not use t.brand; got {fills:?}"
+            );
+            let mut dims: Vec<[f32; 4]> = fills
+                .iter()
+                .filter(|(_, c)| color_close(*c, folder.alpha(0.28)))
+                .map(|(r, _)| *r)
+                .collect();
+            let lit: Vec<[f32; 4]> = fills
+                .iter()
+                .filter(|(_, c)| color_close(*c, folder))
+                .map(|(r, _)| *r)
+                .collect();
+            assert_eq!(
+                fills.len(),
+                dims.len() + lit.len(),
+                "X-332 ({palette_id}): every fill of the mark is in the folder colour; got {fills:?}"
+            );
+            dims.sort_by(|a, b| a.partial_cmp(b).expect("finite rects"));
+            dims.dedup();
+            assert_eq!(
+                dims.len(),
+                4,
+                "X-332 ({palette_id}): 4 distinct dim folder-colour quadrants; got {fills:?}"
+            );
+            assert_eq!(
+                lit.len(),
+                1,
+                "X-332 ({palette_id}): exactly 1 lit folder-colour quadrant; got {fills:?}"
+            );
+            assert!(
+                dims.contains(&lit[0]),
+                "X-332 ({palette_id}): the lit quadrant covers one of the 4; got {fills:?}"
+            );
+            lit[0]
+        };
+        let lit_t0 = lit_at(&mut rt, 0.0);
+        let lit_t1 = lit_at(&mut rt, 0.4);
+        assert_ne!(
+            lit_t0, lit_t1,
+            "X-332 ({palette_id}): rail Working quadrant spinner must advance after 0.4 s"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "rail-folded-sess-901",
+            "X-332 folded rail tile",
+        );
+    }
+
+    #[test]
+    fn a11y26_x332_rail_working_mark_uses_folder_color() {
+        a11y26_x332_check_rail_working_mark("pocket-dark");
+        a11y26_x332_check_rail_working_mark("pocket-light");
+    }
+
+    #[test]
+    fn t143_x347_rail_badge_three_digits_fits() {
+        use pp_protocol::types::{ConversationHeader, SessionArtifact, SessionListItem};
+        use pp_state::{InspectorTab, RoomState};
+
+        let mut st = DesktopState::default();
+        let cid = 101;
+        st.app.active_session = Some(cid);
+        st.app.inspector = InspectorTab::None;
+        st.app.sessions.push(SessionListItem {
+            id: cid,
+            title: Some("Design test".into()),
+            cwd: "/tmp/repo".into(),
+            ..SessionListItem::default()
+        });
+        let mut room = RoomState {
+            header: ConversationHeader {
+                id: cid,
+                kind: "session".into(),
+                title: "Design test".into(),
+                cwd: "/tmp/repo".into(),
+                ..ConversationHeader::default()
+            },
+            ..RoomState::default()
+        };
+        for i in 0..123 {
+            room.artifacts.push(SessionArtifact {
+                id: format!("art-{i}"),
+                title: format!("Artifact {i}"),
+                r#type: "html".into(),
+                versions: 1,
+                current: 1,
+                size: 128,
+                updated_at: 1_765_970_000_000 + i as u64,
+                ..SessionArtifact::default()
+            });
+        }
+        st.app.rooms.insert(cid, room);
+        assert_eq!(st.design_artifacts_for(cid).len(), 123);
+
+        let rt = run(st);
+        let all = rt.elements();
+        let design_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("rail-dest-Design"))
+            .expect("X-347: rail-dest-Design must render");
+        let is_descendant = |mut idx: usize, anc: usize| -> bool {
+            while let Some(p) = all[idx].parent {
+                if p == anc {
+                    return true;
+                }
+                idx = p;
+            }
+            false
+        };
+        let badge_text = all
+            .iter()
+            .enumerate()
+            .find(|(idx, e)| {
+                !e.exiting
+                    && is_descendant(*idx, design_idx)
+                    && e.text.as_deref() == Some("99+")
+            })
+            .expect("X-347: 123 artifacts must display 99+ badge under rail-dest-Design");
+        let badge_pill_idx = all[badge_text.0].parent.expect("badge pill parent");
+        let button_body_idx = all[badge_pill_idx].parent.expect("button body parent");
+        eprintln!(
+            "T-143 X-347: rail-dest-Design={:?} button_body={:?} inset={:?} badge_pill={:?}",
+            all[design_idx].rect,
+            all[button_body_idx].rect,
+            all[button_body_idx].inset,
+            all[badge_pill_idx].rect,
+        );
+
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "rail-dest-Design",
+            "X-347 rail Design 3-digit badge",
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "rail",
+            "X-347 rail 3-digit badge",
+        );
     }
 }

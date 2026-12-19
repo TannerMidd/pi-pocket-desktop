@@ -3,12 +3,13 @@ use std::collections::HashSet;
 use pp_protocol::types::{ApprovalRequest, ConversationId, SessionApprovalBrief};
 use pp_state::{AppAction, ColumnWidth, RoomState};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{FocusRingMetrics, Kit, headless};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
@@ -210,6 +211,54 @@ fn format_job_words(live_jobs: &[LiveJob], job_count: usize) -> String {
     } else {
         format!("its {job_count} jobs")
     }
+}
+
+/// Draws the focus ring inside full-bleed rows so a rounded card or scroll clip never cuts it.
+fn inset_focus_ring(content: El, k: &Kit) -> El {
+    let width = k
+        .metrics
+        .focus_ring
+        .unwrap_or_else(|| FocusRingMetrics::kit(k))
+        .width;
+    content.focus_ring(width, -width, k.c.border_focus)
+}
+
+/// Disclosure button (role button, expanded state, focus ring, Return and Space).
+fn disclosure_button(
+    content: El,
+    label: impl Into<String>,
+    expanded: bool,
+    inset: bool,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let hit = content.cursor(Cursor::Pointer).hit();
+    let ringed = if inset {
+        inset_focus_ring(hit, k)
+    } else {
+        kit_focus_ring(hit, k)
+    };
+    headless::Button::new(ringed)
+        .label(label)
+        .expanded(expanded)
+        .press_on_return(true)
+        .on_press(on_press)
+        .build()
+}
+
+/// Full-bleed action button inside the clipped team-bar card with an inset focus ring.
+fn inset_button(
+    content: El,
+    label: impl Into<String>,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let ringed = inset_focus_ring(content.cursor(Cursor::Pointer).hit(), k);
+    headless::Button::new(ringed)
+        .label(label)
+        .press_on_return(true)
+        .on_press(on_press)
+        .build()
 }
 
 fn open_team_target(
@@ -513,24 +562,26 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
     let summary_bar = if is_finished_only {
         // Sleek, ultra-compact 1-line folded Team Bar for recent (<24h, uncleared) finished work
+        let mut toggle_parts = vec!["Team".to_string()];
+        if !finished_summary.is_empty() {
+            toggle_parts.push(finished_summary.clone());
+        }
+        if total_spend >= 0.01 {
+            toggle_parts.push(format!("${total_spend:.2}"));
+        }
+        let toggle_label = toggle_parts.join(" ");
+
         let mut toggle_area = row()
             .key(format!("team-bar-toggle-{conv_id}"))
             .grow(1.0)
             .shrink()
             .min_w(0.0)
+            .min_h(24.0)
             .py(2.0)
             .gap(7.0)
             .items_center()
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut DesktopState| {
-                let cur = s
-                    .team_bar_open
-                    .get(&conv_id)
-                    .copied()
-                    .unwrap_or(default_open);
-                s.team_bar_open.insert(conv_id, !cur);
-            })
-            .child(icons::svg(&icons::FORK, 13.0, t.muted))
+            .radius(t.r_row)
+            .child(icons::svg(&icons::FORK, 13.0, t.muted).a11y_hidden())
             .child(text("Team").font(k.ty.small_medium).color(t.text))
             .child(
                 text(&finished_summary)
@@ -550,16 +601,37 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             );
         }
 
-        let clear_ghost = el()
-            .key(format!("team-bar-clear-ghost-{conv_id}"))
-            .h(22.0)
-            .px(7.0)
-            .center()
-            .radius(t.r_row)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(t.well)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut DesktopState| {
+        let toggle_btn = disclosure_button(
+            toggle_area,
+            toggle_label,
+            is_open,
+            false,
+            k,
+            move |s: &mut DesktopState| {
+                let cur = s
+                    .team_bar_open
+                    .get(&conv_id)
+                    .copied()
+                    .unwrap_or(default_open);
+                s.team_bar_open.insert(conv_id, !cur);
+            },
+        );
+
+        let clear_ghost = sheet_button(
+            el().key(format!("team-bar-clear-ghost-{conv_id}"))
+                .min_w(24.0)
+                .min_h(24.0)
+                .h(24.0)
+                .px(7.0)
+                .center()
+                .radius(t.r_row)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.well)
+                .child(text("Clear").font(k.ty.small_medium).color(t.muted)),
+            "Clear",
+            false,
+            k,
+            move |s: &mut DesktopState| {
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
@@ -569,33 +641,43 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 s.app.work_cleared_at.insert(conv_id, cutoff);
                 s.team_bar_open.remove(&conv_id);
                 s.save_prefs();
-            })
-            .child(text("Clear").font(k.ty.small_medium).color(t.muted));
+            },
+        );
 
-        let chevron_btn = row()
-            .key(format!("team-bar-chevron-{conv_id}"))
-            .size(22.0, 22.0)
-            .center()
-            .radius(t.r_row)
-            .hover_fill(t.well)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut DesktopState| {
+        let chevron_label = if is_open { "Hide team" } else { "Show team" };
+        let chevron_btn = disclosure_button(
+            row()
+                .key(format!("team-bar-chevron-{conv_id}"))
+                .size(24.0, 24.0)
+                .center()
+                .radius(t.r_row)
+                .hover_fill(t.well)
+                .help(chevron_label)
+                .child(
+                    icons::svg(
+                        if is_open {
+                            &icons::CHEVRON_DOWN
+                        } else {
+                            &icons::CHEVRON_RIGHT
+                        },
+                        14.0,
+                        t.muted,
+                    )
+                    .a11y_hidden(),
+                ),
+            chevron_label,
+            is_open,
+            false,
+            k,
+            move |s: &mut DesktopState| {
                 let cur = s
                     .team_bar_open
                     .get(&conv_id)
                     .copied()
                     .unwrap_or(default_open);
                 s.team_bar_open.insert(conv_id, !cur);
-            })
-            .child(icons::svg(
-                if is_open {
-                    &icons::CHEVRON_DOWN
-                } else {
-                    &icons::CHEVRON_RIGHT
-                },
-                14.0,
-                t.muted,
-            ));
+            },
+        );
 
         row()
             .key(format!("team-bar-summary-{conv_id}"))
@@ -607,12 +689,12 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             .items_center()
             .fill(t.card)
             .hover_fill(t.card_raised)
-            .child(toggle_area)
+            .child(toggle_btn)
             .child(clear_ghost)
             .child(chevron_btn)
     } else {
         // Folded header (BarSummary): up to 6 clean 7px status dots + natural counts + lead snippet
-        let mut dots = row().gap(4.0).items_center();
+        let mut dots = row().gap(4.0).items_center().a11y_hidden();
         for it in active_items.iter().take(6) {
             let runs_jobs = matches!(it.state, WorkState::Stopped | WorkState::Done)
                 && it.kind == TeamKind::LinkedWorker
@@ -686,6 +768,12 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             count_segments.push(("Reports held".to_string(), t.warn));
         }
 
+        let counts_text = count_segments
+            .iter()
+            .map(|(lbl, _)| lbl.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+
         let mut counts_row = row().gap(5.0).items_center();
         for (idx, (lbl, colr)) in count_segments.into_iter().enumerate() {
             if idx > 0 {
@@ -711,25 +799,33 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             })
             .unwrap_or_default();
 
+        let mut summary_parts = Vec::new();
+        if !counts_text.is_empty() {
+            summary_parts.push(counts_text);
+        }
+        if !lead_snippet.is_empty() {
+            summary_parts.push(lead_snippet.clone());
+        }
+        if total_spend >= 0.01 {
+            summary_parts.push(format!("${total_spend:.2}"));
+        }
+        let summary_label = if summary_parts.is_empty() {
+            if is_open { "Hide team" } else { "Show team" }.to_string()
+        } else {
+            summary_parts.join(" ")
+        };
+
         let mut bar = row()
             .key(format!("team-bar-summary-{conv_id}"))
             .w_full()
+            .min_w(24.0)
             .min_h(34.0)
             .px(12.0)
             .py(6.0)
             .gap(9.0)
             .items_center()
             .fill(t.card)
-            .hover_fill(t.card_raised)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut DesktopState| {
-                let cur = s
-                    .team_bar_open
-                    .get(&conv_id)
-                    .copied()
-                    .unwrap_or(default_open);
-                s.team_bar_open.insert(conv_id, !cur);
-            });
+            .hover_fill(t.card_raised);
 
         if !active_items.is_empty() {
             bar = bar.child(dots);
@@ -758,15 +854,34 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             );
         }
 
-        bar.child(icons::svg(
-            if is_open {
-                &icons::CHEVRON_DOWN
-            } else {
-                &icons::CHEVRON_RIGHT
+        let bar = bar.child(
+            icons::svg(
+                if is_open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                14.0,
+                t.muted,
+            )
+            .a11y_hidden(),
+        );
+
+        disclosure_button(
+            bar,
+            summary_label,
+            is_open,
+            true,
+            k,
+            move |s: &mut DesktopState| {
+                let cur = s
+                    .team_bar_open
+                    .get(&conv_id)
+                    .copied()
+                    .unwrap_or(default_open);
+                s.team_bar_open.insert(conv_id, !cur);
             },
-            14.0,
-            t.muted,
-        ))
+        )
     };
 
     let border_color = if c_waiting > 0 {
@@ -850,26 +965,31 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
             let footer = if finished_items.len() > TEAM_BAR_FINISHED_LIMIT {
                 let extra = finished_items.len() - TEAM_BAR_FINISHED_LIMIT;
-                row()
-                    .key(format!("team-bar-more-finished-{conv_id}"))
-                    .w_full()
-                    .px(12.0)
-                    .py(7.0)
-                    .gap(5.0)
-                    .items_center()
-                    .fill(t.well)
-                    .hover_fill(t.card_raised)
-                    .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-                    .cursor(Cursor::Pointer)
-                    .on_press(|s: &mut DesktopState| {
+                let more_label = format!("{extra} more · Open Subagents Board");
+                inset_button(
+                    row()
+                        .key(format!("team-bar-more-finished-{conv_id}"))
+                        .w_full()
+                        .min_h(24.0)
+                        .px(12.0)
+                        .py(7.0)
+                        .gap(5.0)
+                        .items_center()
+                        .fill(t.well)
+                        .hover_fill(t.card_raised)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                        .child(
+                            text(&more_label)
+                                .font(k.ty.small_medium)
+                                .color(t.link),
+                        )
+                        .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link).a11y_hidden()),
+                    more_label,
+                    k,
+                    |s: &mut DesktopState| {
                         s.open_workspace_board(WorkspaceBoard::Subagents);
-                    })
-                    .child(
-                        text(format!("{extra} more · Open Subagents Board"))
-                            .font(k.ty.small_medium)
-                            .color(t.link),
-                    )
-                    .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link))
+                    },
+                )
             } else {
                 row()
                     .key(format!("team-bar-footer-{conv_id}"))
@@ -882,26 +1002,32 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
                     .child(text("Last 24h").font(k.ty.small).color(t.faint))
                     .child(el().grow(1.0))
-                    .child(
+                    .child(sheet_button(
                         row()
                             .key(format!("team-bar-board-link-{conv_id}"))
+                            .min_w(24.0)
+                            .min_h(24.0)
                             .px(7.0)
                             .py(3.0)
                             .gap(4.0)
                             .items_center()
                             .radius(t.r_row)
                             .hover_fill(t.card_raised)
-                            .cursor(Cursor::Pointer)
-                            .on_press(|s: &mut DesktopState| {
-                                s.open_workspace_board(WorkspaceBoard::Subagents);
-                            })
                             .child(
                                 text("Open Subagents Board")
                                     .font(k.ty.small_medium)
                                     .color(t.link),
                             )
-                            .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link)),
-                    )
+                            .child(
+                                icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link).a11y_hidden(),
+                            ),
+                        "Open Subagents Board",
+                        false,
+                        k,
+                        |s: &mut DesktopState| {
+                            s.open_workspace_board(WorkspaceBoard::Subagents);
+                        },
+                    ))
             };
 
             card = card
@@ -922,26 +1048,29 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 if rendered_any {
                     rows_col = rows_col.child(el().w_full().h(1.0).fill(t.hair));
                 }
-                rows_col = rows_col.child(
+                let more_active_label = format!("Show all {} active", active_items.len());
+                rows_col = rows_col.child(inset_button(
                     row()
                         .key(format!("team-bar-more-active-{conv_id}"))
                         .w_full()
+                        .min_h(24.0)
                         .px(12.0)
                         .py(8.0)
                         .gap(6.0)
                         .items_center()
                         .hover_fill(t.card_raised)
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut DesktopState| {
-                            s.open_workspace_board(WorkspaceBoard::Subagents);
-                        })
                         .child(
-                            text(format!("Show all {} active", active_items.len()))
+                            text(&more_active_label)
                                 .font(k.ty.small_medium)
                                 .color(t.link),
                         )
-                        .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link)),
-                );
+                        .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link).a11y_hidden()),
+                    more_active_label,
+                    k,
+                    |s: &mut DesktopState| {
+                        s.open_workspace_board(WorkspaceBoard::Subagents);
+                    },
+                ));
                 rendered_any = true;
             }
 
@@ -956,28 +1085,34 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
                 if finished_items.len() > TEAM_BAR_FINISHED_LIMIT {
                     let extra = finished_items.len() - TEAM_BAR_FINISHED_LIMIT;
+                    let more_fin_label = format!("{extra} more · Open Subagents Board");
                     rows_col = rows_col
                         .child(el().w_full().h(1.0).fill(t.hair))
-                        .child(
+                        .child(inset_button(
                             row()
                                 .key(format!("team-bar-more-finished-{conv_id}"))
                                 .w_full()
+                                .min_h(24.0)
                                 .px(12.0)
                                 .py(8.0)
                                 .gap(6.0)
                                 .items_center()
                                 .hover_fill(t.card_raised)
-                                .cursor(Cursor::Pointer)
-                                .on_press(|s: &mut DesktopState| {
-                                    s.open_workspace_board(WorkspaceBoard::Subagents);
-                                })
                                 .child(
-                                    text(format!("{extra} more · Open Subagents Board"))
+                                    text(&more_fin_label)
                                         .font(k.ty.small_medium)
                                         .color(t.link),
                                 )
-                                .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link)),
-                        );
+                                .child(
+                                    icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link)
+                                        .a11y_hidden(),
+                                ),
+                            more_fin_label,
+                            k,
+                            |s: &mut DesktopState| {
+                                s.open_workspace_board(WorkspaceBoard::Subagents);
+                            },
+                        ));
                 }
             }
 
@@ -1037,26 +1172,30 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     ));
             }
 
-            footer = footer.child(el().grow(1.0)).child(
+            footer = footer.child(el().grow(1.0)).child(sheet_button(
                 row()
                     .key(format!("team-bar-board-link-{conv_id}"))
+                    .min_w(24.0)
+                    .min_h(24.0)
                     .px(7.0)
                     .py(3.0)
                     .gap(4.0)
                     .items_center()
                     .radius(t.r_row)
                     .hover_fill(t.card_raised)
-                    .cursor(Cursor::Pointer)
-                    .on_press(|s: &mut DesktopState| {
-                        s.open_workspace_board(WorkspaceBoard::Subagents);
-                    })
                     .child(
                         text("Subagents board")
                             .font(k.ty.small_medium)
                             .color(t.link),
                     )
-                    .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link)),
-            );
+                    .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link).a11y_hidden()),
+                "Subagents board",
+                false,
+                k,
+                |s: &mut DesktopState| {
+                    s.open_workspace_board(WorkspaceBoard::Subagents);
+                },
+            ));
 
             card = card
                 .child(el().w_full().h(1.0).fill(t.hair))
@@ -1114,29 +1253,36 @@ fn render_team_item_row(
     let stoppable = steer && (is_busy || job_count > 0);
 
     // Line 1: crisp status icon + optional fork icon + bold name + model badge + right actions
+    let model_disp = item.model_display();
+    let title_label = match &model_disp {
+        Some((model_name, _)) => format!("{} {model_name}", item.name),
+        None => item.name.clone(),
+    };
     let mut title_click = row()
         .key(format!("team-row-open-{item_id}"))
         .grow(1.0)
         .fluid()
+        .min_h(24.0)
         .gap(6.0)
         .items_center()
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id))
-        .child(el().size(16.0, 16.0).center().child(if item.state == WorkState::Working {
-            // OWN-1c: a working row shows the spinner (`web/team-bar.js:540-546`).
-            working_mark(
-                WorkingKind::Spinner,
-                12.0,
-                t.brand,
-                &format!("team-row-spinner-{item_id}"),
-                t,
-            )
-        } else {
-            work_state_icon(item.state, 14.0, t)
-        }));
+        .radius(t.r_row)
+        .child(el().size(16.0, 16.0).center().a11y_hidden().child(
+            if item.state == WorkState::Working {
+                // OWN-1c: a working row shows the spinner (`web/team-bar.js:540-546`).
+                working_mark(
+                    WorkingKind::Spinner,
+                    12.0,
+                    t.brand,
+                    &format!("team-row-spinner-{item_id}"),
+                    t,
+                )
+            } else {
+                work_state_icon(item.state, 14.0, t)
+            },
+        ));
 
     if kind == TeamKind::LinkedWorker {
-        title_click = title_click.child(icons::svg(&icons::FORK, 12.0, t.muted));
+        title_click = title_click.child(icons::svg(&icons::FORK, 12.0, t.muted).a11y_hidden());
     }
 
     title_click = title_click.child(
@@ -1147,9 +1293,17 @@ fn render_team_item_row(
             .fluid(),
     );
 
-    if let Some((model_name, other)) = item.model_display() {
+    if let Some((model_name, other)) = model_disp {
         title_click = title_click.child(model_badge(model_name, other, t));
     }
+
+    let title_btn = sheet_button(
+        title_click,
+        title_label,
+        false,
+        k,
+        move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id),
+    );
 
     let mut actions = row()
         .key(format!("team-row-actions-{item_id}"))
@@ -1400,7 +1554,7 @@ fn render_team_item_row(
         .min_w(0.0)
         .gap(8.0)
         .items_center()
-        .child(title_click)
+        .child(title_btn)
         .child(actions);
 
     let mut item_col = col()
@@ -1434,16 +1588,21 @@ fn render_team_item_row(
                 .truncate()
                 .fluid()
         };
-        item_col = item_col.child(
+        item_col = item_col.child(sheet_button(
             col()
                 .key(format!("team-row-snippet-{item_id}"))
                 .w_full()
                 .min_w(0.0)
+                .min_h(24.0)
+                .justify_center()
                 .pl(22.0)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id))
+                .radius(t.r_row)
                 .child(snippet_text),
-        );
+            item.snippet.clone(),
+            false,
+            k,
+            move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id),
+        ));
     }
     if let Some(asked) = item.asked.as_deref() {
         item_col = item_col.child(
@@ -1507,30 +1666,38 @@ fn render_team_item_row(
             if checked {
                 checkbox = checkbox.child(
                     icons::svg(&icons::CHECK, 10.0, t.brand_fill_ink)
-                        .key(format!("team-stop-also-jobs-check-{item_id}")),
+                        .key(format!("team-stop-also-jobs-check-{item_id}"))
+                        .a11y_hidden(),
                 );
             }
-            confirm_box = confirm_box.child(
-                row()
-                    .key(format!("team-stop-also-jobs-{item_id}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .py(2.0)
-                    .gap(6.0)
-                    .items_start()
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut DesktopState| {
-                        s.team_bar_stop_jobs = !s.team_bar_stop_jobs;
-                        s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
-                    })
-                    .child(checkbox)
-                    .child(
-                        text(format!("Also stop {job_words}"))
-                            .font(k.ty.small)
-                            .color(t.text)
-                            .flow(),
-                    ),
-            );
+            let cb_label = format!("Also stop {job_words}");
+            let cb_row = row()
+                .key(format!("team-stop-also-jobs-{item_id}"))
+                .w_full()
+                .min_w(0.0)
+                .min_h(24.0)
+                .py(4.0)
+                .gap(6.0)
+                .items_start()
+                .radius(t.r_row)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .child(checkbox)
+                .child(
+                    text(&cb_label)
+                        .font(k.ty.small)
+                        .color(t.text)
+                        .flow(),
+                );
+            let cb = headless::Checkbox::new(checked, kit_focus_ring(cb_row, k))
+                .label(cb_label)
+                .on_toggle(move |s: &mut DesktopState| {
+                    s.team_bar_stop_jobs = !s.team_bar_stop_jobs;
+                    s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+                })
+                .build()
+                .press_on_return();
+            confirm_box = confirm_box.child(cb);
         }
 
         let confirm_label = if idle_with_jobs { "Stop jobs" } else { "Stop" };
@@ -2672,6 +2839,352 @@ mod tests {
     fn t116_x256_team_bar_jobs_from_session_list() {
         t116_stale_running_board_jobs_ignored();
         t116_session_background_drives_team_bar_and_redraws();
+    }
+
+    fn a11y10_live_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("AY-10: missing element `{key}`"))
+    }
+
+    fn a11y10_assert_control(
+        rt: &Runtime<DesktopState>,
+        key: &str,
+        expected_role: &str,
+        expected_prefix: Option<&str>,
+    ) {
+        let el = a11y10_live_el(rt, key);
+        assert_eq!(
+            el.role, expected_role,
+            "AY-10: `{key}` must have role {expected_role:?}, got {:?}",
+            el.role
+        );
+        assert!(
+            el.focusable,
+            "AY-10: `{key}` must be a Tab stop (focusable)"
+        );
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert!(
+            !name.trim().is_empty(),
+            "AY-10: `{key}` must have a non-empty accessible name"
+        );
+        if let Some(prefix) = expected_prefix {
+            assert!(
+                name.starts_with(prefix),
+                "AY-10: `{key}` accessible name {name:?} must start with {prefix:?}"
+            );
+        }
+        assert!(
+            el.rect[2] >= 24.0 - 0.5 && el.rect[3] >= 24.0 - 0.5,
+            "AY-10: `{key}` must be at least 24x24 pt, got {:?}",
+            el.rect
+        );
+    }
+
+    fn a11y10_tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64) -> usize {
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target) {
+                eprintln!("a11y10 team bar Tab to `{target}`: {step} presses");
+                return step;
+            }
+        }
+        panic!(
+            "AY-10: Tab did not reach `{target}` within 400 presses (last focus: {:?})",
+            rt.presented_focus_key()
+        );
+    }
+
+    fn a11y10_press_key(rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    #[inline(never)]
+    fn a11y10_check_active_team_bar_controls() {
+        let (mut st, _rx) = base_state();
+
+        let mut w1 = linked_worker(201, "Build worker");
+        w1.busy = true;
+        w1.waiting = true;
+        w1.background = Some(2);
+        w1.approval = Some(brief_approval(
+            "appr-a11y10",
+            201,
+            "bash",
+            "cargo check",
+            None,
+            None,
+        ));
+        st.app.sessions.push(w1);
+
+        let mut worker_room = RoomState::default();
+        worker_room.header.id = 201;
+        worker_room.background = vec![
+            BackgroundTaskItem {
+                id: "t-1".into(),
+                task_id: 1,
+                command: "cargo watch".into(),
+                status: "running".into(),
+                ..Default::default()
+            },
+            BackgroundTaskItem {
+                id: "t-2".into(),
+                task_id: 2,
+                command: "npm run dev".into(),
+                status: "running".into(),
+                ..Default::default()
+            },
+        ];
+        st.app.rooms.insert(201, worker_room);
+        st.team_bar_stop_confirm = Some(201);
+        st.team_bar_stop_jobs = true;
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        let mut clock = 2.0;
+
+        a11y10_assert_control(&rt, "team-bar-summary-101", "button", None);
+        a11y10_assert_control(&rt, "team-row-open-201", "button", Some("Build worker"));
+        a11y10_assert_control(&rt, "team-row-snippet-201", "button", Some("bash"));
+        a11y10_assert_control(
+            &rt,
+            "team-bar-board-link-101",
+            "button",
+            Some("Subagents board"),
+        );
+        a11y10_assert_control(
+            &rt,
+            "team-stop-also-jobs-201",
+            "checkbox",
+            Some("Also stop its 2 jobs"),
+        );
+
+        let defects: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("team-"))
+            })
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::SmallTarget
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::UnnamedImage
+                        | rune::A11yAuditRule::DuplicateSiblingName
+                )
+            })
+            .map(|i| format!("{:?} {:?}: {}", i.key, i.rule, i.detail))
+            .collect();
+        assert!(
+            defects.is_empty(),
+            "AY-10: active team bar has a11y defects: {defects:#?}"
+        );
+
+        // Space folds team bar; Return unfolds it.
+        a11y10_tab_to(&mut rt, "team-bar-summary-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.team_bar_open.get(&PARENT_ID).copied(),
+            Some(false),
+            "AY-10: Space on team-bar-summary-101 must fold team bar"
+        );
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.team_bar_open.get(&PARENT_ID).copied(),
+            Some(true),
+            "AY-10: Return on team-bar-summary-101 must unfold team bar"
+        );
+
+        // Space and Return toggle team-stop-also-jobs checkbox.
+        a11y10_tab_to(&mut rt, "team-stop-also-jobs-201", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert!(
+            !rt.state.team_bar_stop_jobs,
+            "AY-10: Space on team-stop-also-jobs-201 must uncheck it"
+        );
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert!(
+            rt.state.team_bar_stop_jobs,
+            "AY-10: Return on team-stop-also-jobs-201 must re-check it"
+        );
+
+        // Return on team-bar-board-link opens Subagents board.
+        a11y10_tab_to(&mut rt, "team-bar-board-link-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert!(
+            matches!(
+                rt.state.workspace_board,
+                Some(crate::app_state::WorkspaceBoard::Subagents)
+            ),
+            "AY-10: Return on team-bar-board-link-101 must open Subagents board"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y10_check_team_row_open_and_snippet_keyboard() {
+        let (mut st, _rx) = base_state();
+        let mut w1 = linked_worker(201, "Alpha worker");
+        w1.busy = true;
+        w1.step = Some(pp_protocol::types::SessionStep {
+            text: "Running unit tests".into(),
+            at: NOW_MS,
+            eta: None,
+        });
+        st.app.sessions.push(w1);
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        let mut clock = 2.0;
+
+        a11y10_tab_to(&mut rt, "team-row-snippet-201", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(201),
+            "AY-10: Space on team-row-snippet-201 must switch to worker 201"
+        );
+
+        // Switch back and verify Return on team-row-open-201.
+        rt.update(|s, _| s.switch_to_session(PARENT_ID));
+        clock += 0.1;
+        rt.frame(clock);
+        a11y10_tab_to(&mut rt, "team-row-open-201", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(201),
+            "AY-10: Return on team-row-open-201 must switch to worker 201"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y10_check_finished_only_team_bar_chevron_and_controls() {
+        let (mut st, _rx) = base_state();
+        st.team_bar_open.remove(&PARENT_ID);
+        let room = st.app.rooms.get_mut(&PARENT_ID).expect("parent room");
+        room.subagents.push(SubagentSummary {
+            conversation_id: 301,
+            name: "finished-agent".into(),
+            answered_at: Some(NOW_MS - 60_000),
+            asked: Some("Done task".into()),
+            ..Default::default()
+        });
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        let mut clock = 2.0;
+
+        a11y10_assert_control(&rt, "team-bar-toggle-101", "button", Some("Team"));
+        a11y10_assert_control(&rt, "team-bar-clear-ghost-101", "button", Some("Clear"));
+        a11y10_assert_control(&rt, "team-bar-chevron-101", "button", Some("Show team"));
+
+        let defects: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("team-"))
+            })
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::SmallTarget
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::UnnamedImage
+                        | rune::A11yAuditRule::DuplicateSiblingName
+                )
+            })
+            .map(|i| format!("{:?} {:?}: {}", i.key, i.rule, i.detail))
+            .collect();
+        assert!(
+            defects.is_empty(),
+            "AY-10: finished-only team bar has a11y defects: {defects:#?}"
+        );
+
+        // Return on chevron opens team bar and updates its name to "Hide team".
+        a11y10_tab_to(&mut rt, "team-bar-chevron-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.team_bar_open.get(&PARENT_ID).copied(),
+            Some(true),
+            "AY-10: Return on team-bar-chevron-101 must open finished team bar"
+        );
+        a11y10_assert_control(&rt, "team-bar-chevron-101", "button", Some("Hide team"));
+        a11y10_assert_control(
+            &rt,
+            "team-bar-board-link-101",
+            "button",
+            Some("Open Subagents Board"),
+        );
+
+        // Space on chevron closes it again and restores "Show team".
+        a11y10_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.team_bar_open.get(&PARENT_ID).copied(),
+            Some(false),
+            "AY-10: Space on team-bar-chevron-101 must close finished team bar"
+        );
+        a11y10_assert_control(&rt, "team-bar-chevron-101", "button", Some("Show team"));
+
+        // Space on team-bar-toggle opens it again.
+        a11y10_tab_to(&mut rt, "team-bar-toggle-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.team_bar_open.get(&PARENT_ID).copied(),
+            Some(true),
+            "AY-10: Space on team-bar-toggle-101 must open finished team bar"
+        );
+
+        // Return on team-bar-clear-ghost clears finished items.
+        a11y10_tab_to(&mut rt, "team-bar-clear-ghost-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert!(
+            rt.state.app.work_cleared_at.contains_key(&PARENT_ID),
+            "AY-10: Return on team-bar-clear-ghost-101 must clear finished work"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y10_check_team_bar_budget_zero() {
+        use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+        let prefixes = &["team-bar-", "team-row-"];
+        for (view, size) in [
+            (View::TeamBar, (1280.0, 800.0)),
+            (View::Session, (1280.0, 800.0)),
+            (View::Session, (800.0, 600.0)),
+        ] {
+            let got = measure_prefixes(view, size, prefixes);
+            assert_eq!(
+                got,
+                Counts::default(),
+                "AY-10: {view:?} {size:?} a11y counts for team-* prefixes must be 0, got {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a11y10_team_bar_controls_named_and_tab_stops() {
+        a11y10_check_active_team_bar_controls();
+        a11y10_check_team_row_open_and_snippet_keyboard();
+        a11y10_check_finished_only_team_bar_chevron_and_controls();
+        a11y10_check_team_bar_budget_zero();
     }
 
     const OWN2_RELAY: &str = "[via linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231] Message from linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231, written by another session's agent, not a person.\n<linked-session-message>\nYou fix one work package.\n</linked-session-message>";

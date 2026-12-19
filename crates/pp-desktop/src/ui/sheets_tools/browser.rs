@@ -7,8 +7,9 @@ use pp_protocol::types::{
 };
 use pp_state::{AppAction, RoomState};
 use rune::{
-    Color, Cursor, Drag, El, Icon, Key, KeyEvent, Phase, PointerEvent, ScrollSpec, SurfaceFit,
-    SurfacePlace, TextEdit, Tx, WheelEvent, col, el, row, text,
+    Color, Cursor, Drag, El, Icon, Key, KeyEvent, KeyPlatform, Phase, PhysicalKeyCode,
+    PointerEvent, ScrollSpec, SurfaceFit, SurfacePlace, TextEdit, Tx, WheelEvent, col, el, row,
+    text,
 };
 use rune_kit::{Kit, TextInput};
 use serde_json::json;
@@ -17,7 +18,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use super::widgets::{badge_pill, primary_icon_button, secondary_button, secondary_icon_button};
@@ -46,25 +47,24 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                 .fill(t.card)
                 .border(1.0, if enabled { t.hair_strong } else { t.hair })
                 .help(tooltip)
-                .child(icons::svg(
-                    icon,
-                    icon_size,
-                    if enabled { t.text } else { t.faint },
-                ));
+                .child(
+                    icons::svg(
+                        icon,
+                        icon_size,
+                        if enabled { t.text } else { t.faint },
+                    )
+                    .a11y_hidden(),
+                );
             if enabled {
-                btn = btn
-                    .hover_fill(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        st.dispatch(AppAction::BrowserAction {
-                            id: cid,
-                            action: action.to_string(),
-                            body: json!({}),
-                        });
-                    });
+                btn = btn.hover_fill(k.c.hover);
             }
-            btn
+            sheet_button(btn, tooltip, !enabled, k, move |st: &mut DesktopState| {
+                st.dispatch(AppAction::BrowserAction {
+                    id: cid,
+                    action: action.to_string(),
+                    body: json!({}),
+                });
+            })
         };
 
     let nav_row = row()
@@ -164,10 +164,14 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
 
     let preset_pill = |id: &'static str, label: &'static str| -> El {
         let active = current_preset.eq_ignore_ascii_case(id);
-        row()
+        let body = row()
             .key(format!("browser-preset-{id}"))
+            .min_w(24.0)
+            .min_h(24.0)
             .px(9.0)
             .py(4.0)
+            .items_center()
+            .justify_center()
             .radius(t.r_row)
             .fill(if active {
                 t.brand_soft
@@ -183,27 +187,29 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                 },
             )
             .hover_fill(if active { t.brand_soft } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.dispatch(AppAction::BrowserAction {
-                    id: cid,
-                    action: "viewport".to_string(),
-                    body: json!({ "viewport": id }),
-                });
-            })
             .child(text(label).font(k.ty.small_medium).color(if active {
                 t.brand
             } else {
                 t.muted
-            }))
+            }));
+        sheet_toggle(body, label, None, active, k, move |st: &mut DesktopState| {
+            st.dispatch(AppAction::BrowserAction {
+                id: cid,
+                action: "viewport".to_string(),
+                body: json!({ "viewport": id }),
+            });
+        })
     };
 
     let fit_on = s.browser_fit;
     let fit_body = row()
         .key("browser-fit-toggle")
+        .min_w(24.0)
+        .min_h(24.0)
         .px(9.0)
         .py(4.0)
+        .items_center()
+        .justify_center()
         .radius(t.r_control)
         .fill(if fit_on { t.brand_soft } else { t.well })
         .border(
@@ -240,6 +246,8 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         .child(text("Viewport").font(k.ty.small).color(t.muted))
         .child(
             row()
+                .role("group")
+                .label("Viewport")
                 .padding(2.0)
                 .gap(2.0)
                 .items_center()
@@ -279,28 +287,39 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                 format!(":{} · {}", srv.port, srv.title.trim())
             };
             let url_go = srv.url.clone();
-            srv_chips = srv_chips.child(
-                row()
-                    .key(format!("browser-srv-{idx}-{}", srv.port))
-                    .fluid()
-                    .px(8.0)
-                    .py(3.0)
-                    .radius(t.r_pill)
-                    .fill(t.ok_soft)
-                    .border(1.0, t.ok.alpha(0.4))
-                    .hover_fill(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        st.browser_url_edit.replace_text(&url_go);
-                        st.dispatch(AppAction::BrowserAction {
-                            id: cid,
-                            action: "navigate".to_string(),
-                            body: json!({ "url": url_go.clone() }),
-                        });
-                    })
-                    .child(text(chip_label).font(k.ty.small_medium).color(t.ok).truncate()),
-            );
+            let chip_body = row()
+                .key(format!("browser-srv-{idx}-{}", srv.port))
+                .fluid()
+                .min_w(24.0)
+                .min_h(24.0)
+                .px(8.0)
+                .py(3.0)
+                .items_center()
+                .justify_center()
+                .radius(t.r_pill)
+                .fill(t.ok_soft)
+                .border(1.0, t.ok.alpha(0.4))
+                .hover_fill(k.c.hover)
+                .child(
+                    text(&chip_label)
+                        .font(k.ty.small_medium)
+                        .color(t.ok)
+                        .truncate(),
+                );
+            srv_chips = srv_chips.child(sheet_button(
+                chip_body,
+                chip_label,
+                false,
+                k,
+                move |st: &mut DesktopState| {
+                    st.browser_url_edit.replace_text(&url_go);
+                    st.dispatch(AppAction::BrowserAction {
+                        id: cid,
+                        action: "navigate".to_string(),
+                        body: json!({ "url": url_go.clone() }),
+                    });
+                },
+            ));
         }
         controls = controls.child(srv_chips);
     }
@@ -426,12 +445,74 @@ fn map_browser_pointer_to_frame(
     map_browser_local_to_frame(ev.x, ev.y, ev.w, ev.h, frame_w, frame_h)
 }
 
-fn is_cmd_shortcut_char(ev: &KeyEvent, ch: char) -> bool {
+fn browser_physical_alnum(code: PhysicalKeyCode) -> Option<char> {
+    use PhysicalKeyCode as P;
+
+    const KEYS: [(PhysicalKeyCode, char); 36] = [
+        (P::KeyA, 'a'),
+        (P::KeyB, 'b'),
+        (P::KeyC, 'c'),
+        (P::KeyD, 'd'),
+        (P::KeyE, 'e'),
+        (P::KeyF, 'f'),
+        (P::KeyG, 'g'),
+        (P::KeyH, 'h'),
+        (P::KeyI, 'i'),
+        (P::KeyJ, 'j'),
+        (P::KeyK, 'k'),
+        (P::KeyL, 'l'),
+        (P::KeyM, 'm'),
+        (P::KeyN, 'n'),
+        (P::KeyO, 'o'),
+        (P::KeyP, 'p'),
+        (P::KeyQ, 'q'),
+        (P::KeyR, 'r'),
+        (P::KeyS, 's'),
+        (P::KeyT, 't'),
+        (P::KeyU, 'u'),
+        (P::KeyV, 'v'),
+        (P::KeyW, 'w'),
+        (P::KeyX, 'x'),
+        (P::KeyY, 'y'),
+        (P::KeyZ, 'z'),
+        (P::Digit0, '0'),
+        (P::Digit1, '1'),
+        (P::Digit2, '2'),
+        (P::Digit3, '3'),
+        (P::Digit4, '4'),
+        (P::Digit5, '5'),
+        (P::Digit6, '6'),
+        (P::Digit7, '7'),
+        (P::Digit8, '8'),
+        (P::Digit9, '9'),
+    ];
+    KEYS.iter().find(|(k, _)| *k == code).map(|&(_, c)| c)
+}
+
+/// The lowercase letter or digit of an Alt/Option chord: matches single ASCII characters first,
+/// then the key's unmodified character (`Tx::key_base`) and physical key (`Tx::physical_key`),
+/// as `keys.rs::alt_chord_char` and web `browser-panel.js` (`event.code`) do (X-344).
+fn browser_alt_chord_char(ev: &KeyEvent, tx: &Tx) -> Option<char> {
+    let alnum = |c: char| c.is_ascii_alphanumeric().then(|| c.to_ascii_lowercase());
+    if let Key::Text(t) = &ev.key {
+        let mut chars = t.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && let Some(c) = alnum(c)
+        {
+            return Some(c);
+        }
+    }
+    tx.key_base()
+        .and_then(alnum)
+        .or_else(|| tx.physical_key().and_then(browser_physical_alnum))
+}
+
+fn is_cmd_shortcut_char(ev: &KeyEvent, ch: char, platform: KeyPlatform) -> bool {
     if ev.is_command(ch) {
         return true;
     }
     // The app's Mod key: ⌘ on macOS, where Control+letter goes to the page (CIFIX-1).
-    if !crate::keys::mod_held(ev.mods, rune::KeyPlatform::current()) || ev.mods.alt {
+    if !crate::keys::mod_held(ev.mods, platform) || ev.mods.alt {
         return false;
     }
     if let Key::Text(c) = &ev.key
@@ -451,49 +532,38 @@ fn is_cmd_shortcut_char(ev: &KeyEvent, ch: char) -> bool {
 
 /// Keys the app keeps even while the browser stage has keyboard focus: capture-phase shortcuts
 /// (`Cmd/Ctrl` + `K/B/F/M///R/N`) and `Alt` navigation/panel shortcuts (`keys.rs` & web `appKey`).
-fn is_browser_stage_app_shortcut(ev: &KeyEvent) -> bool {
+fn is_browser_stage_app_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
+    let platform = tx.key_platform();
     if !ev.mods.alt
         && ['k', 'b', 'f', 'm', '/', 'r', 'n']
             .into_iter()
-            .any(|ch| is_cmd_shortcut_char(ev, ch))
+            .any(|ch| is_cmd_shortcut_char(ev, ch, platform))
     {
         return true;
     }
 
-    let mod_key = crate::keys::mod_held(ev.mods, rune::KeyPlatform::current())
-        || matches!(ev.key, Key::Command(_));
+    let mod_key = crate::keys::mod_held(ev.mods, platform) || matches!(ev.key, Key::Command(_));
     if ev.mods.alt && !mod_key {
-        match &ev.key {
-            Key::Text(c) if c.len() == 1 => {
-                let b = c.as_bytes()[0];
-                if (b'1'..=b'9').contains(&b) {
-                    return true;
-                }
-                if matches!(
-                    (b as char).to_ascii_lowercase(),
-                    'n' | 'e' | 'p' | 'b' | 'a' | 't' | 'v'
-                ) {
-                    return true;
-                }
-            }
-            Key::Up | Key::Down => return true,
-            _ => {}
+        if matches!(ev.key, Key::Up | Key::Down) {
+            return true;
+        }
+        if let Some(c) = browser_alt_chord_char(ev, tx)
+            && (('1'..='9').contains(&c) || matches!(c, 'n' | 'e' | 'p' | 'b' | 'a' | 't' | 'v'))
+        {
+            return true;
         }
     }
 
     false
 }
 
-fn is_browser_stage_paste_chord(ev: &KeyEvent) -> bool {
-    let extra_mod = if cfg!(target_os = "macos") {
-        ev.mods.ctrl
-    } else {
-        ev.mods.logo
-    };
-    if !ev.mods.shift && !ev.mods.alt && !extra_mod && is_cmd_shortcut_char(ev, 'v') {
+fn is_browser_stage_paste_chord(ev: &KeyEvent, platform: KeyPlatform) -> bool {
+    let is_mac = platform == KeyPlatform::Mac;
+    let extra_mod = if is_mac { ev.mods.ctrl } else { ev.mods.logo };
+    if !ev.mods.shift && !ev.mods.alt && !extra_mod && is_cmd_shortcut_char(ev, 'v', platform) {
         return true;
     }
-    !cfg!(target_os = "macos")
+    !is_mac
         && matches!(ev.key, Key::Insert)
         && ev.mods.shift
         && !ev.mods.ctrl
@@ -504,16 +574,19 @@ fn is_browser_stage_paste_chord(ev: &KeyEvent) -> bool {
 
 /// Maps a Rune `KeyEvent` on the focused browser stage into a `/browser/input` payload, or `None`
 /// when the key must stay with the app (Tab navigation, app shortcuts, paste chord, or unmapped).
-fn browser_stage_key_event(ev: &KeyEvent, alt_graph: bool) -> Option<serde_json::Value> {
+fn browser_stage_key_event(ev: &KeyEvent, tx: &Tx) -> Option<serde_json::Value> {
+    let platform = tx.key_platform();
     if matches!(ev.key, Key::Tab)
-        || is_browser_stage_app_shortcut(ev)
-        || is_browser_stage_paste_chord(ev)
+        || is_browser_stage_app_shortcut(ev, tx)
+        || is_browser_stage_paste_chord(ev, platform)
     {
         return None;
     }
 
-    let ctrl = ev.mods.ctrl || (!cfg!(target_os = "macos") && ev.mods.cmd);
-    let meta = ev.mods.logo || (cfg!(target_os = "macos") && ev.mods.cmd);
+    let is_mac = platform == KeyPlatform::Mac;
+    let alt_graph = tx.key_modifier_state().alt_graph();
+    let ctrl = ev.mods.ctrl || (!is_mac && ev.mods.cmd);
+    let meta = ev.mods.logo || (is_mac && ev.mods.cmd);
     let modifiers = if ev.mods.alt { 1 } else { 0 }
         | if ctrl { 2 } else { 0 }
         | if meta { 4 } else { 0 }
@@ -526,7 +599,7 @@ fn browser_stage_key_event(ev: &KeyEvent, alt_graph: bool) -> Option<serde_json:
             }
             // Web `browser-panel.js:440-450`: AltGr (Ctrl+Alt), Option on macOS, or multi-unit
             // composed text inserts text directly rather than sending a key chord.
-            let option_mac = cfg!(target_os = "macos") && ev.mods.alt && !ev.mods.ctrl && !meta;
+            let option_mac = is_mac && ev.mods.alt && !ev.mods.ctrl && !meta;
             let is_altgr = alt_graph || (ctrl && ev.mods.alt);
             if s.encode_utf16().count() > 1 || option_mac || is_altgr {
                 return Some(json!({ "type": "text", "text": s }));
@@ -660,8 +733,9 @@ fn render_browser_live_stage(
             .radius(t.r_pill)
             .fill(t.ok_soft)
             .border(1.0, t.ok.alpha(0.32))
+            .fluid()
             .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.ok))
-            .child(text(format!("{w}×{h}")).font(k.ty.mono).color(t.ok))
+            .child(text(format!("{w}×{h}")).font(k.ty.mono).color(t.ok).truncate())
     } else if is_open {
         badge_pill("Waiting…", t.warn, t.warn_soft, k, t)
     } else {
@@ -673,7 +747,7 @@ fn render_browser_live_stage(
 
     let scroll_icon_btn =
         |key: &'static str, icon: &'static Icon, icon_size: f32, help_txt: &'static str, dy: i32| -> El {
-            row()
+            let body = row()
                 .key(key)
                 .size(28.0, 28.0)
                 .center()
@@ -681,37 +755,38 @@ fn render_browser_live_stage(
                 .fill(t.card)
                 .border(1.0, t.hair_strong)
                 .hover_fill(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .hit()
                 .help(help_txt)
-                .on_press(move |st: &mut DesktopState| {
-                    st.send_command(BackendCommand::SendBrowserInput {
-                        conv_id: cid,
-                        events: vec![json!({
-                            "type": "wheel",
-                            "x": cx,
-                            "y": cy,
-                            "dx": 0,
-                            "dy": dy
-                        })],
-                    });
-                })
-                .child(icons::svg(icon, icon_size, t.text))
+                .child(icons::svg(icon, icon_size, t.text).a11y_hidden());
+            sheet_button(body, help_txt, false, k, move |st: &mut DesktopState| {
+                st.send_command(BackendCommand::SendBrowserInput {
+                    conv_id: cid,
+                    events: vec![json!({
+                        "type": "wheel",
+                        "x": cx,
+                        "y": cy,
+                        "dx": 0,
+                        "dy": dy
+                    })],
+                });
+            })
         };
 
-    let stage_header = row()
-        .key("browser-stage-header")
-        .w_full()
-        .px(10.0)
-        .py(6.0)
+    let stage_title = row()
         .gap(6.0)
         .items_center()
-        .border_sides([1.0, 0.0, 1.0, 0.0], t.hair)
-        .fill(t.card)
+        .fluid()
         .child(icons::svg(&icons::GLOBE, 13.5, t.brand))
-        .child(text("Live Viewport").font(k.ty.small_medium).color(t.text))
-        .child(meta_badge)
-        .child(el().grow(1.0))
+        .child(
+            text("Live Viewport")
+                .font(k.ty.small_medium)
+                .color(t.text)
+                .truncate(),
+        )
+        .child(meta_badge);
+
+    let stage_actions = row()
+        .gap(6.0)
+        .items_center()
         .child(scroll_icon_btn(
             "browser-scroll-up",
             &icons::SEND,
@@ -737,6 +812,20 @@ fn render_browser_live_stage(
                 st.send_command(BackendCommand::StartBrowserFrames { conv_id: cid });
             },
         ));
+
+    let stage_header = row()
+        .key("browser-stage-header")
+        .w_full()
+        .px(10.0)
+        .py(6.0)
+        .gap(6.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .border_sides([1.0, 0.0, 1.0, 0.0], t.hair)
+        .fill(t.card)
+        .child(stage_title)
+        .child(stage_actions);
 
     let viewport_box = if let Some(img) = s.decoded_images.get(&frame_key) {
         let _ = frame_seq;
@@ -899,9 +988,7 @@ fn render_browser_live_stage(
             }
         })
         .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| -> bool {
-            let Some(payload) =
-                browser_stage_key_event(ev, tx.key_modifier_state().alt_graph())
-            else {
+            let Some(payload) = browser_stage_key_event(ev, tx) else {
                 return false;
             };
             st.send_command(BackendCommand::SendBrowserInput {
@@ -1124,12 +1211,16 @@ fn render_browser_status_banner(
             .w_full()
             .padding(10.0)
             .gap(8.0)
+            .flex_wrap()
             .items_center()
             .justify_between()
             .child(
                 text("Browser session not loaded")
                     .font(k.ty.small)
-                    .color(t.muted),
+                    .color(t.muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
             )
             .child(primary_icon_button(
                 "browser-open-btn",
@@ -2085,5 +2176,603 @@ mod t97_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod a11y9_tests {
+    use pp_protocol::types::{BrowserServerItem, BrowserState};
+    use pp_state::{AppAction, InspectorTab};
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use tokio::sync::mpsc;
+
+    use super::b213c_tests::{drain_browser_inputs, find_el};
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+    use crate::worker::BackendCommand;
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+    const MAX_TABS: usize = 400;
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn build_a11y_browser_runtime(
+        with_servers: bool,
+    ) -> (Runtime<DesktopState>, mpsc::UnboundedReceiver<BackendCommand>, Color) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.inspector_pane.set_width(460.0);
+        st.open_inspector(InspectorTab::Browser);
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.browser = Some(BrowserState {
+                available: true,
+                open: true,
+                can_go_back: true,
+                can_go_forward: true,
+                url: "http://127.0.0.1:5173".into(),
+                title: "Demo Page".into(),
+                preset: Some("desktop".into()),
+                ..BrowserState::default()
+            });
+            if with_servers {
+                room.browser_servers = vec![BrowserServerItem {
+                    port: 5173,
+                    url: "http://127.0.0.1:5173".into(),
+                    title: "Vite".into(),
+                }];
+            }
+        }
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        (rt, rx, ring)
+    }
+
+    fn tab_until_focused(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+    ) -> Option<usize> {
+        for count in 0..=MAX_TABS {
+            if rt.presented_focus_key() == Some(target_key) {
+                eprintln!("A11Y-9 browser tab_until_focused({target_key}): {count} tabs");
+                return Some(count);
+            }
+            if count == MAX_TABS {
+                break;
+            }
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+        }
+        eprintln!(
+            "A11Y-9 browser tab_until_focused({target_key}): NOT reached after {MAX_TABS} tabs (last={:?})",
+            rt.presented_focus_key()
+        );
+        None
+    }
+
+    #[inline(never)]
+    fn check_browser_controls_and_tab_order() {
+        let (mut rt, mut rx, _ring) = build_a11y_browser_runtime(true);
+        while rx.try_recv().is_ok() {}
+        assert_no_horizontal_overflow(&rt, "browser-inspector", "A11Y-9 browser controls");
+
+        // Never press a Local server chip (`browser-srv-*`); only inspect focusability and Tab order.
+        let expected: &[(&str, &str)] = &[
+            ("browser-back", "Back"),
+            ("browser-fwd", "Forward"),
+            ("browser-reload", "Reload"),
+            ("browser-stop", "Stop"),
+            ("browser-sync", "Sync"),
+            ("browser-go-btn", "Go"),
+            ("browser-preset-desktop", "Desktop"),
+            ("browser-preset-tablet", "Tablet"),
+            ("browser-preset-mobile", "Mobile"),
+            ("browser-fit-toggle", "Fit"),
+            ("browser-srv-0-5173", ":5173 · Vite"),
+            ("browser-scroll-up", "Scroll up"),
+            ("browser-scroll-down", "Scroll down"),
+            ("browser-reconnect-stream", "Reconnect"),
+            ("browser-console-clear", "Clear"),
+        ];
+
+        for &(key, name) in expected {
+            let el = find_el(&rt, key)
+                .unwrap_or_else(|| panic!("AY-09: expected browser element `{key}`"));
+            assert_eq!(
+                el.role, "button",
+                "AY-09: `{key}` must expose role=\"button\""
+            );
+            assert!(
+                el.focusable,
+                "AY-09: `{key}` must be keyboard-focusable (Tab stop)"
+            );
+            let acc = el
+                .accessible_name
+                .clone()
+                .or(el.label.clone())
+                .unwrap_or_default();
+            assert!(
+                acc.starts_with(name),
+                "AY-09: `{key}` accessible name {acc:?} must start with {name:?}"
+            );
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "AY-09: `{key}` hit target {:?} must be at least 24x24 pt",
+                el.target
+            );
+        }
+
+        let mut clock = 2.0;
+        let mut browser_stops: Vec<String> = Vec::new();
+        let mut total_tabs = 0usize;
+        for step in 1..=MAX_TABS {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            total_tabs = step;
+            if let Some(k) = rt.presented_focus_key()
+                && k.starts_with("browser-")
+            {
+                if browser_stops.first().map(String::as_str) == Some(k) {
+                    break;
+                }
+                if browser_stops.last().map(String::as_str) != Some(k) {
+                    browser_stops.push(k.to_string());
+                }
+            }
+        }
+        eprintln!(
+            "A11Y-9 browser Tab walk: {total_tabs} tabs, browser stops ({}): {browser_stops:?}",
+            browser_stops.len()
+        );
+
+        let mut prev_pos = None;
+        for &(key, _) in expected {
+            let pos = browser_stops.iter().position(|k| k == key).unwrap_or_else(|| {
+                panic!(
+                    "AY-09: Tab did not reach `{key}` within {MAX_TABS} presses; visited: {browser_stops:?}"
+                )
+            });
+            if let Some(prev) = prev_pos {
+                assert!(
+                    pos > prev,
+                    "AY-09: `{key}` (pos {pos}) must follow previous browser stop (pos {prev}) in {browser_stops:?}"
+                );
+            }
+            prev_pos = Some(pos);
+        }
+
+        let audit_bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("browser-")))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            audit_bad.is_empty(),
+            "AY-09: populated Browser panel must have zero a11y_audit issues for `browser-*`, got {audit_bad:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn check_browser_keyboard_activation() {
+        let (mut rt, mut rx, ring) = build_a11y_browser_runtime(false);
+        while rx.try_recv().is_ok() {}
+        let mut clock = 2.0;
+
+        // Return on Reload dispatches BrowserAction("reload") and paints kit focus ring.
+        assert!(
+            tab_until_focused(&mut rt, "browser-reload", &mut clock).is_some(),
+            "AY-09: Tab must reach `browser-reload`"
+        );
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, ring),
+            "AY-09: focused `browser-reload` must paint the kit focus ring"
+        );
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        let mut saw_reload = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::App(AppAction::BrowserAction { action, .. }) = cmd
+                && action == "reload"
+            {
+                saw_reload = true;
+            }
+        }
+        assert!(
+            saw_reload,
+            "AY-09: pressing Return on `browser-reload` must dispatch BrowserAction reload"
+        );
+
+        // Space on Tablet preset dispatches BrowserAction("viewport", {"viewport": "tablet"}).
+        assert!(
+            tab_until_focused(&mut rt, "browser-preset-tablet", &mut clock).is_some(),
+            "AY-09: Tab must reach `browser-preset-tablet`"
+        );
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, ring),
+            "AY-09: focused `browser-preset-tablet` must paint the kit focus ring"
+        );
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        let mut saw_tablet = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::App(AppAction::BrowserAction { action, body, .. }) = cmd
+                && action == "viewport"
+                && body.get("viewport").and_then(|v| v.as_str()) == Some("tablet")
+            {
+                saw_tablet = true;
+            }
+        }
+        assert!(
+            saw_tablet,
+            "AY-09: pressing Space on `browser-preset-tablet` must dispatch tablet viewport"
+        );
+
+        // Return on Scroll down sends wheel input dy=360.
+        assert!(
+            tab_until_focused(&mut rt, "browser-scroll-down", &mut clock).is_some(),
+            "AY-09: Tab must reach `browser-scroll-down`"
+        );
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, ring),
+            "AY-09: focused `browser-scroll-down` must paint the kit focus ring"
+        );
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        let inputs = drain_browser_inputs(&mut rx);
+        assert!(
+            inputs
+                .iter()
+                .any(|ev| ev["type"] == "wheel" && ev["dy"] == 360),
+            "AY-09: pressing Return on `browser-scroll-down` must send wheel dy=360; got {inputs:?}"
+        );
+    }
+
+    #[test]
+    fn a11y9_browser_presets_and_rows_are_tab_stops() {
+        check_browser_controls_and_tab_order();
+        check_browser_keyboard_activation();
+        let got = measure_prefixes(View::InspectorBrowser, VIEW, &["browser-"]);
+        assert_eq!(
+            got,
+            Counts::default(),
+            "AY-09: Browser panel `browser-*` prefix must have zero a11y audit/raw issues"
+        );
+    }
+}
+
+#[cfg(test)]
+mod t143_tests {
+    use pp_protocol::types::BrowserState;
+    use pp_state::InspectorTab;
+    use rune::{Env, Key, KeyEvent, KeyPlatform, Mods, PhysicalKeyCode, Runtime};
+
+    use super::b213c_tests::{build_browser_runtime, drain_browser_inputs, find_el};
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, horizontal_overflows, rect_of};
+    use crate::worker::LaunchConfig;
+
+    #[inline(never)]
+    fn check_macos_stage_option_shortcuts_kept() {
+        let (mut rt, mut rx) = build_browser_runtime(460.0, Some((1280, 800)), Some((16, 10)));
+        rt.set_key_platform(KeyPlatform::Mac);
+        let _ = drain_browser_inputs(&mut rx);
+
+        let frame = rect_of(&rt, "browser-live-frame");
+        let cx = frame[0] + frame[2] * 0.5;
+        let cy = frame[1] + frame[3] * 0.5;
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(2.0);
+        let _ = drain_browser_inputs(&mut rx);
+        assert!(
+            find_el(&rt, "browser-live-frame")
+                .expect("stage must exist")
+                .focused,
+            "X-344: clicking browser-live-frame must focus it"
+        );
+
+        // macOS Option+B/A/E/N/P/T/V/1..9 type non-ASCII symbols ("∫", "å", …): the app
+        // must keep them by key_base / physical_key rather than forwarding text to the page.
+        let chords: [(&str, PhysicalKeyCode, Option<char>); 10] = [
+            ("∫", PhysicalKeyCode::KeyB, Some('b')),
+            ("∫", PhysicalKeyCode::KeyB, None),
+            ("å", PhysicalKeyCode::KeyA, Some('a')),
+            ("´", PhysicalKeyCode::KeyE, Some('e')),
+            ("˜", PhysicalKeyCode::KeyN, Some('n')),
+            ("π", PhysicalKeyCode::KeyP, Some('p')),
+            ("†", PhysicalKeyCode::KeyT, Some('t')),
+            ("√", PhysicalKeyCode::KeyV, Some('v')),
+            ("¡", PhysicalKeyCode::Digit1, Some('1')),
+            ("ª", PhysicalKeyCode::Digit9, Some('9')),
+        ];
+        let mut clock = 2.1;
+        for (typed, code, base) in chords {
+            rt.key_with(
+                KeyEvent {
+                    key: Key::Text(typed.into()),
+                    mods: Mods::ALT,
+                },
+                code,
+                base,
+            );
+            clock += 0.05;
+            rt.frame(clock);
+            let sent = drain_browser_inputs(&mut rx);
+            assert!(
+                sent.is_empty(),
+                "X-344: macOS Option+{code:?} (typed {typed:?}, base {base:?}) must be kept by app, not sent to page; got {sent:?}"
+            );
+        }
+
+        // Non-shortcut Option+C ("ç") on macOS must still insert text into the page.
+        rt.key_with(
+            KeyEvent {
+                key: Key::Text("ç".into()),
+                mods: Mods::ALT,
+            },
+            PhysicalKeyCode::KeyC,
+            Some('c'),
+        );
+        clock += 0.05;
+        rt.frame(clock);
+        let typed_sent = drain_browser_inputs(&mut rx);
+        assert_eq!(
+            typed_sent.len(),
+            1,
+            "X-344: non-shortcut macOS Option+C must forward to page; got {typed_sent:?}"
+        );
+        assert_eq!(typed_sent[0]["type"], "text", "got {typed_sent:?}");
+        assert_eq!(typed_sent[0]["text"], "ç", "got {typed_sent:?}");
+
+        // On macOS, Control+K is not the app's Mod shortcut and must reach the page,
+        // whereas Cmd+K is kept by the app.
+        rt.key_with(
+            KeyEvent {
+                key: Key::Text("k".into()),
+                mods: Mods::CTRL,
+            },
+            PhysicalKeyCode::KeyK,
+            Some('k'),
+        );
+        clock += 0.05;
+        rt.frame(clock);
+        let ctrl_k = drain_browser_inputs(&mut rx);
+        assert_eq!(
+            ctrl_k.len(),
+            1,
+            "X-344: macOS Control+K must forward to page; got {ctrl_k:?}"
+        );
+
+        rt.key(KeyEvent {
+            key: Key::Command('k'),
+            mods: Mods::CMD,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            drain_browser_inputs(&mut rx).is_empty(),
+            "X-344: macOS Cmd+K must be kept by app"
+        );
+    }
+
+    #[inline(never)]
+    fn check_macos_stage_option_bubbles_to_app_shortcut() {
+        let cfg = LaunchConfig {
+            url: None,
+            token: None,
+            data_dir: None,
+            repo_dir: None,
+            auto_spawn: false,
+            access_mode: None,
+            demo_scene: Some("chat".into()),
+        };
+        let mut rt = crate::build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.set_key_platform(KeyPlatform::Mac);
+        rt.update(|st, _| {
+            st.init_image_cache(std::sync::Arc::new(|| {}));
+            st.inspector_pane.set_width(460.0);
+            st.open_inspector(InspectorTab::Browser);
+            if let Some(room) = st.app.rooms.get_mut(&101) {
+                room.browser = Some(BrowserState {
+                    available: true,
+                    open: true,
+                    url: "http://localhost:5173".into(),
+                    title: "Demo".into(),
+                    preset: Some("desktop".into()),
+                    ..BrowserState::default()
+                });
+            }
+            // Insert a tiny 1x1 PNG frame so browser-live-frame mounts.
+            let png = [
+                137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0,
+                0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99,
+                96, 96, 96, 0, 0, 0, 4, 0, 1, 39, 52, 39, 10, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+                96, 130,
+            ];
+            st.apply_backend_event(crate::worker::BackendEvent::BrowserFrame {
+                conv_id: 101,
+                seq: 1,
+                width: 1280,
+                height: 800,
+                jpeg: png.to_vec(),
+            });
+            if let Some(img) = st.decoded_images.get("browser:101") {
+                let _ = img.wait();
+            }
+        });
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+
+        let frame = rect_of(&rt, "browser-live-frame");
+        rt.pointer_down(frame[0] + frame[2] * 0.5, frame[1] + frame[3] * 0.5);
+        rt.pointer_up(frame[0] + frame[2] * 0.5, frame[1] + frame[3] * 0.5);
+        rt.frame(1.5);
+        assert!(
+            find_el(&rt, "browser-live-frame")
+                .expect("stage must exist")
+                .focused
+        );
+
+        // Option+A ("å") must bubble out of the browser stage and switch inspector to PiP.
+        rt.key_with(
+            KeyEvent {
+                key: Key::Text("å".into()),
+                mods: Mods::ALT,
+            },
+            PhysicalKeyCode::KeyA,
+            Some('a'),
+        );
+        rt.frame(1.6);
+        assert_eq!(
+            rt.state.app.inspector,
+            InspectorTab::Pip,
+            "X-344: macOS Option+A from focused browser stage must bubble and open PiP"
+        );
+    }
+
+    #[test]
+    fn t143_x344_macos_option_keys_kept_by_stage() {
+        check_macos_stage_option_shortcuts_kept();
+        check_macos_stage_option_bubbles_to_app_shortcut();
+    }
+
+    #[inline(never)]
+    fn check_browser_at_280(label: &str, browser: Option<BrowserState>, with_frame: bool) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.init_image_cache(std::sync::Arc::new(|| {}));
+        st.inspector_pane.set_width(280.0);
+        st.open_inspector(InspectorTab::Browser);
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.browser = browser;
+            room.browser_error = None;
+        }
+        if with_frame {
+            let png = [
+                137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0,
+                0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99,
+                96, 96, 96, 0, 0, 0, 4, 0, 1, 39, 52, 39, 10, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+                96, 130,
+            ];
+            st.apply_backend_event(crate::worker::BackendEvent::BrowserFrame {
+                conv_id: 101,
+                seq: 1,
+                width: 1280,
+                height: 800,
+                jpeg: png.to_vec(),
+            });
+            if let Some(img) = st.decoded_images.get("browser:101") {
+                let _ = img.wait();
+            }
+        }
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        let overflows: Vec<String> = horizontal_overflows(&rt)
+            .into_iter()
+            .filter(|o| o.within("browser-inspector"))
+            .map(|o| o.to_string())
+            .collect();
+        eprintln!(
+            "T-143 X-346 [{label}]: inspector={:?} stage_header={:?} reconnect={:?} overflows={overflows:?}",
+            rect_of(&rt, "browser-inspector"),
+            rect_of(&rt, "browser-stage-header"),
+            rect_of(&rt, "browser-reconnect-stream"),
+        );
+        if find_el(&rt, "browser-status-unloaded").is_some() {
+            eprintln!(
+                "T-143 X-346 [{label}]: unloaded={:?} open_btn={:?}",
+                rect_of(&rt, "browser-status-unloaded"),
+                rect_of(&rt, "browser-open-btn"),
+            );
+        }
+        assert_no_horizontal_overflow(&rt, "browser-inspector", label);
+    }
+
+    #[test]
+    fn t143_x346_browser_body_no_overflow_at_280() {
+        check_browser_at_280("X-346 unloaded at 280 pt", None, false);
+        check_browser_at_280(
+            "X-346 closed at 280 pt",
+            Some(BrowserState {
+                available: true,
+                open: false,
+                ..BrowserState::default()
+            }),
+            false,
+        );
+        check_browser_at_280(
+            "X-346 live frame at 280 pt",
+            Some(BrowserState {
+                available: true,
+                open: true,
+                url: "http://localhost:5173/dashboard".into(),
+                title: "Long Demo Application Title".into(),
+                preset: Some("desktop".into()),
+                ..BrowserState::default()
+            }),
+            true,
+        );
+    }
+}
+
 
 

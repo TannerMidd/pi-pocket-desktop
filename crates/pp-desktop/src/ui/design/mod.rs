@@ -5,6 +5,7 @@ mod header;
 #[cfg(test)]
 mod layout_tests;
 mod system;
+mod system_edit;
 mod versions;
 mod widgets;
 

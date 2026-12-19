@@ -241,6 +241,7 @@ pub enum ActiveModal {
     Background,
     Artifacts,
     Hooks,
+    Notifications,
     Relay,
     Sandbox,
     PiSessions,
@@ -826,6 +827,10 @@ pub struct AppState {
     pub ask_pip_quote: bool,
     /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
     pub quote_style: crate::prefs::QuoteStyle,
+    /// Custom order of status line slot ids (`LocalPrefs::status_order`, P-116).
+    pub status_order: Vec<String>,
+    /// Hidden status line slot ids (`LocalPrefs::status_hidden`, P-116).
+    pub status_hidden: std::collections::BTreeSet<String>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -850,6 +855,8 @@ pub struct AppState {
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
+    /// Per-device OS notification settings (`LocalPrefs::notify`, P-165).
+    pub notify_prefs: crate::prefs::NotifyPrefs,
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
@@ -1063,6 +1070,8 @@ impl Default for AppState {
             quote_reply: true,
             ask_pip_quote: true,
             quote_style: crate::prefs::QuoteStyle::default(),
+            status_order: Vec::new(),
+            status_hidden: std::collections::BTreeSet::new(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1087,6 +1096,7 @@ impl Default for AppState {
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
+            notify_prefs: crate::prefs::NotifyPrefs::default(),
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
@@ -1507,6 +1517,40 @@ impl AppState {
             self.pinned_sessions = next;
             self.sessions_rev = self.sessions_rev.wrapping_add(1);
         }
+    }
+
+    /// Replaces the sidebar fold keys (`"sb-*"`) in `expanded_groups` without touching
+    /// transcript activity fold keys, bumping `sessions_rev` when any key changed (X-329).
+    pub fn set_sidebar_closed_groups(&mut self, keys: impl IntoIterator<Item = String>) -> bool {
+        let next: HashSet<String> = keys
+            .into_iter()
+            .filter(|k| k.starts_with(crate::prefs::SIDEBAR_GROUP_KEY_PREFIX))
+            .collect();
+        let current_count = self
+            .expanded_groups
+            .iter()
+            .filter(|k| k.starts_with(crate::prefs::SIDEBAR_GROUP_KEY_PREFIX))
+            .count();
+        if current_count == next.len() && next.iter().all(|k| self.expanded_groups.contains(k)) {
+            return false;
+        }
+        self.expanded_groups
+            .retain(|k| !k.starts_with(crate::prefs::SIDEBAR_GROUP_KEY_PREFIX));
+        self.expanded_groups.extend(next);
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        true
+    }
+
+    /// Sorted sidebar fold keys (`"sb-*"`) currently closed in `expanded_groups` (X-329).
+    pub fn sidebar_closed_groups(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .expanded_groups
+            .iter()
+            .filter(|k| k.starts_with(crate::prefs::SIDEBAR_GROUP_KEY_PREFIX))
+            .cloned()
+            .collect();
+        out.sort();
+        out
     }
 }
 

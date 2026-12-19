@@ -6,8 +6,8 @@
 ; scripts/package-windows.ps1 compiles it:
 ;   ISCC /DAppVersion=0.1.0-alpha.1 /DNumericVersion=0.1.0.0 /DBundleDir=<staged bundle> /DMaxRelPath=<n>
 ;        /DOutputDir=<folder> /DOutputName=<name without .exe> installer.iss
-; pi-pocket-desktop.ico is assets/pi-pocket-desktop.svg at 16, 24, 32, 48, 64, 128, and 256 px (rsvg-convert),
-; each as a PNG image in the .ico.
+; pi-pocket-desktop.ico is assets/pi-pocket-desktop.svg at 16 to 128 px as bitmaps and 256 px as a PNG
+; (scripts/windows/make-icon.py). crates/pp-desktop/build.rs links the same file into the .exe as icon 1.
 
 #ifndef AppVersion
   #error Define AppVersion, such as /DAppVersion=0.1.0-alpha.1

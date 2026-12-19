@@ -406,22 +406,29 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
                         .truncate()
                         .fluid(),
                 )
-                .child(badges),
+                .child(badges.a11y_hidden()),
         );
     if let Some(description) = theme.description.as_deref().filter(|d| !d.trim().is_empty()) {
         head = head.child(
             text(description.to_string())
                 .font(k.ty.small)
                 .color(t.muted)
-                .flow(),
+                .flow()
+                .a11y_hidden(),
         );
     }
     if let Some(problem) = theme.problem.as_deref().filter(|p| !p.trim().is_empty()) {
-        head = head.child(text(problem.to_string()).font(k.ty.small).color(t.warn).flow());
+        head = head.child(
+            text(problem.to_string())
+                .font(k.ty.small)
+                .color(t.warn)
+                .flow()
+                .a11y_hidden(),
+        );
     }
     let head = sheet_button(
         head,
-        format!("Theme {}", theme.display_name()),
+        theme.display_name().to_string(),
         false,
         k,
         move |st: &mut DesktopState| {
@@ -790,22 +797,32 @@ fn default_tools(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 .child(text(note).font(k.ty.small).color(t.muted).flow()),
         );
     if !same {
-        tools = tools.child(compact_btn(
-            "theme-default-use",
-            "Use these for new browsers",
-            k,
-            t,
-            |st: &mut DesktopState| st.use_theme_default_here(),
-        ));
+        tools = tools.child(
+            compact_btn(
+                "theme-default-use",
+                "Use these for new browsers",
+                k,
+                t,
+                |st: &mut DesktopState| st.use_theme_default_here(),
+            )
+            .min_w(24.0)
+            .min_h(24.0)
+            .justify_center(),
+        );
     }
     if current.is_some() {
-        tools = tools.child(compact_btn(
-            "theme-default-reset",
-            "Reset",
-            k,
-            t,
-            |st: &mut DesktopState| st.reset_theme_default(),
-        ));
+        tools = tools.child(
+            compact_btn(
+                "theme-default-reset",
+                "Reset",
+                k,
+                t,
+                |st: &mut DesktopState| st.reset_theme_default(),
+            )
+            .min_w(24.0)
+            .min_h(24.0)
+            .justify_center(),
+        );
     }
     tools
 }

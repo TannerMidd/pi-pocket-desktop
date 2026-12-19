@@ -48,7 +48,7 @@ Check the download with `sha256sum --ignore-missing -c SHA256SUMS` (macOS: `shas
 
 - **Linux:** `chmod +x pi-pocket-desktop-x86_64.AppImage`, then run it. For the `.deb`: `sudo apt install ./pi-pocket-desktop_<version>_amd64.deb`.
 - **macOS:** open the `.dmg` and drag **Pi Pocket Desktop** to Applications. The app is not notarized: at the first start, open **System Settings > Privacy & Security** and click **Open Anyway**.
-- **Windows:** run the setup program. It is not signed: in SmartScreen, select **More info**, then **Run anyway**. Smart App Control blocks it; use the `.zip` there.
+- **Windows:** run the setup program. It is not signed: in SmartScreen, select **More info**, then **Run anyway**. Smart App Control (Windows 11) can block the unsigned setup program and the app itself, with no **Run anyway** button.
 
 Each step, the archives, and uninstall: [docs/install.md](docs/install.md).
 
@@ -56,7 +56,9 @@ Updates: at start and every 6 hours, the app asks GitHub (`api.github.com`) for 
 
 ## Connecting to a server
 
-At start, the app uses the server in `--url` or `PI_POCKET_URL` (token in `PI_POCKET_TOKEN`). Without one, it connects to a Pi Pocket server that runs for your user on this computer, and if there is none, it starts its own local server. To change servers later, run **Connect to Server** from the launcher. `--access lan|tailscale|tailscale-serve|cloudflare` opens the app's own server to other devices; anyone who can steer Pi can run commands as your user ([security model](https://github.com/TannerMidd/pi-pocket/blob/main/SECURITY.md)).
+At start, the app uses the server in `--url` or `PI_POCKET_URL` (access key in `PI_POCKET_TOKEN`). Without one, it connects to a Pi Pocket server that runs for your user on this computer, and if there is none, it starts its own local server. To change servers later, run **Connect to Server** from the launcher.
+
+**Connect to Server** asks for the server's address and its **access key**. The key is the `token` part of the sign-in link that the server prints when it starts (`http://<host>:<port>/login?token=<key>`). For a server in Docker, run `docker compose logs pi-pocket | grep '/login?token='`. The app does not find a server in Docker by itself: use **Connect to Server** for it. `--access lan|tailscale|tailscale-serve|cloudflare` opens the app's own server to other devices; anyone who can steer Pi can run commands as your user ([security model](https://github.com/TannerMidd/pi-pocket/blob/main/SECURITY.md)).
 
 ## Keyboard shortcuts
 

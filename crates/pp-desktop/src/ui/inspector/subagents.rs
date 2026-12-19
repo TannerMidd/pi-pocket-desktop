@@ -138,7 +138,7 @@ pub(super) fn render_subagents_tab(
                         .min_w(0.0)
                         .gap(5.0)
                         .items_center()
-                        .child(icons::svg(&icons::CPU, 12.0, t.faint))
+                        .child(icons::svg(&icons::CPU, 12.0, t.faint).a11y_hidden())
                         .child(
                             text(format!("ROOM SUBAGENTS ({})", room_subs.len()))
                                 .font(k.ty.small_medium)
@@ -188,7 +188,7 @@ pub(super) fn render_subagents_tab(
                         .min_w(0.0)
                         .gap(5.0)
                         .items_center()
-                        .child(icons::svg(&icons::LAYERS, 12.0, t.faint))
+                        .child(icons::svg(&icons::LAYERS, 12.0, t.faint).a11y_hidden())
                         .child(
                             text(format!("WORKSPACE SUBAGENTS ({})", board_subs.len()))
                                 .font(k.ty.small_medium)
@@ -233,7 +233,7 @@ pub(super) fn render_subagents_tab(
                         .min_w(0.0)
                         .gap(5.0)
                         .items_center()
-                        .child(icons::svg(&icons::PULSE, 12.0, t.faint))
+                        .child(icons::svg(&icons::PULSE, 12.0, t.faint).a11y_hidden())
                         .child(
                             text(format!("RUNNING SESSIONS ({})", running_sessions.len()))
                                 .font(k.ty.small_medium)
@@ -304,6 +304,7 @@ fn row_open_icon_shortcut(
         .focusable(false)
         .a11y_hidden()
         .on_press(on_press)
+        .role("presentation")
         .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.muted).a11y_hidden())
 }
 
@@ -450,6 +451,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
         .on_press(move |st: &mut DesktopState| {
             st.open_subagent(cid);
         })
+        .role("group")
         .child(line_one);
 
     if !snippet.is_empty() {
@@ -598,6 +600,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
         .on_press(move |st: &mut DesktopState| {
             st.open_subagent(cid);
         })
+        .role("group")
         .child(line_one);
 
     if !snippet.is_empty() {
@@ -740,6 +743,7 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
         .on_press(move |st: &mut DesktopState| {
             st.select_session(sid);
         })
+        .role("group")
         .child(line_one)
         .child(
             col()

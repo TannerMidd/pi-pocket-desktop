@@ -81,6 +81,7 @@ pub(crate) enum View {
     PiSessions,
     SessionInstructions,
     ComposerBars,
+    Notifications,
 }
 
 /// Every view, for the `BUDGET_OTHER` guard.
@@ -114,6 +115,7 @@ const ALL_VIEWS: &[View] = &[
     View::PiSessions,
     View::SessionInstructions,
     View::ComposerBars,
+    View::Notifications,
 ];
 
 /// The views that the WP-40 totals cover, at both sizes.
@@ -175,6 +177,7 @@ fn view_state(view: View) -> DesktopState {
         View::PiSessions => modal(&mut st, ActiveModal::PiSessions),
         View::SessionInstructions => modal(&mut st, ActiveModal::SessionInstructions),
         View::ComposerBars => composer_bars(&mut st),
+        View::Notifications => modal(&mut st, ActiveModal::Notifications),
     }
     st
 }
@@ -568,7 +571,7 @@ const BUDGET_A11Y_6: PkgBudget = PkgBudget {
 const BUDGET_A11Y_7: PkgBudget = PkgBudget {
     prefixes: &["chg-", "changes-", "diff-", "open-", "revert-", "all", "All", "toggle"],
     rows: &[
-        (View::InspectorChanges, WIDE, budget(0, 5, 25, 0, 0, 0, 9)),
+        (View::InspectorChanges, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
@@ -583,10 +586,10 @@ const BUDGET_A11Y_8: PkgBudget = PkgBudget {
         "file-viewer-",
     ],
     rows: &[
-        (View::InspectorFiles, WIDE, budget(0, 0, 7, 0, 1, 0, 0)),
-        (View::InspectorPeople, WIDE, budget(0, 0, 3, 0, 0, 0, 5)),
-        (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 10)),
-        (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 10)),
+        (View::InspectorFiles, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPeople, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
@@ -594,8 +597,8 @@ const BUDGET_A11Y_8: PkgBudget = PkgBudget {
 const BUDGET_A11Y_9: PkgBudget = PkgBudget {
     prefixes: &["browser-", "design-"],
     rows: &[
-        (View::InspectorBrowser, WIDE, budget(0, 0, 4, 0, 0, 0, 6)),
-        (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 16)),
+        (View::InspectorBrowser, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
@@ -611,21 +614,21 @@ const BUDGET_A11Y_10: PkgBudget = PkgBudget {
         "team-row-",
     ],
     rows: &[
-        (View::Session, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::Session, SMALL, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::SidebarSelect, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorFiles, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorChanges, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorPeople, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorPeeks, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorBrowser, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorPip, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::SubagentsBoard, WIDE, budget(0, 0, 1, 0, 0, 0, 13)),
-        (View::TeamBar, WIDE, budget(0, 0, 11, 0, 0, 0, 10)),
-        (View::ComposerBars, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
+        (View::Session, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Session, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::SidebarSelect, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorFiles, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorChanges, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPeople, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPeeks, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorBrowser, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPip, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::SubagentsBoard, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::TeamBar, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::ComposerBars, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
@@ -640,9 +643,9 @@ const BUDGET_A11Y_11: PkgBudget = PkgBudget {
         "family-scope-",
     ],
     rows: &[
-        (View::RunningBoard, WIDE, budget(0, 5, 9, 0, 0, 0, 3)),
-        (View::RunningBoard, SMALL, budget(0, 5, 9, 0, 0, 0, 3)),
-        (View::SessionIndex, WIDE, budget(0, 4, 0, 0, 0, 0, 0)),
+        (View::RunningBoard, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::RunningBoard, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::SessionIndex, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
@@ -661,8 +664,8 @@ const BUDGET_A11Y_12: PkgBudget = PkgBudget {
 const BUDGET_A11Y_13: PkgBudget = PkgBudget {
     prefixes: &["look-card-", "pal-card-", "mem-", "appearance-"],
     rows: &[
-        (View::Appearance, WIDE, budget(0, 9, 9, 0, 0, 0, 13)),
-        (View::Memory, WIDE, budget(0, 7, 9, 0, 0, 0, 0)),
+        (View::Appearance, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Memory, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
@@ -699,26 +702,26 @@ const BUDGET_A11Y_15: PkgBudget = PkgBudget {
 const BUDGET_A11Y_16: PkgBudget = PkgBudget {
     prefixes: &["topbar-branch-", "topbar-worktree-", "status-"],
     rows: &[
-        (View::Home, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
-        (View::Home, SMALL, budget(0, 0, 2, 0, 0, 0, 0)),
-        (View::Session, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::Session, SMALL, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::RunningBoard, WIDE, budget(0, 0, 5, 0, 0, 0, 0)),
-        (View::RunningBoard, SMALL, budget(0, 0, 5, 0, 0, 0, 0)),
-        (View::SidebarSelect, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorFiles, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorChanges, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorPeople, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorPeeks, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorSubagents, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorRunning, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorBrowser, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorPip, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::InspectorDesign, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::SubagentsBoard, WIDE, budget(0, 0, 5, 0, 0, 0, 0)),
-        (View::SessionIndex, WIDE, budget(0, 0, 5, 0, 0, 0, 0)),
-        (View::TeamBar, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
-        (View::ComposerBars, WIDE, budget(0, 0, 7, 0, 0, 0, 0)),
+        (View::Home, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Home, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Session, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Session, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::RunningBoard, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::RunningBoard, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::SidebarSelect, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorFiles, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorChanges, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPeople, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPeeks, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorBrowser, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPip, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::SubagentsBoard, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::SessionIndex, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::TeamBar, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::ComposerBars, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
@@ -785,6 +788,7 @@ const BUDGET_OTHER: &[Row] = &[
     (View::PiSessions, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::SessionInstructions, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::ComposerBars, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
+    (View::Notifications, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
 ];
 // BUDGETS-END
 

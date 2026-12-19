@@ -410,6 +410,10 @@ fn main() {
     // Wayland `app_id` and X11 `WM_CLASS`: docks match the window to `pi-pocket-desktop.desktop`.
     // Rune ignores it on macOS and Windows.
     rune::set_app_id(notify::APP_ID);
+    // Windows: the window and the taskbar show icon 1 of the .exe (build.rs links it), not
+    // Windows' generic window icon (WIN-ICON).
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
     let cfg = LaunchConfig::from_env_and_args();
     file_dialogs::start_probe();
     build_app(cfg).run();

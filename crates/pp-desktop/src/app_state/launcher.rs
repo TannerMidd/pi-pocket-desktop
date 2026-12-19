@@ -407,6 +407,9 @@ impl DesktopState {
                 self.app.active_modal = Some(ActiveModal::Hooks);
                 self.dispatch(AppAction::LoadHooks);
             }
+            "notifications" => {
+                self.app.active_modal = Some(ActiveModal::Notifications);
+            }
             "relay" => {
                 crate::ui::sheets_relay::open_relay_sheet(self);
             }

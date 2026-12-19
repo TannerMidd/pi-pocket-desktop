@@ -80,6 +80,10 @@ impl DesktopState {
                 self.run_named_action("hooks");
                 true
             }
+            "notifications" => {
+                self.run_named_action("notifications");
+                true
+            }
             "pip" => {
                 self.run_named_action("toggle-pip");
                 true

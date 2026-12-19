@@ -309,6 +309,19 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             t,
             |st: &mut DesktopState| st.run_named_action("hooks"),
         ))
+        .child(render_tool_row(
+            "tool-notifications",
+            &icons::PULSE,
+            "Notifications",
+            if s.app.notify_prefs.enabled {
+                "OS alerts on this device"
+            } else {
+                "Off on this device"
+            },
+            ToolTrailing::None,
+            t,
+            |st: &mut DesktopState| st.run_named_action("notifications"),
+        ))
         .children(crate::ui::sheets_relay::render_relay_tool_row(s, t))
         .children(crate::ui::sheets_sandbox::render_sandbox_tool_row(s, t))
         .child(render_tool_row(

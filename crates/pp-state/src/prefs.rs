@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,16 @@ pub const MAX_SCOPED_UNREAD: usize = 1_000;
 /// Most pinned sessions kept in user order for one scope (P-016).
 pub const MAX_SCOPED_PINS: usize = 1_000;
 
+/// Most sidebar fold-state keys kept for one scope (X-329).
+pub const MAX_SCOPED_CLOSED_GROUPS: usize = 512;
+
+/// Prefix of sidebar fold keys stored in [`crate::AppState::expanded_groups`] (X-329).
+pub const SIDEBAR_GROUP_KEY_PREFIX: &str = "sb-";
+
+/// Key stored in [`ScopedPrefs::closed_groups`] when Priority's Quiet group (which starts
+/// folded by default) was opened by the user (web `!key` convention, X-329).
+pub const QUIET_OPEN_PREF_KEY: &str = "!sb-group:quiet";
+
 /// Most scopes kept in the file: the newest stay (X-154).
 pub const MAX_PREF_SCOPES: usize = 32;
 
@@ -31,6 +41,9 @@ pub const MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN: usize = 200;
 
 /// Most per-kind entry presentation modes kept (web `MODE_LIMIT`, X-175).
 pub const MAX_PRESENTATION_MODES: usize = 256;
+
+/// Most status line slot ids kept in `status_order` / `status_hidden` (P-116).
+pub const MAX_STATUS_SLOTS: usize = 64;
 
 /// `true` when `mode` is one of the web's `PRESENTATION_MODES` (`open`, `folded`, `hidden`).
 pub fn is_valid_presentation_mode(mode: &str) -> bool {
@@ -272,6 +285,10 @@ pub struct ScopedPrefs {
     /// Pinned sessions in user order for this server and person (P-016).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_sessions: Vec<ConversationId>,
+    /// Sidebar fold state for this server and person (web `pocket.closedGroups`, X-329):
+    /// `"sb-*"` keys mark folded groups; `"!sb-group:quiet"` marks Quiet opened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_groups: Vec<String>,
 }
 
 fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
@@ -279,6 +296,21 @@ fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
     list.retain(|id| seen.insert(*id));
     if list.len() > MAX_SCOPED_PINS {
         list.truncate(MAX_SCOPED_PINS);
+    }
+}
+
+fn trim_closed_groups(list: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::with_capacity(list.len());
+    list.retain(|key| {
+        let valid = key.starts_with(SIDEBAR_GROUP_KEY_PREFIX)
+            || key
+                .strip_prefix('!')
+                .is_some_and(|rest| rest.starts_with(SIDEBAR_GROUP_KEY_PREFIX));
+        valid && seen.insert(key.clone())
+    });
+    if list.len() > MAX_SCOPED_CLOSED_GROUPS {
+        let excess = list.len() - MAX_SCOPED_CLOSED_GROUPS;
+        list.drain(0..excess);
     }
 }
 
@@ -294,6 +326,7 @@ impl ScopedPrefs {
             && self.viewed_diff_keys.is_empty()
             && self.look.is_none()
             && self.pinned_sessions.is_empty()
+            && self.closed_groups.is_empty()
     }
 
     /// `true` when `origin` is a bare `scheme://host:port` origin and `person` is set, so the
@@ -315,6 +348,7 @@ impl ScopedPrefs {
         keep_last(&mut self.viewed_diffs, MAX_SCOPED_VIEWED);
         keep_last(&mut self.viewed_diff_keys, MAX_SCOPED_VIEWED);
         dedup_pinned_in_order(&mut self.pinned_sessions);
+        trim_closed_groups(&mut self.closed_groups);
         self.attachments.retain(|_, list| {
             list.retain(|a| !a.path.is_empty());
             !list.is_empty()
@@ -404,6 +438,48 @@ where
         .as_str()
         .and_then(QuoteStyle::from_id)
         .unwrap_or_default())
+}
+
+/// Per-device OS notification settings (`web/notify.js`, P-165, owner decision A6).
+/// Every switch defaults to `true`, matching `pi-pocket/src/server/push.ts` `DEFAULT_PREFS`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyPrefs {
+    /// Master switch: "Notifications on this device".
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// "Pi finished": runs you took part in.
+    #[serde(default = "default_true")]
+    pub done: bool,
+    /// "Approvals": Lancet Guard prompts, ask questions, and waiting cards.
+    #[serde(default = "default_true")]
+    pub approval: bool,
+    /// "Waiting to retry": waits 10+ minutes to retry.
+    #[serde(default = "default_true")]
+    pub limit: bool,
+    /// "Stalled work": subagent or linked session hits its stall limit.
+    #[serde(default = "default_true")]
+    pub stalled: bool,
+    /// "Mentions": when someone @mentions you in a chat.
+    #[serde(default = "default_true")]
+    pub mention: bool,
+    /// "Chat messages": in sessions you take part in.
+    #[serde(default = "default_true")]
+    pub chat: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            done: true,
+            approval: true,
+            limit: true,
+            stalled: true,
+            mention: true,
+            chat: true,
+        }
+    }
 }
 
 /// Persistent local desktop preferences saved to `~/.config/pi-pocket-rune/prefs.json`.
@@ -533,6 +609,12 @@ pub struct LocalPrefs {
     /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
     #[serde(default, deserialize_with = "deserialize_quote_style")]
     pub quote_style: QuoteStyle,
+    /// Custom order of status line slot ids (`web/slots.js` `layout.status.order`, P-116).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status_order: Vec<String>,
+    /// Hidden status line slot ids (`web/slots.js` `layout.status.hidden`, P-116).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub status_hidden: BTreeSet<String>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -560,6 +642,9 @@ pub struct LocalPrefs {
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
+    /// Per-device OS notification settings (P-165, owner decision A6).
+    #[serde(default)]
+    pub notify: NotifyPrefs,
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
@@ -661,6 +746,8 @@ impl Default for LocalPrefs {
             quote_reply: true,
             ask_pip_quote: true,
             quote_style: QuoteStyle::default(),
+            status_order: Vec::new(),
+            status_hidden: BTreeSet::new(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -686,6 +773,7 @@ impl Default for LocalPrefs {
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
+            notify: NotifyPrefs::default(),
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
@@ -827,6 +915,7 @@ impl LocalPrefs {
         prefs.trim_scopes();
         prefs.trim_dismissed_extension_notices();
         prefs.trim_presentation_mode();
+        prefs.trim_status_slots();
         prefs
     }
 
@@ -859,6 +948,7 @@ impl LocalPrefs {
         normalized.trim_scopes();
         normalized.trim_dismissed_extension_notices();
         normalized.trim_presentation_mode();
+        normalized.trim_status_slots();
         let bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
@@ -995,6 +1085,31 @@ impl LocalPrefs {
     /// caps the ordered map to [`MAX_PRESENTATION_MODES`] newest entries (X-175, X-268).
     fn trim_presentation_mode(&mut self) {
         self.presentation_mode.trim();
+    }
+
+    /// Trims, deduplicates, and caps `status_order` and `status_hidden` while preserving
+    /// first-seen order and unknown future/extension slot ids (P-116).
+    fn trim_status_slots(&mut self) {
+        let mut deduped = Vec::with_capacity(self.status_order.len());
+        for raw in &self.status_order {
+            let id = raw.trim();
+            if !id.is_empty() && !deduped.iter().any(|existing: &String| existing == id) {
+                deduped.push(id.to_string());
+                if deduped.len() >= MAX_STATUS_SLOTS {
+                    break;
+                }
+            }
+        }
+        self.status_order = deduped;
+
+        self.status_hidden = self
+            .status_hidden
+            .iter()
+            .map(|raw| raw.trim())
+            .filter(|id| !id.is_empty())
+            .take(MAX_STATUS_SLOTS)
+            .map(str::to_string)
+            .collect();
     }
 }
 
@@ -1560,6 +1675,166 @@ mod tests {
         assert!(!unknown.ask_pip_quote);
         assert_eq!(unknown.quote_style, QuoteStyle::Fade);
         assert!(!dir.join("prefs.json.bak").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn b2_21c_prefs_default_all_on_and_old_file_loads() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-b221c-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        // Defaults: master switch and all 6 kinds on (`src/server/push.ts:34`).
+        let defaults = LocalPrefs::default();
+        assert_eq!(defaults.notify, NotifyPrefs::default());
+        assert!(defaults.notify.enabled);
+        assert!(defaults.notify.done);
+        assert!(defaults.notify.approval);
+        assert!(defaults.notify.limit);
+        assert!(defaults.notify.stalled);
+        assert!(defaults.notify.mention);
+        assert!(defaults.notify.chat);
+
+        let raw: serde_json::Value =
+            serde_json::to_value(&defaults).expect("LocalPrefs serializes");
+        let notify = raw
+            .get("notify")
+            .and_then(|v| v.as_object())
+            .expect("B2-21c: LocalPrefs must have a `notify` object (P-165)");
+        for key in ["enabled", "done", "approval", "limit", "stalled", "mention", "chat"] {
+            assert_eq!(
+                notify.get(key),
+                Some(&serde_json::Value::Bool(true)),
+                "B2-21c: notify.{key} must default to true"
+            );
+        }
+
+        // An old prefs.json without `notify` loads with every switch on and writes no .bak.
+        fs::write(&path, br#"{"themeId":"gruvbox"}"#).unwrap();
+        let from_old = LocalPrefs::load_from(&path);
+        assert_eq!(from_old.notify, NotifyPrefs::default());
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // A partial `notify` object keeps omitted fields on.
+        fs::write(&path, br#"{"notify":{"done":false,"mention":false}}"#).unwrap();
+        let partial = LocalPrefs::load_from(&path);
+        assert!(partial.notify.enabled);
+        assert!(!partial.notify.done);
+        assert!(partial.notify.approval);
+        assert!(partial.notify.limit);
+        assert!(partial.notify.stalled);
+        assert!(!partial.notify.mention);
+        assert!(partial.notify.chat);
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // Round-trip save/load preserves non-default settings.
+        let custom = LocalPrefs {
+            notify: NotifyPrefs {
+                enabled: false,
+                done: false,
+                approval: true,
+                limit: false,
+                stalled: false,
+                mention: true,
+                chat: false,
+            },
+            ..LocalPrefs::default()
+        };
+        custom.save_to(&path).expect("save custom notify prefs");
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.notify, custom.notify);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn b3_29d_prefs_status_slots_load_save_and_old_file() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-b329d-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        // Old prefs.json without statusOrder / statusHidden loads cleanly without writing .bak.
+        fs::write(&path, br#"{"themeId":"gruvbox"}"#).unwrap();
+        let from_old = LocalPrefs::load_from(&path);
+        assert_eq!(from_old.theme_id, "gruvbox");
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // Custom statusOrder / statusHidden round-trip through JSON, trimming whitespace and
+        // deduplicating order while keeping first-seen order and unknown future/extension ids.
+        fs::write(
+            &path,
+            br#"{"statusOrder":[" core:spend ","core:cache","core:spend","  ","ext:demo:pill"],"statusHidden":["core:cache","  ","desktop:help"]}"#,
+        )
+        .unwrap();
+        let loaded = LocalPrefs::load_from(&path);
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        let saved_path = dir.join("prefs-roundtrip.json");
+        loaded.save_to(&saved_path).expect("save status slot prefs");
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&saved_path).unwrap()).expect("saved json parses");
+        let order = raw
+            .get("statusOrder")
+            .and_then(|v| v.as_array())
+            .expect("B3-29d: LocalPrefs must persist `statusOrder` (P-116)");
+        let order_strs: Vec<&str> = order.iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(
+            order_strs,
+            vec!["core:spend", "core:cache", "ext:demo:pill"],
+            "B3-29d: statusOrder must preserve order, trim, and deduplicate"
+        );
+        let hidden = raw
+            .get("statusHidden")
+            .and_then(|v| v.as_array())
+            .expect("B3-29d: LocalPrefs must persist `statusHidden` (P-116)");
+        let hidden_strs: Vec<&str> = hidden.iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(
+            hidden_strs,
+            vec!["core:cache", "desktop:help"],
+            "B3-29d: statusHidden must persist non-empty ids in sorted order"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a11y26_x329_scoped_closed_groups_roundtrip_and_trim() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-a11y26-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        let mut prefs = LocalPrefs::default();
+        prefs
+            .scope_mut("http://127.0.0.1:4001", "alice")
+            .closed_groups = vec![
+            "sb-bucket:today".into(),
+            "sb-folder:/work/app".into(),
+            "sb-bucket:today".into(),
+            QUIET_OPEN_PREF_KEY.into(),
+            "42:ag-1".into(),
+            String::new(),
+        ];
+        prefs.save_to(&path).expect("save closed_groups prefs");
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("\"closedGroups\""),
+            "X-329: ScopedPrefs must serialize closed_groups as camelCase `closedGroups`"
+        );
+        let loaded = LocalPrefs::load_from(&path);
+        let scope = loaded
+            .scope("http://127.0.0.1:4001", "alice")
+            .expect("scope kept");
+        assert_eq!(
+            scope.closed_groups,
+            vec![
+                "sb-bucket:today".to_string(),
+                "sb-folder:/work/app".to_string(),
+                QUIET_OPEN_PREF_KEY.to_string(),
+            ],
+            "X-329: closed_groups must deduplicate and drop non-sidebar keys"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

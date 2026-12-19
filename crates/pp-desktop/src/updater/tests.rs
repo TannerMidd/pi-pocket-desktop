@@ -553,7 +553,7 @@ fn upd_appimage_swap_keeps_the_old_file_until_the_new_one_is_verified() {
     let ApplyOutcome::RestartInto(cmd) = outcome else {
         panic!("an AppImage restarts into the new file: {outcome:?}");
     };
-    assert_eq!(cmd.args.last().map(String::as_str), app.to_str());
+    assert_eq!(cmd.args.get(4).map(String::as_str), app.to_str());
     assert_eq!(std::fs::read(&app).expect("app"), new_bytes, "the new file is in place");
     assert_eq!(
         std::fs::read(dir.join("Pi_Pocket.AppImage.old")).expect("old kept"),
@@ -914,5 +914,41 @@ fn upd_fix1_refused_download_is_deleted_manual_keeps_it() {
         }
         std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(0o755)).expect("rw");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PR2-ROWS (i): the AppImage restart gives the app its own arguments again, each as 1 argument,
+/// so an app started with `--url` comes back to the same server.
+#[cfg(unix)]
+#[test]
+fn upd_pr2_appimage_restart_keeps_the_launch_arguments() {
+    let dir = test_dir("restart-args");
+    let out = dir.join("args");
+    let app = dir.join("app.sh");
+    std::fs::write(
+        &app,
+        format!("#!/bin/sh\nfor a; do printf '%s\\n' \"$a\"; done > '{}'\n", out.display()),
+    )
+    .expect("app");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let launch = vec![
+        "--url".to_string(),
+        "http://h:1/a b".to_string(),
+        "$(touch x)".to_string(),
+    ];
+    let mut cmd = apply_linux::restart_command(&app, &launch);
+    // A PID that is not alive, so the line does not wait.
+    cmd.args[3] = "999999999".into();
+    let status = std::process::Command::new(&cmd.program)
+        .args(&cmd.args)
+        .status()
+        .expect("run");
+    assert!(status.success());
+    let got = std::fs::read_to_string(&out).expect("the app ran");
+    assert_eq!(got.lines().collect::<Vec<_>>(), launch);
+    assert!(!dir.join("x").exists() && !std::path::Path::new("x").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

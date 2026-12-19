@@ -396,7 +396,8 @@ async fn handle_command(
         | BackendCommand::UnacceptDesignFinding { .. }
         | BackendCommand::LoadDesignSystem { .. }
         | BackendCommand::RunDesignCheck { .. }
-        | BackendCommand::FixDesignExact { .. }) => {
+        | BackendCommand::FixDesignExact { .. }
+        | BackendCommand::SaveDesignSystem { .. }) => {
             cmd_design::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: agy ─────────────────────────────────────────────────────

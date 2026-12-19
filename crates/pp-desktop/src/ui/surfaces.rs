@@ -256,7 +256,13 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
                 .fill(t.brand_soft)
                 .border(1.0, t.brand.alpha(0.35));
             if surface.waiting {
-                pill = pill.child(el().size(5.5, 5.5).radius(t.r_pill).fill(t.brand));
+                pill = pill.child(
+                    el().key(format!("{pane_key}-surf-{}-waiting-dot", surface.id))
+                        .size(5.5, 5.5)
+                        .radius(t.r_pill)
+                        .fill(t.brand)
+                        .outline(3.0, 0.0, t.brand_soft),
+                );
             }
             pill.child(
                 text("Open")
@@ -1585,8 +1591,9 @@ fn render_status(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
         .map(|e| text_of(&eval_expr(e, ctx.scope)))
         .unwrap_or_else(|| "idle".to_string());
 
+    let is_running = raw_state == "running";
     let (dot_color, state_word) = match raw_state.as_str() {
-        "running" => (ctx.t.link, "Running"),
+        "running" => (ctx.t.brand, "Running"),
         "ok" => (ctx.t.ok, "OK"),
         "warn" => (ctx.t.warn, "Warning"),
         "error" => (ctx.t.err, "Error"),
@@ -1607,12 +1614,21 @@ fn render_status(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(0.0, 1.0) as f32);
 
+    let mut status_dot = el()
+        .key(ctx.key(comp_id, "status-dot"))
+        .size(8.0, 8.0)
+        .radius(ctx.t.r_pill)
+        .fill(dot_color);
+    if is_running {
+        status_dot = status_dot.outline(3.0, 0.0, ctx.t.brand_soft);
+    }
+
     let mut top = row()
         .w_full()
         .min_w(0.0)
         .gap(8.0)
         .items_center()
-        .child(el().size(8.0, 8.0).radius(ctx.t.r_pill).fill(dot_color))
+        .child(status_dot)
         .child(
             col().grow(1.0).min_w(0.0).child(
                 text(if label.is_empty() {

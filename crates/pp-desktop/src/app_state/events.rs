@@ -1440,7 +1440,15 @@ impl DesktopState {
                 {
                     self.design.system_selected_mode = sys.modes.first().cloned();
                 }
+                if let Some(draft) = self.design.system_drafts.get_mut(&conv_id)
+                    && let Some(sys) = response.system.as_ref()
+                    && std::mem::take(&mut draft.reload_keeps_edits)
+                    && draft.has_edits()
+                {
+                    draft.base_revision = (!sys.revision.is_empty()).then(|| sys.revision.clone());
+                }
                 self.design.system_by_room.insert(conv_id, response);
+                self.prune_design_system_fields(conv_id);
             }
             BackendEvent::DesignSystemFailed { conv_id, error } => {
                 if self.app.active_session == Some(conv_id) {
@@ -1470,6 +1478,31 @@ impl DesktopState {
                     self.design.check_loading = false;
                     self.design.check_error = Some(error);
                 }
+            }
+            BackendEvent::DesignSystemSaved {
+                conv_id,
+                kind,
+                base_revision,
+                system,
+            } => {
+                self.design_system_saved(conv_id, kind, base_revision, *system);
+            }
+            BackendEvent::DesignSystemSaveRefused {
+                conv_id,
+                kind,
+                error,
+                problems,
+            } => {
+                let status = super::design::DesignSaveStatus::Refused { error, problems };
+                self.design_system_save_failed(conv_id, kind, status);
+            }
+            BackendEvent::DesignSystemSaveConflict {
+                conv_id,
+                kind,
+                error,
+            } => {
+                let status = super::design::DesignSaveStatus::Conflict { message: error };
+                self.design_system_save_failed(conv_id, kind, status);
             }
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.

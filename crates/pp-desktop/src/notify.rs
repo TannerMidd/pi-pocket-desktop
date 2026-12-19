@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pp_protocol::types::{ConversationId, EmbedderApproval, EmbedderNotifyEvent, SessionListItem};
+use pp_state::NotifyPrefs;
 
 /// The app id: the desktop entry (`pi-pocket-desktop.desktop`) on Linux, the `AppUserModelID`
 /// on Windows.
@@ -84,14 +85,20 @@ impl NotifyKind {
         }
     }
 
-    /// Whether the desktop shows this kind as an OS notification: approvals, questions, cards
-    /// that wait for a person, finished runs, and mentions. Chat, limit, and stalled messages
-    /// show only as notices in the app.
-    pub fn posts(self) -> bool {
-        matches!(
-            self,
-            Self::Approval | Self::Question | Self::Card | Self::Done | Self::Mention
-        )
+    /// Whether the desktop shows this kind as an OS notification under `prefs`: approvals,
+    /// questions, cards that wait for a person, finished runs, and mentions — when the master
+    /// switch and that kind's switch are on. Chat, limit, and stalled messages show only as
+    /// notices in the app.
+    pub fn posts(self, prefs: &NotifyPrefs) -> bool {
+        if !prefs.enabled {
+            return false;
+        }
+        match self {
+            Self::Approval | Self::Question | Self::Card => prefs.approval,
+            Self::Done => prefs.done,
+            Self::Mention => prefs.mention,
+            Self::Chat | Self::Limit | Self::Stalled | Self::Other => false,
+        }
     }
 
     /// Whether it waits for a person to act: it posts as time-sensitive.
@@ -318,15 +325,20 @@ impl Verdict {
 }
 
 /// The desktop's rules for one event, with the reason.
-pub fn notify_verdict(event: &NotifyEvent, window_focused: bool, connected_at: u64) -> Verdict {
-    if !event.kind.posts() {
-        Verdict::Kind
-    } else if event.title.is_empty() && event.body.is_empty() {
+pub fn notify_verdict(
+    event: &NotifyEvent,
+    window_focused: bool,
+    connected_at: u64,
+    prefs: &NotifyPrefs,
+) -> Verdict {
+    if event.title.is_empty() && event.body.is_empty() {
         Verdict::Empty
     } else if event.archived {
         Verdict::Archived
     } else if event.at() < connected_at {
         Verdict::Stale
+    } else if !event.kind.posts(prefs) {
+        Verdict::Kind
     } else if window_focused {
         Verdict::Focused
     } else {
@@ -335,12 +347,17 @@ pub fn notify_verdict(event: &NotifyEvent, window_focused: bool, connected_at: u
 }
 
 /// Whether `event` becomes an OS notification: only an approval, a question, a waiting card, a
-/// finished run, or a mention; never while the window has focus; never for an archived session
-/// or for something that happened before `connected_at` (ms since the epoch, the first connect to
-/// this server).
+/// finished run, or a mention when allowed by `prefs`; never while the window has focus; never
+/// for an archived session or for something that happened before `connected_at` (ms since the
+/// epoch, the first connect to this server).
 #[cfg(test)]
-pub fn should_notify(event: &NotifyEvent, window_focused: bool, connected_at: u64) -> bool {
-    notify_verdict(event, window_focused, connected_at) == Verdict::Post
+pub fn should_notify(
+    event: &NotifyEvent,
+    window_focused: bool,
+    connected_at: u64,
+    prefs: &NotifyPrefs,
+) -> bool {
+    notify_verdict(event, window_focused, connected_at, prefs) == Verdict::Post
 }
 
 /// One OS notification to post.
@@ -676,11 +693,16 @@ impl NotifyCenter {
 
     /// Applies the rules to `event` and posts it when they allow; before the first connect
     /// nothing posts.
-    pub fn handle(&mut self, event: &NotifyEvent, window_focused: bool) -> Verdict {
+    pub fn handle(
+        &mut self,
+        event: &NotifyEvent,
+        window_focused: bool,
+        prefs: &NotifyPrefs,
+    ) -> Verdict {
         let Some(connected_at) = self.connected_at else {
             return Verdict::Stale;
         };
-        let verdict = notify_verdict(event, window_focused, connected_at);
+        let verdict = notify_verdict(event, window_focused, connected_at, prefs);
         if verdict == Verdict::Post && self.notifier.post_notice(&event.notice()) {
             self.posted.insert(
                 event.id.clone(),
@@ -691,6 +713,34 @@ impl NotifyCenter {
             );
         }
         verdict
+    }
+
+    /// Posts 1 local test notification through the installed [`Notifier`] (P-165), bypassing
+    /// window-focus and kind filters so the person can check OS delivery while viewing the
+    /// Notifications sheet. Returns `false` when notifications on this device are off or the
+    /// system refused the post.
+    pub fn post_test(&mut self, user_name: &str, prefs: &NotifyPrefs) -> bool {
+        if !prefs.enabled {
+            return false;
+        }
+        let body = if user_name.trim().is_empty() {
+            "Notifications work on this device.".to_string()
+        } else {
+            format!("Notifications work on this device, {}.", user_name.trim())
+        };
+        let notice = OsNotice::new("test", APP_NAME, &body, None).url("/");
+        if self.notifier.post_notice(&notice) {
+            self.posted.insert(
+                notice.id,
+                Posted {
+                    kind: NotifyKind::Other,
+                    conversation_id: None,
+                },
+            );
+            true
+        } else {
+            false
+        }
     }
 
     /// Takes back notification `id` (for example [`approval_tag`] when the approval is answered).
@@ -858,6 +908,7 @@ mod tests {
 
     #[test]
     fn only_approvals_questions_cards_runs_and_mentions_post() {
+        let all = NotifyPrefs::default();
         let posting: Vec<NotifyKind> = [
             NotifyKind::Approval,
             NotifyKind::Question,
@@ -870,7 +921,7 @@ mod tests {
             NotifyKind::Other,
         ]
         .into_iter()
-        .filter(|k| k.posts())
+        .filter(|k| k.posts(&all))
         .collect();
         assert_eq!(
             posting,
@@ -883,9 +934,9 @@ mod tests {
             ]
         );
         let chat = event("Alex · Deploy", "/s/3?chat=1", "chat-3", "normal");
-        assert_eq!(notify_verdict(&chat, false, CONNECTED), Verdict::Kind);
+        assert_eq!(notify_verdict(&chat, false, CONNECTED, &all), Verdict::Kind);
         let limit = event("Waiting to retry · Deploy", "/s/3", "limit-3", "normal");
-        assert!(!should_notify(&limit, false, CONNECTED));
+        assert!(!should_notify(&limit, false, CONNECTED, &all));
     }
 
     #[test]
@@ -927,34 +978,36 @@ mod tests {
 
     #[test]
     fn the_rules_skip_focus_archive_old_and_empty_events() {
+        let all = NotifyPrefs::default();
         let live = approval();
-        assert!(should_notify(&live, false, CONNECTED));
-        assert_eq!(notify_verdict(&live, true, CONNECTED), Verdict::Focused);
+        assert!(should_notify(&live, false, CONNECTED, &all));
+        assert_eq!(notify_verdict(&live, true, CONNECTED, &all), Verdict::Focused);
 
         let mut archived = done(3);
         archived.archived = true;
         assert_eq!(
-            notify_verdict(&archived, false, CONNECTED),
+            notify_verdict(&archived, false, CONNECTED, &all),
             Verdict::Archived
         );
 
         let mut old = done(3);
         old.occurred_at = Some(CONNECTED - 1);
-        assert_eq!(notify_verdict(&old, false, CONNECTED), Verdict::Stale);
+        assert_eq!(notify_verdict(&old, false, CONNECTED, &all), Verdict::Stale);
         assert!(!Verdict::Stale.is_news());
 
         let mut fresh = done(3);
         fresh.occurred_at = Some(CONNECTED);
-        assert!(should_notify(&fresh, false, CONNECTED));
-        assert!(notify_verdict(&fresh, true, CONNECTED).is_news());
+        assert!(should_notify(&fresh, false, CONNECTED, &all));
+        assert!(notify_verdict(&fresh, true, CONNECTED, &all).is_news());
 
         let empty =
             NotifyEvent::from_embedder(&embedder(" ", " ", "/s/3", "done-3", ""), CONNECTED);
-        assert_eq!(notify_verdict(&empty, false, CONNECTED), Verdict::Empty);
+        assert_eq!(notify_verdict(&empty, false, CONNECTED, &all), Verdict::Empty);
     }
 
     #[test]
     fn the_session_list_dates_and_archives_events() {
+        let all = NotifyPrefs::default();
         // L-018: a run of an archived session that ended before the connect is old news.
         let mut legacy = session(3);
         legacy.archived = Some(true);
@@ -962,13 +1015,13 @@ mod tests {
         let ev = done(3).with_sessions(std::slice::from_ref(&legacy));
         assert!(ev.archived);
         assert_eq!(ev.occurred_at, Some(CONNECTED - 2_000));
-        assert!(!should_notify(&ev, false, CONNECTED));
+        assert!(!should_notify(&ev, false, CONNECTED, &all));
 
         // A run that ended before the connect, whose "finished" push came after it.
         let mut ended = session(4);
         ended.ended_at = Some(CONNECTED - 1_500);
         assert_eq!(
-            notify_verdict(&done(4).with_session(Some(&ended)), false, CONNECTED),
+            notify_verdict(&done(4).with_session(Some(&ended)), false, CONNECTED, &all),
             Verdict::Stale
         );
 
@@ -977,7 +1030,8 @@ mod tests {
         assert!(should_notify(
             &done(4).with_session(Some(&ended)),
             false,
-            CONNECTED
+            CONNECTED,
+            &all
         ));
 
         // An approval is dated only by its own brief.
@@ -1003,8 +1057,9 @@ mod tests {
 
     #[test]
     fn an_approval_in_an_unfocused_window_posts_one_notification() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
-        assert_eq!(center.handle(&approval(), false), Verdict::Post);
+        assert_eq!(center.handle(&approval(), false, &all), Verdict::Post);
         let posted = fake.posted();
         assert_eq!(posted.len(), 1);
         let n = &posted[0];
@@ -1018,25 +1073,27 @@ mod tests {
 
     #[test]
     fn a_focused_window_posts_nothing() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
-        assert_eq!(center.handle(&approval(), true), Verdict::Focused);
-        assert_eq!(center.handle(&done(3), true), Verdict::Focused);
+        assert_eq!(center.handle(&approval(), true, &all), Verdict::Focused);
+        assert_eq!(center.handle(&done(3), true, &all), Verdict::Focused);
         assert!(fake.posted().is_empty());
     }
 
     #[test]
     fn archived_and_old_completions_post_nothing() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
         let mut legacy = session(3);
         legacy.archived = Some(true);
         assert_eq!(
-            center.handle(&done(3).with_session(Some(&legacy)), false),
+            center.handle(&done(3).with_session(Some(&legacy)), false, &all),
             Verdict::Archived
         );
         let mut ended = session(4);
         ended.ended_at = Some(CONNECTED - 1);
         assert_eq!(
-            center.handle(&done(4).with_session(Some(&ended)), false),
+            center.handle(&done(4).with_session(Some(&ended)), false, &all),
             Verdict::Stale
         );
         assert!(fake.posted().is_empty());
@@ -1044,24 +1101,26 @@ mod tests {
 
     #[test]
     fn nothing_posts_before_the_first_connect_and_a_reconnect_keeps_it() {
+        let all = NotifyPrefs::default();
         let fake = Arc::new(FakeNotifier::new());
         let mut center = NotifyCenter::new(fake.clone());
-        assert_eq!(center.handle(&approval(), false), Verdict::Stale);
+        assert_eq!(center.handle(&approval(), false, &all), Verdict::Stale);
         center.connected(CONNECTED);
         center.connected(CONNECTED + 60_000);
         assert_eq!(center.connected_at(), Some(CONNECTED));
-        assert_eq!(center.handle(&approval(), false), Verdict::Post);
+        assert_eq!(center.handle(&approval(), false, &all), Verdict::Post);
         assert_eq!(fake.posted().len(), 1);
     }
 
     #[test]
     fn a_click_opens_the_session() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
         let clicks: Arc<Mutex<Vec<NotifyClick>>> = Arc::default();
         let sink = clicks.clone();
         fake.set_click_handler(Arc::new(move |click| sink.lock().unwrap().push(click)));
-        center.handle(&approval(), false);
-        center.handle(&event("Pi finished", "/?pip=1", "done-40", "normal"), false);
+        center.handle(&approval(), false, &all);
+        center.handle(&event("Pi finished", "/?pip=1", "done-40", "normal"), false, &all);
 
         assert!(fake.click("approval-a1", None));
         assert!(fake.click("done-40", None));
@@ -1095,11 +1154,12 @@ mod tests {
 
     #[test]
     fn a_newer_notification_with_the_same_tag_replaces_the_older() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
-        center.handle(&done(3), false);
+        center.handle(&done(3), false, &all);
         let mut again = done(3);
         again.title = "Pi stopped with an error · Deploy".into();
-        center.handle(&again, false);
+        center.handle(&again, false, &all);
         let shown = fake.shown();
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].title, "Pi stopped with an error · Deploy");
@@ -1108,10 +1168,11 @@ mod tests {
 
     #[test]
     fn opening_a_session_withdraws_its_notifications() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
-        center.handle(&approval(), false);
-        center.handle(&done(12), false);
-        center.handle(&done(3), false);
+        center.handle(&approval(), false, &all);
+        center.handle(&done(12), false, &all);
+        center.handle(&done(3), false, &all);
         assert_eq!(center.withdraw_conversation(12), 2);
         assert_eq!(center.shown_ids(), ["done-3"]);
         let mut withdrawn = fake.withdrawn();
@@ -1125,13 +1186,14 @@ mod tests {
 
     #[test]
     fn an_answered_approval_is_withdrawn_by_its_tag_or_by_a_sweep() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
-        center.handle(&approval(), false);
+        center.handle(&approval(), false, &all);
         center.withdraw(&approval_tag("a1"));
         assert!(fake.shown().is_empty());
 
-        center.handle(&approval(), false);
-        center.handle(&done(3), false);
+        center.handle(&approval(), false, &all);
+        center.handle(&done(3), false, &all);
         let mut waiting = session(12);
         waiting.approval = Some(brief("a1", 12, CONNECTED));
         let three = session(3);
@@ -1147,20 +1209,22 @@ mod tests {
 
     #[test]
     fn changing_server_withdraws_everything_and_resets_the_connect_time() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
-        center.handle(&approval(), false);
+        center.handle(&approval(), false, &all);
         center.server_changed(CONNECTED + 10_000);
         assert!(fake.shown().is_empty());
         assert_eq!(center.connected_at(), Some(CONNECTED + 10_000));
         // An event received before the new connect is stale for the new server.
-        assert_eq!(center.handle(&approval(), false), Verdict::Stale);
+        assert_eq!(center.handle(&approval(), false, &all), Verdict::Stale);
     }
 
     #[test]
     fn a_refused_post_is_not_tracked() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
         fake.refuse_posts(true);
-        assert_eq!(center.handle(&approval(), false), Verdict::Post);
+        assert_eq!(center.handle(&approval(), false, &all), Verdict::Post);
         assert!(center.shown_ids().is_empty());
         center.withdraw_all();
         assert!(fake.withdrawn().is_empty());
@@ -1282,9 +1346,10 @@ mod tests {
 
     #[test]
     fn a_session_outside_the_list_keeps_its_notification_in_a_sweep() {
+        let all = NotifyPrefs::default();
         let (fake, mut center) = center();
-        center.handle(&event("Pi finished", "/?pip=1", "done-40", "normal"), false);
-        center.handle(&approval(), false);
+        center.handle(&event("Pi finished", "/?pip=1", "done-40", "normal"), false, &all);
+        center.handle(&approval(), false, &all);
         // PiP is not in the session list, and session 12 still waits for another approval.
         let mut waiting = session(12);
         waiting.approval = Some(brief("other", 12, CONNECTED));
@@ -1328,5 +1393,126 @@ mod tests {
                 ..NotifyClick::default()
             }
         );
+    }
+
+    #[test]
+    fn b2_21c_switch_off_stops_that_kind() {
+        let (fake, mut center) = center();
+        let question = event("Pi asks you · Deploy", "/s/12", "approval-q1", "high");
+        let card = event("Pi needs you · Deploy", "/s/12", "surface-12-c1", "high");
+        let mention = event("Alex mentioned you · Deploy", "/s/5?chat=1", "chat-5", "normal");
+
+        // Turning off `done` stops only `Done`.
+        let no_done = NotifyPrefs {
+            done: false,
+            ..NotifyPrefs::default()
+        };
+        assert!(!NotifyKind::Done.posts(&no_done));
+        assert!(NotifyKind::Approval.posts(&no_done));
+        assert!(NotifyKind::Question.posts(&no_done));
+        assert!(NotifyKind::Card.posts(&no_done));
+        assert!(NotifyKind::Mention.posts(&no_done));
+        assert_eq!(center.handle(&done(3), false, &no_done), Verdict::Kind);
+        assert_eq!(center.handle(&approval(), false, &no_done), Verdict::Post);
+        assert_eq!(center.handle(&mention, false, &no_done), Verdict::Post);
+
+        // Turning off `approval` stops `Approval`, `Question`, and `Card`, while `Done` & `Mention` post.
+        let no_approval = NotifyPrefs {
+            approval: false,
+            ..NotifyPrefs::default()
+        };
+        assert!(!NotifyKind::Approval.posts(&no_approval));
+        assert!(!NotifyKind::Question.posts(&no_approval));
+        assert!(!NotifyKind::Card.posts(&no_approval));
+        assert!(NotifyKind::Done.posts(&no_approval));
+        assert!(NotifyKind::Mention.posts(&no_approval));
+        assert_eq!(center.handle(&approval(), false, &no_approval), Verdict::Kind);
+        assert_eq!(center.handle(&question, false, &no_approval), Verdict::Kind);
+        assert_eq!(center.handle(&card, false, &no_approval), Verdict::Kind);
+        assert_eq!(center.handle(&done(7), false, &no_approval), Verdict::Post);
+
+        // Turning off `mention` stops only `Mention`.
+        let no_mention = NotifyPrefs {
+            mention: false,
+            ..NotifyPrefs::default()
+        };
+        assert!(!NotifyKind::Mention.posts(&no_mention));
+        assert!(NotifyKind::Done.posts(&no_mention));
+        assert!(NotifyKind::Approval.posts(&no_mention));
+        assert_eq!(center.handle(&mention, false, &no_mention), Verdict::Kind);
+        assert_eq!(center.handle(&question, false, &no_mention), Verdict::Post);
+        assert_eq!(center.handle(&card, false, &no_mention), Verdict::Post);
+
+        // Chat, Limit, Stalled, and Other stay in-app-only even when switches are on.
+        let all = NotifyPrefs::default();
+        for non_posting in [
+            NotifyKind::Chat,
+            NotifyKind::Limit,
+            NotifyKind::Stalled,
+            NotifyKind::Other,
+        ] {
+            assert!(!non_posting.posts(&all));
+        }
+
+        // Only the 5 allowed posts above reached the notifier.
+        let ids: Vec<String> = fake.posted().into_iter().map(|n| n.id).collect();
+        assert_eq!(
+            ids,
+            ["approval-a1", "chat-5", "done-7", "approval-q1", "surface-12-c1"]
+        );
+    }
+
+    #[test]
+    fn b2_21c_master_switch_off_stops_all() {
+        let (fake, mut center) = center();
+        let off = NotifyPrefs {
+            enabled: false,
+            ..NotifyPrefs::default()
+        };
+        for kind in [
+            NotifyKind::Approval,
+            NotifyKind::Question,
+            NotifyKind::Card,
+            NotifyKind::Done,
+            NotifyKind::Mention,
+            NotifyKind::Chat,
+            NotifyKind::Limit,
+            NotifyKind::Stalled,
+            NotifyKind::Other,
+        ] {
+            assert!(
+                !kind.posts(&off),
+                "B2-21c: master switch off must stop {kind:?}"
+            );
+        }
+
+        let question = event("Pi asks you · Deploy", "/s/12", "approval-q1", "high");
+        let card = event("Pi needs you · Deploy", "/s/12", "surface-12-c1", "high");
+        let mention = event("Alex mentioned you · Deploy", "/s/5?chat=1", "chat-5", "normal");
+
+        assert_eq!(center.handle(&approval(), false, &off), Verdict::Kind);
+        assert_eq!(center.handle(&question, false, &off), Verdict::Kind);
+        assert_eq!(center.handle(&card, false, &off), Verdict::Kind);
+        assert_eq!(center.handle(&done(3), false, &off), Verdict::Kind);
+        assert_eq!(center.handle(&mention, false, &off), Verdict::Kind);
+
+        // Archived / stale events remain non-news even when the master switch is off.
+        let mut old = done(3);
+        old.occurred_at = Some(CONNECTED - 1);
+        assert_eq!(center.handle(&old, false, &off), Verdict::Stale);
+        assert!(!Verdict::Stale.is_news());
+
+        // Test notification is also blocked when master switch is off, and posts when on.
+        assert!(!center.post_test("Alice", &off));
+        assert!(fake.posted().is_empty());
+
+        let on = NotifyPrefs::default();
+        assert!(center.post_test("Alice", &on));
+        let posted = fake.posted();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].id, "test");
+        assert_eq!(posted[0].title, APP_NAME);
+        assert_eq!(posted[0].body, "Notifications work on this device, Alice.");
+        assert_eq!(posted[0].url, "/");
     }
 }

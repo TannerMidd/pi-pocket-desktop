@@ -1199,7 +1199,7 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         &mut out,
         "connect",
         "Connect to Server",
-        "Configure Pi Pocket server URL and access token",
+        "Configure Pi Pocket server URL and access key",
         "server url token",
         "",
     );

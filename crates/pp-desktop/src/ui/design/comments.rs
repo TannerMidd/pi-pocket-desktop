@@ -1,13 +1,14 @@
 use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignComment, DesignDetailResponse,
 };
-use rune::{Align, Color, Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Align, Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, TextArea, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::format_comments_for_pi;
@@ -315,25 +316,26 @@ fn render_comment_card(
                     });
                 },
             ))
-            .child(
+            .child(sheet_button(
                 el().key(format!("design-comment-del-{}", comment.id))
                     .size(26.0, 26.0)
                     .center()
                     .radius(t.r_control)
                     .fill(Color::TRANSPARENT)
                     .hover_fill(t.err_soft)
-                    .cursor(Cursor::Pointer)
                     .help("Delete comment")
-                    .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        st.send_command(BackendCommand::DeleteDesignComment {
-                            conv_id,
-                            artifact_id: art_del.clone(),
-                            comment_id: cid_del.clone(),
-                        });
-                    })
-                    .child(icons::svg(&icons::TRASH, 13.0, t.muted)),
-            ),
+                    .child(icons::svg(&icons::TRASH, 13.0, t.muted).a11y_hidden()),
+                "Delete comment",
+                false,
+                k,
+                move |st: &mut DesktopState| {
+                    st.send_command(BackendCommand::DeleteDesignComment {
+                        conv_id,
+                        artifact_id: art_del.clone(),
+                        comment_id: cid_del.clone(),
+                    });
+                },
+            )),
     );
 
     col()

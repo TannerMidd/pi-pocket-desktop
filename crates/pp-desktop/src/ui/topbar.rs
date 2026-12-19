@@ -1,8 +1,11 @@
 use pp_protocol::types::ConversationId;
 use pp_state::family::FamilyIndex;
 use pp_state::{InspectorTab, RoomState, SessionMark, folder_color_hex};
-use rune::{Align, Color, El, Icon, Side, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune::{
+    Align, Color, Cursor, El, Icon, IntoPressHandler, Side,
+    TextStyle, Tx, col, el, row, text,
+};
+use rune_kit::{Kit, headless};
 
 #[path = "notices.rs"]
 pub mod notices;
@@ -68,7 +71,7 @@ fn tab_status_dot(
         SessionMark::Working => working_mark(
             WorkingKind::Quadrant,
             8.0,
-            t.brand,
+            folder_color,
             &format!("tab-working-{sess_id}"),
             t,
         ),
@@ -338,11 +341,11 @@ impl IconButton {
         w.max(34.0)
     }
 
-    fn render(
+    fn render<M>(
         self,
         k: &Kit,
         t: &PocketTokens,
-        on_click: impl Fn(&mut DesktopState) + 'static,
+        on_click: impl IntoPressHandler<M>,
     ) -> El {
         let (fill, border, fg, hover) = if self.active {
             (
@@ -404,7 +407,15 @@ impl IconButton {
 
         // X-199: top-bar icon buttons are keyboard buttons (Tab stop, focus ring, Return and
         // Space) so any dialog or menu they open returns focus to them on close.
-        crate::ui::sheets_settings::widgets::sheet_button(btn, self.name, false, k, on_click)
+        let content = crate::ui::sheets_settings::widgets::kit_focus_ring(
+            btn.cursor(Cursor::Pointer).hit(),
+            k,
+        );
+        headless::Button::new(content)
+            .label(self.name)
+            .press_on_return(true)
+            .on_press(on_click)
+            .build()
     }
 }
 
@@ -457,12 +468,12 @@ fn room_status_dot(
                 .center()
                 .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
         ),
-        // OWN-1c: the web's working square (`web/style.css:8823-8859`), in the desktop's working
-        // colour (the accent), as every other working mark of the desktop.
+        // OWN-1c: the web's working square (`web/style.css:8823-8859`), in the folder's colour, as the web
+        // `.state-mark.working` (`currentColor`, X-125).
         SessionMark::Working => el().size(14.0, 14.0).center().child(working_mark(
             WorkingKind::Quadrant,
             10.0,
-            t.brand,
+            folder_color,
             &format!("topbar-working-{}", room.header.id),
             t,
         )),
@@ -900,16 +911,26 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .child(title_el);
 
     if room.plan.as_ref().is_some_and(|p| p.on) {
+        // X-324: keep the compact visual Plan pill inside a 24 pt hit box so the 52 pt bar
+        // keeps its height while meeting the 24x24 pt target minimum.
+        let chip = el()
+            .px(6.0)
+            .py(1.5)
+            .center()
+            .radius(t.r_pill)
+            .fill(t.warn_soft)
+            .border(1.0, t.warn.alpha(0.42))
+            .group_fill(t.warn.alpha(0.22))
+            .child(text("Plan").font(k.ty.small_medium).color(t.warn));
         title_line = title_line.child(crate::ui::sheets_settings::widgets::sheet_button(
             el().key(format!("topbar-plan-{room_id}"))
-                .px(6.0)
-                .py(1.5)
+                .min_w(24.0)
+                .h(24.0)
+                .center()
                 .radius(t.r_pill)
-                .fill(t.warn_soft)
-                .border(1.0, t.warn.alpha(0.42))
-                .hover_fill(t.warn.alpha(0.22))
+                .hover_group()
                 .help("Plan mode active — click to toggle")
-                .child(text("Plan").font(k.ty.small_medium).color(t.warn)),
+                .child(chip),
             "Plan mode on: turn it off",
             false,
             k,
@@ -962,25 +983,35 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if let Some((pid, ptitle)) = parent_info {
             let link_text = format!("subagent of {ptitle}");
             let label = format!("{link_text}: go back to it");
+            // X-324: keep the 20 pt visual link inside a 24 pt hit box so the 52 pt bar keeps
+            // its look while meeting the 24x24 pt target minimum.
+            let chip = row()
+                .h(20.0)
+                .px(5.0)
+                .items_center()
+                .shrink()
+                .min_w(0.0)
+                .radius(t.r_row)
+                .fill(Color::TRANSPARENT)
+                .group_fill(t.card_raised)
+                .child(
+                    text(link_text)
+                        .font(TextStyle::new(11.5, 450.0).lh(15.0))
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                );
             sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 row()
                     .key(format!("topbar-subagent-parent-{pid}"))
                     .shrink_by(1000.0)
                     .min_w(72.0)
-                    .h(20.0)
-                    .px(5.0)
+                    .h(24.0)
                     .items_center()
                     .radius(t.r_row)
-                    .fill(Color::TRANSPARENT)
-                    .hover_fill(t.card_raised)
+                    .hover_group()
                     .help(format!("Back to {ptitle}"))
-                    .child(
-                        text(link_text)
-                            .font(TextStyle::new(11.5, 450.0).lh(15.0))
-                            .color(t.muted)
-                            .truncate()
-                            .fluid(),
-                    ),
+                    .child(chip),
                 label,
                 false,
                 k,
@@ -1014,28 +1045,39 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             })
             .unwrap_or("Select model");
 
+        // X-324: keep the 21 pt visual pill inside a 24 pt hit box so the 52 pt bar keeps its
+        // look while meeting the 24x24 pt target minimum.
+        let model_chip = row()
+            .h(21.0)
+            .px(7.0)
+            .gap(4.0)
+            .items_center()
+            .shrink()
+            .min_w(44.0)
+            .max_w(160.0)
+            .radius(t.r_pill)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .group_fill(t.card_raised)
+            .child(
+                text(model_label)
+                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                    .color(t.muted)
+                    .truncate()
+                    .fluid(),
+            );
         sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
             row()
                 .key(format!("topbar-subagent-model-{room_id}"))
                 .shrink()
                 .min_w(44.0)
                 .max_w(160.0)
-                .h(21.0)
-                .px(7.0)
-                .gap(4.0)
+                .h(24.0)
                 .items_center()
                 .radius(t.r_pill)
-                .fill(t.card)
-                .border(1.0, t.hair)
-                .hover_fill(t.card_raised)
+                .hover_group()
                 .help(format!("Change subagent model ({})", icons::mod_chord("M")))
-                .child(
-                    text(model_label)
-                        .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
-                        .color(t.muted)
-                        .truncate()
-                        .fluid(),
-                ),
+                .child(model_chip),
             format!("{model_label}: change the subagent model"),
             false,
             k,
@@ -1073,28 +1115,38 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if let Some(branch) = branch_label
             && !branch.is_empty()
         {
+            // AY-16: keep the 19 pt visual chip inside a 24 pt hit box so the 52 pt bar
+            // keeps its look while meeting the 24x24 pt target minimum.
+            let chip = row()
+                .h(19.0)
+                .px(6.5)
+                .gap(4.0)
+                .items_center()
+                .shrink()
+                .min_w(44.0)
+                .radius(t.r_pill)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .group_fill(t.card_raised)
+                .child(icons::svg(&icons::BRANCH, 12.0, t.muted).a11y_hidden())
+                .child(
+                    text(branch)
+                        .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                );
             sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 row()
                     .key(format!("topbar-branch-{room_id}"))
-                    .h(19.0)
-                    .px(6.5)
-                    .gap(4.0)
+                    .h(24.0)
                     .items_center()
                     .shrink_by(2.0)
                     .min_w(44.0)
                     .radius(t.r_pill)
-                    .fill(t.card)
-                    .border(1.0, t.hair)
-                    .hover_fill(t.card_raised)
+                    .hover_group()
                     .help(format!("{branch}\nSwitch Git branch"))
-                    .child(icons::svg(&icons::BRANCH, 12.0, t.muted).a11y_hidden())
-                    .child(
-                        text(branch)
-                            .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
-                            .color(t.muted)
-                            .truncate()
-                            .fluid(),
-                    ),
+                    .child(chip),
                 format!("{branch}: switch the Git branch"),
                 false,
                 k,
@@ -1107,21 +1159,30 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if room.header.worktree.is_some() {
             let cwd_owned = cwd.to_string();
             let wt_label = if compact { "wt" } else { "worktree" };
+            // AY-16: keep the 19 pt visual chip inside a 24 pt hit box so the 52 pt bar
+            // keeps its look while meeting the 24x24 pt target minimum.
+            let chip = el()
+                .h(19.0)
+                .px(6.0)
+                .center()
+                .radius(t.r_pill)
+                .fill(t.ok_soft)
+                .border(1.0, t.ok.alpha(0.38))
+                .group_fill(t.ok.alpha(0.22))
+                .child(
+                    text(wt_label)
+                        .font(TextStyle::new(10.0, 560.0).lh(12.0))
+                        .color(t.ok),
+                );
             sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 el().key(format!("topbar-worktree-{room_id}"))
-                    .h(19.0)
-                    .px(6.0)
+                    .min_w(24.0)
+                    .h(24.0)
                     .center()
                     .radius(t.r_pill)
-                    .fill(t.ok_soft)
-                    .border(1.0, t.ok.alpha(0.38))
-                    .hover_fill(t.ok.alpha(0.22))
+                    .hover_group()
                     .help("Inspect Git worktree")
-                    .child(
-                        text(wt_label)
-                            .font(TextStyle::new(10.0, 560.0).lh(12.0))
-                            .color(t.ok),
-                    ),
+                    .child(chip),
                 format!("{wt_label}: inspect the Git worktree"),
                 false,
                 k,
@@ -1598,11 +1659,14 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 badge: None,
                 dot: attention.then_some(if waiting_subagents > 0 { t.warn } else { t.brand }),
             }
-            .render(k, &t, move |s: &mut DesktopState| {
+            .render(k, &t, move |s: &mut DesktopState, tx: &mut Tx| {
                 let open = s
                     .topbar_more_menu
                     .as_ref()
                     .is_some_and(|m| m.room_id == room_id);
+                if !open {
+                    tx.instant();
+                }
                 s.topbar_more_menu = (!open).then(|| TopbarMoreMenu {
                     room_id,
                     anchor_key: more_key_click.clone(),
@@ -3730,5 +3794,164 @@ mod t118_tests {
     #[test]
     fn t118_x262_linked_bar_buttons_are_tab_stops() {
         check_linked_bar_keyboard_behavior();
+    }
+
+    // ── A11Y-17: X-324 (topbar plan & subagent chips >= 24 pt) and X-28 (instant menu open) ──
+
+    #[inline(never)]
+    fn check_x324_topbar_plan_and_subagent_chips(size: (f32, f32), label: &str) {
+        let mut st = connected_chat_state();
+        st.app.sessions.push(SessionListItem {
+            id: 500,
+            title: Some("Parent Lead Session".into()),
+            cwd: "/work/repo".into(),
+            ..Default::default()
+        });
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.header.kind = "subagent".into();
+        room.header.parent = Some(pp_protocol::types::ParentRef {
+            id: 500,
+            title: "Parent Lead Session".into(),
+        });
+        room.agent.model_name = Some("claude-sonnet-4-6".into());
+        room.plan = Some(pp_protocol::types::PlanState {
+            on: true,
+            by: Some("u-me".into()),
+            at: None,
+        });
+
+        let rt = root_runtime(st, size);
+        let bar_rect = rect_of(&rt, "topbar-row-101");
+        assert!(
+            (bar_rect[3] - 52.0).abs() < 0.5,
+            "X-324 ({label}): topbar height must stay 52 pt, got {bar_rect:?}"
+        );
+
+        for key in [
+            "topbar-plan-101",
+            "topbar-subagent-parent-500",
+            "topbar-subagent-model-101",
+        ] {
+            let info = live(&rt, key)
+                .unwrap_or_else(|| panic!("X-324 ({label}): expected `{key}` to render"));
+            assert_eq!(info.role, "button", "X-324 ({label}): `{key}` role");
+            assert!(info.focusable, "X-324 ({label}): `{key}` focusable");
+            let r = rect_of(&rt, key);
+            assert!(
+                r[2] >= 24.0 && r[3] >= 24.0,
+                "X-324 ({label}): `{key}` hit target must be >= 24x24 pt, got {r:?}"
+            );
+        }
+
+        let small: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.rule == rune::A11yAuditRule::SmallTarget
+                    && matches!(
+                        i.key.as_deref(),
+                        Some(
+                            "topbar-plan-101"
+                                | "topbar-subagent-parent-500"
+                                | "topbar-subagent-model-101"
+                        )
+                    )
+            })
+            .collect();
+        assert!(
+            small.is_empty(),
+            "X-324 ({label}): plan and subagent chips must have zero SmallTarget audit issues: {small:#?}"
+        );
+        assert_no_horizontal_overflow(&rt, "topbar-101", &format!("X-324 {label}"));
+    }
+
+    #[test]
+    fn a11y17_x324_topbar_plan_and_subagent_chips_24pt() {
+        check_x324_topbar_plan_and_subagent_chips((1280.0, 800.0), "1280x800");
+        check_x324_topbar_plan_and_subagent_chips((640.0, 800.0), "640x800");
+    }
+
+    #[inline(never)]
+    fn check_x28_topbar_more_menu_opens_instantly() {
+        let mut st = connected_chat_state();
+        st.open_inspector(InspectorTab::Changes);
+        let mut rt = root_runtime(st, (900.0, 800.0));
+        assert!(
+            live(&rt, "topbar-more-101").is_some(),
+            "narrow bar must show More button"
+        );
+
+        let (x, y) = rt
+            .find("topbar-more-101")
+            .expect("topbar-more-101 click point");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+
+        let menu = live(&rt, "topbar-more-menu-101")
+            .expect("X-28: pressing topbar-more-101 must mount topbar-more-menu-101 on frame 1");
+        assert!(
+            menu.opacity >= 0.99,
+            "X-28: topbar-more-menu-101 must open at full opacity on frame 1 (got {:.3})",
+            menu.opacity
+        );
+
+        // Close still works cleanly via Escape.
+        let mut clock = 2.0;
+        key_press(&mut rt, Key::Escape, &mut clock);
+        assert!(
+            live(&rt, "topbar-more-menu-101").is_none(),
+            "X-28: Escape must still close topbar-more-menu-101"
+        );
+    }
+
+    #[inline(never)]
+    fn check_x28_send_mode_menu_opens_instantly() {
+        let mut st = connected_chat_state();
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.live.busy = true;
+        }
+        st.app.send_mode = pp_state::SendMode::Steer;
+        let mut rt = root_runtime(st, (1280.0, 800.0));
+        assert!(
+            live(&rt, "composer-send-mode-segment").is_some(),
+            "busy room must show composer-send-mode-segment"
+        );
+
+        let (x, y) = rt
+            .find("composer-send-mode-segment")
+            .expect("composer-send-mode-segment click point");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+
+        let menu = live(&rt, "composer-send-mode-menu").expect(
+            "X-28: pressing composer-send-mode-segment must mount composer-send-mode-menu on frame 1",
+        );
+        assert!(
+            menu.opacity >= 0.99,
+            "X-28: composer-send-mode-menu must open at full opacity on frame 1 (got {:.3})",
+            menu.opacity
+        );
+
+        // Picking an option still updates send_mode and closes the menu.
+        rt.click("send-mode-interrupt");
+        for _ in 0..4 {
+            rt.frame(0.25);
+        }
+        assert_eq!(rt.state.app.send_mode, pp_state::SendMode::Interrupt);
+        assert!(
+            live(&rt, "composer-send-mode-menu").is_none(),
+            "X-28: selecting an option must still close composer-send-mode-menu"
+        );
+    }
+
+    #[test]
+    fn a11y17_x28_more_and_send_mode_menus_open_at_full_opacity() {
+        check_x28_topbar_more_menu_opens_instantly();
+        check_x28_send_mode_menu_opens_instantly();
     }
 }

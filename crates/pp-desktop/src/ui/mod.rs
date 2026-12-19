@@ -52,6 +52,7 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
             s.app.sidebar_tab as u8,
             s.app.sidebar_search.as_str(),
             s.sidebar_search_edit.text.as_str(),
+            s.sidebar_search_edit.focused,
         ),
         (
             s.quiet_expanded,
@@ -1536,5 +1537,60 @@ mod tests {
             version_after(at("http://10.0.0.7:1234"), status),
             "connection URL"
         );
+    }
+
+    #[inline(never)]
+    fn a11y26_x328_check_search_focus() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.sidebar_search_edit.clear();
+        st.sidebar_search_edit.focused = false;
+        let v_unfocused = sidebar_memo_version(&st);
+        st.sidebar_search_edit.focused = true;
+        let v_focused = sidebar_memo_version(&st);
+        st.sidebar_search_edit.focused = false;
+        assert_ne!(
+            v_unfocused, v_focused,
+            "X-328: sidebar_memo_version must change when sidebar_search_edit.focused flips"
+        );
+
+        let mut rt = rune::Runtime::new(
+            st,
+            render_root,
+            (1280.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..2 {
+            rt.frame(clock);
+            clock += 0.1;
+        }
+        assert!(
+            !rt.state.sidebar_search_edit.focused,
+            "X-328: search box starts unfocused"
+        );
+
+        // Programmatically focus the sidebar search input without changing its text.
+        rt.update(|_, tx| {
+            tx.focus_in("sidebar-search-input", "input", true);
+        });
+        for _ in 0..2 {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+        assert!(
+            rt.state.sidebar_search_edit.focused,
+            "X-328: sidebar search focus must survive 2 frames with no text change"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("input"),
+            "X-328: Rune must keep presented focus on the search input across frames"
+        );
+    }
+
+    #[test]
+    fn a11y26_x328_search_focus_survives_without_text_change() {
+        a11y26_x328_check_search_focus();
     }
 }

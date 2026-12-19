@@ -8,8 +8,8 @@ use pp_state::{
     live_subagents,
 };
 use rune::{
-    Color, Cursor, Drag, El, ElementInfo, Key, KeyEvent, Mods, Phase, TextStyle, Tx, col, el, row,
-    text,
+    Color, Cursor, Drag, El, ElementInfo, Key, KeyEvent, KeyPlatform, Mods, Phase, TextStyle, Tx,
+    col, el, row, text,
 };
 use rune_kit::{Kit, headless};
 
@@ -241,9 +241,14 @@ fn handle_row_plain_press(st: &mut DesktopState, sess_id: ConversationId) {
     st.select_session(sess_id);
 }
 
-fn is_mod_drag(d: &Drag) -> bool {
+fn is_mod_drag(d: &Drag, platform: KeyPlatform) -> bool {
     let m = d.press_mods();
-    (m.cmd || m.ctrl) && !m.alt && !m.shift && !d.touch()
+    crate::keys::mod_held(m, platform) && !m.alt && !m.shift && !d.touch()
+}
+
+fn is_mac_ctrl_click(d: &Drag, platform: KeyPlatform) -> bool {
+    let m = d.press_mods();
+    platform == KeyPlatform::Mac && m.ctrl && !m.cmd && !m.alt && !m.shift && !d.touch()
 }
 
 fn apply_mod_drag_at(st: &mut DesktopState, seq: u64, wy: f32, elements: &[ElementInfo]) {
@@ -280,7 +285,33 @@ fn apply_mod_drag_at(st: &mut DesktopState, seq: u64, wy: f32, elements: &[Eleme
 }
 
 fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag, tx: &mut Tx) {
-    if !is_mod_drag(d) {
+    let platform = tx.key_platform();
+    if is_mac_ctrl_click(d, platform) {
+        match d.phase {
+            Phase::Down => {
+                SELECTION_TRACK.with(|cell| {
+                    cell.borrow_mut().suppress_press = Some(sess_id);
+                });
+            }
+            Phase::Move => {}
+            Phase::Up => {
+                let moved_past_slop = d.dx.abs() > 4.0 || d.dy.abs() > 4.0;
+                let inside = d.x >= 0.0 && d.x <= d.w && d.y >= 0.0 && d.y <= d.h;
+                if !d.cancelled() && !moved_past_slop && inside {
+                    st.open_overlay(Overlay::SessionActions {
+                        session_id: sess_id,
+                    });
+                } else {
+                    SELECTION_TRACK.with(|cell| {
+                        cell.borrow_mut().suppress_press = None;
+                    });
+                }
+            }
+        }
+        return;
+    }
+
+    if !is_mod_drag(d, platform) {
         if d.phase == Phase::Down {
             SELECTION_TRACK.with(|cell| {
                 cell.borrow_mut().suppress_press = None;
@@ -510,6 +541,11 @@ fn side_fits(
 }
 
 /// The Priority group a row is drawn in, from its section tag (`None` outside Priority).
+/// The key of a row's unread dot: `section_tag` is the row's group tag (`ready`, `needs-kid-7`).
+pub(super) fn unread_dot_key(section_tag: &str, sess_id: ConversationId) -> String {
+    format!("sess-unread-dot-{section_tag}-{sess_id}")
+}
+
 fn slot_of_tag(section_tag: &str) -> Option<Slot> {
     let head = section_tag.split('-').next().unwrap_or("");
     match head {
@@ -564,7 +600,7 @@ fn row_state_mark(mark: SessionMark, folder_color: Color, key: &str, t: &PocketT
             crate::ui::working_mark::working_mark(
                 crate::ui::working_mark::WorkingKind::Quadrant,
                 8.0,
-                t.brand,
+                folder_color,
                 key,
                 t,
             ),
@@ -1186,10 +1222,11 @@ pub(super) fn render_session_row(
     // word does not say it already; a run that ended unseen says "Run ended" instead.
     if shows_dot {
         title_row = title_row.child(
-            el().key(format!("sess-unread-dot-{section_tag}-{sess_id}"))
-                .size(6.0, 6.0)
+            el().key(unread_dot_key(section_tag, sess_id))
+                .size(7.0, 7.0)
                 .radius(t.r_pill)
-                .fill(t.brand),
+                .fill(t.brand)
+                .outline(2.0, 0.0, t.brand_soft),
         );
     }
 
@@ -1621,9 +1658,12 @@ pub(super) fn render_session_row(
                     });
                     return true;
                 }
-                if ev.mods.cmd || ev.mods.ctrl {
+                if crate::keys::mod_held(ev.mods, tx.key_platform()) {
                     toggle_row_selection(st, sess_id);
                     return true;
+                }
+                if tx.key_platform() == KeyPlatform::Mac && ev.mods.ctrl {
+                    return false;
                 }
                 handle_row_plain_press(st, sess_id);
                 true
@@ -3638,5 +3678,409 @@ mod a11y3_tests {
     #[test]
     fn swfix1_sm02_row_more_icon_visible_on_keyboard_focus() {
         check_sm02_row_more_icon_visible_on_focus();
+    }
+}
+
+#[cfg(test)]
+mod a11y17_ring_tests {
+    use std::collections::HashMap;
+
+    use pp_protocol::types::{SessionListItem, SurfaceView};
+    use pp_state::{SeenClock, SidebarTab, palette_by_id};
+    use rune::{Color, Cx, El, Env, PaintCommand, Runtime, col};
+    use serde_json::json;
+
+    use crate::app_state::DesktopState;
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn is_descendant_of(all: &[rune::ElementInfo], mut idx: usize, anc: usize) -> bool {
+        if idx == anc {
+            return true;
+        }
+        while let Some(p) = all[idx].parent {
+            if p == anc {
+                return true;
+            }
+            idx = p;
+        }
+        false
+    }
+
+    fn find_idx(all: &[rune::ElementInfo], key: &str) -> usize {
+        all.iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element keyed `{key}`"))
+    }
+
+    #[inline(never)]
+    fn check_unread_dot_ring(palette_id: &str) {
+        let mut st = DesktopState::default();
+        let (pal_idx, _) = palette_by_id(palette_id).expect("built-in palette");
+        st.app.palette_index = pal_idx;
+        st.theme_id = palette_id.into();
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+
+        // The web draws the unread dot only where the state word does not say "unread" already
+        // (`unread-dot`, `web/sessions.js:1484-1494`; OWN-1b `row_status`): "Run ended", "Unread"
+        // and "New chat" say it. A session at work that is marked unread is in Ready to read
+        // (`slot_of`: unread before at work), says "Working", and draws the dot.
+        let unread = SessionListItem {
+            id: 910,
+            title: Some("Unread work".into()),
+            cwd: "/work/pocket-app".into(),
+            busy: true,
+            updated_at: NOW - 5_000,
+            ..SessionListItem::default()
+        };
+        st.app.sessions = vec![unread];
+        st.app.seen_clock = SeenClock {
+            since: Some(NOW - 40_000),
+            offset_ms: Some(NOW as i64 - pp_state::priority::local_now_ms() as i64),
+            unread: std::collections::HashSet::from([910]),
+        };
+        st.app.active_session = None;
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(!t.is_light, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let all = rt.elements();
+        let dot_key = super::unread_dot_key("ready", 910);
+        let dot_idx = find_idx(&all, &dot_key);
+        let snap = rt.frame_snapshot(2.0);
+        let has_brand_fill = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Fill {
+                    element_index: Some(idx),
+                    color,
+                    ..
+                } if *idx == dot_idx && color_close(*color, t.brand)
+            )
+        });
+        let has_soft_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    element_index: Some(idx),
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *idx == dot_idx
+                    && (*width - 2.0).abs() < 0.05
+                    && offset.abs() < 0.05
+                    && color_close(*color, t.brand_soft)
+            )
+        });
+        assert!(
+            has_brand_fill,
+            "X-125 ({palette_id}): sess-unread-dot-ready-910 must fill with t.brand"
+        );
+        assert!(
+            has_soft_ring,
+            "X-125 ({palette_id}): sess-unread-dot-ready-910 must paint a 2 pt t.brand_soft ring"
+        );
+    }
+
+    #[inline(never)]
+    fn check_surface_dots_soft_ring(palette_id: &str) {
+        let mut st = DesktopState::default();
+        let (pal_idx, _) = palette_by_id(palette_id).expect("built-in palette");
+        st.app.palette_index = pal_idx;
+        st.theme_id = palette_id.into();
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+
+        let mut components = HashMap::new();
+        components.insert(
+            "root".into(),
+            json!({
+                "type": "Column",
+                "children": ["st1"]
+            }),
+        );
+        components.insert(
+            "st1".into(),
+            json!({
+                "type": "Status",
+                "state": "running",
+                "label": "Deploying"
+            }),
+        );
+        let surface = SurfaceView {
+            id: "surf-ring-1".into(),
+            title: "Deploy card".into(),
+            status: "open".into(),
+            waiting: true,
+            root: "root".into(),
+            components,
+            ..SurfaceView::default()
+        };
+        let mut room = pp_state::RoomState::default();
+        room.surfaces.insert("surf-ring-1".into(), surface);
+        st.app.rooms.insert(1, room);
+
+        fn surface_view(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
+            let k = build_kit_cached_for_state(s);
+            let surface = s
+                .app
+                .rooms
+                .get(&1)
+                .and_then(|r| r.surfaces.get("surf-ring-1"))
+                .expect("test surface");
+            col()
+                .w(600.0)
+                .padding(16.0)
+                .child(crate::ui::surfaces::render_surface_card(
+                    s,
+                    1,
+                    surface,
+                    "t",
+                    &k,
+                ))
+        }
+
+        let mut rt = Runtime::new(st, surface_view, (640.0, 480.0), Env::new(!t.is_light, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let all = rt.elements();
+        let head_idx = find_idx(&all, "t-surf-surf-ring-1-head");
+        let status_idx = find_idx(&all, "t-surf-surf-ring-1-st1-status");
+        let snap = rt.frame_snapshot(2.0);
+
+        let waiting_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    element_index: Some(idx),
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, head_idx)
+                    && (*width - 3.0).abs() < 0.05
+                    && offset.abs() < 0.05
+                    && color_close(*color, t.brand_soft)
+            )
+        });
+        assert!(
+            waiting_ring,
+            "X-125 ({palette_id}): surface waiting dot in header must paint a 3 pt t.brand_soft ring"
+        );
+
+        let running_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    element_index: Some(idx),
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, status_idx)
+                    && (*width - 3.0).abs() < 0.05
+                    && offset.abs() < 0.05
+                    && color_close(*color, t.brand_soft)
+            )
+        });
+        assert!(
+            running_ring,
+            "X-125 ({palette_id}): surface running status dot must paint a 3 pt t.brand_soft ring"
+        );
+    }
+
+    #[test]
+    fn a11y17_x125_unread_dot_has_soft_ring() {
+        for palette_id in ["pocket-dark", "pocket-light"] {
+            check_unread_dot_ring(palette_id);
+            check_surface_dots_soft_ring(palette_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod t143_tests {
+    use pp_protocol::types::{SessionApprovalBrief, SessionListItem};
+    use rune::{Env, Key, KeyEvent, KeyPlatform, Mods, PhysicalInput, Runtime};
+
+    use crate::app_state::{DesktopState, Overlay};
+
+    fn make_state() -> DesktopState {
+        let mut st = DesktopState::default();
+        st.app.sidebar_folded = false;
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 101,
+                title: Some("Session 101".into()),
+                cwd: "/tmp/proj".into(),
+                updated_at: 2_000,
+                waiting: true,
+                approval: Some(SessionApprovalBrief {
+                    id: "appr-101".into(),
+                    conversation_id: 101,
+                    tool: "bash".into(),
+                    subject: "run".into(),
+                    reason: String::new(),
+                    requested_by: None,
+                    form: None,
+                    at: 1_900,
+                    count: 1,
+                }),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 102,
+                title: Some("Session 102".into()),
+                cwd: "/tmp/proj".into(),
+                updated_at: 1_900,
+                ended_at: Some(1_900),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn run_rt(st: DesktopState, platform: KeyPlatform) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        rt.set_key_platform(platform);
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn click_key_with_mods(rt: &mut Runtime<DesktopState>, key: &str, mods: Mods, clock: &mut f64) {
+        let (x, y) = rt
+            .find(key)
+            .unwrap_or_else(|| panic!("expected element `{key}`"));
+        rt.physical_input(PhysicalInput::Modifiers(mods));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        *clock += 0.05;
+        rt.frame(*clock);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    }
+
+    fn press(rt: &mut Runtime<DesktopState>, key: Key, mods: Mods, clock: &mut f64) {
+        rt.key(KeyEvent { key, mods });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    #[inline(never)]
+    fn check_macos_ctrl_click_opens_menu_not_toggle() {
+        let mut rt = run_rt(make_state(), KeyPlatform::Mac);
+        let mut clock = 2.5;
+
+        // Control+click on macOS must open the row menu (SessionActions) and NOT toggle multi-selection.
+        click_key_with_mods(&mut rt, "sess-main-needs-101", Mods::CTRL, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.is_empty(),
+            "X-345: macOS Control+click must not toggle multi-selection; got {:?}",
+            rt.state.app.multi_selected
+        );
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions { session_id: 101 }),
+            "X-345: macOS Control+click must open SessionActions menu for row 101"
+        );
+        assert_eq!(
+            rt.state.app.active_session, None,
+            "X-345: macOS Control+click must not switch active session"
+        );
+
+        // Close overlay and verify Cmd+click on macOS STILL toggles multi-selection.
+        rt.state.overlay = None;
+        clock += 0.05;
+        rt.frame(clock);
+        click_key_with_mods(&mut rt, "sess-main-needs-101", Mods::CMD, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.contains(&101),
+            "X-345: macOS Cmd+click must toggle multi-selection"
+        );
+        assert_eq!(
+            rt.state.overlay, None,
+            "X-345: macOS Cmd+click must not open SessionActions"
+        );
+
+        // Keyboard Control+Enter on macOS must NOT toggle multi-selection, while Cmd+Enter DOES.
+        rt.update(|_, tx| tx.focus("sess-main-ready-102", true));
+        clock += 0.05;
+        rt.frame(clock);
+        press(&mut rt, Key::Enter, Mods::CTRL, &mut clock);
+        assert!(
+            !rt.state.app.multi_selected.contains(&102),
+            "X-345: macOS Control+Enter must not toggle multi-selection"
+        );
+        press(&mut rt, Key::Enter, Mods::CMD, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.contains(&102),
+            "X-345: macOS Cmd+Enter must toggle multi-selection"
+        );
+    }
+
+    #[inline(never)]
+    fn check_non_mac_ctrl_click_toggles_selection(platform: KeyPlatform) {
+        let mut rt = run_rt(make_state(), platform);
+        let mut clock = 2.5;
+
+        click_key_with_mods(&mut rt, "sess-main-needs-101", Mods::CTRL, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.contains(&101),
+            "X-345 ({platform:?}): Ctrl+click must toggle multi-selection"
+        );
+        assert_eq!(
+            rt.state.overlay, None,
+            "X-345 ({platform:?}): Ctrl+click must not open SessionActions"
+        );
+
+        // Keyboard Ctrl+Enter must also toggle on Linux and Windows.
+        rt.update(|_, tx| tx.focus("sess-main-ready-102", true));
+        clock += 0.05;
+        rt.frame(clock);
+        press(&mut rt, Key::Enter, Mods::CTRL, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.contains(&102),
+            "X-345 ({platform:?}): Ctrl+Enter must toggle multi-selection"
+        );
+    }
+
+    #[test]
+    fn t143_x345_macos_ctrl_click_is_context_not_toggle() {
+        check_macos_ctrl_click_opens_menu_not_toggle();
+        check_non_mac_ctrl_click_toggles_selection(KeyPlatform::Linux);
+        check_non_mac_ctrl_click_toggles_selection(KeyPlatform::Windows);
     }
 }
