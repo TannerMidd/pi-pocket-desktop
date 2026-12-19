@@ -989,6 +989,8 @@ mod tests {
             ..SeenClock::default()
         };
 
+        // OWN-1c: test threads draw the marks still; this test checks the motion.
+        crate::ui::working_mark::draw_still(false);
         let mut rt = run(st);
         let all = rt.elements();
         let tile_idx = all
@@ -1041,46 +1043,53 @@ mod tests {
                 .collect()
         };
 
-        let at_t0 = fills_at(&mut rt, 0.0);
-        assert!(
-            !at_t0
+        // OWN-1c `working_mark` in the folder colour: 4 dim quadrants at 0.28 and exactly 1 lit
+        // quadrant at full folder colour on one of them; nothing in the accent, nothing else.
+        let lit_at = |rt: &mut Runtime<DesktopState>, clock: f64| -> [f32; 4] {
+            let fills = fills_at(rt, clock);
+            assert!(
+                !fills
+                    .iter()
+                    .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
+                "X-332 ({palette_id}): rail Working mark must not use t.brand; got {fills:?}"
+            );
+            let mut dims: Vec<[f32; 4]> = fills
                 .iter()
-                .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
-            "X-332 ({palette_id}): rail Working mark must not use t.brand; got {at_t0:?}"
-        );
-        assert_eq!(
-            at_t0.len(),
-            4,
-            "X-332 ({palette_id}): rail Working mark must paint 4 folder-colored quadrants; got {at_t0:?}"
-        );
-        let lit_t0: Vec<[f32; 4]> = at_t0
-            .iter()
-            .filter(|(_, c)| color_close(*c, folder))
-            .map(|(r, _)| *r)
-            .collect();
-        let dim_t0 = at_t0
-            .iter()
-            .filter(|(_, c)| color_close(*c, folder.alpha(0.28)))
-            .count();
-        assert_eq!(
-            lit_t0.len(),
-            1,
-            "X-332 ({palette_id}): rail Working mark must have 1 lit folder-color quadrant; got {at_t0:?}"
-        );
-        assert_eq!(
-            dim_t0, 3,
-            "X-332 ({palette_id}): rail Working mark must have 3 dimmed folder-color quadrants; got {at_t0:?}"
-        );
-
-        let at_t1 = fills_at(&mut rt, 0.4);
-        let lit_t1: Vec<[f32; 4]> = at_t1
-            .iter()
-            .filter(|(_, c)| color_close(*c, folder))
-            .map(|(r, _)| *r)
-            .collect();
-        assert_eq!(lit_t1.len(), 1);
+                .filter(|(_, c)| color_close(*c, folder.alpha(0.28)))
+                .map(|(r, _)| *r)
+                .collect();
+            let lit: Vec<[f32; 4]> = fills
+                .iter()
+                .filter(|(_, c)| color_close(*c, folder))
+                .map(|(r, _)| *r)
+                .collect();
+            assert_eq!(
+                fills.len(),
+                dims.len() + lit.len(),
+                "X-332 ({palette_id}): every fill of the mark is in the folder colour; got {fills:?}"
+            );
+            dims.sort_by(|a, b| a.partial_cmp(b).expect("finite rects"));
+            dims.dedup();
+            assert_eq!(
+                dims.len(),
+                4,
+                "X-332 ({palette_id}): 4 distinct dim folder-colour quadrants; got {fills:?}"
+            );
+            assert_eq!(
+                lit.len(),
+                1,
+                "X-332 ({palette_id}): exactly 1 lit folder-colour quadrant; got {fills:?}"
+            );
+            assert!(
+                dims.contains(&lit[0]),
+                "X-332 ({palette_id}): the lit quadrant covers one of the 4; got {fills:?}"
+            );
+            lit[0]
+        };
+        let lit_t0 = lit_at(&mut rt, 0.0);
+        let lit_t1 = lit_at(&mut rt, 0.4);
         assert_ne!(
-            lit_t0[0], lit_t1[0],
+            lit_t0, lit_t1,
             "X-332 ({palette_id}): rail Working quadrant spinner must advance after 0.4 s"
         );
         crate::text_flow::check::assert_no_horizontal_overflow(

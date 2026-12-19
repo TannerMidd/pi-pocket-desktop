@@ -3705,6 +3705,9 @@ mod a11y17_working_mark_tests {
             .collect()
     }
 
+    /// The working square (OWN-1c `working_mark`, X-125): 4 dim quadrants in the folder colour
+    /// at 0.28, and exactly 1 lit quadrant at full folder colour on one of the 4 rects. Nothing
+    /// in the accent colour, nothing else painted. 0.4 s later another quadrant is lit.
     fn assert_working_quadrant_mark(
         rt: &mut Runtime<DesktopState>,
         root_idx: usize,
@@ -3712,47 +3715,51 @@ mod a11y17_working_mark_tests {
         t: &PocketTokens,
         place: &str,
     ) {
-        let at_t0 = quadrant_fills_in(rt, 0.0, root_idx);
-        assert!(
-            !at_t0
+        let lit_rect = |clock: f64, rt: &mut Runtime<DesktopState>| -> [f32; 4] {
+            let fills = quadrant_fills_in(rt, clock, root_idx);
+            assert!(
+                !fills
+                    .iter()
+                    .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
+                "X-125 ({place}): working mark must not use t.brand/t.brand_soft; got {fills:?}"
+            );
+            let mut dims: Vec<[f32; 4]> = fills
                 .iter()
-                .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
-            "X-125 ({place}): working mark must not use t.brand/t.brand_soft; got {at_t0:?}"
-        );
-        assert_eq!(
-            at_t0.len(),
-            4,
-            "X-125 ({place}): working mark must paint 4 quadrant fills in folder color; got {at_t0:?}"
-        );
-        let lit_t0: Vec<[f32; 4]> = at_t0
-            .iter()
-            .filter(|(_, c)| color_close(*c, folder))
-            .map(|(r, _)| *r)
-            .collect();
-        let dim_t0 = at_t0
-            .iter()
-            .filter(|(_, c)| color_close(*c, folder.alpha(0.28)))
-            .count();
-        assert_eq!(
-            lit_t0.len(),
-            1,
-            "X-125 ({place}): working mark must have exactly 1 lit folder-color quadrant; got {at_t0:?}"
-        );
-        assert_eq!(
-            dim_t0, 3,
-            "X-125 ({place}): working mark must have 3 dimmed (0.28) folder-color quadrants; got {at_t0:?}"
-        );
-
-        // Advancing by 0.4 s (one step of the 1.6 s quadrant spinner) lights a different quadrant.
-        let at_t1 = quadrant_fills_in(rt, 0.4, root_idx);
-        let lit_t1: Vec<[f32; 4]> = at_t1
-            .iter()
-            .filter(|(_, c)| color_close(*c, folder))
-            .map(|(r, _)| *r)
-            .collect();
-        assert_eq!(lit_t1.len(), 1, "X-125 ({place}): step 2 must keep 1 lit quadrant");
+                .filter(|(_, c)| color_close(*c, folder.alpha(0.28)))
+                .map(|(r, _)| *r)
+                .collect();
+            let lit: Vec<[f32; 4]> = fills
+                .iter()
+                .filter(|(_, c)| color_close(*c, folder))
+                .map(|(r, _)| *r)
+                .collect();
+            assert_eq!(
+                fills.len(),
+                dims.len() + lit.len(),
+                "X-125 ({place}): every fill of the mark is in the folder colour; got {fills:?}"
+            );
+            dims.sort_by(|a, b| a.partial_cmp(b).expect("finite rects"));
+            dims.dedup();
+            assert_eq!(
+                dims.len(),
+                4,
+                "X-125 ({place}): 4 distinct dim (0.28) folder-colour quadrants; got {fills:?}"
+            );
+            assert_eq!(
+                lit.len(),
+                1,
+                "X-125 ({place}): exactly 1 lit folder-colour quadrant; got {fills:?}"
+            );
+            assert!(
+                dims.contains(&lit[0]),
+                "X-125 ({place}): the lit quadrant covers one of the 4 quadrants; got {fills:?}"
+            );
+            lit[0]
+        };
+        let lit_t0 = lit_rect(0.0, rt);
+        let lit_t1 = lit_rect(0.4, rt);
         assert_ne!(
-            lit_t0[0], lit_t1[0],
+            lit_t0, lit_t1,
             "X-125 ({place}): quadrant spinner must step to the next quadrant after 0.4 s"
         );
     }
@@ -3786,6 +3793,8 @@ mod a11y17_working_mark_tests {
         st.app.show_session_tabs = true;
         st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
 
+        // OWN-1c: test threads draw the marks still; this test checks the motion.
+        crate::ui::working_mark::draw_still(false);
         let mut rt = Runtime::new(
             st,
             crate::ui::render_root,
@@ -3859,6 +3868,8 @@ mod a11y17_working_mark_tests {
         st.app.active_session = Some(902);
         st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
 
+        // OWN-1c: test threads draw the marks still; this test checks the motion.
+        crate::ui::working_mark::draw_still(false);
         let mut rt = Runtime::new(
             st,
             crate::ui::render_root,

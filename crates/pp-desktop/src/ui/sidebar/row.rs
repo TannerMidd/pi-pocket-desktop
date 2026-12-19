@@ -3724,11 +3724,12 @@ mod a11y17_ring_tests {
         st.theme_id = palette_id.into();
         let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
 
+        // Marked unread (web `unread-dot`, `web/sessions.js:1484-1494`). A run that ended unseen
+        // says "Run ended" in words and draws no dot since OWN-1b, so the fixture marks the row.
         let unread = SessionListItem {
             id: 910,
             title: Some("Unread work".into()),
             cwd: "/work/pocket-app".into(),
-            ended_at: Some(NOW - 5_000),
             updated_at: NOW - 5_000,
             ..SessionListItem::default()
         };
@@ -3736,7 +3737,7 @@ mod a11y17_ring_tests {
         st.app.seen_clock = SeenClock {
             since: Some(NOW - 40_000),
             offset_ms: Some(NOW as i64 - pp_state::priority::local_now_ms() as i64),
-            ..SeenClock::default()
+            unread: std::collections::HashSet::from([910]),
         };
         st.app.active_session = None;
         st.app.sidebar_folded = false;
