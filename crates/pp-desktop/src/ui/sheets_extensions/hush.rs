@@ -1,8 +1,9 @@
 //! Native Hush dictation setup sheet (`ActiveModal::Hush`, P-151).
 //!
-//! Mirrors the Hush card in the web app's Pocket Models sheet: the model status, the two
-//! tiers (Lite Moonshine, Accurate Parakeet), Set up / Update / Remove, and the tier choice.
-//! Only the owner changes model files; other people see the status read-only.
+//! Mirrors the Hush card in the web app's Pocket Models sheet: the model status, the tiers the
+//! server sends (Lite Moonshine, Accurate Parakeet v2, Multilingual Parakeet v3), Set up /
+//! Update / Remove, and the tier choice. Only the owner changes model files; other people see
+//! the status read-only.
 
 use pp_protocol::types::{HushStatus, HushTier};
 use pp_state::ActiveModal;
@@ -18,12 +19,17 @@ use crate::ui::sheets_settings::widgets::{
 };
 use crate::worker::BackendCommand;
 
-const HUSH_ABOUT: &str = "Local dictation: speech to text on this server. English only for now.";
+const HUSH_ABOUT: &str = "Local dictation: speech to text on this server. English on Lite and Accurate; 25 European languages on Multilingual.";
+const HUSH_SUBTITLE: &str = "Local dictation on this server";
 const ASK_OWNER: &str = "Ask the owner to set up dictation in Pocket Models.";
 const VIEW_ONLY: &str =
     "Hush is for the owner and the people who can send messages here; you can view only.";
-const TIMEOUT_FAILURE: &str = "Setup failed: the download ran past the server's time limit (10 minutes, or 30 for Hush's Accurate model). Try again.";
+const TIMEOUT_FAILURE: &str =
+    "Setup failed: the download ran past the server's time limit. Try again.";
+const LITE_CREDIT: &str =
+    "Moonshine Base (MIT) and Silero VAD (MIT) via ONNX Runtime (~74 MB, SHA-256 verified).";
 const ACCURATE_CREDIT: &str = "ONNX Runtime (MIT) runs NVIDIA's Parakeet TDT 0.6B v2 speech model on the CPU, quantized to 4 bits for Pi Pocket from the ONNX export at istupakov/parakeet-tdt-0.6b-v2-onnx. The model is by NVIDIA Corporation, licensed under CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v2); NVIDIA does not endorse Pi Pocket. Silero VAD (MIT) finds where each phrase ends. The files come from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
+const MULTILINGUAL_CREDIT: &str = "ONNX Runtime (MIT) runs NVIDIA's Parakeet TDT 0.6B v3 speech model (25 European languages) on the CPU, using the INT8 ONNX export (onnx-asr-v0.13 revision) at huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx. The model is by NVIDIA Corporation, licensed under CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3); NVIDIA does not endorse Pi Pocket. Silero VAD (MIT) finds where each phrase ends. The files come from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
 
 static HUSH_ICON: Icon = Icon {
     name: "mic",
@@ -491,10 +497,9 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
 
     if s.hush_ui.confirm_remove {
         let installed_tiers = status.tiers.iter().filter(|tier| tier.installed).count();
-        let both = installed_tiers > 1;
-        let text_body = if both {
+        let text_body = if installed_tiers > 1 {
             format!(
-                "Both its models are deleted from this server. Setting it up again downloads about {size_mb} MB."
+                "All installed models are deleted from this server. Setting it up again downloads about {size_mb} MB."
             )
         } else {
             format!(
@@ -551,10 +556,16 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
         );
     }
 
-    if status.tier == "accurate" && (ready || update_available) {
+    let credit = match status.tier.as_str() {
+        "lite" => Some(("hush-lite-credit", LITE_CREDIT)),
+        "accurate" => Some(("hush-accurate-credit", ACCURATE_CREDIT)),
+        "multilingual" => Some(("hush-multilingual-credit", MULTILINGUAL_CREDIT)),
+        _ => None,
+    };
+    if let Some((key, credit)) = credit {
         out.push(
-            text(ACCURATE_CREDIT)
-                .key("hush-accurate-credit")
+            text(credit)
+                .key(key)
                 .font(k.ty.small)
                 .color(t.faint)
                 .flow(),
@@ -569,8 +580,8 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let status = s.hush_ui.status.as_ref();
     let subtitle = match status {
-        Some(status) => format!("{} · {}", HUSH_ABOUT, state_chip(status, &t).0),
-        None => HUSH_ABOUT.to_string(),
+        Some(status) => format!("{} · {}", HUSH_SUBTITLE, state_chip(status, &t).0),
+        None => HUSH_SUBTITLE.to_string(),
     };
     let refresh = can_view_status(s).then(|| {
         action_button(
@@ -707,6 +718,7 @@ mod tests {
             tiers: vec![
                 tier("lite", "Lite", "Moonshine", 74, 250, false),
                 tier("accurate", "Accurate", "Parakeet", 344, 700, false),
+                tier("multilingual", "Multilingual", "Parakeet v3", 671, 1900, false),
             ],
         }
     }
@@ -838,9 +850,20 @@ mod tests {
         assert_no_horizontal_overflow(&rt, "hush-modal-card", "hush 1280x800");
         assert!(has_text(&rt, "Hush"));
         assert!(has_text(&rt, "Not set up"));
+        assert!(has_text(
+            &rt,
+            "English on Lite and Accurate; 25 European languages on Multilingual."
+        ));
         assert!(has_text(&rt, "Moonshine · 74 MB · about 250 MB of memory"));
         assert!(has_text(&rt, "Parakeet · 344 MB · about 700 MB of memory"));
+        assert!(has_text(&rt, "Parakeet v3 · 671 MB · about 1900 MB of memory"));
         assert!(has_text(&rt, "≈74 MB"));
+        assert!(has_text(&rt, "Moonshine Base (MIT)"));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("hush-lite-credit"))
+        );
 
         for (key, name) in [
             ("hush-close", "Close"),
@@ -848,6 +871,7 @@ mod tests {
             ("hush-setup", "Set up"),
             ("hush-tier-lite", "Lite"),
             ("hush-tier-accurate", "Accurate"),
+            ("hush-tier-multilingual", "Multilingual"),
         ] {
             assert_button_props(&rt, key, name);
         }
@@ -918,7 +942,7 @@ mod tests {
         );
 
         // The tier choices are disabled controls with names.
-        for key in ["hush-tier-lite", "hush-tier-accurate"] {
+        for key in ["hush-tier-lite", "hush-tier-accurate", "hush-tier-multilingual"] {
             let el = find_live(&rt, key);
             assert_eq!(el.role, "button", "{key} must be a button");
             assert!(
@@ -957,6 +981,11 @@ mod tests {
         );
         let rt = run(st);
         assert!(has_text(&rt, TIMEOUT_FAILURE));
+        assert!(has_text(
+            &rt,
+            "Setup failed: the download ran past the server's time limit. Try again."
+        ));
+        assert!(!TIMEOUT_FAILURE.contains("30") && !TIMEOUT_FAILURE.contains("10 minutes"));
     }
 
     #[test]
@@ -1016,17 +1045,125 @@ mod tests {
     }
 
     #[test]
-    fn p151_remove_confirm_names_both_models_when_both_installed() {
+    fn p151_remove_confirm_names_all_models_when_multiple_installed() {
         let mut s = ready_status();
         s.tiers[1].installed = true;
+        s.tiers[2].installed = true;
         let (st, _rx) = hush_state("owner", Some(s));
         let mut rt = run(st);
         let mut clock = 1.0;
         click_key(&mut rt, "hush-remove", &mut clock);
         assert!(has_text(
             &rt,
-            "Both its models are deleted from this server. Setting it up again downloads about 74 MB."
+            "All installed models are deleted from this server. Setting it up again downloads about 74 MB."
         ));
+        assert!(!has_text(&rt, "Both its models"));
+    }
+
+    #[test]
+    fn p151_three_tiers_choose_multilingual_and_show_installed_marker() {
+        let mut s = status("missing", "Set up downloads the Moonshine Base model (about 74 MB).");
+        s.tiers[2].installed = true;
+        let (st, mut rx) = hush_state("owner", Some(s));
+        let mut rt = run(st);
+        let mut clock = 1.0;
+
+        assert!(has_text(&rt, "Multilingual On disk"));
+        assert_button_props(&rt, "hush-tier-multilingual", "Multilingual");
+        click_key(&mut rt, "hush-tier-multilingual", &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(
+            has_command(&cmds, |c| matches!(
+                c,
+                BackendCommand::HushSetTier { tier } if tier == "multilingual"
+            )),
+            "expected HushSetTier multilingual, got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn p151_credit_follows_chosen_tier() {
+        let mut s = ready_status();
+        s.tier = "accurate".into();
+        s.tiers[1].installed = true;
+        let (st, _rx) = hush_state("owner", Some(s));
+        let rt = run(st);
+        assert!(has_text(&rt, "Parakeet TDT 0.6B v2 speech model"));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("hush-accurate-credit"))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("hush-multilingual-credit"))
+        );
+
+        let mut s = ready_status();
+        s.tier = "multilingual".into();
+        s.tiers[2].installed = true;
+        s.model.size_mb = 671;
+        s.model.version = Some("1.0.0".into());
+        let (st, _rx) = hush_state("owner", Some(s));
+        let rt = run(st);
+        assert!(has_text(&rt, "Parakeet TDT 0.6B v3 speech model"));
+        assert!(has_text(&rt, "onnx-asr-v0.13 revision"));
+        assert!(has_text(&rt, "CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3)"));
+        assert!(has_text(&rt, "ONNX Runtime (MIT)"));
+        assert!(has_text(&rt, "Parakeet v3"));
+        assert!(has_text(&rt, "671 MB"));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("hush-multilingual-credit"))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("hush-accurate-credit"))
+        );
+    }
+
+    #[test]
+    fn p151_unknown_tier_renders_from_server_fields() {
+        let mut s = status("missing", "Set up downloads a model.");
+        s.tier = "future".into();
+        s.model.size_mb = 999;
+        s.tiers.push(tier(
+            "future",
+            "Future",
+            "FutureEngine",
+            999,
+            4000,
+            true,
+        ));
+        let (st, mut rx) = hush_state("owner", Some(s));
+        let mut rt = run(st);
+        let mut clock = 1.0;
+
+        assert!(has_text(&rt, "FutureEngine · 999 MB · about 4000 MB of memory"));
+        assert!(has_text(&rt, "FutureEngine"));
+        assert!(has_text(&rt, "≈999 MB"));
+        assert_button_props(&rt, "hush-tier-future", "Future");
+        for key in [
+            "hush-lite-credit",
+            "hush-accurate-credit",
+            "hush-multilingual-credit",
+        ] {
+            assert!(
+                rt.elements().iter().all(|e| e.key.as_deref() != Some(key)),
+                "unknown tier must not get {key}"
+            );
+        }
+        click_key(&mut rt, "hush-tier-future", &mut clock);
+        assert!(
+            !has_command(&drain(&mut rx), |c| matches!(
+                c,
+                BackendCommand::HushSetTier { .. }
+            )),
+            "active unknown tier must not send a setting"
+        );
     }
 
     #[test]
