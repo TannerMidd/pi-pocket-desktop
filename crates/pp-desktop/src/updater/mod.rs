@@ -257,6 +257,16 @@ pub(crate) fn after_start_on(
 
 /// The app's own folder for update files (`<cache>/pi-pocket-desktop/updates`, mode 0700 on
 /// Unix). Every platform file uses this folder.
+/// The arguments this app was started with (not the program), for the restart after an update:
+/// an app started with `--url` comes back to the same server (PR2-ROWS i). `--token` is refused
+/// on the command line, so no secret is in them.
+pub(crate) fn launch_args() -> Vec<String> {
+    std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
 pub(crate) fn cache_dir() -> Result<PathBuf, UpdateError> {
     let base = dirs::cache_dir()
         .ok_or_else(|| UpdateError::Io("this computer has no cache folder".to_string()))?;

@@ -22,7 +22,7 @@ futures-util = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
-dirs = "6"
+dirs = "7"
 
 # Critical for Rune: keep dev builds lean in RAM and fast to link,
 # while optimizing dependencies (layout/paint/text/gpu) so even dev builds stay snappy!

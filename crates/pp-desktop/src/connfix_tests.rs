@@ -1017,7 +1017,7 @@ fn connfix2_sf02_found_key_is_used_for_an_empty_key_field_after_a_failed_try() {
     settle(&mut rt, 2);
     assert_eq!(rt.state.connect_token_edit.text, "", "a found key never shows");
     assert!(
-        !has_text(&rt, "Enter the key for this server"),
+        !has_text(&rt, "Enter the access key for this server"),
         "the app knows the key: no hint"
     );
     rt.click("connect-submit");

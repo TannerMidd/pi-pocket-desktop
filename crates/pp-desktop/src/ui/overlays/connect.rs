@@ -107,14 +107,14 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         .w_full()
         .gap(4.0)
         .child(
-            text("Bearer Token (optional)")
+            text("Access key (optional)")
                 .font(k.ty.small_medium)
                 .color(t.muted),
         )
         .child(
             TextInput::new(&s.connect_token_edit)
                 .secure()
-                .placeholder("Paste server access token…")
+                .placeholder("Paste the server's access key…")
                 .width(None)
                 .on_edit(|st: &mut DesktopState| &mut st.connect_token_edit)
                 .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
@@ -133,7 +133,7 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .w_full()
                 .min_w(0.0)
                 .child(
-                    text("Enter the key for this server")
+                    text("Enter the access key for this server")
                         .font(k.ty.small)
                         .color(t.warn)
                         .wrap(),

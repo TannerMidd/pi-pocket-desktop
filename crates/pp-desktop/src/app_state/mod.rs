@@ -772,7 +772,7 @@ pub struct DesktopState {
     /// Normalized origin that the current text in `connect_token_edit` belongs to (SEC-05).
     pub connect_token_origin: Option<String>,
     /// True after the Connect URL's origin changed to one with no saved token, so the dialog
-    /// displays "Enter the key for this server" (SEC-05).
+    /// displays "Enter the access key for this server" (SEC-05).
     pub connect_token_hint: bool,
     /// "Start Local Pi Pocket Server" while a connection works: the working connection stays
     /// until the local server answers (`ConnectionStarted`), as a Connect try does (X-161).

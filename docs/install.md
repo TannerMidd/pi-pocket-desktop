@@ -149,7 +149,7 @@ The installer and the app are not signed. `Unblock-File` removes the download ma
 
 - Microsoft Edge can show a warning like "… isn't commonly downloaded. Make sure you trust … before you open it." Open the menu of the download (**…**) and select **Keep**; if Edge asks again, select **Show more**, then **Keep anyway**.
 - Microsoft Defender SmartScreen can show a warning like "Windows protected your PC", with an unknown publisher. Select **More info**, then **Run anyway**.
-- Smart App Control (Windows 11, when it is on in **Windows Security → App & browser control**) blocks an unsigned installer, with no **Run anyway** button. Use the zip there, or turn Smart App Control off.
+- Smart App Control (Windows 11, when it is on in **Windows Security → App & browser control**) can block an unsigned program: the installer, and also `pi-pocket-desktop.exe` from the zip. It shows no **Run anyway** button. Nobody has tried the zip with Smart App Control on yet. If it blocks the app, the only way is to turn Smart App Control off.
 
 ### Updates on Windows
 

@@ -2176,7 +2176,7 @@ fn t22_sec05_connect_clears_token_on_origin_change_and_submits_empty() {
 
     let mut rt = run(st, (900.0, 720.0));
     assert!(
-        !has_text(&rt, "Enter the key for this server"),
+        !has_text(&rt, "Enter the access key for this server"),
         "hint must not show before the URL origin changes"
     );
 
@@ -2199,7 +2199,7 @@ fn t22_sec05_connect_clears_token_on_origin_change_and_submits_empty() {
         "changing the Connect URL to another origin must clear the previous origin's token"
     );
     assert!(
-        has_text(&rt, "Enter the key for this server"),
+        has_text(&rt, "Enter the access key for this server"),
         "changing the Connect URL to an origin with no saved token must show the key hint"
     );
     assert!(
@@ -2278,7 +2278,7 @@ fn t22_sec05_connect_keeps_token_for_same_origin_other_path() {
         "changing only the path on the same origin must keep the token"
     );
     assert!(
-        !has_text(&rt, "Enter the key for this server"),
+        !has_text(&rt, "Enter the access key for this server"),
         "hint must not show when the origin did not change"
     );
 
@@ -2365,7 +2365,7 @@ fn t22_sec05_connect_click_submit_and_narrow_hint_layout() {
     });
     rt2.frame(3.0);
     assert!(
-        has_text(&rt2, "Enter the key for this server"),
+        has_text(&rt2, "Enter the access key for this server"),
         "origin change at 390x844 must render the key hint"
     );
     assert!(

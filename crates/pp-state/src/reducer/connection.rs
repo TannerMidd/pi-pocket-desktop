@@ -151,7 +151,7 @@ pub fn connect_failure(url: &str, reason: &str) -> ConnectFailure {
         return ConnectFailure {
             title: AUTH_REFUSED_REASON.to_string(),
             detail: format!(
-                "{host} answered, but did not take this key. Enter the key for this server and connect again."
+                "{host} answered, but did not take this access key. Enter the access key for this server and connect again."
             ),
         };
     }
