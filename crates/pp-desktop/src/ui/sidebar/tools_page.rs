@@ -377,18 +377,22 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             t,
             |st: &mut DesktopState| st.run_named_action("toggle-changes"),
         ))
-        .child(render_tool_row(
-            "tool-peeks",
-            &icons::PIP,
-            "Live Peeks",
-            "Monitor background rooms live",
-            ToolTrailing::Toggle {
-                active: s.app.inspector == InspectorTab::Peeks,
-                active_label: "On",
-            },
-            t,
-            |st: &mut DesktopState| st.run_named_action("toggle-peeks"),
-        ))
+        .child(if s.supports_peeks() {
+            render_tool_row(
+                "tool-peeks",
+                &icons::PIP,
+                "Live Peeks",
+                "Monitor background rooms live",
+                ToolTrailing::Toggle {
+                    active: s.app.inspector == InspectorTab::Peeks,
+                    active_label: "On",
+                },
+                t,
+                |st: &mut DesktopState| st.run_named_action("toggle-peeks"),
+            )
+        } else {
+            el()
+        })
         .child(render_sidebar_section_label("LAYOUT", true, t))
         .child(render_tool_row(
             "tool-tabs",

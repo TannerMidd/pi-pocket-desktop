@@ -828,6 +828,10 @@ impl DesktopState {
         let mut app = AppState::new();
         app.server_url = "http://127.0.0.1:8787".to_string();
         app.demo_mode = demo_mode;
+        // The bundled demo behaves like a current server that sends peeks.
+        if demo_mode {
+            app.server_meta.peeks = true;
+        }
 
         let mut st = Self {
             theme_id: palette_at(app.palette_index).id.to_string(),
@@ -2075,11 +2079,26 @@ impl DesktopState {
         }
     }
 
+    /// Whether the connected server sends peeks (`server.peeks` in web `peeksWanted`).
+    pub(crate) fn supports_peeks(&self) -> bool {
+        self.app.server_meta.peeks
+            || self
+                .app
+                .server_meta
+                .extra
+                .get("peeks")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+    }
+
     /// The sessions whose peeks the app shows now (`web/peeks.js` `screenIds`): the Peeks tab's
     /// tiles while it is open, then the working members of the open session's team bar, whose
     /// rows say what each one does now (`web/team-bar.js` `Bar` watches its rows, CG-01). At
     /// most 20, the server's limit (`MAX_PEEKS`).
     pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
+        if !self.supports_peeks() {
+            return Vec::new();
+        }
         let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
             let candidates = crate::ui::inspector::peek_candidate_ids(self);
             let mut all = candidates.clone();

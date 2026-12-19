@@ -156,6 +156,9 @@ impl DesktopState {
                     if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
                         self.app.server_meta.access = prev_detected_access;
                     }
+                    if self.app.inspector == InspectorTab::Peeks && !self.supports_peeks() {
+                        self.app.inspector = InspectorTab::None;
+                    }
                     self.agy_runs_requested.clear();
                     self.ask_someone_requested.clear();
                     self.trust_requested_for.clear();

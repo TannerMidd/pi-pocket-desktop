@@ -273,6 +273,9 @@ impl DesktopState {
     }
 
     pub fn open_inspector(&mut self, tab: InspectorTab) {
+        if tab == InspectorTab::Peeks && !self.supports_peeks() {
+            return;
+        }
         let was = self.app.inspector;
         self.app.toggle_inspector(tab);
         let now = self.app.inspector;
@@ -368,13 +371,7 @@ impl DesktopState {
     /// The sessions that the Peeks tab shows: up to 12 sessions that are not archived, other
     /// than the open one.
     fn peek_candidate_ids(&self) -> Vec<ConversationId> {
-        self.app
-            .sessions
-            .iter()
-            .filter(|s| !s.is_archived() && Some(s.id) != self.app.active_session)
-            .take(12)
-            .map(|s| s.id)
-            .collect()
+        crate::ui::inspector::peek_candidate_ids(self)
     }
 
     /// Subscribes the new connection again for the panels that are open (TR-04).

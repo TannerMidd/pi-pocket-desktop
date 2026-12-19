@@ -550,6 +550,9 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         .gap(3.0)
         .items_center();
     for id in &s.rail_pins {
+        if id == "core:peeks" && !s.supports_peeks() {
+            continue;
+        }
         let (label, icon, tooltip) = match id.as_str() {
             "core:running" => ("Running", &icons::PULSE, "Running now"),
             "core:subagents" => ("Subagents", &icons::FORK, "Subagents"),

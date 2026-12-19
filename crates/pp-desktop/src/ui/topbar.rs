@@ -1389,27 +1389,29 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         active: files_active,
     });
 
-    // 4. Peeks
-    let peeks_active = s.app.inspector == InspectorTab::Peeks;
-    buttons.push((
-        Slot::Peeks,
-        IconButton {
-            key: format!("topbar-peeks-{room_id}"),
+    // 4. Peeks: only when the server sends them (`server.peeks`, web `PeeksButton`).
+    if s.supports_peeks() {
+        let peeks_active = s.app.inspector == InspectorTab::Peeks;
+        buttons.push((
+            Slot::Peeks,
+            IconButton {
+                key: format!("topbar-peeks-{room_id}"),
+                glyph: &icons::GRID,
+                name: "Session peeks".into(),
+                tooltip: "Toggle Live Session Peeks (Alt+P)".into(),
+                active: peeks_active,
+                badge: None,
+                dot: None,
+            },
+        ));
+        more_rows.push(MoreRow {
+            slot: Slot::Peeks,
             glyph: &icons::GRID,
             name: "Session peeks".into(),
-            tooltip: "Toggle Live Session Peeks (Alt+P)".into(),
+            note: None,
             active: peeks_active,
-            badge: None,
-            dot: None,
-        },
-    ));
-    more_rows.push(MoreRow {
-        slot: Slot::Peeks,
-        glyph: &icons::GRID,
-        name: "Session peeks".into(),
-        note: None,
-        active: peeks_active,
-    });
+        });
+    }
 
     // 5. Subagents live pill: only while a subagent runs or waits (never the history).
     let (active_subagents, waiting_subagents) = active_room_subagent_counts(room);
@@ -2386,6 +2388,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn p032_peeks_button_hidden_when_server_does_not_send_peeks() {
+        let mut st = busy_state();
+        st.app.server_meta.peeks = false;
+        let rt = bar_runtime(st, 1600.0);
+        assert!(!has(&rt, "topbar-peeks-101"));
+        let mut rt = bar_runtime(busy_state(), 1600.0);
+        assert!(has(&rt, "topbar-peeks-101"));
+        rt.click("topbar-peeks-101");
+        rt.frame(1.0);
+        assert_eq!(rt.state.app.inspector, InspectorTab::Peeks);
     }
 
     #[test]
