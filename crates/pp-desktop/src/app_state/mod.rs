@@ -879,6 +879,13 @@ pub struct DesktopState {
     /// "Start Local Pi Pocket Server" while a connection works: the working connection stays
     /// until the local server answers (`ConnectionStarted`), as a Connect try does (X-161).
     pub local_start_try: bool,
+    /// Canonical URL of the remembered server stored in `connection.json`, if any.
+    pub saved_server_url: Option<String>,
+    /// Saved server URL to prefill in the Connect dialog after a startup fallback (even when 401
+    /// cleared the saved key, so the user does not have to hunt for the address again).
+    pub fallback_saved_url: Option<String>,
+    /// `true` when the startup fallback kept `connection.json` on disk (unreachable/timeout).
+    pub fallback_saved_kept: bool,
 }
 
 impl Default for DesktopState {
@@ -1262,6 +1269,9 @@ impl DesktopState {
             connect_token_origin: None,
             connect_token_hint: false,
             local_start_try: false,
+            saved_server_url: None,
+            fallback_saved_url: None,
+            fallback_saved_kept: false,
         };
         st.connect_url_origin = pp_state::normalize_origin(&st.connect_url_edit.text);
         if !demo_mode && !cfg!(test) {
@@ -1941,6 +1951,8 @@ impl DesktopState {
                 | BackendEvent::ConnectionStarted { .. }
                 | BackendEvent::ConnectProbeFailed { .. }
                 | BackendEvent::LocalStartFailed { .. }
+                | BackendEvent::SavedServerChanged { .. }
+                | BackendEvent::SavedServerFallback { .. }
                 | BackendEvent::DetectedServerAccess { .. }
                 | BackendEvent::AccessModeSwitched { .. }
                 | BackendEvent::AccessModeError { .. }

@@ -13,6 +13,7 @@ mod connfix9_tests;
 mod launcher;
 mod order;
 mod quit;
+pub(crate) mod saved;
 mod start_guard;
 
 pub use config::LaunchConfig;
@@ -52,6 +53,7 @@ use launcher::{
     try_spawn_and_wait, watch_managed_child,
 };
 use quit::stop_for_quit;
+use saved::{SavedConnectionStore, StartupTarget, probe_saved_server, resolve_startup_with};
 use start_guard::{OldServer, ServerStops};
 
 /// The result of a local start of the person: its number, and the server or why it failed.
@@ -522,6 +524,26 @@ pub fn spawn_backend_worker(
     tab_id: String,
     ui: AppHandle<DesktopState>,
     ev_tx: mpsc::Sender<BackendEvent>,
+    cmd_rx: tokio_mpsc::UnboundedReceiver<BackendCommand>,
+) {
+    spawn_backend_worker_with_store(
+        cfg,
+        SavedConnectionStore::default_store(),
+        tab_id,
+        ui,
+        ev_tx,
+        cmd_rx,
+    );
+}
+
+/// Spawns the background Tokio runtime thread with an explicit [`SavedConnectionStore`]
+/// (production uses `default_store()`; tests inject a temp-dir path).
+pub(crate) fn spawn_backend_worker_with_store(
+    cfg: LaunchConfig,
+    saved_store: SavedConnectionStore,
+    tab_id: String,
+    ui: AppHandle<DesktopState>,
+    ev_tx: mpsc::Sender<BackendEvent>,
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<BackendCommand>,
 ) {
     std::thread::spawn(move || {
@@ -744,36 +766,66 @@ pub fn spawn_backend_worker(
                     }
                 };
 
-            // Initial connection / auto-discovery & seamless local server bootstrap
-            if let Some(url) = cfg.url.clone() {
-                let token = cfg.token.clone().unwrap_or_default();
-                let choice = server_choice.next();
-                connect_to!(url, token, choice, false, true);
-            } else if let Some((url, token, detected_access)) =
-                probe_local_server(cfg.data_dir.as_deref()).await
-            {
-                if let Some(mode) = detected_access {
-                    current_access_mode = mode.clone();
-                    emit(BackendEvent::DetectedServerAccess { mode, url: None });
-                }
-                info!(url = %url, access = %current_access_mode, "Connected directly to running local Pi Pocket server");
-                let choice = server_choice.next();
-                connect_to!(url, token, choice, true, true);
-            } else if cfg.auto_spawn {
-                launch_bootstrap(
-                    &mut bootstrap_task,
-                    cfg.repo_dir.clone(),
-                    cfg.data_dir.clone(),
-                    current_access_mode.clone(),
-                    ui.clone(),
-                    emit_server.clone(),
-                    bootstrap_tx.clone(),
-                    server_choice.next(),
-                );
-            } else {
-                emit_server(ServerEvent::Disconnected {
-                    reason: "No running local Pi Pocket server found. Connect or start one.".into(),
+            // Initial connection / remembered server / auto-discovery & seamless local bootstrap
+            let startup = resolve_startup_with(
+                &cfg,
+                &saved_store,
+                |url, token| async move { probe_saved_server(&url, &token).await },
+                || probe_local_server(cfg.data_dir.as_deref()),
+            )
+            .await;
+            let mut saved_connection = startup.saved_connection;
+            if let Some(fb) = startup.fallback {
+                emit(BackendEvent::SavedServerFallback {
+                    url: fb.url,
+                    message: fb.message,
+                    kept: fb.kept,
                 });
+            } else if let Some(ref saved) = saved_connection {
+                emit(BackendEvent::SavedServerChanged {
+                    url: Some(saved.url.clone()),
+                });
+            }
+            match startup.target {
+                StartupTarget::Explicit { url, token } => {
+                    let choice = server_choice.next();
+                    connect_to!(url, token, choice, false, true);
+                }
+                StartupTarget::Saved(saved) => {
+                    let choice = server_choice.next();
+                    connect_to!(saved.url, saved.token, choice, false, true);
+                }
+                StartupTarget::LocalRunning {
+                    url,
+                    token,
+                    access_mode,
+                } => {
+                    if let Some(mode) = access_mode {
+                        current_access_mode = mode.clone();
+                        emit(BackendEvent::DetectedServerAccess { mode, url: None });
+                    }
+                    info!(url = %url, access = %current_access_mode, "Connected directly to running local Pi Pocket server");
+                    let choice = server_choice.next();
+                    connect_to!(url, token, choice, true, true);
+                }
+                StartupTarget::AutoSpawn => {
+                    launch_bootstrap(
+                        &mut bootstrap_task,
+                        cfg.repo_dir.clone(),
+                        cfg.data_dir.clone(),
+                        current_access_mode.clone(),
+                        ui.clone(),
+                        emit_server.clone(),
+                        bootstrap_tx.clone(),
+                        server_choice.next(),
+                    );
+                }
+                StartupTarget::Disconnected => {
+                    emit_server(ServerEvent::Disconnected {
+                        reason: "No running local Pi Pocket server found. Connect or start one."
+                            .into(),
+                    });
+                }
             }
 
             // 6-second Omarchy desktop theme poll timer
@@ -935,6 +987,13 @@ pub fn spawn_backend_worker(
                     Some(outcome) = probe_rx.recv() => {
                         match attempts.finish(outcome) {
                             Some(ConnectStep::Switch { url, token, person }) => {
+                                if let Some(saved) = saved_store.save(&url, &token) {
+                                    let saved_url = saved.url.clone();
+                                    saved_connection = Some(saved);
+                                    emit(BackendEvent::SavedServerChanged {
+                                        url: Some(saved_url),
+                                    });
+                                }
                                 if switch_names_other_person(
                                     &url,
                                     &token,
@@ -960,7 +1019,20 @@ pub fn spawn_backend_worker(
                                 server_app_owned.store(false, Ordering::Relaxed);
                                 connect_to!(url, token, choice, false, true);
                             }
-                            Some(ConnectStep::Failed { url, reason }) => {
+                            Some(ConnectStep::Failed { url, token, reason }) => {
+                                if reason == pp_protocol::sse::AUTH_REFUSED_REASON
+                                    && saved_connection
+                                        .as_ref()
+                                        .is_some_and(|s| s.same_origin(&url) && s.token == token.trim())
+                                {
+                                    warn!(
+                                        url = %url,
+                                        "Saved server refused the saved access key; clearing saved connection"
+                                    );
+                                    saved_store.clear();
+                                    saved_connection = None;
+                                    emit(BackendEvent::SavedServerChanged { url: None });
+                                }
                                 warn!("Connect try failed; the open connection stays");
                                 emit(BackendEvent::ConnectProbeFailed { url, reason });
                             }
@@ -997,6 +1069,18 @@ pub fn spawn_backend_worker(
                                 connect_to!(url, token, refused.choice, true, false);
                             }
                             AuthRecovery::OpenConnect { url } => {
+                                if saved_connection
+                                    .as_ref()
+                                    .is_some_and(|s| s.same_origin(&refused.url))
+                                {
+                                    warn!(
+                                        url = %refused.url,
+                                        "Server refused access key on event stream; clearing saved connection"
+                                    );
+                                    saved_store.clear();
+                                    saved_connection = None;
+                                    emit(BackendEvent::SavedServerChanged { url: None });
+                                }
                                 if let Some(sd) = sse_shutdown.take() {
                                     let _ = sd.send(true);
                                 }
@@ -1040,8 +1124,12 @@ pub fn spawn_backend_worker(
                         };
                         match cmd {
                             BackendCommand::App(AppAction::Connect { url, token }) => {
-                                let token =
-                                    token_for_connect(&url, token, active_client.as_ref());
+                                let token = token_for_connect(
+                                    &url,
+                                    token,
+                                    active_client.as_ref(),
+                                    saved_connection.as_ref(),
+                                );
                                 attempts.cancel();
                                 if switch_names_other_person(
                                     &url,
@@ -1080,8 +1168,12 @@ pub fn spawn_backend_worker(
                                 break;
                             }
                             BackendCommand::TryConnect { url, token } => {
-                                let token =
-                                    token_for_connect(&url, token.0, active_client.as_ref());
+                                let token = token_for_connect(
+                                    &url,
+                                    token.0,
+                                    active_client.as_ref(),
+                                    saved_connection.as_ref(),
+                                );
                                 // X-171: the local start ends; its server stops.
                                 local_wait = None;
                                 end_local_start(
@@ -1107,6 +1199,11 @@ pub fn spawn_backend_worker(
                                 )
                                 .await;
                                 stop_access_switch!(SwitchStop::ConnectDialog);
+                            }
+                            BackendCommand::ForgetSavedServer => {
+                                saved_store.clear();
+                                saved_connection = None;
+                                emit(BackendEvent::SavedServerChanged { url: None });
                             }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
                                 attempts.cancel();
@@ -1474,6 +1571,9 @@ pub fn spawn_backend_worker(
                                 );
                             }
                             BackendCommand::SignOut => {
+                                saved_store.clear();
+                                saved_connection = None;
+                                emit(BackendEvent::SavedServerChanged { url: None });
                                 abort_dictation(&mut dictation_task);
                                 super::cmd_account::sign_out_worker(active_client.take(), sse_shutdown.take(), &sse_link, &shared_connection_id, &scope.emit, &scope.emit_server);
                             }

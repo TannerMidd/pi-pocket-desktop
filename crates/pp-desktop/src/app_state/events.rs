@@ -1923,6 +1923,12 @@ impl DesktopState {
             BackendEvent::LocalStartFailed { reason } => {
                 self.on_local_start_failed(reason);
             }
+            BackendEvent::SavedServerChanged { url } => {
+                self.on_saved_server_changed(url);
+            }
+            BackendEvent::SavedServerFallback { url, message, kept } => {
+                self.on_saved_server_fallback(url, message, kept);
+            }
         }
         true
     }

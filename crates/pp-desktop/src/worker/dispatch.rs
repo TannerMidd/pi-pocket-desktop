@@ -449,6 +449,7 @@ async fn handle_command(
         // this dispatcher.
         BackendCommand::TryConnect { .. }
         | BackendCommand::CancelConnect
+        | BackendCommand::ForgetSavedServer
         | BackendCommand::StopServersForQuit { .. } => {}
     }
     Ok(())

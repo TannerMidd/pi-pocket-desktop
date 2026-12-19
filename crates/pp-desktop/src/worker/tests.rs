@@ -1845,7 +1845,7 @@ pub(crate) async fn reserve_refused_loopback_port() -> (RefusedPort, std::net::S
 
 /// X-234: returns a reserved refused loopback port together with its `http://` URL. Keep the
 /// value alive while exercising refused-connection paths so no parallel test can claim the port.
-pub(super) async fn reserve_refused_loopback_url() -> (RefusedPort, String) {
+pub(crate) async fn reserve_refused_loopback_url() -> (RefusedPort, String) {
     let (reserved, addr) = reserve_refused_loopback_port().await;
     (reserved, format!("http://{addr}"))
 }

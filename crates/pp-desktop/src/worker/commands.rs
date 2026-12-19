@@ -809,6 +809,9 @@ pub enum BackendCommand {
     StopServersForQuit {
         done: super::QuitSignal,
     },
+    /// Clears the remembered server file (`connection.json`) so the next launch uses local
+    /// discovery/spawning instead.
+    ForgetSavedServer,
 }
 
 /// Classifies an [`AppAction`] as passive/background (`true`) vs. user-initiated (`false`).
@@ -1254,7 +1257,7 @@ impl BackendCommand {
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
-            Self::TryConnect { .. } | Self::CancelConnect => true,
+            Self::TryConnect { .. } | Self::CancelConnect | Self::ForgetSavedServer => true,
             Self::StopServersForQuit { .. } => true,
         }
     }
@@ -2055,6 +2058,19 @@ pub enum BackendEvent {
     /// words for a person. A working connection stays (X-161).
     LocalStartFailed {
         reason: String,
+    },
+    /// The remembered server stored in `connection.json` changed (set on Connect, cleared on sign
+    /// out / forget / refused key). Never carries a token.
+    SavedServerChanged {
+        url: Option<String>,
+    },
+    /// Startup tried the saved server `url` and fell back to local discovery/spawning. `kept` is
+    /// `true` when `connection.json` stayed on disk (unreachable/timeout) and `false` when it was
+    /// cleared (HTTP 401/403).
+    SavedServerFallback {
+        url: String,
+        message: String,
+        kept: bool,
     },
 }
 

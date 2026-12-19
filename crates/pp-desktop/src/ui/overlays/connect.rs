@@ -205,7 +205,7 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
             ),
         );
 
-    let body = col()
+    let mut body = col()
         .w_full()
         .padding(16.0)
         .gap(12.0)
@@ -213,8 +213,13 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         .child(access_panel)
         .child(url_field)
         .child(token_field)
-        .child(actions)
-        .child(hint);
+        .child(actions);
+
+    if let Some(saved_url) = s.saved_server_url.as_deref() {
+        body = body.child(saved_server_card(saved_url, k, t));
+    }
+
+    let body = body.child(hint);
 
     // X-205: Connect follows the T-74 rule — return focus to its opener when one had focus, or
     // to the composer when a session is open (`ui/mod.rs`). Only on Home with nothing focused
@@ -245,6 +250,56 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         card,
         close_active_modal,
     );
+}
+
+/// Shows the remembered server address from `connection.json` with a button to forget it.
+/// Never displays an access key.
+fn saved_server_card(saved_url: &str, k: &Kit, t: &PocketTokens) -> El {
+    let forget = sheet_button(
+        row()
+            .key("connect-forget-saved")
+            .px(11.0)
+            .py(6.0)
+            .min_h(24.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover)
+            .child(text("Forget server").font(k.ty.small_medium).color(t.text)),
+        "Forget server",
+        false,
+        k,
+        |st: &mut DesktopState| st.forget_saved_server(),
+    );
+    row()
+        .key("connect-saved-server")
+        .w_full()
+        .min_w(0.0)
+        .padding(10.0)
+        .gap(10.0)
+        .items_center()
+        .radius(t.r_card)
+        .fill(t.well)
+        .border(1.0, t.hair)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text("Remembered server")
+                        .font(k.ty.small_medium)
+                        .color(t.text),
+                )
+                .child(
+                    text(format!("Reconnects to {saved_url} on startup"))
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                ),
+        )
+        .child(forget)
 }
 
 /// One line of connection status with its colored dot.

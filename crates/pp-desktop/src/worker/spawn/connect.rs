@@ -64,22 +64,34 @@ pub(super) fn start_connection(
 /// The token for a Connect that the person submits (SD-01).
 ///
 /// The key field of the Connect dialog is empty for a server that the app found by itself
-/// (`config.json`): the app never shows that token. An empty key to the origin of the open
-/// connection keeps the token of that connection, so a Connect to the same server does not
-/// send no key and break a working connection. A key that the person typed always wins.
-pub(super) fn token_for_connect(url: &str, token: String, active: Option<&PocketClient>) -> String {
+/// (`config.json` or a remembered `connection.json`): the app never shows that token. An empty key
+/// to the origin of the open connection or the remembered server keeps that token, so a Connect
+/// to the same server does not send no key and break a working connection. A key that the person
+/// typed always wins.
+pub(super) fn token_for_connect(
+    url: &str,
+    token: String,
+    active: Option<&PocketClient>,
+    saved: Option<&pp_state::SavedConnection>,
+) -> String {
     if !token.trim().is_empty() {
         return token;
     }
-    let Some(client) = active else {
-        return token;
-    };
     let origin = pp_state::normalize_origin(url);
-    if origin.is_some() && origin == pp_state::normalize_origin(client.base_url()) {
-        client.token().to_string()
-    } else {
-        token
+    if let Some(client) = active
+        && origin.is_some()
+        && origin == pp_state::normalize_origin(client.base_url())
+    {
+        return client.token().to_string();
     }
+    if let Some(saved) = saved
+        && !saved.token.is_empty()
+        && origin.is_some()
+        && origin == pp_state::normalize_origin(&saved.url)
+    {
+        return saved.token.clone();
+    }
+    token
 }
 
 /// How long the probe of a new address waits for its answer (SF-01).
@@ -122,7 +134,11 @@ pub(super) enum ConnectStep {
         person: Option<String>,
     },
     /// The new address did not answer or refused the key. The working connection stays.
-    Failed { url: String, reason: String },
+    Failed {
+        url: String,
+        token: String,
+        reason: String,
+    },
 }
 
 /// The key never shows in a log or a panic text (X-224).
@@ -135,9 +151,10 @@ impl std::fmt::Debug for ConnectStep {
                 .field("token", &crate::worker::HiddenToken(String::new()))
                 .field("person", person)
                 .finish(),
-            Self::Failed { url, reason } => f
+            Self::Failed { url, reason, .. } => f
                 .debug_struct("Failed")
                 .field("url", url)
+                .field("token", &crate::worker::HiddenToken(String::new()))
                 .field("reason", reason)
                 .finish(),
         }
@@ -217,6 +234,7 @@ impl ConnectAttempts {
             },
             Err(reason) => ConnectStep::Failed {
                 url: pending.url,
+                token: pending.token,
                 reason,
             },
         })
@@ -673,32 +691,61 @@ mod tests {
             " http://127.0.0.1:8787 ",
         ] {
             assert_eq!(
-                token_for_connect(url, String::new(), Some(&active)),
+                token_for_connect(url, String::new(), Some(&active), None),
                 "disc-tok",
                 "{url}"
             );
         }
         assert_eq!(
-            token_for_connect("http://127.0.0.1:8787", "  ".into(), Some(&active)),
+            token_for_connect("http://127.0.0.1:8787", "  ".into(), Some(&active), None),
             "disc-tok"
         );
         // A typed key wins.
         assert_eq!(
-            token_for_connect("http://127.0.0.1:8787", "typed".into(), Some(&active)),
+            token_for_connect("http://127.0.0.1:8787", "typed".into(), Some(&active), None),
             "typed"
         );
         // Another origin never gets the token of this one.
         assert_eq!(
-            token_for_connect("http://127.0.0.1:9999", String::new(), Some(&active)),
+            token_for_connect("http://127.0.0.1:9999", String::new(), Some(&active), None),
             ""
         );
         assert_eq!(
-            token_for_connect("https://127.0.0.1:8787", String::new(), Some(&active)),
+            token_for_connect("https://127.0.0.1:8787", String::new(), Some(&active), None),
             ""
         );
         // No open connection: nothing to keep.
         assert_eq!(
-            token_for_connect("http://127.0.0.1:8787", String::new(), None),
+            token_for_connect("http://127.0.0.1:8787", String::new(), None, None),
+            ""
+        );
+        // A saved server's key is used for its own origin only, never another origin.
+        let saved = pp_state::SavedConnection::new("https://remote.ts.net", "saved-tok").unwrap();
+        assert_eq!(
+            token_for_connect(
+                "https://remote.ts.net/",
+                String::new(),
+                Some(&active),
+                Some(&saved)
+            ),
+            "saved-tok"
+        );
+        assert_eq!(
+            token_for_connect(
+                "https://remote.ts.net",
+                "typed".into(),
+                Some(&active),
+                Some(&saved)
+            ),
+            "typed"
+        );
+        assert_eq!(
+            token_for_connect(
+                "https://other.ts.net",
+                String::new(),
+                Some(&active),
+                Some(&saved)
+            ),
             ""
         );
     }
@@ -795,6 +842,7 @@ mod tests {
             step,
             Some(ConnectStep::Failed {
                 url,
+                token: "tok".into(),
                 reason: pp_state::CANNOT_REACH_SERVER.into()
             }),
             "SF-01: an unreachable address must not switch"
@@ -843,6 +891,7 @@ mod tests {
             attempts.finish(outcome),
             Some(ConnectStep::Failed {
                 url,
+                token: "wrong".into(),
                 reason: pp_protocol::sse::AUTH_REFUSED_REASON.into()
             })
         );
