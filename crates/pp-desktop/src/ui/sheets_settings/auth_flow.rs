@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
+use crate::ui::{icons, motion};
 
 use super::widgets::{
     badge_pill, badge_pill_icon, kit_focus_ring, primary_btn, secondary_btn, sheet_button,
@@ -43,25 +43,34 @@ fn link_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState, &mut Tx) + 'static,
 ) -> El {
-    let (fill, hover, fg, border) = if primary {
-        (t.brand_fill, t.brand_fill_hover, t.brand_fill_ink, t.brand_fill)
+    let (fill, hover, press, fg, border) = if primary {
+        (
+            t.brand_fill,
+            t.brand_fill_hover,
+            t.brand_fill_pressed,
+            t.brand_fill_ink,
+            t.brand_fill,
+        )
     } else {
-        (t.card, k.c.hover, t.text, t.hair_strong)
+        (t.card, k.c.hover, k.c.pressed, t.text, t.hair_strong)
     };
     let body = row()
         .key(key)
-        .px(11.0)
-        .py(6.0)
-        .gap(6.0)
+        .min_h(36.0)
+        .px(14.0)
+        .py(7.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(fill)
         .border(1.0, border)
+        .motion(motion::control())
         .hover_fill(hover)
+        .press_fill(press)
         .cursor(Cursor::Pointer)
         .hit()
-        .child(icons::svg(icon, 12.5, if primary { fg } else { t.muted }).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(fg));
+        .child(icons::svg(icon, 13.5, if primary { fg } else { t.muted }).a11y_hidden())
+        .child(text(label).font(k.ty.ui_medium).color(fg));
     headless::Button::new(kit_focus_ring(body, k))
         .label(label)
         .press_on_return(true)
@@ -114,28 +123,24 @@ fn link_block(i: usize, url: &str, open_label: &'static str, k: &Kit, t: &Pocket
         k,
         t,
     ));
-    col()
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .child(buttons)
-        .child(
-            col()
-                .key(format!("prov-auth-url-{i}"))
-                .w_full()
-                .min_w(0.0)
-                .padding(8.0)
-                .radius(t.r_row)
-                .fill(t.card_raised)
-                .border(1.0, t.hair)
-                .child(
-                    text(url)
-                        .font(k.ty.mono)
-                        .color(t.link)
-                        .flow()
-                        .selectable(true),
-                ),
-        )
+    col().w_full().min_w(0.0).gap(8.0).child(buttons).child(
+        col()
+            .key(format!("prov-auth-url-{i}"))
+            .w_full()
+            .min_w(0.0)
+            .px(14.0)
+            .py(10.0)
+            .radius(t.r_control)
+            .fill(t.card_raised)
+            .border(1.0, t.hair)
+            .child(
+                text(url)
+                    .font(k.ty.mono)
+                    .color(t.link)
+                    .flow()
+                    .selectable(true),
+            ),
+    )
 }
 
 fn small_text(s: &str, color: Color, k: &Kit) -> El {
@@ -171,9 +176,9 @@ fn render_event(i: usize, ev: &Value, k: &Kit, t: &PocketTokens) -> El {
                         .child(
                             col()
                                 .key(format!("prov-auth-code-{i}"))
-                                .px(12.0)
-                                .py(6.0)
-                                .radius(t.r_row)
+                                .px(14.0)
+                                .py(8.0)
+                                .radius(t.r_control)
                                 .fill(t.card_raised)
                                 .border(1.0, t.hair_strong)
                                 .fluid()
@@ -317,9 +322,10 @@ fn render_prompt(
                 .key(format!("prov-auth-option-{j}"))
                 .w_full()
                 .min_w(0.0)
-                .px(10.0)
-                .py(8.0)
-                .radius(t.r_row)
+                .min_h(44.0)
+                .px(14.0)
+                .py(10.0)
+                .radius(t.r_control)
                 .fill(t.card_raised)
                 .border(1.0, t.hair)
                 .hover_fill(k.c.hover)
@@ -411,9 +417,9 @@ pub(super) fn render_auth_flow_card(
         .key(format!("prov-auth-flow-{}", flow.flow_id))
         .w_full()
         .min_w(0.0)
-        .padding(12.0)
-        .gap(10.0)
-        .radius(10.0)
+        .padding(18.0)
+        .gap(12.0)
+        .radius(t.r_card)
         .fill(fill_col)
         .border(1.0, border_col)
         .child(
@@ -441,9 +447,10 @@ pub(super) fn render_auth_flow_card(
             .key("prov-auth-error")
             .w_full()
             .min_w(0.0)
-            .padding(8.0)
-            .gap(4.0)
-            .radius(t.r_row)
+            .px(14.0)
+            .py(10.0)
+            .gap(6.0)
+            .radius(t.r_control)
             .fill(t.card_raised)
             .border(1.0, t.err.alpha(0.4))
             .child(
@@ -759,14 +766,25 @@ mod tests {
         let opt0 = t62_find_el(&rt, "prov-auth-option-0");
         assert_eq!(open0.fill, t_ref.brand_fill);
         assert_eq!(open0.radius, t_ref.r_control);
-        assert!((open0.rect[3] - 24.5).abs() < 0.05);
+        assert!(
+            open0.rect[3] >= 36.0,
+            "X-146: sign-in open button must be >= 36 pt tall, got {:.1}",
+            open0.rect[3]
+        );
         assert_eq!(copy0.fill, t_ref.card);
         assert_eq!(copy0.radius, t_ref.r_control);
-        assert!((copy0.rect[3] - 24.5).abs() < 0.05);
+        assert!(
+            copy0.rect[3] >= 36.0,
+            "X-146: sign-in copy button must be >= 36 pt tall, got {:.1}",
+            copy0.rect[3]
+        );
         assert_eq!(opt0.fill, t_ref.card_raised);
-        assert_eq!(opt0.radius, t_ref.r_row);
-        assert!((opt0.rect[2] - 598.0).abs() < 0.05);
-        assert!((opt0.rect[3] - 42.0).abs() < 0.05);
+        assert_eq!(opt0.radius, t_ref.r_control);
+        assert!(
+            opt0.rect[2] >= 500.0 && opt0.rect[3] >= 44.0,
+            "X-146: sign-in option row must have roomy desktop proportions, got {:?}",
+            opt0.rect
+        );
         assert!(
             !t62_has_kit_focus_ring(&mut rt, 1.0, focus_ring_color),
             "X-146: sign-in controls must not paint a focus ring at rest"

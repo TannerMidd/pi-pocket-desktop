@@ -40,18 +40,19 @@ pub(super) fn render_rate_limit(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
 
     let limit_body = row()
         .w_full()
+        .min_h(42.0)
         .items_center()
         .justify_between()
-        .gap(10.0)
+        .gap(12.0)
         .flex_wrap()
         .child(
             col()
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(3.0)
                 .child(text("Max Wait Window").font(k.ty.ui_medium).color(t.text))
                 .child(
                     text("Wait automatically when a provider hits rate limits.")
-                        .font(k.ty.small)
+                        .font(k.ty.caption())
                         .color(t.muted),
                 ),
         )

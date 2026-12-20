@@ -8,6 +8,7 @@ use crate::app_state::{
 };
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::ui::motion;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 
 const AGY_EFFORTS: &[(&str, &str)] = &[
@@ -43,12 +44,12 @@ fn agy_chip_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
+    let mut body = row()
         .key(key.to_string())
-        .px(10.0)
-        .py(5.0)
-        .min_w(24.0)
-        .min_h(24.0)
+        .px(16.0)
+        .py(8.0)
+        .min_w(38.0)
+        .min_h(38.0)
         .items_center()
         .radius(t.r_control)
         .fill(if disabled {
@@ -68,17 +69,27 @@ fn agy_chip_button(
                 t.hair_strong
             },
         )
-        .child(
-            text(label)
-                .font(k.ty.small_medium)
-                .color(if disabled {
-                    t.faint
-                } else if primary {
-                    t.brand_fill_ink
-                } else {
-                    t.text
-                }),
-        );
+        .child(text(label).font(k.ty.ui_medium).color(if disabled {
+            t.faint
+        } else if primary {
+            t.brand_fill_ink
+        } else {
+            t.text
+        }));
+    if !disabled {
+        body = body
+            .motion(motion::control())
+            .hover_fill(if primary {
+                t.brand_fill_hover
+            } else {
+                k.c.hover
+            })
+            .press_fill(if primary {
+                t.brand_fill_pressed
+            } else {
+                k.c.pressed
+            });
+    }
     sheet_button(body, label, disabled, k, on_press)
 }
 
@@ -92,10 +103,10 @@ fn agy_pill(
 ) -> El {
     let body = row()
         .key(key)
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(10.0)
-        .py(5.0)
+        .min_w(34.0)
+        .min_h(34.0)
+        .px(13.0)
+        .py(6.0)
         .items_center()
         .radius(t.r_pill)
         .fill(if active { t.brand_soft } else { t.well })
@@ -145,13 +156,13 @@ fn agy_switch(
         );
     let visual = row()
         .key(key)
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(9.0)
-        .py(5.0)
+        .min_w(36.0)
+        .min_h(36.0)
+        .px(12.0)
+        .py(6.0)
         .gap(8.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_control)
         .fill(if on { t.brand_soft } else { t.well })
         .border(
             1.0,
@@ -278,11 +289,11 @@ pub fn render_agy_defaults_sheet(s: &DesktopState, k: &Kit) -> El {
     let selected_agent = st.selected_agent();
     let saving = st.saving;
 
-    let mut body = col().w_full().min_w(0.0).gap(10.0);
+    let mut body = col().w_full().min_w(0.0).gap(18.0);
 
     body = body.child(
         text("New runs in all local chats use these settings and your agy CLI sign-in. Antigravity is an agent, not a model in Providers.")
-            .font(k.ty.small)
+            .font(k.ty.ui)
             .color(t.muted)
             .wrap(),
     );
@@ -301,17 +312,20 @@ pub fn render_agy_defaults_sheet(s: &DesktopState, k: &Kit) -> El {
     let refresh_btn = sheet_button(
         row()
             .key("agy-refresh")
-            .px(10.0)
-            .py(5.0)
-            .min_w(24.0)
-            .min_h(24.0)
+            .px(14.0)
+            .py(7.0)
+            .min_w(36.0)
+            .min_h(36.0)
             .items_center()
             .radius(t.r_control)
             .fill(if st.loading || saving { t.well } else { t.card })
             .border(1.0, t.hair_strong)
+            .motion(motion::control())
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed)
             .child(
                 text(refresh_label)
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(if st.loading || saving {
                         t.faint
                     } else {
@@ -327,9 +341,9 @@ pub fn render_agy_defaults_sheet(s: &DesktopState, k: &Kit) -> El {
         .key("agy-defaults-model-section")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
-        .padding(12.0)
-        .radius(10.0)
+        .gap(14.0)
+        .padding(20.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -641,9 +655,9 @@ pub fn render_agy_defaults_sheet(s: &DesktopState, k: &Kit) -> El {
         .key("agy-defaults-guardrails")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
-        .padding(12.0)
-        .radius(10.0)
+        .gap(14.0)
+        .padding(20.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(section_title("Guardrails", k, &t));
@@ -787,9 +801,9 @@ pub fn render_agy_defaults_sheet(s: &DesktopState, k: &Kit) -> El {
         .key("agy-defaults-advanced")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
-        .padding(12.0)
-        .radius(10.0)
+        .gap(14.0)
+        .padding(20.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(section_title("CLI & context options", k, &t));
@@ -873,15 +887,16 @@ pub fn render_agy_defaults_sheet(s: &DesktopState, k: &Kit) -> El {
     let footer = row()
         .key("agy-defaults-footer")
         .w_full()
-        .gap(10.0)
+        .gap(12.0)
         .items_center()
         .justify_between()
-        .padding(12.0)
+        .px(28.0)
+        .py(16.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
         .child(
             text(status_text)
                 .key("agy-defaults-status")
-                .font(k.ty.small)
+                .font(k.ty.caption())
                 .color(status_color)
                 .flow(),
         )
@@ -895,10 +910,12 @@ pub fn render_agy_defaults_sheet(s: &DesktopState, k: &Kit) -> El {
             col()
                 .key("agy-defaults-scroll")
                 .w_full()
-                .h(520.0)
+                .min_w(0.0)
+                .shrink()
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .padding(16.0)
+                .px(28.0)
+                .py(24.0)
                 .child(body)
                 .pocket_scroll_bar(k),
         )

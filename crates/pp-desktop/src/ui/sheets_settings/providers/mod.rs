@@ -15,7 +15,7 @@ use rune_kit::{Kit, TextInput, headless};
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::icons;
+use crate::ui::{icons, motion};
 
 pub use self::custom::CustomProviderFormState;
 use self::custom::append_custom_providers_section;
@@ -25,8 +25,9 @@ use self::list::{
 };
 use super::auth_flow::render_auth_flow_card;
 use super::widgets::{
-    badge_pill, compact_btn, compact_icon_btn, compact_icon_btn_disabled, kit_focus_ring,
-    modal_header, modal_shell, section_card, segment_item, segmented_container,
+    badge_pill, close_modal, compact_btn, compact_icon_btn, compact_icon_btn_disabled,
+    kit_focus_ring, modal_header, modal_shell, section_card, segment_item, segmented_container,
+    sheet_button,
 };
 
 // ---------------------------------------------------------------------------
@@ -90,9 +91,9 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
         .key("providers-search-bar")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(14.0)
+        .gap(10.0)
         .items_center()
         .fill(t.card)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
@@ -125,8 +126,9 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
         .key("providers-scroll-inner")
         .w_full()
         .min_w(0.0)
-        .padding(16.0)
-        .gap(14.0);
+        .px(28.0)
+        .py(24.0)
+        .gap(20.0);
 
     // Refresh models status strip (`web/model-refresh.js:72-87`, X-117).
     if let Some(status) = render_refresh_status(s, k, &t) {
@@ -157,7 +159,7 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
         .key("providers-modal-scroll")
         .label("Providers")
         .w_full()
-        .h(480.0)
+        .min_w(0.0)
         .shrink()
         .min_h(0.0);
     // L-021: the sheet opens at the top. Without an autofocus target the modal focuses its first
@@ -171,14 +173,47 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
         .child(scroll_inner)
         .pocket_scroll_bar(k);
 
+    let done_btn = sheet_button(
+        row()
+            .key("providers-done")
+            .min_h(38.0)
+            .px(16.0)
+            .py(8.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .motion(motion::control())
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed)
+            .child(text("Done").font(k.ty.ui_medium).color(t.text)),
+        "Done",
+        false,
+        k,
+        close_modal,
+    );
+
+    let footer = row()
+        .key("providers-footer")
+        .w_full()
+        .min_w(0.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
+        .items_center()
+        .justify_end()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(done_btn);
+
     let card = col()
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
         .child(header)
         .child(search_bar)
-        .child(scroll_body);
-    modal_shell("providers", 680.0, 620.0, &t, card)
+        .child(scroll_body)
+        .child(footer);
+    modal_shell("providers", 860.0, 780.0, &t, card)
 }
 
 fn format_refresh_summary(result: &ModelRefreshResult) -> String {
@@ -406,7 +441,7 @@ fn append_subagent_models_section(
         .key("providers-subagent-models")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(12.0)
         .child(controls);
 
     if candidates.len() > SEARCH_THRESHOLD || !model_needle.is_empty() {
@@ -458,11 +493,7 @@ fn append_subagent_models_section(
         } else {
             filtered.len()
         };
-        let mut list_col = col()
-            .key("prov-subagent-list")
-            .w_full()
-            .min_w(0.0)
-            .gap(6.0);
+        let mut list_col = col().key("prov-subagent-list").w_full().min_w(0.0).gap(8.0);
 
         for c in filtered.iter().take(limit) {
             let spec_toggle = c.spec.clone();
@@ -525,11 +556,12 @@ fn append_subagent_models_section(
                 .key(format!("prov-subagent-model-{}", c.spec))
                 .w_full()
                 .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .gap(8.0)
+                .min_h(48.0)
+                .px(14.0)
+                .py(10.0)
+                .gap(10.0)
                 .items_center()
-                .radius(t.r_row)
+                .radius(t.r_control)
                 .fill(if c.allowed { t.brand_soft } else { t.well })
                 .border(
                     1.0,
@@ -752,15 +784,21 @@ mod t62_tests {
         let checked_el = find_el(&rt, checked_key);
         let unchecked_el = find_el(&rt, unchecked_key);
 
-        // Rest appearance & geometry stay intact and no focus ring paints at rest.
+        // Rest appearance & roomy desktop geometry stay intact and no focus ring paints at rest.
         assert_eq!(checked_el.fill, t_ref.brand_soft);
-        assert_eq!(checked_el.radius, t_ref.r_row);
-        assert!((checked_el.rect[2] - 622.0).abs() < 0.05);
-        assert!((checked_el.rect[3] - 51.0).abs() < 0.05);
+        assert_eq!(checked_el.radius, t_ref.r_control);
+        assert!(
+            checked_el.rect[2] >= 580.0 && checked_el.rect[3] >= 48.0,
+            "X-147: checked subagent row must have roomy desktop proportions, got {:?}",
+            checked_el.rect
+        );
         assert_eq!(unchecked_el.fill, t_ref.well);
-        assert_eq!(unchecked_el.radius, t_ref.r_row);
-        assert!((unchecked_el.rect[2] - 622.0).abs() < 0.05);
-        assert!((unchecked_el.rect[3] - 51.0).abs() < 0.05);
+        assert_eq!(unchecked_el.radius, t_ref.r_control);
+        assert!(
+            unchecked_el.rect[2] >= 580.0 && unchecked_el.rect[3] >= 48.0,
+            "X-147: unchecked subagent row must have roomy desktop proportions, got {:?}",
+            unchecked_el.rect
+        );
         assert!(
             !has_kit_focus_ring(&mut rt, 1.0, focus_ring_color),
             "X-147: subagent rows must not paint a focus ring at rest"

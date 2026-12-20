@@ -21,9 +21,9 @@ pub(super) fn render_active_model_auto_compact_box(
     let mut box_col = col()
         .w_full()
         .min_w(0.0)
-        .padding(13.0)
-        .gap(8.0)
-        .radius(10.0)
+        .padding(16.0)
+        .gap(12.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong);
 

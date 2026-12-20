@@ -131,9 +131,9 @@ pub(super) fn render_discover_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -
     let top_bar = row()
         .key("ext-discover-topbar")
         .w_full()
-        .px(16.0)
-        .py(10.0)
-        .gap(12.0)
+        .px(28.0)
+        .py(14.0)
+        .gap(14.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(
@@ -177,7 +177,7 @@ pub(super) fn render_discover_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -
     let mut root = col()
         .key("ext-discover-tab")
         .w_full()
-        .h(540.0)
+        .h(700.0)
         .shrink()
         .min_h(0.0)
         .child(top_bar);
@@ -265,9 +265,9 @@ fn render_index_editor(s: &DesktopState, current_address: &str, k: &Kit, t: &Poc
         .key("gal-index-form")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .fill(t.well)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(
@@ -313,7 +313,7 @@ fn render_discover_cards(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let mut inner = col().w_full().padding(14.0).gap(10.0);
+    let mut inner = col().w_full().px(28.0).py(24.0).gap(16.0);
 
     if let Some(err) = index.error.as_deref().filter(|e| !e.trim().is_empty()) {
         inner = inner.child(
@@ -552,9 +552,9 @@ fn render_gallery_entry_card(
         .key(format!("gal-entry-{}-{}", entry.kind, entry.name))
         .w_full()
         .min_w(0.0)
-        .padding(13.0)
-        .gap(8.0)
-        .radius(10.0)
+        .padding(18.0)
+        .gap(12.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -580,7 +580,7 @@ fn render_gallery_entry_card(
         );
 
     if !entry.description.trim().is_empty() {
-        card = card.child(wrapped_text(&entry.description, k.ty.small, t.body));
+        card = card.child(wrapped_text(&entry.description, k.ty.ui, t.body));
     }
 
     if let Some(reach_el) =

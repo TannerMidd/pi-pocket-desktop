@@ -21,11 +21,12 @@ use serde_json::Value;
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{
-    badge_pill, badge_pill_icon, modal_header, progress_bar, sheet_button, sheet_toggle,
+    badge_pill, badge_pill_icon, close_modal, modal_header, progress_bar, sheet_button,
+    sheet_toggle,
 };
 use crate::ui::working_mark::{WorkingKind, working_mark};
+use crate::ui::{icons, motion};
 use crate::worker::BackendCommand;
 
 /// Server classifier spec for the local Pulse Nano bundle (`src/server/local-classifier.ts`).
@@ -302,9 +303,9 @@ fn action_button_named(
 ) -> El {
     let mut body = row()
         .key(key)
-        .min_h(24.0)
-        .px(12.0)
-        .py(6.0)
+        .min_h(38.0)
+        .px(16.0)
+        .py(8.0)
         .items_center()
         .radius(t.r_control);
     let (fill, border, fg) = match tone {
@@ -314,14 +315,19 @@ fn action_button_named(
     };
     body = body.fill(fill).border(1.0, border);
     if !disabled {
-        body = body.hover_fill(if matches!(tone, ButtonTone::Primary) {
-            t.brand_fill_hover
-        } else {
-            k.c.hover
+        body = body.motion(motion::control()).hover_fill(match tone {
+            ButtonTone::Primary => t.brand_fill_hover,
+            ButtonTone::Danger => t.err.alpha(0.22),
+            ButtonTone::Secondary => k.c.hover,
+        });
+        body = body.press_fill(match tone {
+            ButtonTone::Primary => t.brand_fill_pressed,
+            ButtonTone::Danger => t.err.alpha(0.32),
+            ButtonTone::Secondary => k.c.pressed,
         });
     }
     sheet_button(
-        body.child(text(label).font(k.ty.small_medium).color(fg)),
+        body.child(text(label).font(k.ty.ui_medium).color(fg)),
         accessible_name,
         disabled,
         k,
@@ -354,15 +360,26 @@ fn error_box(key: &str, message: &str, k: &Kit, t: &PocketTokens) -> El {
         .role("alert")
         .w_full()
         .min_w(0.0)
-        .padding(10.0)
-        .radius(8.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(t.r_control)
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.45))
-        .child(text(message).font(k.ty.small).color(t.err).flow())
+        .child(text(message).font(k.ty.ui).color(t.err).flow())
 }
 
 fn facts_row(key: &str, facts: &[(&str, String)], k: &Kit, t: &PocketTokens) -> El {
-    let mut row_el = row().key(key).w_full().min_w(0.0).gap(16.0).flex_wrap();
+    let mut row_el = row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(24.0)
+        .flex_wrap()
+        .radius(t.r_control)
+        .fill(t.well)
+        .border(1.0, t.hair);
     for (label, value) in facts {
         row_el = row_el.child(
             col()
@@ -370,9 +387,9 @@ fn facts_row(key: &str, facts: &[(&str, String)], k: &Kit, t: &PocketTokens) -> 
                     "{key}-{}",
                     label.to_ascii_lowercase().replace(' ', "-")
                 ))
-                .gap(1.0)
+                .gap(3.0)
                 .child(text(*label).font(k.ty.small).color(t.muted))
-                .child(text(value.as_str()).font(k.ty.small_medium).color(t.text)),
+                .child(text(value.as_str()).font(k.ty.ui_medium).color(t.text)),
         );
     }
     row_el
@@ -400,18 +417,19 @@ fn render_progress_box(
         .key(format!("{key_prefix}-progress-head"))
         .w_full()
         .min_w(0.0)
-        .gap(6.0)
+        .gap(8.0)
         .items_center()
+        .flex_wrap()
         .child(working_mark(
             WorkingKind::Spinner,
-            12.0,
+            14.0,
             t.brand,
             &format!("{key_prefix}-progress-spinner"),
             t,
         ))
         .child(
             text("Setting up…")
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(t.brand)
                 .grow(1.0)
                 .flow(),
@@ -422,23 +440,30 @@ fn render_progress_box(
         .role("status")
         .w_full()
         .min_w(0.0)
-        .padding(10.0)
-        .gap(6.0)
-        .radius(8.0)
+        .padding(16.0)
+        .gap(10.0)
+        .radius(t.r_card)
         .fill(t.brand_soft)
         .border(1.0, t.brand.alpha(0.35));
 
     if let Some(p) = progress {
-        head = head.child(
-            text(format!("{}%", p.percent))
-                .key(format!("{key_prefix}-progress-percent"))
-                .font(k.ty.small_medium)
-                .color(t.brand),
-        );
+        head = head
+            .child(
+                text(format!("{} of {} MB", p.done_mb, p.total_mb))
+                    .key(format!("{key_prefix}-progress-mb"))
+                    .font(k.ty.mono)
+                    .color(t.text),
+            )
+            .child(
+                text(format!("{}%", p.percent))
+                    .key(format!("{key_prefix}-progress-percent"))
+                    .font(k.ty.body_medium)
+                    .color(t.brand),
+            );
         box_el = box_el
             .child(head)
             .child(
-                progress_bar(p.percent as f32 / 100.0, 6.0, t.brand, t)
+                progress_bar(p.percent as f32 / 100.0, 12.0, t.brand, t)
                     .key(format!("{key_prefix}-progress-bar"))
                     .role("progressbar")
                     .label(format!(
@@ -446,14 +471,14 @@ fn render_progress_box(
                         p.percent, p.done_mb, p.total_mb
                     )),
             )
-            .child(text(line).font(k.ty.small).color(t.text).flow());
+            .child(text(line).font(k.ty.ui_compact).color(t.text).flow());
     } else {
         box_el = box_el
             .child(head)
-            .child(text(line).font(k.ty.small).color(t.text).flow());
+            .child(text(line).font(k.ty.ui_compact).color(t.text).flow());
     }
 
-    box_el.child(text(note).font(k.ty.small).color(t.muted).flow())
+    box_el.child(text(note).font(k.ty.caption()).color(t.muted).flow())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -470,22 +495,22 @@ fn model_card(
 ) -> El {
     let (chip_word, chip_fg, chip_bg, chip_icon) = chip;
     let icon_badge = el()
-        .size(24.0, 24.0)
+        .size(32.0, 32.0)
         .center()
-        .radius(7.0)
+        .radius(t.r_control)
         .fill(t.brand_soft)
         .border(1.0, t.brand.alpha(0.28))
-        .child(icons::svg(icon, 13.0, t.brand).a11y_hidden());
+        .child(icons::svg(icon, 16.0, t.brand).a11y_hidden());
 
     let mut head = row()
         .key(format!("{key}-head"))
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(10.0)
         .items_center()
         .flex_wrap()
         .child(icon_badge)
-        .child(text(title).font(k.ty.ui_medium).color(t.text));
+        .child(text(title).font(k.ty.body_medium).color(t.text));
 
     if let Some(tag_text) = tag {
         head = head.child(badge_pill(tag_text, t.muted, t.well, k, t));
@@ -501,13 +526,13 @@ fn model_card(
         .label(title)
         .w_full()
         .min_w(0.0)
-        .padding(13.0)
-        .gap(10.0)
-        .radius(10.0)
+        .padding(20.0)
+        .gap(14.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(head)
-        .child(text(about).font(k.ty.small).color(t.muted).flow());
+        .child(text(about).font(k.ty.ui).color(t.muted).flow());
 
     for child in children {
         card = card.child(child);
@@ -627,8 +652,9 @@ fn render_hush_status_body(
                 .key("hush-read-only")
                 .w_full()
                 .min_w(0.0)
-                .padding(10.0)
-                .radius(8.0)
+                .px(16.0)
+                .py(12.0)
+                .radius(t.r_control)
                 .fill(t.well)
                 .border(1.0, t.hair)
                 .child(
@@ -641,7 +667,7 @@ fn render_hush_status_body(
                     } else {
                         VIEW_ONLY
                     })
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.muted)
                     .flow(),
                 ),
@@ -658,8 +684,8 @@ fn render_hush_status_body(
             .label("Hush model")
             .w_full()
             .min_w(0.0)
-            .gap(6.0)
-            .child(text("Hush model").font(k.ty.small_medium).color(t.muted));
+            .gap(8.0)
+            .child(text("Hush model").font(k.ty.ui_medium).color(t.text));
         for tier in &status.tiers {
             let on = tier.id == status.tier;
             let facts = tier_facts(tier);
@@ -674,10 +700,10 @@ fn render_hush_status_body(
                 .key(format!("hush-tier-{}", tier.id))
                 .w_full()
                 .min_w(0.0)
-                .min_h(24.0)
-                .px(11.0)
-                .py(6.0)
-                .gap(1.0)
+                .min_h(52.0)
+                .px(16.0)
+                .py(12.0)
+                .gap(4.0)
                 .radius(t.r_control)
                 .fill(if on { t.brand_soft } else { t.card_raised })
                 .border(
@@ -689,12 +715,12 @@ fn render_hush_status_body(
                     },
                 )
                 .hover_fill(if on { t.brand_soft } else { k.c.hover })
-                .child(text(line_one).font(k.ty.small_medium).color(if on {
-                    t.brand
-                } else {
-                    t.text
-                }))
-                .child(text(facts).font(k.ty.small).color(t.muted).flow());
+                .child(
+                    text(line_one)
+                        .font(k.ty.ui_medium)
+                        .color(if on { t.brand } else { t.text }),
+                )
+                .child(text(facts).font(k.ty.caption()).color(t.muted).flow());
             if tiers_disabled {
                 tier_col = tier_col.child(sheet_button(body, &label, true, k, |_| {}));
             } else {
@@ -725,7 +751,8 @@ fn render_hush_status_body(
         .key("hush-actions")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .pt(2.0)
+        .gap(10.0)
         .items_center()
         .flex_wrap();
     let mut has_actions = false;
@@ -814,23 +841,24 @@ fn render_hush_status_body(
                 .key("hush-remove-confirm")
                 .w_full()
                 .min_w(0.0)
-                .padding(12.0)
-                .gap(8.0)
-                .radius(10.0)
+                .padding(16.0)
+                .gap(12.0)
+                .radius(t.r_card)
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.55))
                 .child(
                     text("Remove Hush's model?")
-                        .font(k.ty.small_medium)
+                        .font(k.ty.ui_medium)
                         .color(t.warn),
                 )
-                .child(text(text_body).font(k.ty.small).color(t.text).flow())
+                .child(text(text_body).font(k.ty.ui).color(t.text).flow())
                 .child(
                     row()
                         .w_full()
                         .min_w(0.0)
-                        .gap(8.0)
+                        .gap(10.0)
                         .items_center()
+                        .justify_end()
                         .flex_wrap()
                         .child(action_button_named(
                             "hush-remove-cancel",
@@ -1029,7 +1057,8 @@ fn render_pulse_status_body(
         .key("pulse-actions")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .pt(2.0)
+        .gap(10.0)
         .items_center()
         .flex_wrap();
     let mut has_actions = false;
@@ -1105,10 +1134,10 @@ fn render_pulse_status_body(
 
         let toggle_body = row()
             .key("pulse-use-toggle")
-            .min_h(24.0)
-            .px(11.0)
-            .py(6.0)
-            .gap(6.0)
+            .min_h(38.0)
+            .px(16.0)
+            .py(8.0)
+            .gap(8.0)
             .items_center()
             .radius(t.r_control)
             .fill(if used { t.brand_soft } else { t.card_raised })
@@ -1121,9 +1150,10 @@ fn render_pulse_status_body(
                 },
             )
             .hover_fill(if used { t.brand_soft } else { k.c.hover })
+            .press_fill(k.c.pressed)
             .child(
                 text("Use as classifier")
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(if used { t.brand } else { t.text }),
             );
         if working {
@@ -1172,28 +1202,24 @@ fn render_pulse_status_body(
                 .key("pulse-remove-confirm")
                 .w_full()
                 .min_w(0.0)
-                .padding(12.0)
-                .gap(8.0)
-                .radius(10.0)
+                .padding(16.0)
+                .gap(12.0)
+                .radius(t.r_card)
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.55))
                 .child(
                     text("Remove Pulse Nano's model?")
-                        .font(k.ty.small_medium)
+                        .font(k.ty.ui_medium)
                         .color(t.warn),
                 )
-                .child(
-                    text(PULSE_REMOVE_TEXT)
-                        .font(k.ty.small)
-                        .color(t.text)
-                        .flow(),
-                )
+                .child(text(PULSE_REMOVE_TEXT).font(k.ty.ui).color(t.text).flow())
                 .child(
                     row()
                         .w_full()
                         .min_w(0.0)
-                        .gap(8.0)
+                        .gap(10.0)
                         .items_center()
+                        .justify_end()
                         .flex_wrap()
                         .child(action_button_named(
                             "pulse-remove-cancel",
@@ -1359,10 +1385,38 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
         .key("hush-body")
         .w_full()
         .min_w(0.0)
-        .padding(14.0)
-        .gap(12.0)
+        .px(28.0)
+        .py(24.0)
+        .gap(20.0)
         .child(render_hush_card(s, k, &t))
         .child(render_pulse_card(s, k, &t));
+
+    let footer = row()
+        .key("hush-footer")
+        .w_full()
+        .min_w(0.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
+        .items_center()
+        .justify_between()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(
+            text("Local models run directly on this server.")
+                .font(k.ty.caption())
+                .color(t.muted)
+                .grow(1.0)
+                .flow(),
+        )
+        .child(action_button(
+            "hush-done",
+            "Done",
+            ButtonTone::Secondary,
+            false,
+            k,
+            &t,
+            close_modal,
+        ));
 
     col()
         .key("hush-modal-card")
@@ -1375,13 +1429,13 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
                 .key("hush-scroll")
                 .w_full()
                 .min_w(0.0)
-                .h(520.0)
                 .shrink()
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body)
                 .pocket_scroll_bar(k),
         )
+        .child(footer)
 }
 
 #[cfg(test)]
@@ -2470,5 +2524,77 @@ mod tests {
             snap1, snap2,
             "reduced motion must keep Pocket Models progress spinner still across frames"
         );
+    }
+
+    #[test]
+    fn desktop_dialog_pocket_models_layout_progress_targets_and_footer() {
+        for viewport in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+            let (mut st, _rx) = hush_state(
+                "owner",
+                Some(status("installing", "Downloading the model: 31 of 74 MB…")),
+            );
+            st.hush_ui.pulse_status = Some(pulse_status(
+                "missing",
+                "Pulse Nano is not set up yet (installs local ONNX runtime + ~123 MB model on demand).",
+            ));
+            let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+            let mut clock = 0.0;
+            settle(&mut rt, &mut clock);
+
+            assert_no_horizontal_overflow(
+                &rt,
+                "hush-modal-card",
+                &format!("Pocket Models desktop layout {viewport:?}"),
+            );
+
+            // Large, clear progress bar (>= 10 pt tall) with explicit "X of Y MB" and percent labels.
+            let bar = find_live(&rt, "hush-progress-bar");
+            assert!(
+                bar.rect[3] >= 10.0,
+                "Hush progress bar must be large and clear (>= 10 pt tall), got {:.1}",
+                bar.rect[3]
+            );
+            assert!(
+                has_text(&rt, "31 of 74 MB"),
+                "Hush progress header must show explicit X of Y MB label"
+            );
+            assert!(has_text(&rt, "42%"));
+
+            // Roomy tier cards (>= 48 pt) and action buttons (>= 36 pt).
+            let tier = find_live(&rt, "hush-tier-lite");
+            assert!(
+                tier.rect[3] >= 48.0,
+                "Hush tier card must be roomy (>= 48 pt tall), got {:.1}",
+                tier.rect[3]
+            );
+            let setup = find_live(&rt, "pulse-setup");
+            assert!(
+                setup.target[3] >= 36.0,
+                "Pulse Nano Set up button must be >= 36 pt tall, got {:?}",
+                setup.target
+            );
+
+            // Fixed footer sits below scroll body with right-aligned Done button that closes modal.
+            let card = rect_of(&rt, "hush-panel");
+            let scroll = rect_of(&rt, "hush-scroll");
+            let footer = rect_of(&rt, "hush-footer");
+            let done = find_live(&rt, "hush-done");
+            assert!(
+                scroll[1] + scroll[3] <= footer[1] + 1.5
+                    && footer[1] + footer[3] <= card[1] + card[3] + 1.5,
+                "Hush scroll body must stay above fixed footer at {viewport:?}"
+            );
+            assert!(
+                done.target[3] >= 36.0 && done.rect[0] > footer[0] + footer[2] * 0.5,
+                "Hush Done button must be >= 36 pt tall and right-aligned"
+            );
+            assert_button_props(&rt, "hush-done", "Done");
+
+            click_key(&mut rt, "hush-done", &mut clock);
+            assert!(
+                rt.state.app.active_modal.is_none(),
+                "Hush Done button must close modal at {viewport:?}"
+            );
+        }
     }
 }

@@ -44,7 +44,7 @@ pub(super) fn render_worktrees(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
     let wt_body = col()
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(12.0)
         .child(toggle_row(
             "settings-wt-enabled",
             "Enable Git Worktrees",
@@ -80,18 +80,19 @@ pub(super) fn render_worktrees(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         .child(
             row()
                 .w_full()
+                .min_h(42.0)
                 .items_center()
                 .justify_between()
-                .gap(10.0)
+                .gap(12.0)
                 .flex_wrap()
                 .child(
                     col()
                         .min_w(0.0)
-                        .gap(1.0)
+                        .gap(3.0)
                         .child(text("Cleanup Delay").font(k.ty.ui_medium).color(t.text))
                         .child(
                             text("Time to retain completed worktrees before pruning.")
-                                .font(k.ty.small)
+                                .font(k.ty.caption())
                                 .color(t.muted),
                         ),
                 )

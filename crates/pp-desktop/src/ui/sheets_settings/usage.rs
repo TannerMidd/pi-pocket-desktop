@@ -11,18 +11,18 @@ use rune_kit::{Kit, TextInput};
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::icons;
 use crate::ui::usage_view::{
     ProviderUsageState, ProviderUsageView, WindowState, ago_words, in_words, model_hold_words,
     provider_display_name, provider_kind_label, provider_view, refresh_error_fallback,
     silent_provider_note, sort_provider_views, usage_server_now_ms, window_detail_short,
     window_percent_used, window_state, window_used_share,
 };
+use crate::ui::{icons, motion};
 use crate::worker::BackendCommand;
 
 use super::widgets::{
-    badge_pill, compact_icon_btn_disabled, modal_header, modal_shell, progress_bar, section_card,
-    sheet_button, sheet_toggle,
+    badge_pill, close_modal, compact_icon_btn_disabled, modal_header, modal_shell, progress_bar,
+    section_card, sheet_button, sheet_toggle,
 };
 
 // ---------------------------------------------------------------------------
@@ -416,7 +416,7 @@ fn spend_usage_bar(spent: f64, budget: Option<f64>, group_max: f64, t: &PocketTo
         Some(_) => t.ok,
         None => t.brand,
     };
-    progress_bar(frac, 4.0, color, t)
+    progress_bar(frac, 8.0, color, t)
 }
 
 fn edit_limit_btn(
@@ -428,15 +428,17 @@ fn edit_limit_btn(
 ) -> El {
     let body = row()
         .key(key)
-        .px(9.0)
-        .py(4.0)
+        .min_h(36.0)
+        .px(14.0)
+        .py(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
+        .motion(motion::control())
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
-        .child(text("Edit").font(k.ty.small_medium).color(t.text));
+        .child(text("Edit").font(k.ty.ui_medium).color(t.text));
     sheet_button(body, a11y_label, false, k, on_press)
 }
 
@@ -450,14 +452,16 @@ fn inline_primary_btn(
 ) -> El {
     let mut body = row()
         .key(key)
-        .px(10.0)
-        .py(4.0)
+        .min_h(36.0)
+        .px(14.0)
+        .py(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     if !disabled {
         body = body
+            .motion(motion::control())
             .hover_fill(t.brand_fill_hover)
             .press_fill(t.brand_fill_pressed);
     }
@@ -474,17 +478,21 @@ fn inline_danger_btn(
 ) -> El {
     let mut body = row()
         .key(key)
-        .px(9.0)
-        .py(4.0)
-        .gap(5.0)
+        .min_h(36.0)
+        .px(14.0)
+        .py(7.0)
+        .gap(6.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.42))
-        .child(icons::svg(&icons::TRASH, 12.5, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.err));
+        .child(icons::svg(&icons::TRASH, 13.0, t.err).a11y_hidden())
+        .child(text(label).font(k.ty.ui_medium).color(t.err));
     if !disabled {
-        body = body.hover_fill(t.err.alpha(0.22));
+        body = body
+            .motion(motion::control())
+            .hover_fill(t.err.alpha(0.22))
+            .press_fill(t.err.alpha(0.32));
     }
     sheet_button(body, label, disabled, k, on_press)
 }
@@ -499,15 +507,19 @@ fn inline_secondary_btn(
 ) -> El {
     let mut body = row()
         .key(key)
-        .px(9.0)
-        .py(4.0)
+        .min_h(36.0)
+        .px(14.0)
+        .py(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
     if !disabled {
-        body = body.hover_fill(k.c.hover).press_fill(k.c.pressed);
+        body = body
+            .motion(motion::control())
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed);
     }
     sheet_button(body, label, disabled, k, on_press)
 }
@@ -530,7 +542,7 @@ fn render_spend_limit_editor(
 
     let input_wrap = el()
         .key(format!("spend-limit-input-{key_suffix}"))
-        .w(108.0)
+        .w(136.0)
         .child(
             TextInput::new(&s.budget_edit)
                 .placeholder("0.00")
@@ -562,10 +574,10 @@ fn render_spend_limit_editor(
         .key("controls")
         .w_full()
         .min_w(0.0)
-        .gap(6.0)
+        .gap(8.0)
         .items_center()
         .flex_wrap()
-        .child(text("$").key("dollar").font(k.ty.small_medium).color(t.muted))
+        .child(text("$").key("dollar").font(k.ty.ui_medium).color(t.muted))
         .child(input_wrap)
         .child(save_btn);
 
@@ -597,8 +609,8 @@ fn render_spend_limit_editor(
         .key(format!("spend-limit-editor-{key_suffix}"))
         .w_full()
         .min_w(0.0)
-        .pt(6.0)
-        .gap(4.0)
+        .pt(10.0)
+        .gap(8.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
         .child(controls);
 
@@ -665,7 +677,7 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
         &t,
     );
 
-    let mut content = col().w_full().min_w(0.0).padding(16.0).gap(16.0);
+    let mut content = col().w_full().min_w(0.0).px(28.0).py(24.0).gap(20.0);
 
     // --- Section 1: Provider Rate-Limit Windows ---
     let section_subtitle = if refreshing {
@@ -680,7 +692,7 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
         "Live remaining quota across configured subscriptions and API keys.".to_string()
     };
 
-    let mut usage_col = col().w_full().min_w(0.0).gap(10.0);
+    let mut usage_col = col().w_full().min_w(0.0).gap(12.0);
 
     if let UsageRefreshNote::Error(err_msg) = &s.usage_spend_ui.refresh_note {
         usage_col = usage_col.child(
@@ -688,17 +700,17 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
                 .key("usage-refresh-error")
                 .w_full()
                 .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .gap(7.0)
+                .px(14.0)
+                .py(10.0)
+                .gap(8.0)
                 .items_center()
-                .radius(t.r_row)
+                .radius(t.r_control)
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.38))
-                .child(icons::svg(&icons::ALERT, 13.0, t.warn).a11y_hidden())
+                .child(icons::svg(&icons::ALERT, 14.0, t.warn).a11y_hidden())
                 .child(
                     text(err_msg)
-                        .font(k.ty.small)
+                        .font(k.ty.ui)
                         .color(t.warn)
                         .grow(1.0)
                         .min_w(0.0)
@@ -809,20 +821,53 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
     let scroll_body = col()
         .key("usage-spend-scroll")
         .w_full()
-        .h(500.0)
+        .min_w(0.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(content)
         .pocket_scroll_bar(k);
 
+    let done_btn = sheet_button(
+        row()
+            .key("usage-spend-done")
+            .min_h(38.0)
+            .px(16.0)
+            .py(8.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .motion(motion::control())
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed)
+            .child(text("Done").font(k.ty.ui_medium).color(t.text)),
+        "Done",
+        false,
+        k,
+        close_modal,
+    );
+
+    let footer = row()
+        .key("usage-spend-footer")
+        .w_full()
+        .min_w(0.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
+        .items_center()
+        .justify_end()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(done_btn);
+
     let card = col()
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
         .child(header)
-        .child(scroll_body);
-    modal_shell("usage-spend", 660.0, 620.0, &t, card)
+        .child(scroll_body)
+        .child(footer);
+    modal_shell("usage-spend", 880.0, 780.0, &t, card)
 }
 
 fn render_spend_section(s: &DesktopState, spend: &SpendSummary, k: &Kit, t: &PocketTokens) -> El {
@@ -878,26 +923,30 @@ fn render_spend_section(s: &DesktopState, spend: &SpendSummary, k: &Kit, t: &Poc
             t,
         ));
 
-    let mut stack = col().key("spend-section-stack").w_full().min_w(0.0).gap(12.0);
+    let mut stack = col()
+        .key("spend-section-stack")
+        .w_full()
+        .min_w(0.0)
+        .gap(16.0);
 
     if let Some(total_spent) = spend.total {
         let total_banner = row()
             .key("spend-summary-banner")
             .w_full()
             .min_w(0.0)
-            .px(12.0)
-            .py(10.0)
-            .gap(12.0)
+            .px(18.0)
+            .py(14.0)
+            .gap(14.0)
             .items_center()
             .justify_between()
             .flex_wrap()
-            .radius(t.r_row)
+            .radius(t.r_card)
             .fill(t.well)
             .border(1.0, t.hair_strong)
             .child(
                 col()
                     .min_w(0.0)
-                    .gap(2.0)
+                    .gap(4.0)
                     .child(
                         text("Total Recorded Spend")
                             .font(k.ty.small_medium)
@@ -920,7 +969,7 @@ fn render_spend_section(s: &DesktopState, spend: &SpendSummary, k: &Kit, t: &Poc
             "Billed to whoever requested the work. Past a limit, active runs stop, new messages are refused, and reports wait until the limit is raised.",
         )
         .key("spend-policy-note")
-        .font(k.ty.small)
+        .font(k.ty.caption())
         .color(t.muted)
         .wrap(),
     );
@@ -935,8 +984,13 @@ fn render_spend_section(s: &DesktopState, spend: &SpendSummary, k: &Kit, t: &Poc
         .key("spend-people-group")
         .w_full()
         .min_w(0.0)
-        .gap(6.0)
-        .child(text("People").key("heading").font(k.ty.small_medium).color(t.muted));
+        .gap(10.0)
+        .child(
+            text("People")
+                .key("heading")
+                .font(k.ty.ui_medium)
+                .color(t.text),
+        );
     if spend.people.is_empty() {
         people_col = people_col.child(
             text("No per-person spend breakdown available.")
@@ -981,12 +1035,17 @@ fn render_spend_section(s: &DesktopState, spend: &SpendSummary, k: &Kit, t: &Poc
             .key("spend-teams-group")
             .w_full()
             .min_w(0.0)
-            .gap(6.0)
-            .child(text("Teams").key("heading").font(k.ty.small_medium).color(t.muted))
+            .gap(10.0)
+            .child(
+                text("Teams")
+                    .key("heading")
+                    .font(k.ty.ui_medium)
+                    .color(t.text),
+            )
             .child(
                 text("Includes visible subagents. The lead's limit applies to the whole team.")
                     .key("sub")
-                    .font(k.ty.small)
+                    .font(k.ty.caption())
                     .color(t.faint)
                     .wrap(),
             );
@@ -1015,8 +1074,13 @@ fn render_spend_section(s: &DesktopState, spend: &SpendSummary, k: &Kit, t: &Poc
             .key("spend-sessions-group")
             .w_full()
             .min_w(0.0)
-            .gap(6.0)
-            .child(text(heading).key("heading").font(k.ty.small_medium).color(t.muted));
+            .gap(10.0)
+            .child(
+                text(heading)
+                    .key("heading")
+                    .font(k.ty.ui_medium)
+                    .color(t.text),
+            );
         if single.is_empty() {
             sessions_col = sessions_col.child(
                 text("No sessions yet.")
@@ -1113,10 +1177,10 @@ fn render_person_spend_row(
         .key(format!("spend-person-row-{}", person.id))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(8.0)
-        .gap(5.0)
-        .radius(t.r_row)
+        .px(14.0)
+        .py(12.0)
+        .gap(8.0)
+        .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair)
         .child(top_row)
@@ -1184,9 +1248,10 @@ fn render_team_spend_card(
         .key(format!("spend-team-toggle-{lead_id}"))
         .w_full()
         .min_w(0.0)
-        .gap(6.0)
-        .py(2.0)
-        .px(4.0)
+        .min_h(36.0)
+        .gap(8.0)
+        .py(6.0)
+        .px(8.0)
         .items_center()
         .radius(t.r_row)
         .hover_fill(k.c.hover)
@@ -1265,10 +1330,10 @@ fn render_team_spend_card(
         .key(format!("spend-team-card-{lead_id}"))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(8.0)
-        .gap(5.0)
-        .radius(t.r_row)
+        .px(14.0)
+        .py(12.0)
+        .gap(8.0)
+        .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair)
         .child(header_row)
@@ -1393,10 +1458,10 @@ fn render_session_spend_row(
         .key(row_key)
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(7.0)
-        .gap(5.0)
-        .radius(t.r_row)
+        .px(14.0)
+        .py(12.0)
+        .gap(8.0)
+        .radius(t.r_control)
         .fill(if is_team_lead { t.card } else { t.well })
         .border(1.0, t.hair)
         .child(top_row)
@@ -1517,9 +1582,9 @@ fn render_usage_provider_card(
         .key(format!("usage-prov-card-{}", prov.id))
         .w_full()
         .min_w(0.0)
-        .padding(10.0)
-        .gap(8.0)
-        .radius(t.r_row)
+        .padding(16.0)
+        .gap(12.0)
+        .radius(t.r_card)
         .fill(t.well)
         .border(1.0, if in_session { t.brand.alpha(0.32) } else { t.hair })
         .child(header_row);
@@ -1635,12 +1700,12 @@ fn render_usage_window_row(
     let mut label_row = row()
         .grow(1.0)
         .min_w(0.0)
-        .gap(6.0)
+        .gap(8.0)
         .flex_wrap()
         .items_center()
         .child(
             text(title)
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(t.body)
                 .fluid()
                 .truncate(),
@@ -1677,14 +1742,14 @@ fn render_usage_window_row(
         .key(format!("usage-win-{prov_id}-{idx}-{}", win.id))
         .w_full()
         .min_w(0.0)
-        .gap(4.0)
+        .gap(6.0)
         .child(
             row()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
                 .justify_between()
-                .gap(8.0)
+                .gap(10.0)
                 .child(label_row)
                 .child(value),
         );
@@ -1692,12 +1757,12 @@ fn render_usage_window_row(
     if let Some(used_share) = window_used_share(win) {
         let frac = if stale { 0.0 } else { used_share };
         item = item.child(
-            progress_bar(frac, 6.0, bar_color, t)
+            progress_bar(frac, 10.0, bar_color, t)
                 .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id)),
         );
     } else if stale {
         item = item.child(
-            progress_bar(0.0, 6.0, bar_color, t)
+            progress_bar(0.0, 10.0, bar_color, t)
                 .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id)),
         );
     }
@@ -2999,5 +3064,108 @@ mod b212e_tests {
             bad_a11y.is_empty(),
             "DeepSeek usage controls must have zero a11y issues: {bad_a11y:#?}"
         );
+    }
+
+    #[test]
+    fn desktop_dialog_usage_spend_roomy_layout_bars_footer_and_viewports() {
+        for viewport in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.app.user.role = "owner".into();
+            st.app.usage_snapshot = Some(
+                serde_json::from_value(json!({
+                    "at": 1_700_000_000_000_u64,
+                    "providers": [
+                        {
+                            "id": "anthropic",
+                            "name": "Anthropic",
+                            "kind": "subscription",
+                            "status": "reported",
+                            "asOf": 1_700_000_000_000_u64,
+                            "refreshable": true,
+                            "windows": [
+                                {
+                                    "id": "5h",
+                                    "tag": "5h",
+                                    "label": "5-hour window",
+                                    "left": 58,
+                                    "resetAt": 1_700_007_200_000_u64,
+                                    "state": "ok"
+                                }
+                            ]
+                        }
+                    ]
+                }))
+                .expect("usage snapshot"),
+            );
+            st.app.spend_summary = Some(
+                serde_json::from_value::<SpendSummary>(json!({
+                    "total": 14.50,
+                    "people": [
+                        { "id": "u-other", "name": "Alex", "spent": 6.25, "budget": 20.0 }
+                    ],
+                    "sessions": [
+                        { "id": 1, "title": "Desktop dialogs", "spent": 14.50, "budget": 50.0 }
+                    ],
+                    "teams": []
+                }))
+                .expect("spend summary"),
+            );
+            st.app.active_modal = Some(ActiveModal::UsageSpend);
+
+            let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.25);
+            }
+
+            let panel = find_el(&rt, "usage-spend-panel").rect;
+            let scroll = find_el(&rt, "usage-spend-scroll").rect;
+            let footer = find_el(&rt, "usage-spend-footer").rect;
+            let done = find_el(&rt, "usage-spend-done");
+            let win_bar = find_el(&rt, "usage-win-bar-anthropic-0-5h");
+            let edit_btn = find_el(&rt, "spend-person-edit-u-other");
+
+            if viewport.0 >= 1440.0 {
+                assert!(
+                    panel[2] >= 780.0,
+                    "Usage & Spend panel should be roomy (>= 780 pt) at {viewport:?}, got {:.1}",
+                    panel[2]
+                );
+            }
+            assert!(
+                panel[2] <= viewport.0 - 24.0 && panel[3] <= viewport.1 - 24.0,
+                "Usage & Spend panel must stay clamped inside {viewport:?}, got {panel:?}"
+            );
+            assert!(
+                scroll[1] + scroll[3] <= footer[1] + 1.5
+                    && footer[1] + footer[3] <= panel[1] + panel[3] + 1.5,
+                "Usage & Spend scroll body must stay fixed above footer at {viewport:?}"
+            );
+            assert!(
+                win_bar.rect[3] >= 10.0,
+                "Usage rate-limit progress bar must be >= 10 pt tall, got {:.1}",
+                win_bar.rect[3]
+            );
+            assert!(
+                edit_btn.target[3] >= 36.0,
+                "Usage inline Edit button must be >= 36 pt tall, got {:?}",
+                edit_btn.target
+            );
+            assert!(
+                done.target[3] >= 36.0 && done.rect[0] > footer[0] + footer[2] * 0.5,
+                "Usage Done footer button must be >= 36 pt tall and right-aligned"
+            );
+            assert_no_horizontal_overflow(
+                &rt,
+                "usage-spend-panel",
+                &format!("UsageSpend desktop layout {viewport:?}"),
+            );
+
+            rt.click("usage-spend-done");
+            rt.frame(1.5);
+            assert!(
+                rt.state.app.active_modal.is_none(),
+                "Usage Done button must close modal at {viewport:?}"
+            );
+        }
     }
 }
