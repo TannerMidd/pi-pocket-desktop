@@ -10,7 +10,7 @@ on:
     inputs:
       tag:
         description: "The tag that the dry run checks (notes file, version, pre-release)"
-        default: "v0.1.0-alpha.8"
+        default: "v0.1.0-alpha.9"
         type: string
 
 permissions:

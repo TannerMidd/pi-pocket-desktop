@@ -87,7 +87,7 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Alpha, version `v0.1.0-alpha.8`. Seven pre-releases are published: `v0.1.0-alpha.1`, `v0.1.0-alpha.2`, `v0.1.0-alpha.3`, `v0.1.0-alpha.4`, `v0.1.0-alpha.5`, `v0.1.0-alpha.6`, and `v0.1.0-alpha.7`.
+Alpha, version `v0.1.0-alpha.9`. Eight pre-releases are published: `v0.1.0-alpha.1`, `v0.1.0-alpha.2`, `v0.1.0-alpha.3`, `v0.1.0-alpha.4`, `v0.1.0-alpha.5`, `v0.1.0-alpha.6`, `v0.1.0-alpha.7`, and `v0.1.0-alpha.8`.
 
 Linux x86_64 is tested live. An isolated test showed an in-app update from the published `v0.1.0-alpha.2` AppImage to `v0.1.0-alpha.3` on Linux. One person ran `v0.1.0-alpha.2` on a Windows 10 work PC: it installed, drew its window, connected to a remote server, and streamed. The macOS and Windows builds pass their tests on CI. Not tested: the Windows taskbar icon (alpha.3 adds one), the macOS `.dmg`, updates on Windows and macOS, Smart App Control, real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 
@@ -108,7 +108,7 @@ Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-
 | Design canvas | 86 % |
 | Voice | 50 % |
 
-Not in the alpha: spoken replies (Pippen) and the Pippen voice card in Pocket Models, voice assistant mode, interactive browser-side Design canvas editing (element pin picker, click-to-edit on rendered HTML, full-screen present mode — handled via Open in Browser), "Open in new tab", and third-party browser-JS extension UI (the app shows a notice and opens the web app). What was measured and the method: [docs/parity.md](docs/parity.md).
+The table describes alpha.4. Alpha.9 adds Assistant mode, Pippen voice setup in Pocket Models, and spoken replies. Interactive HTML and Design previews, browser-side Design editing, "Open in new tab", and third-party JavaScript extension UI still require the web app. Changes since the count and the measurement method: [docs/parity.md](docs/parity.md).
 
 Report defects in an [issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
 
