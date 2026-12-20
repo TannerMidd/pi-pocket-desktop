@@ -289,8 +289,8 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         let pill_body = row()
             .key(format!("launcher-prefix-{label}"))
             .min_w(24.0)
-            .min_h(24.0)
-            .px(10.0)
+            .min_h(38.0)
+            .px(14.0)
             .py(4.0)
             .items_center()
             .radius(t.r_pill)
@@ -306,7 +306,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             .hover_fill(if active { t.brand_soft } else { k.c.hover })
             .child(
                 text(label)
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(if active { t.brand } else { t.muted }),
             );
         sheet_toggle_tx(pill_body, label, None, active, k, move |st, tx| {
@@ -319,10 +319,10 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .key("launcher-prefixes")
         .w_full()
         .flex_wrap()
-        .px(14.0)
-        .pt(12.0)
-        .pb(6.0)
-        .gap(6.0)
+        .px(28.0)
+        .pt(20.0)
+        .pb(12.0)
+        .gap(10.0)
         .items_center()
         .child(prefix_pill(">", "> Actions"))
         .child(prefix_pill("@", "@ Sessions"))
@@ -334,6 +334,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .placeholder("Search actions (>), sessions (@), or themes (#)…")
         .width(None)
         .large()
+        .height(42.0)
         .autofocus()
         .on_edit(|st: &mut DesktopState| &mut st.launcher_edit)
         .on_change(|st: &mut DesktopState, tx: &mut Tx| {
@@ -355,8 +356,8 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
 
     let search_wrap = row()
         .w_full()
-        .px(14.0)
-        .pb(10.0)
+        .px(28.0)
+        .pb(16.0)
         .gap(8.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
@@ -368,13 +369,14 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .label("Search results")
         .w_full()
         .min_w(0.0)
-        .padding(8.0)
-        .gap(3.0);
+        .px(24.0)
+        .py(16.0)
+        .gap(6.0);
     if visible.is_empty() {
         list_inner = list_inner.child(
             col().w_full().min_w(0.0).py(26.0).center().child(
                 text("No matching actions, sessions, or themes")
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.muted)
                     .flow(),
             ),
@@ -390,7 +392,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .key("launcher-results")
         .instant_changes()
         .w_full()
-        .h(380.0)
+        .h(540.0)
         .shrink()
         .min_h(0.0)
         .min_w(0.0)
@@ -402,8 +404,8 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .key("launcher-footer")
         .w_full()
         .min_w(0.0)
-        .px(14.0)
-        .py(8.0)
+        .px(28.0)
+        .py(14.0)
         .gap(8.0)
         .items_center()
         .justify_between()
@@ -411,7 +413,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
         .child(
             text("↑↓ · Ctrl N/P · PgUp/PgDn navigate · ↵ select · Esc close")
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.muted)
                 .grow(1.0)
                 .min_w(0.0)
@@ -419,7 +421,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         )
         .child(
             text(format!("{total_visible} shown"))
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.muted),
         );
 
@@ -432,7 +434,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .child(results)
         .child(footer);
 
-    push_modal(overlays, "launcher", 600.0, 560.0, true, t, card, |st| {
+    push_modal(overlays, "launcher", 800.0, 740.0, true, t, card, |st| {
         st.close_launcher(false);
     });
 }
@@ -499,16 +501,16 @@ fn render_launcher_row(
     }
     let accessible_name = name_parts.join(", ");
 
-    let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(3.0).child(
         text(&item.title)
-            .font(k.ty.ui_medium)
+            .font(k.ty.body_medium)
             .color(if selected { t.text } else { t.body })
             .truncate(),
     );
     if !item.subtitle.is_empty() {
         text_col = text_col.child(
             text(&item.subtitle)
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.muted)
                 .truncate()
                 .a11y_hidden(),
@@ -526,9 +528,10 @@ fn render_launcher_row(
         .tab_index(if selected { 0 } else { -1 })
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(8.0)
-        .gap(10.0)
+        .min_h(44.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(12.0)
         .items_center()
         .radius(t.r_row)
         .fill(if selected {
@@ -545,6 +548,7 @@ fn render_launcher_row(
             },
         )
         .hover_fill(if selected { t.brand_soft } else { k.c.hover })
+        .press_fill(k.c.pressed)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
@@ -1492,6 +1496,7 @@ mod a11y14_tests {
                 .unwrap_or_else(|| panic!("missing launcher row `{key}` for query {query:?}"));
             assert_eq!(el.role, "option", "row `{key}` must have role option");
             assert!(el.focusable, "row `{key}` must be focusable");
+            assert!(el.rect[3] >= 44.0, "row `{key}` is too short");
             let name = el
                 .accessible_name
                 .as_deref()
@@ -1658,8 +1663,8 @@ mod a11y14_tests {
         for &(key, label) in PREFIX_CHIPS {
             let r = rect_of(&rt, key);
             assert!(
-                r[2] >= 24.0 && r[3] >= 24.0,
-                "A11Y-14: `{key}` at {size:?} rect {r:?} must be at least 24x24 pt"
+                r[2] >= 38.0 && r[3] >= 38.0,
+                "A11Y-14: `{key}` at {size:?} rect {r:?} must be at least 38x38 pt"
             );
             let el = els
                 .iter()
@@ -1673,8 +1678,8 @@ mod a11y14_tests {
                 "`{key}` accessible name must match its visible label"
             );
             assert!(
-                el.target[2] >= 24.0 && el.target[3] >= 24.0,
-                "A11Y-14: `{key}` at {size:?} hit target {:?} must be at least 24x24 pt",
+                el.target[2] >= 38.0 && el.target[3] >= 38.0,
+                "A11Y-14: `{key}` at {size:?} hit target {:?} must be at least 38x38 pt",
                 el.target
             );
         }

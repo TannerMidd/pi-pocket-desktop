@@ -329,24 +329,24 @@ impl DesktopState {
 pub(super) fn render_server_themes(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<El> {
     let themes = s.app.server_themes.as_deref()?;
     let owner = s.is_theme_owner();
-    let mut list = col().key("server-themes").w_full().gap(6.0);
+    let mut list = col().key("server-themes").w_full().gap(12.0);
     for theme in themes {
         list = list.child(theme_row(s, theme, owner, k, t));
     }
     if themes.is_empty() {
         list = list.child(
             text("This server has no themes.")
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.muted),
         );
     }
     let mut section = col()
         .w_full()
-        .gap(8.0)
+        .gap(12.0)
         .child(
             text(format!("THEMES ON THIS SERVER ({})", themes.len()))
-                .font(k.ty.small_medium)
-                .color(t.faint),
+                .font(k.ty.ui_medium)
+                .color(t.muted),
         )
         .child(list);
     if owner {
@@ -387,9 +387,9 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
     let mut head = col()
         .key(format!("server-theme-{}", theme.id))
         .w_full()
-        .gap(3.0)
-        .px(11.0)
-        .py(8.0)
+        .gap(6.0)
+        .px(14.0)
+        .py(12.0)
         .radius(8.0)
         .fill(if open { t.brand_soft } else { t.well })
         .border(1.0, if open { t.brand.alpha(0.35) } else { t.hair })
@@ -397,11 +397,11 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(12.0)
                 .items_center()
                 .child(
                     text(theme.display_name().to_string())
-                        .font(k.ty.ui_medium)
+                        .font(k.ty.body_medium)
                         .color(t.text)
                         .truncate()
                         .fluid(),
@@ -411,7 +411,7 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
     if let Some(description) = theme.description.as_deref().filter(|d| !d.trim().is_empty()) {
         head = head.child(
             text(description.to_string())
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.muted)
                 .flow()
                 .a11y_hidden(),
@@ -420,7 +420,7 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
     if let Some(problem) = theme.problem.as_deref().filter(|p| !p.trim().is_empty()) {
         head = head.child(
             text(problem.to_string())
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.warn)
                 .flow()
                 .a11y_hidden(),
@@ -442,7 +442,7 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
         },
     );
 
-    let mut block = col().w_full().gap(6.0).child(head);
+    let mut block = col().w_full().gap(12.0).child(head);
     if open {
         block = block.child(theme_tools(s, theme, owner, colors_in_use, look_in_use, k, t));
     }
@@ -458,7 +458,7 @@ fn theme_tools(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let mut buttons = row().w_full().gap(6.0).items_center().flex_wrap();
+    let mut buttons = row().w_full().gap(12.0).items_center().flex_wrap();
     if theme.has_palette() {
         if colors_in_use {
             buttons = buttons.child(badge_pill("Its colors are in use", t.brand, t.brand_soft, k, t));
@@ -528,7 +528,7 @@ fn theme_tools(
     let mut tools = col()
         .key(format!("server-theme-tools-{}", theme.id))
         .w_full()
-        .gap(8.0)
+        .gap(12.0)
         .pl(12.0)
         .child(buttons);
     if duplicating {
@@ -540,7 +540,7 @@ fn theme_tools(
             .label("The new theme's name")
             .placeholder("Theme name")
             .width(None)
-            .height(30.0)
+            .height(40.0)
             .autofocus()
             .on_edit(|st: &mut DesktopState| &mut st.theme_ui.duplicate_edit)
             .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
@@ -553,11 +553,11 @@ fn theme_tools(
         let save_body = row()
             .key(format!("server-theme-duplicate-save-{}", theme.id))
             .px(10.0)
-            .py(5.0)
+            .min_h(38.0)
             .items_center()
             .radius(t.r_control)
             .fill(t.brand_fill)
-            .child(text("Save").font(k.ty.small_medium).color(t.brand_fill_ink));
+            .child(text("Save").font(k.ty.ui_medium).color(t.brand_fill_ink));
         let save_btn = sheet_button(
             save_body,
             "Save",
@@ -579,7 +579,7 @@ fn theme_tools(
                 .key(format!("server-theme-duplicate-form-{}", theme.id))
                 .w_full()
                 .min_w(0.0)
-                .gap(6.0)
+                .gap(12.0)
                 .items_center()
                 .child(
                     el().key(format!("server-theme-duplicate-input-{}", theme.id))
@@ -595,7 +595,7 @@ fn theme_tools(
     if owner && s.theme_ui.remove_confirm.as_deref() == Some(theme.id.as_str()) {
         tools = tools.child(
             text("Its folder moves to themes/.removed/ in the data folder, so you can get it back from there.")
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.muted)
                 .flow(),
         );
@@ -613,14 +613,14 @@ fn font_tools(theme: &ServerTheme, k: &Kit, t: &PocketTokens) -> El {
     let sans = set.sans.as_deref();
     let mono = set.mono.as_deref();
     let title = text(format!("Fonts for {}", theme.display_name()))
-        .font(k.ty.small_medium)
-        .color(t.faint)
+        .font(k.ty.ui_medium)
+        .color(t.muted)
         .truncate()
         .fluid();
     let mut tools = col()
         .key(format!("server-theme-fonts-{}", theme.id))
         .w_full()
-        .gap(6.0)
+        .gap(12.0)
         .child(title);
     if theme.built_in {
         let line = format!(
@@ -629,7 +629,7 @@ fn font_tools(theme: &ServerTheme, k: &Kit, t: &PocketTokens) -> El {
             theme_font_name(&THEME_CODE_FONTS, mono),
             if set.ligatures { "On" } else { "Off" }
         );
-        return tools.child(text(line).font(k.ty.small).color(t.muted).flow());
+        return tools.child(text(line).font(k.ty.ui).color(t.muted).flow());
     }
     let own = set.own.clone().unwrap_or_default();
     tools = tools
@@ -763,7 +763,7 @@ fn font_menu(
     col()
         .w_full()
         .gap(4.0)
-        .child(text(label.to_string()).font(k.ty.small).color(t.muted))
+        .child(text(label.to_string()).font(k.ty.ui).color(t.muted))
         .child(pills)
 }
 
@@ -788,13 +788,13 @@ fn default_tools(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let mut tools = row()
         .key("theme-default-tools")
         .w_full()
-        .gap(6.0)
+        .gap(12.0)
         .items_center()
         .flex_wrap()
         .child(
             el().grow(1.0)
                 .min_w(0.0)
-                .child(text(note).font(k.ty.small).color(t.muted).flow()),
+                .child(text(note).font(k.ty.ui).color(t.muted).flow()),
         );
     if !same {
         tools = tools.child(
@@ -806,7 +806,7 @@ fn default_tools(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 |st: &mut DesktopState| st.use_theme_default_here(),
             )
             .min_w(24.0)
-            .min_h(24.0)
+            .min_h(38.0)
             .justify_center(),
         );
     }
@@ -820,7 +820,7 @@ fn default_tools(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 |st: &mut DesktopState| st.reset_theme_default(),
             )
             .min_w(24.0)
-            .min_h(24.0)
+            .min_h(38.0)
             .justify_center(),
         );
     }
@@ -1029,6 +1029,8 @@ mod b329b_tests {
         key: &str,
     ) -> serde_json::Value {
         drain(rx);
+        rt.update(|_, tx| tx.scroll_into_view_in("appearance-scroll", key));
+        rt.frame(0.5);
         rt.click(key);
         let sent: Vec<_> = drain(rx)
             .into_iter()

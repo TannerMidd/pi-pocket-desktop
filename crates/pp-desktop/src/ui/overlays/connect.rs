@@ -9,7 +9,10 @@ use crate::ui::icons;
 
 use crate::ui::overlays_parity;
 use crate::ui::sheets_settings::widgets::sheet_button;
-use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, primary_button, secondary_button};
+use super::widgets::{
+    close_active_modal, modal_header_with_icon, primary_button, push_modal, secondary_button,
+    secondary_icon_button,
+};
 
 // ---------------------------------------------------------------------------
 // Connect to Server Modal
@@ -75,12 +78,13 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
 
     let url_field = col()
         .w_full()
-        .gap(4.0)
-        .child(text("Server URL").font(k.ty.small_medium).color(t.muted))
+        .gap(6.0)
+        .child(text("Server URL").font(k.ty.ui_medium).color(t.muted))
         .child(
             TextInput::new(&s.connect_url_edit)
                 .placeholder("http://127.0.0.1:8787")
                 .width(None)
+                .height(40.0)
                 .autofocus()
                 .on_edit(|st: &mut DesktopState| &mut st.connect_url_edit)
                 .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
@@ -89,7 +93,8 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
                     submit_connect(st);
                 })
-                .build(k),
+                .build(k)
+                .key("connect-url-field"),
         );
 
     let url_field = match plain_http_warning(&s.connect_url_edit.text) {
@@ -98,17 +103,17 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .key("connect-plain-http-warning")
                 .w_full()
                 .min_w(0.0)
-                .child(text(warning).font(k.ty.small).color(t.warn).wrap()),
+                .child(text(warning).font(k.ty.ui).color(t.warn).wrap()),
         ),
         None => url_field,
     };
 
     let mut token_field = col()
         .w_full()
-        .gap(4.0)
+        .gap(6.0)
         .child(
             text("Access key (optional)")
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(t.muted),
         )
         .child(
@@ -116,6 +121,7 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .secure()
                 .placeholder("Paste the server's access key…")
                 .width(None)
+                .height(40.0)
                 .on_edit(|st: &mut DesktopState| &mut st.connect_token_edit)
                 .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
                     st.on_connect_token_changed();
@@ -123,7 +129,8 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
                     submit_connect(st);
                 })
-                .build(k),
+                .build(k)
+                .key("connect-token-field"),
         );
 
     if s.connect_token_hint && s.connect_token_edit.text.trim().is_empty() {
@@ -134,7 +141,7 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .min_w(0.0)
                 .child(
                     text("Enter the access key for this server")
-                        .font(k.ty.small)
+                        .font(k.ty.ui)
                         .color(t.warn)
                         .wrap(),
                 ),
@@ -142,64 +149,52 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     }
 
     let actions = row()
+        .key("connect-actions")
         .w_full()
-        .gap(8.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .flex_wrap()
         .items_center()
-        .child(primary_button("Connect", k, t, submit_connect).key("connect-submit"))
-        .child(secondary_button(
-            "Start Local Pi Pocket Server",
-            k,
-            t,
-            |st: &mut DesktopState| {
-                st.app.connect_trial = None;
-                st.app.connect_error = None;
-                st.dispatch(AppAction::SpawnLocalServer);
-            },
-        ).key("connect-start-local"))
-        .child(sheet_button(
-            // AY-15: a keyboard button (Tab stop, focus ring, Return and Space).
-            row()
-                .key("connect-open-invite-qr")
-                .px(10.0)
-                .py(5.5)
-                .gap(5.5)
-                .items_center()
-                .radius(t.r_control)
-                .fill(t.card)
-                .border(1.0, t.hair_strong)
-                .hover_fill(k.c.hover)
-                .child(icons::svg(&icons::QR_CODE, 13.0, t.brand).a11y_hidden())
-                .child(text("Invite / Phone QR").font(k.ty.small_medium).color(t.text)),
-            "Invite / Phone QR",
-            false,
-            k,
-            |st: &mut DesktopState| {
-                // The Invite sheet shows the same switch: it goes on there (SL-01).
+        .justify_end()
+        .fill(t.card)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(
+            secondary_icon_button(&icons::QR_CODE, "Invite / Phone QR", k, t, |st| {
                 st.access_switch_from_connect = false;
                 st.app.active_modal = None;
                 st.open_overlay(Overlay::Invite);
-            },
-        ));
+            })
+            .key("connect-open-invite-qr"),
+        )
+        .child(
+            secondary_button("Start Local Pi Pocket Server", k, t, |st| {
+                st.app.connect_trial = None;
+                st.app.connect_error = None;
+                st.dispatch(AppAction::SpawnLocalServer);
+            })
+            .key("connect-start-local"),
+        )
+        .child(primary_button("Connect", k, t, submit_connect).key("connect-submit"));
 
     let access_panel = overlays_parity::render_access_mode_panel("connect-access", false, s, k, t);
 
     let hint = col()
         .w_full()
-        .padding(10.0)
-        .gap(3.0)
+        .padding(16.0)
+        .gap(6.0)
         .radius(t.r_card)
         .fill(t.well)
         .border(1.0, t.hair)
         .child(
             text("Auto-discovery")
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(t.text),
         )
         .child(
             col().w_full().min_w(0.0).child(
                 text("Pi Pocket Desktop automatically discovers local server settings and tokens from ~/.pi-pocket/config.json when available.")
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.muted)
                     .wrap(),
             ),
@@ -207,13 +202,13 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
 
     let mut body = col()
         .w_full()
-        .padding(16.0)
-        .gap(12.0)
+        .px(28.0)
+        .py(24.0)
+        .gap(16.0)
         .child(status_banner)
-        .child(access_panel)
         .child(url_field)
         .child(token_field)
-        .child(actions);
+        .child(access_panel);
 
     if let Some(saved_url) = s.saved_server_url.as_deref() {
         body = body.child(saved_server_card(saved_url, k, t));
@@ -228,23 +223,25 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     if !s.workspace_had_focus && s.app.active_session.is_none() {
         card = card.focus_return(CONNECT_OPENER);
     }
-    let card = card.child(header).child(
-        col()
-            .key("connect-scroll")
-            .w_full()
-            .max_h(520.0)
-            .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body)
-            .pocket_scroll_bar(k),
-    );
+    let card = card
+        .child(header)
+        .child(
+            col()
+                .key("connect-scroll")
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body)
+                .pocket_scroll_bar(k),
+        )
+        .child(actions);
 
     push_modal(
         overlays,
         "connect",
-        560.0,
-        620.0,
+        680.0,
+        800.0,
         false,
         t,
         card,
@@ -258,15 +255,15 @@ fn saved_server_card(saved_url: &str, k: &Kit, t: &PocketTokens) -> El {
     let forget = sheet_button(
         row()
             .key("connect-forget-saved")
-            .px(11.0)
+            .px(14.0)
             .py(6.0)
-            .min_h(24.0)
+            .min_h(38.0)
             .items_center()
             .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
-            .child(text("Forget server").font(k.ty.small_medium).color(t.text)),
+            .child(text("Forget server").font(k.ty.ui_medium).color(t.text)),
         "Forget server",
         false,
         k,
@@ -276,7 +273,7 @@ fn saved_server_card(saved_url: &str, k: &Kit, t: &PocketTokens) -> El {
         .key("connect-saved-server")
         .w_full()
         .min_w(0.0)
-        .padding(10.0)
+        .padding(16.0)
         .gap(10.0)
         .items_center()
         .radius(t.r_card)
@@ -287,14 +284,10 @@ fn saved_server_card(saved_url: &str, k: &Kit, t: &PocketTokens) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(
-                    text("Remembered server")
-                        .font(k.ty.small_medium)
-                        .color(t.text),
-                )
+                .child(text("Remembered server").font(k.ty.ui_medium).color(t.text))
                 .child(
                     text(format!("Reconnects to {saved_url} on startup"))
-                        .font(k.ty.small)
+                        .font(k.ty.ui)
                         .color(t.muted)
                         .flow(),
                 ),
@@ -307,8 +300,8 @@ fn status_row(dot: rune::Color, bg: rune::Color, detail: String, k: &Kit, t: &Po
     row()
         .key("connect-status")
         .w_full()
-        .px(12.0)
-        .py(9.0)
+        .px(16.0)
+        .py(10.0)
         .gap(8.0)
         .items_center()
         .radius(t.r_card)
@@ -317,7 +310,7 @@ fn status_row(dot: rune::Color, bg: rune::Color, detail: String, k: &Kit, t: &Po
         .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot))
         .child(
             text(detail)
-                .font(k.ty.small_medium)
+                .font(k.ty.body_medium)
                 .color(t.text)
                 .grow(1.0)
                 .flow(),
@@ -329,13 +322,15 @@ fn local_start_row(k: &Kit, t: &PocketTokens) -> El {
     let cancel = sheet_button(
         row()
             .key("connect-local-cancel")
-            .px(11.0)
+            .px(14.0)
             .py(6.0)
+            .min_h(38.0)
+            .items_center()
             .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
-            .child(text("Cancel").font(k.ty.small_medium).color(t.text)),
+            .child(text("Cancel").font(k.ty.ui_medium).color(t.text)),
         "Cancel the local server start",
         false,
         k,
@@ -361,8 +356,8 @@ fn local_start_error_banner(reason: &str, k: &Kit, t: &PocketTokens) -> El {
         .key("connect-error")
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .py(9.0)
+        .px(16.0)
+        .py(12.0)
         .gap(4.0)
         .radius(t.r_card)
         .fill(t.err_soft)
@@ -377,7 +372,7 @@ fn local_start_error_banner(reason: &str, k: &Kit, t: &PocketTokens) -> El {
                 .child(
                     text("The local Pi Pocket server did not start")
                         .key("connect-error-title")
-                        .font(k.ty.small_medium)
+                        .font(k.ty.ui_medium)
                         .color(t.text)
                         .grow(1.0)
                         .flow(),
@@ -385,11 +380,13 @@ fn local_start_error_banner(reason: &str, k: &Kit, t: &PocketTokens) -> El {
         )
         .child(
             col().w_full().min_w(0.0).pl(16.0).child(
-                text(format!("{reason}{stop} The current server stays connected."))
-                    .key("connect-error-detail")
-                    .font(k.ty.small)
-                    .color(t.muted)
-                    .flow(),
+                text(format!(
+                    "{reason}{stop} The current server stays connected."
+                ))
+                .key("connect-error-detail")
+                .font(k.ty.ui)
+                .color(t.muted)
+                .flow(),
             ),
         )
 }
@@ -402,8 +399,8 @@ fn connect_error_banner(url: &str, reason: &str, k: &Kit, t: &PocketTokens) -> E
         .key("connect-error")
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .py(9.0)
+        .px(16.0)
+        .py(12.0)
         .gap(4.0)
         .radius(t.r_card)
         .fill(t.err_soft)
@@ -418,7 +415,7 @@ fn connect_error_banner(url: &str, reason: &str, k: &Kit, t: &PocketTokens) -> E
                 .child(
                     text(failure.title)
                         .key("connect-error-title")
-                        .font(k.ty.small_medium)
+                        .font(k.ty.ui_medium)
                         .color(t.text)
                         .grow(1.0)
                         .flow(),
@@ -428,7 +425,7 @@ fn connect_error_banner(url: &str, reason: &str, k: &Kit, t: &PocketTokens) -> E
             col().w_full().min_w(0.0).pl(16.0).child(
                 text(failure.detail)
                     .key("connect-error-detail")
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.muted)
                     .flow(),
             ),
@@ -669,6 +666,38 @@ mod a11y15_tests {
         let mut st = demo_state();
         st.app.active_modal = Some(modal);
         st
+    }
+
+    #[test]
+    fn connect_keeps_fields_full_width_and_primary_action_visible() {
+        use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+
+        for viewport in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+            let mut st = modal_state(ActiveModal::Connect);
+            st.saved_server_url = Some(format!("https://example.test/{}", "a".repeat(400)));
+            let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.6);
+            assert_no_horizontal_overflow(&rt, "connect-panel", "Connect");
+            let panel = rect_of(&rt, "connect-panel");
+            let scroll = rect_of(&rt, "connect-scroll");
+            let footer = rect_of(&rt, "connect-actions");
+            let submit = rect_of(&rt, "connect-submit");
+            assert!(panel[2] >= 660.0 && scroll[3] >= 200.0);
+            assert!(scroll[1] + scroll[3] <= footer[1] + 1.0);
+            assert!(footer[1] + footer[3] <= panel[1] + panel[3] + 1.0);
+            let right = panel[0] + panel[2] - submit[0] - submit[2];
+            assert!((24.0..=32.0).contains(&right), "right inset: {right}");
+            for key in ["connect-url-field", "connect-token-field"] {
+                let field = rect_of(&rt, key);
+                assert!(field[3] >= 40.0 && field[2] >= scroll[2] - 64.0);
+            }
+            let max = rt.scroll_max_f64("connect-scroll").unwrap().1;
+            assert!(max > 0.0);
+            rt.update(|_, tx| tx.scroll_to_instant_f64("connect-scroll", 0.0, max));
+            rt.frame(1.0);
+            assert_eq!(rect_of(&rt, "connect-submit"), submit);
+        }
     }
 
     fn assert_no_issue(view: View) {

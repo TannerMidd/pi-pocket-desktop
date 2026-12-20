@@ -371,6 +371,7 @@ pub(super) fn push_branch_picker(
     let search_input = TextInput::new(edit_ref)
         .placeholder("Switch to or make a branch")
         .width(None)
+        .height(40.0)
         .autofocus()
         .auto_complete(AutoComplete::List)
         .active_descendant(active_row_key(s))
@@ -405,9 +406,9 @@ pub(super) fn push_branch_picker(
     let search_wrap = row()
         .key("branch-picker-search")
         .w_full()
-        .px(14.0)
-        .py(10.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(icons::svg(&icons::SEARCH, 15.0, t.muted))
@@ -419,8 +420,9 @@ pub(super) fn push_branch_picker(
         .role("listbox")
         .label("Branches")
         .w_full()
-        .padding(10.0)
-        .gap(4.0);
+        .px(24.0)
+        .py(16.0)
+        .gap(6.0);
     match (cid, branches) {
         (Some(id), Some(br)) => {
             let rows = build_rows(br, &query);
@@ -454,9 +456,9 @@ pub(super) fn push_branch_picker(
                             el().key("branch-section-remote")
                                 .w_full()
                                 .px(8.0)
-                                .pt(6.0)
+                                .pt(12.0)
                                 .pb(2.0)
-                                .child(text("REMOTE").font(k.ty.small_medium).color(t.faint)),
+                                .child(text("REMOTE").font(k.ty.ui_medium).color(t.muted)),
                         );
                     }
 
@@ -503,13 +505,20 @@ pub(super) fn push_branch_picker(
     let mut footer = row()
         .key("branch-picker-footer")
         .w_full()
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .items_center()
-        .justify_between()
         .fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(
+            text("↑↓ · ↵ · Esc")
+                .font(k.ty.ui)
+                .color(t.muted)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
 
     if let Some(id) = cid {
         footer = footer.child(secondary_icon_button(
@@ -521,17 +530,8 @@ pub(super) fn push_branch_picker(
                 st.dispatch(AppAction::LoadBranches(id));
             },
         ));
-    } else {
-        footer = footer.child(el());
     }
-    footer = footer
-        .child(
-            text("↑↓ · ↵ · Esc")
-                .font(k.ty.small)
-                .color(t.faint)
-                .truncate(),
-        )
-        .child(secondary_button("Close", k, t, close_branch_picker));
+    footer = footer.child(secondary_button("Close", k, t, close_branch_picker));
 
     let mut card = col()
         .w_full()
@@ -544,7 +544,7 @@ pub(super) fn push_branch_picker(
             col()
                 .key("branch-picker-blocked")
                 .w_full()
-                .px(14.0)
+                .px(28.0)
                 .py(8.0)
                 .fill(t.warn_soft)
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
@@ -556,7 +556,7 @@ pub(super) fn push_branch_picker(
         col()
             .key("branch-picker-scroll")
             .w_full()
-            .h(320.0)
+            .h(480.0)
             .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -570,7 +570,7 @@ pub(super) fn push_branch_picker(
         let mut info = col()
             .key("branch-picker-info")
             .w_full()
-            .px(16.0)
+            .px(28.0)
             .py(8.0)
             .gap(2.0)
             .fill(t.card)
@@ -602,8 +602,8 @@ pub(super) fn push_branch_picker(
     push_modal(
         overlays,
         "branch-picker",
-        520.0,
-        560.0,
+        720.0,
+        760.0,
         false,
         t,
         card,
@@ -638,9 +638,10 @@ fn render_branch_row(
     let mut item = row()
         .key(row_key)
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(8.0)
+        .min_h(44.0)
+        .px(14.0)
+        .py(11.0)
+        .gap(12.0)
         .items_center()
         .radius(t.r_row)
         .fill(fill)
@@ -680,12 +681,7 @@ fn render_branch_row(
                     .truncate(),
             );
             if !sub_text.is_empty() {
-                text_col = text_col.child(
-                    text(sub_text)
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .truncate(),
-                );
+                text_col = text_col.child(text(sub_text).font(k.ty.ui).color(t.muted).truncate());
             }
             item = item.child(text_col);
 
@@ -726,12 +722,7 @@ fn render_branch_row(
                         .fluid()
                         .gap(2.0)
                         .child(text(name).font(k.ty.mono).color(t.text).truncate())
-                        .child(
-                            text(sub_text)
-                                .font(k.ty.small)
-                                .color(t.muted)
-                                .truncate(),
-                        ),
+                        .child(text(sub_text).font(k.ty.ui).color(t.muted).truncate()),
                 )
                 .child(badge_pill("Remote", t.link, t.link.alpha(0.14), k, t));
         }
@@ -754,7 +745,7 @@ fn render_branch_row(
                                 .color(t.text)
                                 .truncate(),
                         )
-                        .child(text(sub).font(k.ty.small).color(t.muted).truncate()),
+                        .child(text(sub).font(k.ty.ui).color(t.muted).truncate()),
                 )
                 .child(badge_pill("New", t.brand, t.brand.alpha(0.16), k, t));
         }
@@ -1084,7 +1075,14 @@ mod tests {
         br.more = 12;
 
         let (st, _rx, _cid) = make_branch_state(br);
-        let rt = run(st, (1100.0, 560.0));
+        let rt = run(st, (860.0, 560.0));
+        let rect = |key| crate::text_flow::check::rect_of(&rt, key);
+        let panel = rect("branch-picker-panel");
+        let scroll = rect("branch-picker-scroll");
+        let footer = rect("branch-picker-footer");
+        assert!(panel[2] >= 680.0 && scroll[3] >= 100.0);
+        assert!(scroll[1] + scroll[3] <= footer[1]);
+        assert!(footer[1] + footer[3] <= panel[1] + panel[3] + 1.0);
 
         assert!(
             has_exact_text(

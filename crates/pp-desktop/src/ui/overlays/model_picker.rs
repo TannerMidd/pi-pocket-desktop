@@ -374,7 +374,7 @@ fn render_usage_row(view: &UsageRowView, k: &Kit, t: &PocketTokens) -> El {
         .key("model-picker-usage-row")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
+        .px(28.0)
         .py(8.0)
         .gap(10.0)
         .items_center()
@@ -432,11 +432,11 @@ fn picker_segment_toggle(
 ) -> El {
     let mut body = row()
         .key(key)
-        .min_h(24.0)
+        .min_h(38.0)
         .min_w(28.0)
-        .px(9.0)
+        .px(14.0)
         .py(4.0)
-        .gap(4.0)
+        .gap(6.0)
         .center()
         .radius(t.r_row)
         .fill(if active {
@@ -459,11 +459,12 @@ fn picker_segment_toggle(
     if let Some((glyph, color)) = icon {
         body = body.child(icons::svg(glyph, 12.0, color).a11y_hidden());
     }
-    body = body.child(
-        text(label)
-            .font(k.ty.small_medium)
-            .color(if active { t.brand } else { t.muted }),
-    );
+    body =
+        body.child(
+            text(label)
+                .font(k.ty.ui_medium)
+                .color(if active { t.brand } else { t.muted }),
+        );
     sheet_toggle_tx(body, label, None, active, k, move |st, tx| {
         on_toggle(st);
         tx.scroll_to_instant("model-picker-scroll", 0.0, 0.0);
@@ -509,18 +510,19 @@ pub(crate) fn push_model_picker(
     let providers_btn = sheet_button(
         row()
             .key("model-picker-providers")
-            .min_h(28.0)
-            .px(9.0)
+            .min_h(38.0)
+            .px(14.0)
             .py(5.0)
-            .gap(5.0)
+            .gap(8.0)
             .items_center()
             .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed)
             .help("Manage API keys, OAuth sign-in, and custom providers")
             .child(icons::svg(&icons::KEY, 13.0, t.muted).a11y_hidden())
-            .child(text("Providers…").font(k.ty.small_medium).color(t.brand)),
+            .child(text("Providers…").font(k.ty.ui_medium).color(t.brand)),
         "Providers…",
         false,
         k,
@@ -534,12 +536,13 @@ pub(crate) fn push_model_picker(
     let refresh_btn = sheet_button(
         row()
             .key("model-picker-refresh")
-            .size(28.0, 28.0)
+            .size(38.0, 38.0)
             .center()
             .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed)
             .help("Refresh models")
             .child(icons::svg(&icons::RELOAD, 13.5, t.muted).a11y_hidden()),
         "Refresh models",
@@ -550,60 +553,18 @@ pub(crate) fn push_model_picker(
         },
     );
 
-    let close_btn = sheet_button(
-        row()
-            .key("model-picker-close")
-            .size(28.0, 28.0)
-            .center()
-            .radius(t.r_control)
-            .hover_fill(k.c.hover)
-            .help("Close")
-            .child(icons::svg(&icons::CLOSE, 14.0, t.muted).a11y_hidden()),
-        "Close",
-        false,
+    let close_btn =
+        crate::ui::modal::close_button("model-picker-close", "Close", k, close_model_picker);
+    let header = crate::ui::modal::header(
+        &icons::CPU,
+        t.brand,
+        "Model & Reasoning",
+        Some(&header_subtitle),
+        [providers_btn, refresh_btn],
+        close_btn,
         k,
-        close_model_picker,
-    );
-
-    let header = row()
-        .key("model-picker-header")
-        .w_full()
-        .min_w(0.0)
-        .px(16.0)
-        .py(12.0)
-        .gap(8.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(
-            row()
-                .size(28.0, 28.0)
-                .center()
-                .radius(t.r_control)
-                .fill(t.card)
-                .border(1.0, t.hair)
-                .child(icons::svg(&icons::CPU, 14.5, t.brand).a11y_hidden()),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text("Model & Reasoning")
-                        .font(k.ty.body_medium)
-                        .color(t.text)
-                        .truncate(),
-                )
-                .child(
-                    text(header_subtitle)
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .truncate(),
-                ),
-        )
-        .child(providers_btn)
-        .child(refresh_btn)
-        .child(close_btn);
+    )
+    .key("model-picker-header");
 
     let list = build_picker_list(s);
     let active_idx = if list.entries.is_empty() {
@@ -616,6 +577,7 @@ pub(crate) fn push_model_picker(
     let filter_input = TextInput::new(&s.model_filter_edit)
         .placeholder("Filter models or providers…")
         .width(None)
+        .height(40.0)
         .autofocus()
         .on_edit(|st: &mut DesktopState| &mut st.model_filter_edit)
         .on_change(|st: &mut DesktopState, tx: &mut Tx| {
@@ -657,9 +619,9 @@ pub(crate) fn push_model_picker(
         .key("model-picker-controls")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(el().key("model-picker-filter-wrap").w_full().min_w(0.0).child(filter_input));
 
@@ -766,23 +728,18 @@ pub(crate) fn push_model_picker(
         let mut thinking_row = row()
             .key("model-picker-thinking-row")
             .w_full()
-            .gap(5.0)
+            .gap(8.0)
             .flex_wrap()
             .items_center()
-            .child(
-                text("Thinking")
-                    .font(k.ty.small_medium)
-                    .color(t.muted)
-                    .pr(4.0),
-            );
+            .child(text("Thinking").font(k.ty.ui_medium).color(t.muted).pr(4.0));
         for lvl in levels {
             let active = current_thinking.eq_ignore_ascii_case(&lvl);
             let lvl_cl = lvl.clone();
             let pill_body = row()
                 .key(format!("think-lvl-{lvl}"))
-                .min_h(24.0)
+                .min_h(38.0)
                 .min_w(28.0)
-                .px(9.0)
+                .px(14.0)
                 .py(4.0)
                 .center()
                 .radius(t.r_pill)
@@ -796,11 +753,11 @@ pub(crate) fn push_model_picker(
                     },
                 )
                 .hover_fill(if active { t.brand_soft } else { k.c.hover })
-                .child(
-                    text(&lvl)
-                        .font(k.ty.small_medium)
-                        .color(if active { t.brand } else { t.muted }),
-                );
+                .child(text(&lvl).font(k.ty.ui_medium).color(if active {
+                    t.brand
+                } else {
+                    t.muted
+                }));
             thinking_row = thinking_row.child(sheet_toggle(
                 pill_body,
                 lvl,
@@ -827,8 +784,8 @@ pub(crate) fn push_model_picker(
         .key("model-picker-list")
         .w_full()
         .min_w(0.0)
-        .padding(12.0)
-        .gap(12.0);
+        .padding(24.0)
+        .gap(18.0);
     if list.entries.is_empty() {
         let empty_msg = if s.app.models.is_empty() {
             "No models are available. Add a provider first.".to_string()
@@ -857,7 +814,7 @@ pub(crate) fn push_model_picker(
             let show_all_btn = sheet_button(
                 row()
                     .key("model-picker-show-all-empty")
-                    .min_h(28.0)
+                    .min_h(38.0)
                     .px(11.0)
                     .py(5.0)
                     .items_center()
@@ -865,7 +822,7 @@ pub(crate) fn push_model_picker(
                     .fill(t.card)
                     .border(1.0, t.hair_strong)
                     .hover_fill(k.c.hover)
-                    .child(text("Show all models").font(k.ty.small_medium).color(t.text)),
+                    .child(text("Show all models").font(k.ty.ui_medium).color(t.text)),
                 "Show all models",
                 false,
                 k,
@@ -882,7 +839,7 @@ pub(crate) fn push_model_picker(
             .key("model-group-favorites")
             .w_full()
             .min_w(0.0)
-            .gap(4.0)
+            .gap(6.0)
             .child(
                 row()
                     .key("model-group-favorites-head")
@@ -892,7 +849,7 @@ pub(crate) fn push_model_picker(
                     .child(icons::svg(&icons::STAR, 12.0, t.warn).a11y_hidden())
                     .child(
                         text(format!("FAVORITES ({})", list.favorite_matches.len()))
-                            .font(k.ty.small_medium)
+                            .font(k.ty.ui_medium)
                             .color(t.warn),
                     ),
             );
@@ -915,7 +872,7 @@ pub(crate) fn push_model_picker(
                 .key("model-group-favorites")
                 .w_full()
                 .min_w(0.0)
-                .gap(4.0)
+                .gap(6.0)
                 .child(
                     row()
                         .key("model-group-favorites-head")
@@ -925,7 +882,7 @@ pub(crate) fn push_model_picker(
                         .child(icons::svg(&icons::STAR, 12.0, t.warn).a11y_hidden())
                         .child(
                             text(format!("FAVORITES ({})", list.favorite_matches.len()))
-                                .font(k.ty.small_medium)
+                                .font(k.ty.ui_medium)
                                 .color(t.warn),
                         ),
                 );
@@ -949,10 +906,10 @@ pub(crate) fn push_model_picker(
                 .key(format!("model-group-{provider}"))
                 .w_full()
                 .min_w(0.0)
-                .gap(4.0)
+                .gap(6.0)
                 .child(
                     text(provider.to_uppercase())
-                        .font(k.ty.small_medium)
+                        .font(k.ty.ui_medium)
                         .color(t.muted)
                         .px(6.0)
                         .truncate(),
@@ -1009,7 +966,7 @@ pub(crate) fn push_model_picker(
             .key("model-picker-scroll")
             .instant_changes()
             .w_full()
-            .h(380.0)
+            .h(520.0)
             .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -1031,11 +988,11 @@ pub(crate) fn push_model_picker(
         let footer_content = if session_is_default {
             row()
                 .key("model-picker-default-mark")
-                .min_h(32.0)
+                .min_h(38.0)
                 .items_center()
                 .gap(5.0)
                 .child(icons::svg(&icons::CHECK, 13.0, t.ok).a11y_hidden())
-                .child(text("Default").font(k.ty.small_medium).color(t.ok))
+                .child(text("Default").font(k.ty.ui_medium).color(t.ok))
         } else {
             let prov = cm.provider.clone();
             let model_id = cm.model_id.clone();
@@ -1043,13 +1000,13 @@ pub(crate) fn push_model_picker(
             let body = row()
                 .key("model-picker-make-default")
                 .help("New sessions start with this model and thinking level")
-                .min_h(32.0)
-                .px(10.0)
+                .min_h(38.0)
+                .px(14.0)
                 .py(6.0)
                 .items_center()
                 .radius(t.r_control)
                 .hover_fill(k.c.hover)
-                .child(text("Make default").font(k.ty.small_medium).color(t.brand));
+                .child(text("Make default").font(k.ty.ui_medium).color(t.brand));
             sheet_button(body, "Make default", false, k, move |st: &mut DesktopState| {
                 apply_default_model(st, prov.clone(), model_id.clone(), thinking.clone());
             })
@@ -1060,8 +1017,9 @@ pub(crate) fn push_model_picker(
                 .key("model-picker-default-footer")
                 .w_full()
                 .min_w(0.0)
-                .px(16.0)
-                .py(6.0)
+                .px(28.0)
+                .py(12.0)
+                .justify_end()
                 .items_center()
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
                 .child(footer_content),
@@ -1071,8 +1029,8 @@ pub(crate) fn push_model_picker(
     push_modal(
         overlays,
         "model-picker",
-        600.0,
-        620.0,
+        860.0,
+        840.0,
         false,
         t,
         card,
@@ -1143,7 +1101,7 @@ fn render_model_row(
     let star_btn = sheet_toggle(
         row()
             .key(format!("model-star-{group_prefix}-{}-{}", m.provider, m.id))
-            .size(26.0, 26.0)
+            .size(40.0, 40.0)
             .center()
             .radius(t.r_row)
             .hover_fill(k.c.hover)
@@ -1153,12 +1111,7 @@ fn render_model_row(
                 "Add to favorites"
             })
             .child(
-                icons::svg(
-                    &icons::STAR,
-                    13.5,
-                    if is_fav { t.warn } else { t.faint },
-                )
-                .a11y_hidden(),
+                icons::svg(&icons::STAR, 16.0, if is_fav { t.warn } else { t.faint }).a11y_hidden(),
             ),
         star_label,
         None,
@@ -1210,7 +1163,7 @@ fn render_model_row(
             .grow(1.0)
             .min_w(0.0)
             .px(8.0)
-            .py(7.0)
+            .py(11.0)
             .gap(10.0)
             .items_center()
             .radius(t.r_row)
@@ -1219,10 +1172,10 @@ fn render_model_row(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
-                    .gap(1.0)
+                    .gap(3.0)
                     .child(
                         text(&m.name)
-                            .font(k.ty.ui_medium)
+                            .font(k.ty.body_medium)
                             .color(if is_active { t.brand } else { t.text })
                             .truncate(),
                     )
@@ -1609,7 +1562,7 @@ mod t55_tests {
     #[test]
     fn t55_long_default_model_id_does_not_overflow() {
         let long_id = "extremely-long-enterprise-model-identifier-without-any-spaces-v99-preview";
-        for viewport in [(1280.0, 800.0), (800.0, 600.0)] {
+        for viewport in [(800.0, 600.0), (860.0, 560.0), (1920.0, 1080.0)] {
             let (mut st, _rx) = model_picker_state(
                 "owner",
                 ("enterprise-provider", long_id),
@@ -1628,6 +1581,18 @@ mod t55_tests {
                 sign_in: None,
             });
             let rt = run(st, viewport);
+            let rect = |key| find_by_key(&rt, key).unwrap().rect;
+            let panel = rect("model-picker-panel");
+            let scroll = rect("model-picker-scroll");
+            let footer = rect("model-picker-default-footer");
+            assert!(panel[2] >= 680.0 && panel[2] <= viewport.0 - 48.0);
+            assert!(scroll[3] >= 80.0, "{viewport:?}: {scroll:?}");
+            assert!(scroll[1] + scroll[3] <= footer[1] + 1.0);
+            assert!(footer[1] + footer[3] <= panel[1] + panel[3] + 1.0);
+            assert!(rect("model-picker-filter-wrap")[3] >= 40.0);
+            assert!(rect("model-picker-refresh")[3] >= 38.0);
+            assert!(rect("model-star-all-faux-faux-1")[3] >= 40.0);
+            assert!(rect("model-select-all-faux-faux-1")[3] >= 44.0);
             assert_no_horizontal_overflow(
                 &rt,
                 "model-picker-panel",

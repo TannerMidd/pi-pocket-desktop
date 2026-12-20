@@ -11,9 +11,7 @@ use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::sheets_settings::widgets::sheet_toggle;
 use crate::worker::BackendCommand;
 
-/// The narrowest card: the web grid is `repeat(auto-fill, minmax(130px, 1fr))` (`.theme-grid`,
-/// `style.css:18493-18497`).
-const CARD_MIN_W: f32 = 130.0;
+const CARD_MIN_W: f32 = 152.0;
 
 /// The palette tokens a card paints with (`themeVars`).
 #[derive(Clone, Copy)]
@@ -166,9 +164,9 @@ fn card_frame(key: String, on: bool, previewed: bool, c: CardColors, t: &PocketT
     let accent = color_u32(c.accent);
     let frame = col()
         .key(key)
-        .pt(8.0)
-        .px(8.0)
-        .pb(10.0)
+        .pt(12.0)
+        .px(12.0)
+        .pb(12.0)
         .gap(8.0)
         .radius(t.r_window)
         .fill(color_u32(c.bg))
@@ -277,7 +275,7 @@ pub(super) fn render_palette_grid(
         .key("pal-grid")
         .w_full()
         .auto_fill_columns(CARD_MIN_W)
-        .gap(10.0);
+        .gap(12.0);
     let is_server_theme = !is_desktop_theme
         && palette_by_id(&s.theme_id).is_none()
         && s.app
@@ -305,7 +303,7 @@ pub(super) fn render_palette_grid(
         }
     }
 
-    col().w_full().gap(10.0).child(desktop_card).child(cards)
+    col().w_full().gap(12.0).child(desktop_card).child(cards)
 }
 
 fn render_palette_card(
