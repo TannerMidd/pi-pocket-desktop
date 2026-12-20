@@ -2071,85 +2071,127 @@ mod b225c_tests {
     fn assistant_hold_to_talk_shortcut_press_release_and_escape() {
         use crate::app_state::AssistantPhase;
         use pp_protocol::types::HushStatus;
-        use rune::PhysicalKeyCode;
+        use rune::{KeyPlatform, PhysicalKeyCode};
 
-        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
-        let mut rt =
-            build_app(demo_cfg("chat")).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
-        let mut clock = 0.0;
-        rt.update(|s, _| {
-            s.cmd_tx = Some(tx);
-            s.app.demo_mode = false;
-            s.app.user.role = "owner".into();
-            s.app.server_meta.pip = true;
-            let mut hush = HushStatus::default();
-            hush.model.state = "ready".into();
-            s.on_hush_status_loaded(hush);
-        });
-        step_frames(&mut rt, &mut clock, 3);
-        while rx.try_recv().is_ok() {}
+        let cases = [
+            (KeyPlatform::Linux, Mods::ALT),
+            (KeyPlatform::Mac, Mods::ALT),
+            (
+                KeyPlatform::Windows,
+                Mods {
+                    ctrl: true,
+                    shift: true,
+                    ..Mods::NONE
+                },
+            ),
+        ];
 
-        // Shortcuts sheet renders dynamic Assistant mode row.
-        rt.update(|s, _| s.open_overlay(Overlay::Shortcuts));
-        step_frames(&mut rt, &mut clock, 3);
-        assert!(
-            has_live_key(&rt, "shortcut-row-assistant-hold"),
-            "Shortcuts sheet must show Assistant hold-to-talk row"
-        );
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::NONE,
-        });
-        step_frames(&mut rt, &mut clock, 2);
+        for (platform, default_mods) in cases {
+            let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+            let mut rt =
+                build_app(demo_cfg("chat")).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+            rt.set_key_platform(platform);
+            let mut clock = 0.0;
+            rt.update(|s, _| {
+                s.cmd_tx = Some(tx);
+                s.app.demo_mode = false;
+                s.app.user.role = "owner".into();
+                s.app.server_meta.pip = true;
+                let mut hush = HushStatus::default();
+                hush.model.state = "ready".into();
+                s.on_hush_status_loaded(hush);
+            });
+            step_frames(&mut rt, &mut clock, 3);
+            while rx.try_recv().is_ok() {}
 
-        // Press Alt+Space -> opens Assistant mode and begins listening.
-        rt.key_with(
-            KeyEvent {
+            // Shortcuts sheet renders dynamic Assistant mode row.
+            rt.update(|s, _| s.open_overlay(Overlay::Shortcuts));
+            step_frames(&mut rt, &mut clock, 3);
+            assert!(
+                has_live_key(&rt, "shortcut-row-assistant-hold"),
+                "{platform:?}: Shortcuts sheet must show Assistant hold-to-talk row"
+            );
+            rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::NONE,
+            });
+            step_frames(&mut rt, &mut clock, 2);
+
+            // On Windows, Alt+Space belongs to the window menu and must not open Assistant mode.
+            if platform == KeyPlatform::Windows {
+                rt.key_with(
+                    KeyEvent {
+                        key: Key::Text(" ".into()),
+                        mods: Mods::ALT,
+                    },
+                    PhysicalKeyCode::Space,
+                    Some(' '),
+                );
+                step_frames(&mut rt, &mut clock, 2);
+                assert_eq!(
+                    rt.state.assistant.phase,
+                    AssistantPhase::Closed,
+                    "Windows: Alt+Space must not open Assistant mode"
+                );
+            }
+
+            // Press the platform default hold-to-talk shortcut -> opens Assistant mode and listens.
+            rt.key_with(
+                KeyEvent {
+                    key: Key::Text(" ".into()),
+                    mods: default_mods,
+                },
+                PhysicalKeyCode::Space,
+                Some(' '),
+            );
+            step_frames(&mut rt, &mut clock, 2);
+            assert_eq!(
+                rt.state.assistant.phase,
+                AssistantPhase::Listening,
+                "{platform:?}: hold-to-talk shortcut must enter Listening"
+            );
+            let cmds: Vec<BackendCommand> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            assert!(
+                cmds.iter()
+                    .any(|c| matches!(c, BackendCommand::StartDictation { .. })),
+                "{platform:?}: Hold-to-talk keydown must start Hush dictation: {cmds:?}"
+            );
+
+            // Key-up releases the hold and transitions to Transcribing.
+            rt.key_up(KeyEvent {
                 key: Key::Text(" ".into()),
-                mods: Mods::ALT,
-            },
-            PhysicalKeyCode::Space,
-            Some(' '),
-        );
-        step_frames(&mut rt, &mut clock, 2);
-        assert_eq!(rt.state.assistant.phase, AssistantPhase::Listening);
-        let cmds: Vec<BackendCommand> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-        assert!(
-            cmds.iter()
-                .any(|c| matches!(c, BackendCommand::StartDictation { .. })),
-            "Hold-to-talk keydown must start Hush dictation: {cmds:?}"
-        );
+                mods: default_mods,
+            });
+            step_frames(&mut rt, &mut clock, 2);
+            assert_eq!(
+                rt.state.assistant.phase,
+                AssistantPhase::Transcribing,
+                "{platform:?}: key-up must transition to Transcribing"
+            );
 
-        // Key-up releases the hold and transitions to Transcribing.
-        rt.key_up(KeyEvent {
-            key: Key::Text(" ".into()),
-            mods: Mods::ALT,
-        });
-        step_frames(&mut rt, &mut clock, 2);
-        assert_eq!(rt.state.assistant.phase, AssistantPhase::Transcribing);
+            // Escape closes Assistant mode cleanly.
+            rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::NONE,
+            });
+            step_frames(&mut rt, &mut clock, 2);
+            assert_eq!(rt.state.assistant.phase, AssistantPhase::Closed);
 
-        // Escape closes Assistant mode cleanly.
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::NONE,
-        });
-        step_frames(&mut rt, &mut clock, 2);
-        assert_eq!(rt.state.assistant.phase, AssistantPhase::Closed);
-
-        // Non-owner cannot open Assistant mode with the hold-to-talk shortcut.
-        rt.update(|s, _| {
-            s.app.user.role = "viewer".into();
-            s.app.server_meta.pip = false;
-        });
-        rt.key_with(
-            KeyEvent {
-                key: Key::Text(" ".into()),
-                mods: Mods::ALT,
-            },
-            PhysicalKeyCode::Space,
-            Some(' '),
-        );
-        step_frames(&mut rt, &mut clock, 2);
-        assert_eq!(rt.state.assistant.phase, AssistantPhase::Closed);
+            // Non-owner cannot open Assistant mode with the hold-to-talk shortcut.
+            rt.update(|s, _| {
+                s.app.user.role = "viewer".into();
+                s.app.server_meta.pip = false;
+            });
+            rt.key_with(
+                KeyEvent {
+                    key: Key::Text(" ".into()),
+                    mods: default_mods,
+                },
+                PhysicalKeyCode::Space,
+                Some(' '),
+            );
+            step_frames(&mut rt, &mut clock, 2);
+            assert_eq!(rt.state.assistant.phase, AssistantPhase::Closed);
+        }
     }
 }

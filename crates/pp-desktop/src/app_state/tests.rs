@@ -1274,7 +1274,7 @@ fn settle_peeks(st: &mut DesktopState, changes: &[(super::PeekTarget, bool)]) {
     let mut tx = rune::Tx::default();
     crate::ui::inspector::peeks::peek_candidate_ids(st);
     for &(target, shown) in changes {
-        st.peek_visibility.update(target, shown, &mut tx);
+        st.update_peek_visibility(target, shown, &mut tx);
     }
     st.tick_peeks(0.26, &mut tx);
 }

@@ -23,11 +23,11 @@ impl PeekTarget {
         el.on_intersection(
             IntersectionSpec::default(),
             move |s: &mut DesktopState, entry, tx| {
-                s.peek_visibility.update(self, entry.is_intersecting, tx);
+                s.update_peek_visibility(self, entry.is_intersecting, tx);
             },
         )
         .on_unmount(move |s: &mut DesktopState, tx| {
-            s.peek_visibility.update(self, false, tx);
+            s.update_peek_visibility(self, false, tx);
         })
     }
 }
@@ -61,16 +61,16 @@ impl PeekVisibility {
         self.visible.contains(&PeekTarget::Tile(id))
     }
 
-    pub(super) fn update(&mut self, target: PeekTarget, shown: bool, tx: &mut Tx) {
+    pub(super) fn set_visible(&mut self, target: PeekTarget, shown: bool) -> bool {
         match (shown, self.visible.iter().position(|item| *item == target)) {
             (true, None) => self.visible.push(target),
             (false, Some(index)) => {
                 self.visible.remove(index);
             }
-            _ => return,
+            _ => return false,
         }
         self.revision = self.revision.wrapping_add(1);
-        self.settle(tx.clock(), tx);
+        true
     }
 
     fn settle(&mut self, now: f64, tx: &mut Tx) {
@@ -81,6 +81,19 @@ impl PeekVisibility {
 }
 
 impl DesktopState {
+    fn can_sync_peeks(&self) -> bool {
+        !self.app.demo_mode
+            && self.cmd_tx.is_some()
+            && self.app.connection_id.is_some()
+            && self.supports_peeks()
+    }
+
+    pub(super) fn update_peek_visibility(&mut self, target: PeekTarget, shown: bool, tx: &mut Tx) {
+        if self.peek_visibility.set_visible(target, shown) && self.can_sync_peeks() {
+            self.peek_visibility.settle(tx.clock(), tx);
+        }
+    }
+
     pub(crate) fn toggle_peeks(&mut self) {
         if self.app.inspector == InspectorTab::Peeks {
             self.open_inspector(InspectorTab::Peeks);
@@ -102,6 +115,13 @@ impl DesktopState {
     }
 
     pub(crate) fn tick_peeks(&mut self, now: f64, tx: &mut Tx) {
+        if !self.can_sync_peeks() {
+            self.peek_visibility.refocus = false;
+            if self.peek_visibility.due.take().is_some() {
+                tx.cancel_wake(WAKE);
+            }
+            return;
+        }
         if std::mem::take(&mut self.peek_visibility.refocus) {
             self.peek_visibility.settle(now, tx);
         }
@@ -153,10 +173,7 @@ impl DesktopState {
     }
 
     pub(super) fn sync_peeks_subscription(&mut self) {
-        if self.app.demo_mode
-            || self.cmd_tx.is_none()
-            || self.app.connection_id.is_none()
-            || !self.supports_peeks()
+        if !self.can_sync_peeks()
             || self.peek_visibility.refocus
             || self.peek_visibility.due.is_some()
         {

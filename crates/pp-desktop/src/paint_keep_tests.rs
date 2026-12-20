@@ -25,11 +25,18 @@ use crate::app_state::DesktopState;
 /// one or more digits, `<path>` one or more characters with no space, `[…]` is optional.
 /// Remove the X-97 row (and the canary `t82_x97_known_signature_still_happens_on_cpu`) when the
 /// Rune rev with the fix merges.
-const KNOWN_PAINT_KEEP: &[(&str, &str)] = &[(
-    "X-97",
-    "paint keep (scroll): <path>/primary-md-<n>-<n>/b<n>/scroll/#0/r<n>[/c<n>] would have copied \
-     what differs: inherited state",
-)];
+const KNOWN_PAINT_KEEP: &[(&str, &str)] = &[
+    (
+        "X-97",
+        "paint keep (scroll): <path>/primary-md-<n>-<n>/b<n>/scroll/#0/r<n>[/c<n>] would have \
+         copied what differs: inherited state",
+    ),
+    (
+        "X-97",
+        "paint keep (scroll): <path>/primary-md-<n>-<n>/b<n>/scroll/#0/th[/c<n>] would have \
+         copied what differs: inherited state",
+    ),
+];
 
 const STRICT_TAIL: &str = " (set RUNE_PAINT_KEEP_STRICT=1 to panic)";
 
@@ -652,6 +659,8 @@ fn t82_x184_unknown_paint_keep_line_fails() {
     let known = vec![
         x97_line("b3/scroll/#0/r0"),
         x97_line("b3/scroll/#0/r2/c4"),
+        x97_line("b3/scroll/#0/th"),
+        x97_line("b3/scroll/#0/th/c2"),
         x97_line("b12/scroll/#0/r10/c1"),
     ];
     for line in &known {
@@ -665,6 +674,7 @@ fn t82_x184_unknown_paint_keep_line_fails() {
             .to_owned(),
         // A node below a cell.
         x97_line("b3/scroll/#0/r0/c1/t0"),
+        x97_line("b3/scroll/#0/th/c1/t0"),
         // The table frame, not a row or a cell.
         x97_line("b3/scroll/#0"),
         // Another reason.

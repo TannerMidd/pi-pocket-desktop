@@ -1283,7 +1283,9 @@ mod tests {
             st.app.updates_status = Some(Box::new(status));
             st.open_overlay(Overlay::Updates);
         });
-        for _ in 0..3 {
+        // Step past the initial 250 ms Peeks intersection settle window so startup commands
+        // drain cleanly before restart-poll timing assertions begin.
+        for _ in 0..4 {
             rt.frame(0.1);
         }
         (rt, rx)
@@ -1531,9 +1533,10 @@ mod tests {
             });
         });
         rt.frame(1.5);
+        let early = drain_cmds(&mut rx);
         assert!(
-            drain_cmds(&mut rx).is_empty(),
-            "must wait 2 s before first restart status poll"
+            early.is_empty(),
+            "must wait 2 s before first restart status poll, got: {early:?}"
         );
         assert!(
             rt.next_wake().is_some_and(|d| d.as_secs_f64() <= 1.0),
