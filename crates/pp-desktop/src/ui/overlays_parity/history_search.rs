@@ -1,12 +1,9 @@
-use rune::{
-    AutoComplete, Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col,
-    el, row, text,
-};
+use rune::{AutoComplete, Color, Cursor, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
 use crate::ui::overlays::push_modal;
@@ -85,6 +82,7 @@ pub(super) fn push_history_search(overlays: &mut Vec<El>, s: &DesktopState, k: &
     let search_input = TextInput::new(edit_ref)
         .placeholder("Search previously sent prompts…")
         .width(None)
+        .height(40.0)
         .autofocus()
         .auto_complete(AutoComplete::List)
         .active_descendant(active_option)
@@ -146,8 +144,8 @@ pub(super) fn push_history_search(overlays: &mut Vec<El>, s: &DesktopState, k: &
         .role("listbox")
         .label("Prompt history")
         .w_full()
-        .padding(10.0)
-        .gap(4.0);
+        .padding(24.0)
+        .gap(8.0);
     if matches.is_empty() {
         list_inner = list_inner.child(empty_state_box(
             "No matching prompt history",
@@ -164,8 +162,8 @@ pub(super) fn push_history_search(overlays: &mut Vec<El>, s: &DesktopState, k: &
                 row()
                     .key(history_row_key(idx))
                     .w_full()
-                    .px(10.0)
-                    .py(8.0)
+                    .px(14.0)
+                    .py(12.0)
                     .gap(8.0)
                     .items_center()
                     .radius(t.r_row)
@@ -191,15 +189,12 @@ pub(super) fn push_history_search(overlays: &mut Vec<El>, s: &DesktopState, k: &
                     })
                     .child(icons::svg(&icons::HISTORY, 13.5, t.muted).a11y_hidden())
                     .child(
-                        col()
-                            .grow(1.0)
-                            .fluid()
-                            .child(
-                                text(preview)
-                                    .font(k.ty.small)
-                                    .color(if is_sel { t.text } else { t.body })
-                                    .flow(),
-                            ),
+                        col().grow(1.0).fluid().child(
+                            text(preview)
+                                .font(k.ty.ui)
+                                .color(if is_sel { t.text } else { t.body })
+                                .flow(),
+                        ),
                     )
                     .child(icons::svg(&icons::ARROW_RIGHT, 13.0, t.faint).a11y_hidden()),
             );
@@ -212,30 +207,26 @@ pub(super) fn push_history_search(overlays: &mut Vec<El>, s: &DesktopState, k: &
         .child(
             row()
                 .w_full()
-                .px(18.0)
-                .py(10.0)
+                .px(28.0)
+                .py(16.0)
                 .gap(8.0)
                 .items_center()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
                 .child(icons::svg(&icons::SEARCH, 14.5, t.muted).a11y_hidden())
                 .child(el().grow(1.0).min_w(0.0).child(search_input)),
         )
-        .child(
-            col()
-                .key("history-search-scroll")
-                .w_full()
-                .h(380.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(list_inner)
-                .pocket_scroll_bar(k),
-        );
+        .child(super::scroll_body(
+            "history-search-scroll",
+            540.0,
+            list_inner,
+            k,
+        ));
 
     push_modal(
         overlays,
         "history-search",
-        600.0,
-        560.0,
+        760.0,
+        720.0,
         true,
         t,
         card,

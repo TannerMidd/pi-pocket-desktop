@@ -1,18 +1,13 @@
-
-use pp_protocol::types::{
-    ConversationId, ShareView,
-};
-use rune::{
-    Cursor, El, Icon, ScrollSpec, SurfaceFit, Tx, col,
-    el, row, text,
-};
-use rune_kit::Kit;
+use pp_protocol::types::{ConversationId, ShareView};
+use rune::{Cursor, El, Icon, SurfaceFit, Tx, col, el, row, text};
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 use crate::worker::BackendCommand;
 
 /// Lucide download icon (arrow into tray), local to the artifact viewer.
@@ -135,8 +130,8 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         push_modal(
             overlays,
             "artifact-viewer",
-            640.0,
-            420.0,
+            860.0,
+            520.0,
             false,
             t,
             card,
@@ -160,35 +155,37 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
 
     let art_id_download = art_id.clone();
     let art_type_download = viewer.artifact_type.clone();
-    let download_btn = row()
-        .key("artifact-download-btn")
-        .min_h(26.0)
-        .px(10.0)
-        .py(5.0)
-        .gap(5.5)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(t.card_raised)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .label("Download")
-        .help(format!("Download v{version}"))
-        .on_press(move |st: &mut DesktopState| {
-            st.send_command(BackendCommand::DownloadArtifact {
-                conv_id,
-                artifact_id: art_id_download.clone(),
-                artifact_type: art_type_download.clone(),
-                version: Some(version),
-                dest_dir: None,
-            });
-        })
-        .child(icons::svg(&DOWNLOAD_ICON, 13.0, t.muted))
-        .child(text("Download").font(k.ty.small_medium).color(t.text));
+    let download_btn = headless::Button::new(kit_focus_ring(
+        row()
+            .key("artifact-download-btn")
+            .min_h(38.0)
+            .px(14.0)
+            .py(6.0)
+            .gap(6.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(t.card_raised)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .help(format!("Download v{version}"))
+            .child(icons::svg(&DOWNLOAD_ICON, 13.0, t.muted).a11y_hidden())
+            .child(text("Download").font(k.ty.ui_medium).color(t.text)),
+        k,
+    ))
+    .label("Download")
+    .press_on_return(true)
+    .on_press(move |st: &mut DesktopState, _tx: &mut Tx| {
+        st.send_command(BackendCommand::DownloadArtifact {
+            conv_id,
+            artifact_id: art_id_download.clone(),
+            artifact_type: art_type_download.clone(),
+            version: Some(version),
+            dest_dir: None,
+        });
+    })
+    .build();
 
     let art_id_reload = art_id.clone();
     let reload_btn = icon_secondary_button(&icons::RELOAD, "Reload", k, t, move |st| {
@@ -203,26 +200,48 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     })
     .key("artifact-reload-btn");
 
-    let share_btn = row()
-        .key("artifact-share-tab")
-        .px(10.0)
-        .py(5.0)
-        .gap(5.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(if share_open { t.brand_soft } else { t.card })
-        .border(
-            1.0,
-            if share_open {
-                t.brand.alpha(0.5)
+    let share_label = if share_open { "Preview" } else { "Share" };
+    let share_btn = sheet_toggle(
+        row()
+            .key("artifact-share-tab")
+            .min_h(38.0)
+            .px(14.0)
+            .py(6.0)
+            .gap(6.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(if share_open { t.brand_soft } else { t.card })
+            .border(
+                1.0,
+                if share_open {
+                    t.brand.alpha(0.5)
+                } else {
+                    t.hair_strong
+                },
+            )
+            .hover_fill(if share_open { t.brand_soft } else { k.c.hover })
+            .child(
+                icons::svg(
+                    if share_open {
+                        &icons::EYE
+                    } else {
+                        &icons::EXTERNAL
+                    },
+                    13.0,
+                    if share_open { t.brand } else { t.muted },
+                )
+                .a11y_hidden(),
+            )
+            .child(text(share_label).font(k.ty.ui_medium).color(if share_open {
+                t.brand
             } else {
-                t.hair_strong
-            },
-        )
-        .hover_fill(if share_open { t.brand_soft } else { k.c.hover })
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
+                t.text
+            })),
+        share_label,
+        None,
+        share_open,
+        k,
+        move |st: &mut DesktopState| {
             let opening = if let Some(v) = st.artifact_viewer.as_mut() {
                 v.share_open = !v.share_open;
                 v.share_open
@@ -232,21 +251,8 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
             if opening {
                 st.send_command(BackendCommand::LoadShares { conv_id });
             }
-        })
-        .child(icons::svg(
-            if share_open {
-                &icons::EYE
-            } else {
-                &icons::EXTERNAL
-            },
-            13.0,
-            if share_open { t.brand } else { t.muted },
-        ))
-        .child(
-            text(if share_open { "Preview" } else { "Share" })
-                .font(k.ty.small_medium)
-                .color(if share_open { t.brand } else { t.text }),
-        );
+        },
+    );
 
     let is_html_artifact = kind_badge == "HTML"
         || viewer
@@ -302,9 +308,9 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     let mut ver_row = row()
         .key("artifact-viewer-versions")
         .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(6.0)
+        .px(28.0)
+        .py(12.0)
+        .gap(8.0)
         .flex_wrap()
         .items_center()
         .fill(t.card)
@@ -312,44 +318,49 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         .child(
             text("Versions")
                 .key("art-ver-label")
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(t.muted),
         );
 
     for vnum in 1..=versions {
         let active = vnum == version;
         let art_cl = art_id.clone();
-        ver_row = ver_row.child(
+        let ver_label = format!("v{vnum}");
+        ver_row = ver_row.child(sheet_toggle(
             row()
                 .key(format!("art-ver-{vnum}"))
-                .px(8.0)
-                .py(3.0)
+                .min_h(36.0)
+                .px(12.0)
+                .py(5.0)
+                .items_center()
                 .radius(t.r_pill)
                 .fill(if active { t.brand_soft } else { t.well })
                 .border(1.0, if active { t.brand.alpha(0.5) } else { t.hair })
                 .hover_fill(if active { t.brand_soft } else { k.c.hover })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    let cache_k = format!("{conv_id}:{art_cl}:{vnum}");
-                    let cached = st.artifact_contents.get(&cache_k).cloned();
-                    if let Some(v) = st.artifact_viewer.as_mut() {
-                        v.version = vnum;
-                        v.content = cached.clone();
-                        v.loading = cached.is_none();
-                    }
-                    st.send_command(BackendCommand::LoadArtifactContent {
-                        conv_id,
-                        artifact_id: art_cl.clone(),
-                        version: vnum.to_string(),
-                    });
-                })
-                .child(
-                    text(format!("v{vnum}"))
-                        .font(k.ty.mono)
-                        .color(if active { t.brand } else { t.muted }),
-                ),
-        );
+                .child(text(ver_label.clone()).font(k.ty.mono).color(if active {
+                    t.brand
+                } else {
+                    t.muted
+                })),
+            ver_label,
+            None,
+            active,
+            k,
+            move |st: &mut DesktopState| {
+                let cache_k = format!("{conv_id}:{art_cl}:{vnum}");
+                let cached = st.artifact_contents.get(&cache_k).cloned();
+                if let Some(v) = st.artifact_viewer.as_mut() {
+                    v.version = vnum;
+                    v.content = cached.clone();
+                    v.loading = cached.is_none();
+                }
+                st.send_command(BackendCommand::LoadArtifactContent {
+                    conv_id,
+                    artifact_id: art_cl.clone(),
+                    version: vnum.to_string(),
+                });
+            },
+        ));
     }
 
     let browser_url = artifact_browser_url(&s.app.server_url, conv_id, &art_id, version);
@@ -357,11 +368,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     let body = if share_open {
         render_artifact_share_panel(s, viewer, conv_id, &art_id, version, k, t)
     } else {
-        let mut inner = col()
-            .key("artifact-content-inner")
-            .w_full()
-            .padding(16.0)
-            .gap(12.0);
+        let mut inner = super::sections().key("artifact-content-inner");
         if viewer.loading && content.is_none() {
             inner = inner.child(
                 empty_state_box(
@@ -397,11 +404,11 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
                         inner = inner.child(
                             el().key("art-svg-img")
                                 .w_full()
-                                .h(340.0)
+                                .h(440.0)
                                 .radius(t.r_card)
                                 .fill(t.well)
                                 .border(1.0, t.hair)
-                                .padding(12.0)
+                                .padding(16.0)
                                 .child(
                                     el().w_full()
                                         .h_full()
@@ -457,7 +464,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
                                 .key("art-text-body")
                                 .w_full()
                                 .min_w(0.0)
-                                .padding(12.0)
+                                .padding(16.0)
                                 .radius(t.r_card)
                                 .fill(t.well)
                                 .border(1.0, t.hair)
@@ -477,18 +484,12 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
             );
         }
 
-        col()
-            .key("artifact-content-scroll")
-            .w_full()
-            .h(440.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(inner)
-            .pocket_scroll_bar(k)
+        super::scroll_body("artifact-content-scroll", 620.0, inner, k)
     };
 
     let card = col()
         .w_full()
+        .min_h(0.0)
         .child(header)
         .child(ver_row)
         .child(body);
@@ -496,8 +497,8 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     push_modal(
         overlays,
         "artifact-viewer",
-        780.0,
-        640.0,
+        900.0,
+        820.0,
         false,
         t,
         card,
@@ -517,9 +518,10 @@ fn artifact_open_bar(
     row()
         .key("art-open-bar")
         .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(8.0)
+        .flex_wrap()
+        .px(16.0)
+        .py(12.0)
+        .gap(12.0)
         .items_center()
         .radius(t.r_card)
         .fill(t.card)
@@ -527,53 +529,67 @@ fn artifact_open_bar(
         .child(
             col()
                 .grow(1.0)
-                .min_w(0.0)
-                .child(text(caption).font(k.ty.small).color(t.muted).flow()),
+                .min_w(160.0)
+                .child(text(caption).font(k.ty.ui).color(t.muted).flow()),
         )
         .child(
-            row()
-                .key("art-copy-src")
-                .px(10.0)
-                .py(5.0)
-                .gap(5.0)
-                .items_center()
-                .radius(t.r_control)
-                .fill(t.well)
-                .border(1.0, t.hair_strong)
-                .hover_fill(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                    tx.copy(raw_copy.clone());
-                    st.app.push_notice("info", "Copied artifact source");
-                })
-                .child(icons::svg(&icons::COPY, 12.5, t.muted))
-                .child(text("Copy source").font(k.ty.small_medium).color(t.text)),
+            headless::Button::new(kit_focus_ring(
+                row()
+                    .key("art-copy-src")
+                    .min_h(38.0)
+                    .px(14.0)
+                    .py(6.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(t.r_control)
+                    .fill(t.well)
+                    .border(1.0, t.hair_strong)
+                    .hover_fill(k.c.hover)
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .child(icons::svg(&icons::COPY, 12.5, t.muted).a11y_hidden())
+                    .child(text("Copy source").font(k.ty.ui_medium).color(t.text)),
+                k,
+            ))
+            .label("Copy source")
+            .press_on_return(true)
+            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                tx.copy(raw_copy.clone());
+                st.app.push_notice("info", "Copied artifact source");
+            })
+            .build(),
         )
         .child(
-            row()
-                .key("art-open-browser")
-                .px(10.0)
-                .py(5.0)
-                .gap(5.0)
-                .items_center()
-                .radius(t.r_control)
-                .fill(t.brand_fill)
-                .hover_fill(t.brand_fill_hover)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                    if let Err(err) = tx.open_url(&url_open) {
-                        st.app
-                            .push_notice("error", format!("Failed to open browser: {err:?}"));
-                    }
-                })
-                .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_fill_ink))
-                .child(
-                    text("Open in browser")
-                        .font(k.ty.small_medium)
-                        .color(t.brand_fill_ink),
-                ),
+            headless::Button::new(kit_focus_ring(
+                row()
+                    .key("art-open-browser")
+                    .min_h(38.0)
+                    .px(14.0)
+                    .py(6.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(t.r_control)
+                    .fill(t.brand_fill)
+                    .hover_fill(t.brand_fill_hover)
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_fill_ink).a11y_hidden())
+                    .child(
+                        text("Open in browser")
+                            .font(k.ty.ui_medium)
+                            .color(t.brand_fill_ink),
+                    ),
+                k,
+            ))
+            .label("Open in browser")
+            .press_on_return(true)
+            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                if let Err(err) = tx.open_url(&url_open) {
+                    st.app
+                        .push_notice("error", format!("Failed to open browser: {err:?}"));
+                }
+            })
+            .build(),
         )
 }
 
@@ -591,26 +607,32 @@ fn render_artifact_share_panel(
 
     let target_pill = |label: String, newest: bool| -> El {
         let active = follow_newest == newest;
-        row()
-            .key(format!("share-target-{newest}"))
-            .px(10.0)
-            .py(5.0)
-            .radius(t.r_pill)
-            .fill(if active { t.brand_soft } else { t.well })
-            .border(1.0, if active { t.brand.alpha(0.5) } else { t.hair })
-            .hover_fill(if active { t.brand_soft } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
+        sheet_toggle(
+            row()
+                .key(format!("share-target-{newest}"))
+                .min_h(38.0)
+                .px(14.0)
+                .py(6.0)
+                .items_center()
+                .radius(t.r_pill)
+                .fill(if active { t.brand_soft } else { t.well })
+                .border(1.0, if active { t.brand.alpha(0.5) } else { t.hair })
+                .hover_fill(if active { t.brand_soft } else { k.c.hover })
+                .child(text(label.clone()).font(k.ty.ui_medium).color(if active {
+                    t.brand
+                } else {
+                    t.muted
+                })),
+            label,
+            None,
+            active,
+            k,
+            move |st: &mut DesktopState| {
                 if let Some(v) = st.artifact_viewer.as_mut() {
                     v.share_follow_newest = newest;
                 }
-            })
-            .child(
-                text(label)
-                    .font(k.ty.small_medium)
-                    .color(if active { t.brand } else { t.muted }),
-            )
+            },
+        )
     };
 
     let dur_options: &[(&str, Option<u32>)] = &[
@@ -619,61 +641,67 @@ fn render_artifact_share_panel(
         ("7d", Some(168)),
         ("30d", Some(720)),
     ];
-    let mut dur_row = row().gap(6.0).flex_wrap().items_center();
+    let mut dur_row = row().gap(8.0).flex_wrap().items_center();
     for &(label, hrs) in dur_options {
         let active = selected_hours == hrs;
-        dur_row = dur_row.child(
+        dur_row = dur_row.child(sheet_toggle(
             row()
                 .key(format!("share-dur-{label}"))
-                .px(10.0)
-                .py(5.0)
+                .min_h(38.0)
+                .px(14.0)
+                .py(6.0)
+                .items_center()
                 .radius(t.r_pill)
                 .fill(if active { t.brand_soft } else { t.well })
                 .border(1.0, if active { t.brand.alpha(0.5) } else { t.hair })
                 .hover_fill(if active { t.brand_soft } else { k.c.hover })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    if let Some(v) = st.artifact_viewer.as_mut() {
-                        v.share_hours = hrs;
-                    }
-                })
-                .child(
-                    text(label)
-                        .font(k.ty.small_medium)
-                        .color(if active { t.brand } else { t.muted }),
-                ),
-        );
+                .child(text(label).font(k.ty.ui_medium).color(if active {
+                    t.brand
+                } else {
+                    t.muted
+                })),
+            label,
+            None,
+            active,
+            k,
+            move |st: &mut DesktopState| {
+                if let Some(v) = st.artifact_viewer.as_mut() {
+                    v.share_hours = hrs;
+                }
+            },
+        ));
     }
 
     let art_publish = art_id.to_string();
     let publish_box = col()
         .w_full()
-        .padding(12.0)
-        .gap(10.0)
+        .padding(18.0)
+        .gap(14.0)
         .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair)
         .child(
             text("PUBLISH SHAREABLE LINK")
-                .font(k.ty.small_medium)
-                .color(t.faint),
+                .font(k.ty.ui_medium)
+                .color(t.muted),
         )
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .flex_wrap()
+                .gap(10.0)
                 .items_center()
-                .child(text("Target").font(k.ty.small).color(t.muted))
+                .child(text("Target").font(k.ty.ui).color(t.muted))
                 .child(target_pill(format!("Version {version}"), false))
                 .child(target_pill("Newest".to_string(), true)),
         )
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .flex_wrap()
+                .gap(10.0)
                 .items_center()
-                .child(text("Duration").font(k.ty.small).color(t.muted))
+                .child(text("Duration").font(k.ty.ui).color(t.muted))
                 .child(dur_row),
         )
         .child(
@@ -715,18 +743,19 @@ fn render_artifact_share_panel(
         .unwrap_or(&s.app.server_url)
         .trim_end_matches('/');
 
-    let mut shares_col = col()
-        .key("artifact-share-list")
-        .w_full()
-        .gap(6.0)
-        .child(
-            row()
-                .key("artifact-shares-hdr")
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(text("ACTIVE SHARES").font(k.ty.small_medium).color(t.faint))
-                .child(icon_secondary_button(&icons::RELOAD, "Refresh", k, t, move |st| {
+    let mut shares_col = col().key("artifact-share-list").w_full().gap(12.0).child(
+        row()
+            .key("artifact-shares-hdr")
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(text("ACTIVE SHARES").font(k.ty.ui_medium).color(t.muted))
+            .child(icon_secondary_button(
+                &icons::RELOAD,
+                "Refresh",
+                k,
+                t,
+                move |st| {
                     st.send_command(BackendCommand::LoadShares { conv_id });
                 })),
         );
@@ -767,8 +796,9 @@ fn render_artifact_share_panel(
                 row()
                     .key(format!("share-row-{}", sh.token))
                     .w_full()
-                    .padding(10.0)
-                    .gap(8.0)
+                    .flex_wrap()
+                    .padding(16.0)
+                    .gap(12.0)
                     .items_center()
                     .radius(t.r_card)
                     .fill(t.card)
@@ -776,11 +806,11 @@ fn render_artifact_share_panel(
                     .child(
                         col()
                             .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
+                            .min_w(180.0)
+                            .gap(4.0)
                             .child(
                                 row()
-                                    .gap(6.0)
+                                    .gap(8.0)
                                     .items_center()
                                     .child(badge_pill(&ver_tag, t.brand, t.brand_soft, k, t))
                                     .child(
@@ -796,24 +826,31 @@ fn render_artifact_share_panel(
                             .child(text(&full_url).font(k.ty.mono).color(t.body).truncate()),
                     )
                     .child(
-                        row()
-                            .key(format!("share-copy-{}", sh.token))
-                            .px(9.0)
-                            .py(5.0)
-                            .gap(5.0)
-                            .items_center()
-                            .radius(t.r_control)
-                            .fill(t.well)
-                            .border(1.0, t.hair_strong)
-                            .hover_fill(k.c.hover)
-                            .cursor(Cursor::Pointer)
-                            .hit()
-                            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                                tx.copy(url_copy.clone());
-                                st.app.push_notice("info", "Copied share URL");
-                            })
-                            .child(icons::svg(&icons::COPY, 12.5, t.muted))
-                            .child(text("Copy URL").font(k.ty.small_medium).color(t.text)),
+                        headless::Button::new(kit_focus_ring(
+                            row()
+                                .key(format!("share-copy-{}", sh.token))
+                                .min_h(38.0)
+                                .px(14.0)
+                                .py(6.0)
+                                .gap(6.0)
+                                .items_center()
+                                .radius(t.r_control)
+                                .fill(t.well)
+                                .border(1.0, t.hair_strong)
+                                .hover_fill(k.c.hover)
+                                .cursor(Cursor::Pointer)
+                                .hit()
+                                .child(icons::svg(&icons::COPY, 12.5, t.muted).a11y_hidden())
+                                .child(text("Copy URL").font(k.ty.ui_medium).color(t.text)),
+                            k,
+                        ))
+                        .label("Copy URL")
+                        .press_on_return(true)
+                        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                            tx.copy(url_copy.clone());
+                            st.app.push_notice("info", "Copied share URL");
+                        })
+                        .build(),
                     )
                     .child(icon_danger_button(&icons::TRASH, "Revoke", k, t, move |st| {
                         st.send_command(BackendCommand::RevokeShare {
@@ -825,21 +862,10 @@ fn render_artifact_share_panel(
         }
     }
 
-    col()
-        .key("artifact-share-scroll")
-        .w_full()
-        .h(440.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(
-            col()
-                .key("artifact-share-inner")
-                .w_full()
-                .padding(16.0)
-                .gap(14.0)
-                .child(publish_box.key("artifact-share-publish"))
-                .child(shares_col),
-        )
-        .pocket_scroll_bar(k)
+    let inner = super::sections()
+        .key("artifact-share-inner")
+        .child(publish_box.key("artifact-share-publish"))
+        .child(shares_col);
+    super::scroll_body("artifact-share-scroll", 620.0, inner, k)
 }
 

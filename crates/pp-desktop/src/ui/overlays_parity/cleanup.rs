@@ -4,13 +4,13 @@ use pp_protocol::types::{
     AutoCleanupPreview, AutoCleanupStatus, ConversationId, ScheduledPurge, WorktreeInventory,
 };
 use pp_state::format_bytes;
-use rune::{Color, El, Icon, ScrollSpec, Tx, WakeKey, col, el, row, text};
+use rune::{Color, El, Icon, Tx, WakeKey, col, el, row, text};
 use rune_kit::Kit;
 use serde_json::Value;
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::overlays::{badge_pill, push_modal};
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
@@ -462,7 +462,8 @@ fn cleanup_button(
     };
     let mut inner = row()
         .key(key.into())
-        .px(10.0)
+        .min_h(38.0)
+        .px(14.0)
         .py(5.5)
         .gap(5.5)
         .items_center()
@@ -473,7 +474,7 @@ fn cleanup_button(
     if let Some(ic) = icon {
         inner = inner.child(icons::svg(ic, 13.0, icon_fg).a11y_hidden());
     }
-    inner = inner.child(text(label).font(k.ty.small_medium).color(fg));
+    inner = inner.child(text(label).font(k.ty.ui_medium).color(fg));
     sheet_button(inner, label, disabled, k, on_press)
 }
 
@@ -488,15 +489,17 @@ fn cleanup_pill_toggle(
 ) -> El {
     let inner = row()
         .key(key.into())
-        .px(10.0)
+        .min_h(38.0)
+        .px(14.0)
         .py(5.0)
+        .items_center()
         .radius(t.r_pill)
         .fill(if active { t.brand_soft } else { t.well })
         .border(1.0, if active { t.brand.alpha(0.5) } else { t.hair })
         .hover_fill(if active { t.brand_soft } else { k.c.hover })
         .child(
             text(label)
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(if active { t.brand } else { t.muted }),
         );
     if disabled {
@@ -522,7 +525,8 @@ fn disclosure_toggle(
     let inner = row()
         .key(key.into())
         .w_full()
-        .px(8.0)
+        .min_h(44.0)
+        .px(12.0)
         .py(5.0)
         .gap(6.0)
         .items_center()
@@ -532,7 +536,7 @@ fn disclosure_toggle(
         .child(icons::svg(chevron, 12.5, t.muted).a11y_hidden())
         .child(
             text(label)
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(t.text)
                 .grow(1.0)
                 .flow(),
@@ -2038,13 +2042,13 @@ pub(super) fn push_session_cleanup(
     let mut age_row = row()
         .w_full()
         .flex_wrap()
-        .px(16.0)
-        .py(10.0)
-        .gap(6.0)
+        .px(28.0)
+        .py(14.0)
+        .gap(10.0)
         .items_center()
         .fill(t.card)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(text("Older than").font(k.ty.small_medium).color(t.muted));
+        .child(text("Older than").font(k.ty.ui_medium).color(t.muted));
 
     for &(lbl, days) in age_options {
         age_row = age_row.child(cleanup_pill_toggle(
@@ -2066,7 +2070,7 @@ pub(super) fn push_session_cleanup(
         ));
     }
 
-    let mut body = col().w_full().min_w(0.0).padding(16.0).gap(12.0);
+    let mut body = super::sections();
     let mut planned_ids: Vec<ConversationId> = Vec::new();
 
     if let Some(err) = plan_error {
@@ -2215,8 +2219,8 @@ pub(super) fn push_session_cleanup(
                 .key("cleanup-job-card")
                 .w_full()
                 .min_w(0.0)
-                .padding(11.0)
-                .gap(8.0)
+                .padding(16.0)
+                .gap(12.0)
                 .radius(t.r_card)
                 .fill(t.card)
                 .border(1.0, t.brand.alpha(0.4))
@@ -2285,16 +2289,7 @@ pub(super) fn push_session_cleanup(
     let ids_rm = planned_ids.clone();
     let has_targets = !planned_ids.is_empty();
 
-    let footer = row()
-        .w_full()
-        .flex_wrap()
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
-        .items_center()
-        .justify_end()
-        .fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+    let footer = super::action_footer(t)
         .child(cleanup_button(
             "cleanup-footer-close",
             "Close",
@@ -2347,24 +2342,14 @@ pub(super) fn push_session_cleanup(
         card = card.child(age_row);
     }
     let card = card
-        .child(
-            col()
-                .key("cleanup-scroll")
-                .w_full()
-                .h(420.0)
-                .min_h(0.0)
-                .shrink()
-                .scroll(ScrollSpec::default())
-                .child(body)
-                .pocket_scroll_bar(k),
-        )
+        .child(super::scroll_body("cleanup-scroll", 600.0, body, k))
         .child(footer);
 
     push_modal(
         overlays,
         "session-cleanup",
-        660.0,
-        640.0,
+        860.0,
+        840.0,
         false,
         t,
         card,

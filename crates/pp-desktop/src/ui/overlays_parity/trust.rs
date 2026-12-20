@@ -1,13 +1,13 @@
 use pp_protocol::types::{ProjectTrust, TrustChoice};
 use pp_state::paths::short_path;
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app_state::{
     DesktopState, current_trust, effective_room_cwd, format_skill_names, trust_available,
 };
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::overlays::{badge_pill, push_modal};
 
@@ -147,7 +147,7 @@ fn choice_card(
         text_col = text_col.child(text(detail).font(k.ty.mono).color(t.muted).flow());
     }
     if let Some(warning) = warning {
-        text_col = text_col.child(text(warning).font(k.ty.small).color(t.warn).flow());
+        text_col = text_col.child(text(warning).font(k.ty.ui).color(t.warn).flow());
     }
 
     let mut card = row()
@@ -157,7 +157,7 @@ fn choice_card(
         .w_full()
         .items_center()
         .gap(12.0)
-        .padding(12.0)
+        .padding(16.0)
         .radius(t.r_card)
         .fill(if current { t.brand_soft } else { t.card })
         .border(
@@ -207,7 +207,7 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
         k,
     );
 
-    let mut body = col().w_full().padding(16.0).gap(12.0);
+    let mut body = super::sections();
     if let Some(room) = room {
         let room_id = room.header.id;
         let cwd = effective_room_cwd(room);
@@ -230,8 +230,8 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
                 .key("trust-status-card")
                 .w_full()
                 .min_w(0.0)
-                .padding(12.0)
-                .gap(8.0)
+                .padding(16.0)
+                .gap(12.0)
                 .radius(t.r_card)
                 .fill(t.card)
                 .border(1.0, fg.alpha(0.4))
@@ -239,7 +239,7 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
                     row()
                         .w_full()
                         .items_center()
-                        .gap(8.0)
+                        .gap(12.0)
                         .child(
                             col()
                                 .grow(1.0)
@@ -262,7 +262,7 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
 
             body = body.child(status_card);
 
-            let mut details_col = col().w_full().min_w(0.0).gap(8.0);
+            let mut details_col = col().w_full().min_w(0.0).gap(12.0);
             for line in own_skills_texts(info) {
                 details_col =
                     details_col.child(text(line).font(k.ty.ui_compact).color(t.body).flow());
@@ -277,7 +277,7 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
             }
             details_col = details_col.child(
                 text("Pi's CLI goes by the same decision, saved in ~/.pi/agent/trust.json. There, trusting a project also loads its .pi settings, extensions, and packages, which run code on this machine. Trust only folders whose contents you trust.")
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.muted)
                     .flow(),
             );
@@ -289,14 +289,9 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
                 } else {
                     "Project trust is not available after a worktree has been released."
                 };
-                body = body.child(
-                    text(note)
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .flow(),
-                );
+                body = body.child(text(note).font(k.ty.ui).color(t.muted).flow());
             } else if !info.unreadable {
-                let mut choices = col().key("trust-choices").w_full().min_w(0.0).gap(8.0);
+                let mut choices = col().key("trust-choices").w_full().min_w(0.0).gap(12.0);
 
                 choices = choices.child(choice_card(
                     "trust-choice-trust",
@@ -360,7 +355,7 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
             }
             body = body.child(
                 text("Only the owner can change this.")
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.muted)
                     .flow(),
             );
@@ -379,12 +374,12 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
                     .key("trust-load-error")
                     .w_full()
                     .min_w(0.0)
-                    .padding(12.0)
-                    .gap(8.0)
+                    .padding(16.0)
+                    .gap(12.0)
                     .radius(t.r_card)
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.4))
-                    .child(text(err_msg).font(k.ty.small).color(t.err).flow())
+                    .child(text(err_msg).font(k.ty.ui).color(t.err).flow())
                     .child(
                         row().justify_end().child(
                             Button::new("Retry")
@@ -422,23 +417,17 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
         ));
     }
 
-    let card = col().w_full().min_h(0.0).child(header).child(
-        col()
-            .key("trust-scroll")
-            .w_full()
-            .h(430.0)
-            .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body)
-            .pocket_scroll_bar(k),
-    );
+    let card = col()
+        .w_full()
+        .min_h(0.0)
+        .child(header)
+        .child(super::scroll_body("trust-scroll", 580.0, body, k));
 
     push_modal(
         overlays,
         "project-trust",
-        560.0,
-        560.0,
+        680.0,
+        700.0,
         false,
         t,
         card,

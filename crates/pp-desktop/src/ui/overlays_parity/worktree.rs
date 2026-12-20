@@ -1,11 +1,11 @@
 
 use pp_state::AppAction;
-use rune::{Cursor, El, ScrollSpec, Tx, col, row, text};
+use rune::{Cursor, El, Tx, col, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::overlays::new_session::folder_picker::{
     open_change_folder, push_change_folder_modal,
@@ -71,7 +71,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         refresh = Some(sheet_button(
             row()
                 .key("wt-refresh-preview")
-                .min_h(24.0)
+                .min_h(38.0)
                 .px(10.0)
                 .py(5.5)
                 .gap(5.5)
@@ -81,7 +81,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 .border(1.0, t.hair_strong)
                 .hover_fill(t.card_raised)
                 .child(icons::svg(&icons::RELOAD, 13.0, t.muted).a11y_hidden())
-                .child(text("Refresh preview").font(k.ty.small_medium).color(t.text)),
+                .child(text("Refresh preview").font(k.ty.ui_medium).color(t.text)),
             "Refresh preview",
             false,
             k,
@@ -110,7 +110,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         k,
     );
 
-    let mut body = col().w_full().padding(16.0).gap(12.0);
+    let mut body = super::sections();
     if let Some(room) = room {
         let room_id = room.header.id;
         let current_cwd = if !room.agent.cwd.is_empty() {
@@ -124,8 +124,8 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 col()
                     .key("wt-card-released")
                     .w_full()
-                    .padding(12.0)
-                    .gap(6.0)
+                    .padding(16.0)
+                    .gap(10.0)
                     .radius(t.r_card)
                     .fill(t.card)
                     .border(1.0, t.hair)
@@ -159,14 +159,14 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             let remove_section = if dirty {
                 let mut cancel_body = row()
                     .key("wt-remove-cancel")
-                    .min_h(24.0)
+                    .min_h(38.0)
                     .px(11.0)
                     .py(6.0)
                     .items_center()
                     .radius(t.r_control)
                     .fill(t.card)
                     .border(1.0, t.hair_strong)
-                    .child(text("Cancel").font(k.ty.small_medium).color(if busy {
+                    .child(text("Cancel").font(k.ty.ui_medium).color(if busy {
                         t.faint
                     } else {
                         t.text
@@ -185,7 +185,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 let force_label = if busy { "Removing…" } else { "Remove anyway" };
                 let mut force_body = row()
                     .key("wt-remove-force")
-                    .min_h(24.0)
+                    .min_h(38.0)
                     .px(11.0)
                     .py(6.0)
                     .gap(5.5)
@@ -194,7 +194,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.45))
                     .child(icons::svg(&icons::TRASH, 13.0, t.err).a11y_hidden())
-                    .child(text(force_label).font(k.ty.small_medium).color(t.err));
+                    .child(text(force_label).font(k.ty.ui_medium).color(t.err));
                 if !busy {
                     force_body = force_body.hover_fill(t.err.alpha(0.22));
                 }
@@ -253,7 +253,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 };
                 let mut remove_body = row()
                     .key("wt-remove-btn")
-                    .min_h(24.0)
+                    .min_h(38.0)
                     .px(11.0)
                     .py(6.0)
                     .gap(5.5)
@@ -262,7 +262,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.45))
                     .child(icons::svg(&icons::TRASH, 13.0, t.err).a11y_hidden())
-                    .child(text(remove_label).font(k.ty.small_medium).color(t.err));
+                    .child(text(remove_label).font(k.ty.ui_medium).color(t.err));
                 if !busy {
                     remove_body = remove_body.hover_fill(t.err.alpha(0.22));
                 }
@@ -296,7 +296,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 row()
                     .key("wt-copy-path")
                     .min_w(24.0)
-                    .min_h(24.0)
+                    .min_h(38.0)
                     .px(9.0)
                     .py(4.5)
                     .gap(5.0)
@@ -324,8 +324,8 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 col()
                     .key("wt-card-active")
                     .w_full()
-                    .padding(12.0)
-                    .gap(6.0)
+                    .padding(16.0)
+                    .gap(10.0)
                     .radius(t.r_card)
                     .fill(t.card)
                     .border(1.0, t.brand.alpha(0.4))
@@ -361,8 +361,8 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 col()
                     .key("wt-card-standard")
                     .w_full()
-                    .padding(12.0)
-                    .gap(6.0)
+                    .padding(16.0)
+                    .gap(10.0)
                     .radius(t.r_card)
                     .fill(t.card)
                     .border(1.0, t.hair)
@@ -389,7 +389,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             let change_folder_btn = sheet_button(
                 row()
                     .key("wt-change-folder-btn")
-                    .min_h(24.0)
+                    .min_h(38.0)
                     .px(10.0)
                     .py(5.5)
                     .gap(5.5)
@@ -399,7 +399,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                     .border(1.0, t.hair_strong)
                     .hover_fill(t.card_raised)
                     .child(icons::svg(&icons::FOLDER, 13.0, t.muted).a11y_hidden())
-                    .child(text("Change folder…").font(k.ty.small_medium).color(t.text)),
+                    .child(text("Change folder…").font(k.ty.ui_medium).color(t.text)),
                 "Change folder…",
                 false,
                 k,
@@ -412,7 +412,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 col()
                     .key("wt-card-cwd")
                     .w_full()
-                    .padding(12.0)
+                    .padding(16.0)
                     .gap(8.0)
                     .radius(t.r_card)
                     .fill(t.card)
@@ -450,11 +450,11 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 col()
                     .key("wt-card-preview")
                     .w_full()
-                    .gap(6.0)
+                    .gap(10.0)
                     .child(
                         text("LIVE WORKTREE PREVIEW")
-                            .font(k.ty.small_medium)
-                            .color(t.faint),
+                            .font(k.ty.ui_medium)
+                            .color(t.muted),
                     )
                     .child(worktree_preview_banner(preview, k, t)),
             );
@@ -468,23 +468,17 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         ));
     }
 
-    let card = col().w_full().min_h(0.0).child(header).child(
-        col()
-            .key("worktree-scroll")
-            .w_full()
-            .h(380.0)
-            .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body)
-            .pocket_scroll_bar(k),
-    );
+    let card = col()
+        .w_full()
+        .min_h(0.0)
+        .child(header)
+        .child(super::scroll_body("worktree-scroll", 530.0, body, k));
 
     push_modal(
         overlays,
         "worktree-info",
-        560.0,
-        500.0,
+        680.0,
+        660.0,
         false,
         t,
         card,

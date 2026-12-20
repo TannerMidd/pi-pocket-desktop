@@ -127,6 +127,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                 .unwrap_or("https://… or localhost:5173"),
         )
         .width(None)
+        .height(40.0)
         .on_edit(|st: &mut DesktopState| &mut st.browser_url_edit)
         .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
             submit_browser_url(st, cid);
@@ -169,9 +170,9 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         let body = row()
             .key(format!("browser-preset-{id}"))
             .min_w(24.0)
-            .min_h(24.0)
-            .px(9.0)
-            .py(4.0)
+            .min_h(34.0)
+            .px(11.0)
+            .py(5.0)
             .items_center()
             .justify_center()
             .radius(t.r_row)
@@ -207,9 +208,9 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
     let fit_body = row()
         .key("browser-fit-toggle")
         .min_w(24.0)
-        .min_h(24.0)
-        .px(9.0)
-        .py(4.0)
+        .min_h(34.0)
+        .px(11.0)
+        .py(5.0)
         .items_center()
         .justify_center()
         .radius(t.r_control)
@@ -265,8 +266,8 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
     let mut controls = col()
         .key("browser-controls")
         .w_full()
-        .padding(10.0)
-        .gap(8.0)
+        .padding(12.0)
+        .gap(10.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(nav_row)
         .child(url_row)
@@ -293,9 +294,9 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                 .key(format!("browser-srv-{idx}-{}", srv.port))
                 .fluid()
                 .min_w(24.0)
-                .min_h(24.0)
-                .px(8.0)
-                .py(3.0)
+                .min_h(32.0)
+                .px(10.0)
+                .py(4.0)
                 .items_center()
                 .justify_center()
                 .radius(t.r_pill)
@@ -337,9 +338,9 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
     let console_header = row()
         .key("browser-console-header")
         .w_full()
-        .px(10.0)
-        .py(7.0)
-        .gap(6.0)
+        .px(12.0)
+        .py(9.0)
+        .gap(8.0)
         .items_center()
         .justify_between()
         .border_sides([1.0, 0.0, 1.0, 0.0], t.hair)
@@ -371,7 +372,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
             },
         ));
 
-    let mut console_inner = col().w_full().padding(8.0).gap(5.0);
+    let mut console_inner = col().w_full().padding(12.0).gap(6.0);
     if room.browser_console.is_empty() {
         console_inner = console_inner.child(
             col().w_full().py(20.0).center().child(
@@ -399,12 +400,15 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         .key("browser-inspector")
         .w_full()
         .grow(1.0)
+        .shrink()
         .min_h(0.0)
+        .scroll(ScrollSpec::default())
         .child(controls)
         .child(status_banner)
         .child(live_stage)
         .child(console_header)
         .child(console_scroll)
+        .pocket_scroll_bar(k)
 }
 
 fn map_browser_local_to_frame(
@@ -1097,6 +1101,7 @@ fn render_browser_live_stage(
     let type_input = TextInput::new(edit_ref)
         .placeholder("Type into the page…")
         .width(None)
+        .height(40.0)
         .on_edit(move |st: &mut DesktopState| {
             st.surface_text_edits.entry(tk_edit.clone()).or_default()
         })
@@ -1119,12 +1124,13 @@ fn render_browser_live_stage(
         .w_full()
         .px(10.0)
         .pb(8.0)
-        .gap(5.0)
+        .gap(6.0)
+        .flex_wrap()
         .items_center()
         .child(
             el().key("browser-type-slot")
                 .grow(1.0)
-                .fluid()
+                .min_w(150.0)
                 .child(type_input),
         )
         .child(primary_icon_button(

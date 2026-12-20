@@ -116,7 +116,8 @@ fn copy_icon_btn(
 ) -> El {
     let mut body = row()
         .key(key.into())
-        .px(9.0)
+        .min_h(38.0)
+        .px(12.0)
         .py(4.0)
         .gap(5.0)
         .items_center()
@@ -153,7 +154,8 @@ fn primary_sheet_btn(
 ) -> El {
     let mut body = row()
         .key(key.into())
-        .px(12.0)
+        .min_h(38.0)
+        .px(16.0)
         .py(6.0)
         .gap(6.0)
         .items_center()
@@ -196,7 +198,7 @@ pub fn render_hooks_modal(s: &DesktopState, k: &Kit) -> El {
     );
 
     let steer = s.app.user.role != "viewer";
-    let mut body_inner = col().w_full().min_w(0.0).padding(14.0).gap(14.0);
+    let mut body_inner = col().w_full().min_w(0.0).padding(28.0).gap(20.0);
 
     if steer {
         body_inner = body_inner.child(render_create_form(s, k, &t));
@@ -210,7 +212,7 @@ pub fn render_hooks_modal(s: &DesktopState, k: &Kit) -> El {
         .key("hooks-section-webhooks")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(12.0)
         .child(
             text(format!("Webhooks ({})", hooks_list.len()))
                 .key("hooks-section-webhooks-title")
@@ -244,7 +246,7 @@ pub fn render_hooks_modal(s: &DesktopState, k: &Kit) -> El {
         .key("hooks-section-watches")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(12.0)
         .child(
             text(format!("Repositories watched ({})", watches_list.len()))
                 .key("hooks-section-watches-title")
@@ -307,7 +309,7 @@ pub fn render_hooks_modal(s: &DesktopState, k: &Kit) -> El {
         .label("Webhooks and watches")
         .w_full()
         .min_w(0.0)
-        .h(540.0)
+        .h(600.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -331,12 +333,14 @@ fn render_create_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let name_input = TextInput::new(&s.hook_name_edit)
         .placeholder("Deploys")
         .width(None)
+        .height(40.0)
         .on_edit(|st: &mut DesktopState| &mut st.hook_name_edit)
         .build(k);
 
     let instr_input = TextInput::new(&s.hook_instructions_edit)
         .placeholder("When a deploy fails, find out why and fix it. Ignore the ones that pass.")
         .width(None)
+        .height(40.0)
         .on_edit(|st: &mut DesktopState| &mut st.hook_instructions_edit)
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
             submit_new_hook(st);
@@ -350,7 +354,7 @@ fn render_create_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         .key("hook-form-posted")
         .w_full()
         .min_w(0.0)
-        .gap(4.0)
+        .gap(8.0)
         .child(text("Posted by").font(k.ty.small_medium).color(t.muted))
         .child(
             row().w_full().min_w(0.0).flex_wrap().items_center().child(
@@ -392,8 +396,8 @@ fn render_create_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         .key("hook-create-form")
         .w_full()
         .min_w(0.0)
-        .padding(12.0)
-        .gap(10.0)
+        .padding(18.0)
+        .gap(16.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, t.hair_strong);
@@ -414,7 +418,7 @@ fn render_create_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 .key("hook-form-name")
                 .w_full()
                 .min_w(0.0)
-                .gap(4.0)
+                .gap(8.0)
                 .child(text("Name").font(k.ty.small_medium).color(t.muted))
                 .child(el().key("hook-name-slot").w_full().min_w(0.0).child(name_input)),
         )
@@ -423,7 +427,7 @@ fn render_create_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 .key("hook-form-instr")
                 .w_full()
                 .min_w(0.0)
-                .gap(4.0)
+                .gap(8.0)
                 .child(
                     text("What Pi should do with each post")
                         .font(k.ty.small_medium)
@@ -464,7 +468,7 @@ fn render_create_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 .key("hook-form-target")
                 .w_full()
                 .min_w(0.0)
-                .gap(4.0)
+                .gap(8.0)
                 .child(text("Sends to").font(k.ty.small_medium).color(t.muted))
                 .child(
                     row().w_full().min_w(0.0).flex_wrap().items_center().child(
@@ -642,9 +646,9 @@ fn render_hook_row(
         .key(format!("hook-row-{idx}-{}", hook.id))
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .py(10.0)
-        .gap(7.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(12.0)
         .radius(10.0)
         .fill(if is_fresh { t.brand_soft } else { t.card })
         .border(
@@ -664,6 +668,7 @@ fn render_hook_row(
         let edit_input = TextInput::new(&s.hook_edit_instructions)
             .placeholder("Leave empty for default instructions.")
             .width(None)
+            .height(40.0)
             .on_edit(|st: &mut DesktopState| &mut st.hook_edit_instructions)
             .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
                 submit_edit_hook(st, hid_submit.clone());
@@ -1162,9 +1167,9 @@ fn render_repo_watch_row(
         .key(format!("watch-row-{idx}-{}", watch.id))
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .py(10.0)
-        .gap(7.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(12.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, t.hair_strong)

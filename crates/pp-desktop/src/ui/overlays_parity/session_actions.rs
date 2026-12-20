@@ -1,14 +1,11 @@
 
 use pp_protocol::types::ConversationId;
 use pp_state::{ActiveModal, AppAction, Priority};
-use rune::{
-    Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col,
-    el, row, text,
-};
+use rune::{Cursor, El, Icon, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::{DesktopState, Overlay, is_worktree_released};
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::boards::can_steer;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
@@ -76,7 +73,7 @@ pub(super) fn push_session_actions(
         k,
     );
 
-    let mut body = col().w_full().padding(16.0).gap(14.0);
+    let mut body = super::sections();
 
     // Inline rename input (hidden for viewers, `!canSteer()`)
     if steer {
@@ -94,6 +91,7 @@ pub(super) fn push_session_actions(
         let rename_input = TextInput::new(edit_ref)
             .placeholder("Rename session…")
             .width(None)
+            .height(40.0)
             .on_edit(move |st: &mut DesktopState| {
                 st.surface_text_edits
                     .entry(rename_key_edit.clone())
@@ -106,8 +104,8 @@ pub(super) fn push_session_actions(
 
         let rename_bar = col()
             .w_full()
-            .gap(5.0)
-            .child(text("RENAME SESSION").font(k.ty.small_medium).color(t.faint))
+            .gap(8.0)
+            .child(text("RENAME SESSION").font(k.ty.ui_medium).color(t.muted))
             .child(
                 row()
                     .w_full()
@@ -135,11 +133,11 @@ pub(super) fn push_session_actions(
         body = body.child(
             col()
                 .w_full()
-                .gap(2.0)
+                .gap(6.0)
                 .child(
                     el().px(12.0)
                         .pb(4.0)
-                        .child(text("WORKSPACE").font(k.ty.small_medium).color(t.faint)),
+                        .child(text("WORKSPACE").font(k.ty.ui_medium).color(t.muted)),
                 )
                 .child(sheet_action_row(
                     "sa-fork",
@@ -194,12 +192,12 @@ pub(super) fn push_session_actions(
     body = body.child(
         col()
             .w_full()
-            .gap(2.0)
+            .gap(6.0)
             .child(
                 el().px(12.0).pb(4.0).child(
                     text("ORGANIZE & COLLABORATE")
-                        .font(k.ty.small_medium)
-                        .color(t.faint),
+                        .font(k.ty.ui_medium)
+                        .color(t.muted),
                 ),
             )
             .children((!is_archived).then(|| {
@@ -318,11 +316,11 @@ pub(super) fn push_session_actions(
     body = body.child(
         col()
             .w_full()
-            .gap(2.0)
+            .gap(6.0)
             .child(
                 el().px(12.0)
                     .pb(4.0)
-                    .child(text("EXPORT & PATH").font(k.ty.small_medium).color(t.faint)),
+                    .child(text("EXPORT & PATH").font(k.ty.ui_medium).color(t.muted)),
             )
             .children(copy_link.map(|url| {
                 action_row_button_tx(
@@ -352,7 +350,7 @@ pub(super) fn push_session_actions(
                     row()
                         .key("sa-copy-path")
                         .w_full()
-                        .min_h(24.0)
+                        .min_h(44.0)
                         .px(12.0)
                         .py(8.0)
                         .gap(10.0)
@@ -416,11 +414,11 @@ pub(super) fn push_session_actions(
     body = body.child(
         col()
             .w_full()
-            .gap(2.0)
+            .gap(6.0)
             .child(
                 el().px(12.0)
                     .pb(4.0)
-                    .child(text("SESSION LIST").font(k.ty.small_medium).color(t.faint)),
+                    .child(text("SESSION LIST").font(k.ty.ui_medium).color(t.muted)),
             )
             .child(if selected_count > 0 {
                 let hint = format!("{selected_count} selected");
@@ -461,11 +459,11 @@ pub(super) fn push_session_actions(
         body = body.child(
             col()
                 .w_full()
-                .gap(2.0)
+                .gap(6.0)
                 .child(
                     el().px(12.0)
                         .pb(4.0)
-                        .child(text("LIFECYCLE").font(k.ty.small_medium).color(t.faint)),
+                        .child(text("LIFECYCLE").font(k.ty.ui_medium).color(t.muted)),
                 )
                 .children(steer.then(|| {
                     sheet_action_row(
@@ -515,22 +513,18 @@ pub(super) fn push_session_actions(
         );
     }
 
-    let card = col().w_full().child(header).child(
-        col()
-            .key("session-actions-scroll")
-            .w_full()
-            .h(470.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body)
-            .pocket_scroll_bar(k),
-    );
+    let card = col().w_full().child(header).child(super::scroll_body(
+        "session-actions-scroll",
+        640.0,
+        body,
+        k,
+    ));
 
     push_modal(
         overlays,
         "session-actions",
-        520.0,
-        610.0,
+        680.0,
+        760.0,
         false,
         t,
         card,
@@ -571,7 +565,8 @@ fn action_row_visual(
         .key(key)
         .w_full()
         .px(12.0)
-        .py(8.0)
+        .min_h(44.0)
+        .py(11.0)
         .gap(10.0)
         .items_center()
         .radius(8.0)

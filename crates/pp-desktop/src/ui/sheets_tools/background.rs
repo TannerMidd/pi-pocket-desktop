@@ -601,7 +601,8 @@ fn tx_icon_button(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
+        .min_h(38.0)
+        .px(12.0)
         .py(4.0)
         .gap(5.0)
         .items_center()
@@ -710,8 +711,8 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
     let toolbar = row()
         .key("bg-toolbar")
         .w_full()
-        .px(16.0)
-        .py(9.0)
+        .px(28.0)
+        .py(12.0)
         .gap(8.0)
         .items_center()
         .justify_between()
@@ -731,7 +732,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
     .then(|| render_job_status_section(s, cid, k, &t));
 
     // Task list (bounded scroll that shrinks cleanly at short viewports)
-    let mut tasks_inner = col().w_full().padding(12.0).gap(6.0);
+    let mut tasks_inner = col().w_full().px(28.0).py(16.0).gap(12.0);
     if room.background.is_empty() {
         tasks_inner = tasks_inner.child(
             col().key("bg-tasks-empty").w_full().py(24.0).center().child(
@@ -750,7 +751,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
     let task_scroll = col()
         .key("bg-tasks-scroll")
         .w_full()
-        .h(180.0)
+        .h(220.0)
         .shrink()
         .min_h(0.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
@@ -783,7 +784,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
         .justify_between()
         .child(
             text(output_title)
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(t.muted)
                 .truncate(),
         );
@@ -819,7 +820,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
         col()
             .key("bg-output-scroll")
             .w_full()
-            .h(220.0)
+            .h(280.0)
             .shrink()
             .min_h(0.0)
             .radius(10.0)
@@ -856,7 +857,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
         col()
             .key("bg-output-empty")
             .w_full()
-            .h(220.0)
+            .h(280.0)
             .shrink()
             .min_h(0.0)
             .center()
@@ -872,8 +873,9 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
         .w_full()
         .shrink()
         .min_h(0.0)
-        .padding(12.0)
-        .gap(6.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(10.0)
         .child(output_header);
 
     if s.background_ui.tail_skipped > 0 {
@@ -949,7 +951,8 @@ fn render_job_status_section(
         .key("bg-jobs-toggle")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
+        .min_h(42.0)
+        .px(28.0)
         .py(8.0)
         .gap(8.0)
         .items_center()
@@ -1011,9 +1014,9 @@ fn render_job_status_section(
         .key("bg-jobs-body")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(14.0)
+        .gap(12.0)
         .fill(t.well);
 
     let page_matches = s.background_ui.jobs_conv_id.is_none_or(|c| c == cid);
@@ -1212,8 +1215,8 @@ fn render_job_attempt_row(
         .key(format!("bg-job-{group}-{idx}-{}-{}", item.worker, item.attempt_id))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(7.0)
+        .px(14.0)
+        .py(12.0)
         .gap(2.0)
         .radius(t.r_row)
         .fill(t.card)
@@ -1354,8 +1357,8 @@ fn render_bg_task_row(
     row()
         .key(format!("bg-row-{idx}-{}", task.id))
         .w_full()
-        .px(10.0)
-        .py(8.0)
+        .px(14.0)
+        .py(12.0)
         .gap(8.0)
         .items_center()
         .radius(t.r_row)

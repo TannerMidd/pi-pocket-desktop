@@ -643,8 +643,8 @@ pub fn render_schedules_modal(s: &DesktopState, k: &Kit) -> El {
         .key("sched-body-inner")
         .w_full()
         .min_w(0.0)
-        .padding(14.0)
-        .gap(10.0);
+        .padding(28.0)
+        .gap(18.0);
 
     if editor_open_for_room {
         body = body.child(render_schedule_editor(s, room, cid, now_ms, &tz, k, &t));
@@ -672,7 +672,7 @@ pub fn render_schedules_modal(s: &DesktopState, k: &Kit) -> El {
                 ),
         );
     } else if !room.schedules.is_empty() {
-        let mut list = col().key("sched-list").w_full().min_w(0.0).gap(8.0);
+        let mut list = col().key("sched-list").w_full().min_w(0.0).gap(12.0);
         for (idx, sched) in room.schedules.iter().enumerate() {
             let confirming_cancel = s
                 .schedules_ui
@@ -699,7 +699,7 @@ pub fn render_schedules_modal(s: &DesktopState, k: &Kit) -> El {
     let scroll_body = col()
         .key("sched-list-scroll")
         .w_full()
-        .max_h(520.0)
+        .max_h(640.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -718,6 +718,7 @@ fn render_quick_add_bar(s: &DesktopState, cid: ConversationId, k: &Kit, t: &Pock
     let when_input = TextInput::new(&s.schedule_when_edit)
         .placeholder("Quick add: e.g. in 2h check the deploy")
         .width(None)
+        .height(40.0)
         .autofocus()
         .on_edit(|st: &mut DesktopState| &mut st.schedule_when_edit)
         .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
@@ -727,7 +728,8 @@ fn render_quick_add_bar(s: &DesktopState, cid: ConversationId, k: &Kit, t: &Pock
 
     let compact_body = row()
         .key("sched-compact-toggle")
-        .px(6.0)
+        .min_h(38.0)
+        .px(8.0)
         .py(4.0)
         .gap(7.0)
         .items_center()
@@ -753,7 +755,8 @@ fn render_quick_add_bar(s: &DesktopState, cid: ConversationId, k: &Kit, t: &Pock
     let quick_empty = s.schedule_when_edit.text.trim().is_empty();
     let add_btn_body = row()
         .key("sched-create-btn")
-        .px(12.0)
+        .min_h(40.0)
+        .px(16.0)
         .py(6.0)
         .gap(6.0)
         .items_center()
@@ -773,8 +776,8 @@ fn render_quick_add_bar(s: &DesktopState, cid: ConversationId, k: &Kit, t: &Pock
         .key("sched-form")
         .w_full()
         .min_w(0.0)
-        .padding(12.0)
-        .gap(8.0)
+        .padding(16.0)
+        .gap(12.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, t.hair_strong)
@@ -782,7 +785,7 @@ fn render_quick_add_bar(s: &DesktopState, cid: ConversationId, k: &Kit, t: &Pock
             row()
                 .w_full()
                 .min_w(0.0)
-                .gap(8.0)
+                .gap(12.0)
                 .items_center()
                 .child(
                     el().key("sched-input-slot")
@@ -839,8 +842,8 @@ fn render_schedule_editor(
         .key("sched-editor")
         .w_full()
         .min_w(0.0)
-        .padding(12.0)
-        .gap(10.0)
+        .padding(18.0)
+        .gap(14.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, t.brand.alpha(0.42))
@@ -882,23 +885,17 @@ fn render_schedule_editor(
         .key("sched-ed-msg-field")
         .w_full()
         .min_w(0.0)
-        .gap(4.0)
+        .gap(8.0)
+        .child(text("Message to Pi").font(k.ty.small_medium).color(t.muted))
         .child(
-            text("Message to Pi")
-                .font(k.ty.small_medium)
-                .color(t.muted),
-        )
-        .child(
-            el().key("sched-ed-msg-slot")
-                .w_full()
-                .min_w(0.0)
-                .child(
-                    TextInput::new(&draft.text)
-                        .placeholder("What should Pi do then?")
-                        .width(None)
-                        .on_edit(|st: &mut DesktopState| &mut st.schedules_ui.draft.text)
-                        .build(k),
-                ),
+            el().key("sched-ed-msg-slot").w_full().min_w(0.0).child(
+                TextInput::new(&draft.text)
+                    .placeholder("What should Pi do then?")
+                    .width(None)
+                    .height(40.0)
+                    .on_edit(|st: &mut DesktopState| &mut st.schedules_ui.draft.text)
+                    .build(k),
+            ),
         );
     card = card.child(message_field);
 
@@ -968,6 +965,7 @@ fn render_schedule_editor(
                     TextInput::new(&draft.date)
                         .placeholder("YYYY-MM-DD")
                         .width(None)
+                        .height(40.0)
                         .on_edit(|st: &mut DesktopState| &mut st.schedules_ui.draft.date)
                         .build(k),
                 );
@@ -981,6 +979,7 @@ fn render_schedule_editor(
                     TextInput::new(&draft.time)
                         .placeholder("HH:MM")
                         .width(None)
+                        .height(40.0)
                         .on_edit(|st: &mut DesktopState| &mut st.schedules_ui.draft.time)
                         .build(k),
                 );
@@ -1043,6 +1042,7 @@ fn render_schedule_editor(
                         TextInput::new(&draft.at)
                             .placeholder("09:00")
                             .width(None)
+                            .height(40.0)
                             .on_edit(|st: &mut DesktopState| &mut st.schedules_ui.draft.at)
                             .build(k),
                     ),
@@ -1101,6 +1101,7 @@ fn render_schedule_editor(
                         TextInput::new(&draft.amount)
                             .placeholder("1")
                             .width(None)
+                            .height(40.0)
                             .on_edit(|st: &mut DesktopState| &mut st.schedules_ui.draft.amount)
                             .build(k),
                     ),
@@ -1146,6 +1147,7 @@ fn render_schedule_editor(
                             TextInput::new(&draft.window_from)
                                 .placeholder("09:00")
                                 .width(None)
+                                .height(40.0)
                                 .on_edit(|st: &mut DesktopState| {
                                     &mut st.schedules_ui.draft.window_from
                                 })
@@ -1158,6 +1160,7 @@ fn render_schedule_editor(
                             TextInput::new(&draft.window_to)
                                 .placeholder("17:00")
                                 .width(None)
+                                .height(40.0)
                                 .on_edit(|st: &mut DesktopState| {
                                     &mut st.schedules_ui.draft.window_to
                                 })
@@ -1390,7 +1393,8 @@ fn render_schedule_editor(
         let save_disabled = wrong.is_some() || draft.saving || version_changed;
         let save_body = row()
             .key("sched-ed-save")
-            .px(12.0)
+            .min_h(38.0)
+            .px(16.0)
             .py(6.0)
             .items_center()
             .radius(t.r_control)
@@ -1422,7 +1426,7 @@ fn render_day_picker(days: &[bool; 7], k: &Kit, t: &PocketTokens) -> El {
         let on = days[day];
         let body = row()
             .key(format!("sched-ed-day-{day}"))
-            .size(28.0, 28.0)
+            .size(38.0, 38.0)
             .center()
             .radius(t.r_row)
             .fill(if on { t.brand_soft } else { t.well })
@@ -1806,8 +1810,8 @@ fn render_schedule_row(
         .key(format!("sched-card-{idx}-{}", item.id))
         .w_full()
         .min_w(0.0)
-        .padding(12.0)
-        .gap(8.0)
+        .padding(16.0)
+        .gap(12.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, border_color)
@@ -2003,6 +2007,27 @@ mod b227b_tests {
             skipped: None,
             skipped_at: None,
             created_at: None,
+        }
+    }
+
+    #[test]
+    fn schedules_keep_quick_add_roomy_above_a_long_list() {
+        for size in [(860.0, 560.0), (1440.0, 900.0)] {
+            let items = (0..12)
+                .map(|i| sample_schedule(&format!("s{i}"), 1_800_000_000_000, None))
+                .collect();
+            let (st, _rx) = live_schedules_state(items);
+            let rt = run(st, size);
+            let body = rect_of(&rt, "sched-list-scroll");
+            let form = rect_of(&rt, "sched-form");
+            let input = rect_of(&rt, "sched-input-slot");
+            let action = rect_of(&rt, "sched-create-btn");
+            assert!(form[0] - body[0] >= 24.0);
+            assert!(input[3] >= 38.0 && action[3] >= 38.0);
+            assert!(input[0] + input[2] + 10.0 <= action[0]);
+            assert!(body[1] + body[3] <= size.1);
+            assert!(rt.scroll_max_f64("sched-list-scroll").unwrap().1 > 0.0);
+            assert_no_horizontal_overflow(&rt, "schedules-modal-card", "Schedule quick add");
         }
     }
 

@@ -6,6 +6,7 @@ use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
@@ -87,8 +88,9 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
     let toolbar = row()
         .key("art-toolbar")
         .w_full()
-        .px(16.0)
-        .py(9.0)
+        .px(28.0)
+        .py(14.0)
+        .gap(12.0)
         .items_center()
         .justify_between()
         .fill(t.card)
@@ -96,13 +98,16 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
         .child(
             text("Generated HTML, Markdown, and SVG artifacts")
                 .font(k.ty.small)
-                .color(t.muted),
+                .color(t.muted)
+                .grow(1.0)
+                .min_w(0.0)
+                .flow(),
         )
         .child(sheet_button(
             row()
                 .key("art-refresh-btn")
-                .min_h(24.0)
-                .px(10.0)
+                .min_h(38.0)
+                .px(14.0)
                 .py(5.0)
                 .gap(5.0)
                 .items_center()
@@ -120,11 +125,7 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
             },
         ));
 
-    let mut list_inner = col()
-        .key("art-list-inner")
-        .w_full()
-        .padding(14.0)
-        .gap(12.0);
+    let mut list_inner = col().key("art-list-inner").w_full().padding(28.0).gap(18.0);
     if s.app.artifacts.is_empty() {
         list_inner = list_inner.child(
             col()
@@ -153,7 +154,7 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
     let scroll_list = col()
         .key("art-list-scroll")
         .w_full()
-        .h(480.0)
+        .h(540.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -208,8 +209,8 @@ fn render_session_group(
     let group_header = row()
         .key(format!("art-group-head-{}", group.session))
         .w_full()
-        .px(12.0)
-        .py(8.0)
+        .px(16.0)
+        .py(12.0)
         .gap(8.0)
         .items_center()
         .fill(t.well)
@@ -226,8 +227,8 @@ fn render_session_group(
     let mut rows_col = col()
         .key(format!("art-group-rows-{}", group.session))
         .w_full()
-        .padding(8.0)
-        .gap(6.0);
+        .padding(12.0)
+        .gap(12.0);
     for (idx, art) in group.entries.iter().enumerate() {
         rows_col = rows_col.child(render_artifact_row(idx, art, can_delete, k, t));
     }
@@ -318,7 +319,7 @@ fn render_artifact_row(
         row()
             .key(format!("art-view-{sess_id}-{idx}-{}", art.id))
             .min_w(24.0)
-            .min_h(24.0)
+            .min_h(38.0)
             .px(11.0)
             .py(5.0)
             .gap(5.0)
@@ -372,7 +373,7 @@ fn render_artifact_row(
             .key(format!("art-body-{sess_id}-{idx}-{}", art.id))
             .grow(1.0)
             .min_w(0.0)
-            .min_h(24.0)
+            .min_h(42.0)
             .gap(4.0)
             .radius(6.0)
             .child(
@@ -409,8 +410,8 @@ fn render_artifact_row(
     row()
         .key(format!("art-row-{sess_id}-{idx}-{}", art.id))
         .w_full()
-        .px(10.0)
-        .py(8.0)
+        .px(14.0)
+        .py(12.0)
         .gap(10.0)
         .items_center()
         .radius(8.0)
