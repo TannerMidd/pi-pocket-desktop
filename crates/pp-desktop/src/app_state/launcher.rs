@@ -124,7 +124,17 @@ fn leading_scope_prefix(text: &str) -> Option<(LauncherScope, String)> {
 }
 
 impl DesktopState {
+    /// Opening the launcher promotes it to the one active surface: a standalone BranchPicker
+    /// modal and its transient search/selection state are dismissed first.
+    fn dismiss_standalone_branch_picker_for_launcher(&mut self) {
+        if self.app.active_modal == Some(ActiveModal::BranchPicker) {
+            self.app.active_modal = None;
+            self.clear_branch_picker_transients();
+        }
+    }
+
     pub fn open_launcher(&mut self, prefix: &str) {
+        self.dismiss_standalone_branch_picker_for_launcher();
         let (scope, text) = parse_launcher_query(prefix);
         self.app.launcher_open = true;
         self.app.launcher_query = prefix.to_string();
@@ -136,7 +146,6 @@ impl DesktopState {
             route: LauncherRoute::Main,
             branches_return: None,
         }));
-        self.clear_branch_picker_transients();
     }
 
     /// The active launcher scope, parsing `launcher_query` when transient state was not set
@@ -247,6 +256,7 @@ impl DesktopState {
         if !self.app.launcher_open || self.launcher_route() == LauncherRoute::Branches {
             return;
         }
+        self.dismiss_standalone_branch_picker_for_launcher();
         let scope = self.launcher_scope();
         let text = self.launcher_text();
         let selected = self.app.launcher_selected;
@@ -285,10 +295,15 @@ impl DesktopState {
         self.launcher_edit.replace_text(&saved.1);
         self.app.launcher_selected = saved.2;
         self.app.preview_palette_id = None;
-        self.clear_branch_picker_transients();
+        if self.app.active_modal != Some(ActiveModal::BranchPicker) {
+            self.clear_branch_picker_transients();
+        }
     }
 
     pub fn close_launcher(&mut self, keep_preview: bool) {
+        let owns_inline_branches = self.launcher_shell.as_ref().is_some_and(|shell| {
+            shell.route == LauncherRoute::Branches || shell.branches_return.is_some()
+        });
         if keep_preview {
             if let Some(id) = self.app.preview_palette_id.take()
                 && let Some((idx, _)) = palette_by_id(&id)
@@ -300,7 +315,9 @@ impl DesktopState {
         }
         self.app.launcher_open = false;
         self.launcher_shell = None;
-        self.clear_branch_picker_transients();
+        if owns_inline_branches && self.app.active_modal != Some(ActiveModal::BranchPicker) {
+            self.clear_branch_picker_transients();
+        }
     }
 
     pub fn execute_launcher_item(&mut self, idx: usize) {
@@ -325,7 +342,7 @@ impl DesktopState {
             }
             LauncherItemKind::Action(action_id) => {
                 self.close_launcher(false);
-                self.run_named_action(action_id);
+                crate::ui::overlays::run_parity_or_named_action(self, action_id);
             }
             LauncherItemKind::NewSessionInFolder(cwd) => {
                 self.close_launcher(false);

@@ -225,17 +225,10 @@ fn execute_launcher_entry(st: &mut DesktopState, item: &LauncherItem, tx: &mut T
                 st.app.push_notice("info", "Copied the folder path.");
             }
         }
-        LauncherItemKind::Action(
-            action_id @ ("edit-tags" | "filter-tags" | "agy-runs" | "ask-someone" | "history-search"),
-        ) => {
-            let id = *action_id;
-            st.close_launcher(false);
-            run_parity_or_named_action(st, id);
-        }
         LauncherItemKind::Action(action_id) => {
             let id = *action_id;
             st.close_launcher(false);
-            st.run_named_action(id);
+            run_parity_or_named_action(st, id);
         }
     }
 }
@@ -253,14 +246,10 @@ fn is_session_scoped_action_id(id: &str) -> bool {
     )
 }
 
-fn launcher_group_order(scope: LauncherScope) -> &'static [&'static str] {
-    match scope {
-        LauncherScope::Actions => &["ACTIONS"],
-        LauncherScope::Sessions => &["SESSIONS"],
-        LauncherScope::Themes => &["LOOKS", "PALETTES"],
-        LauncherScope::All => &["THIS SESSION", "SESSIONS", "WORKSPACE", "LOOKS", "PALETTES"],
-    }
-}
+/// Curated group order for the unordered empty `All` overview only. Typed, unified, and
+/// scoped queries keep the `query_launcher_augmented` ranking instead.
+const EMPTY_ALL_OVERVIEW_ORDER: &[&str] =
+    &["THIS SESSION", "SESSIONS", "WORKSPACE", "LOOKS", "PALETTES"];
 
 fn launcher_group_label(scope: LauncherScope, item: &LauncherItem) -> &'static str {
     if scope == LauncherScope::Actions {
@@ -343,6 +332,44 @@ struct LauncherView {
     scope: LauncherScope,
 }
 
+/// Empty `All` overview is an unordered overview, so it gets the curated THIS SESSION-first
+/// scan order. No item is dropped here; the display cap is applied afterward.
+fn reorder_empty_all_overview(items: Vec<LauncherItem>) -> Vec<LauncherItem> {
+    let mut buckets: Vec<(&'static str, Vec<LauncherItem>)> = EMPTY_ALL_OVERVIEW_ORDER
+        .iter()
+        .map(|&label| (label, Vec::new()))
+        .collect();
+    for item in items {
+        let label = launcher_group_label(LauncherScope::All, &item);
+        if let Some((_, bucket)) = buckets.iter_mut().find(|(l, _)| *l == label) {
+            bucket.push(item);
+        } else {
+            buckets.push((label, vec![item]));
+        }
+    }
+    buckets.into_iter().flat_map(|(_, bucket)| bucket).collect()
+}
+
+/// Group headings are presentation-only: entries stay in the visible vector's order and each
+/// contiguous run gets one heading. Repeated labels later in a unified result still render.
+fn group_contiguous(scope: LauncherScope, visible: &[LauncherItem]) -> Vec<LauncherGroup> {
+    let mut groups: Vec<LauncherGroup> = Vec::new();
+    for (idx, item) in visible.iter().enumerate() {
+        let label = launcher_group_label(scope, item);
+        if let Some(group) = groups.last_mut()
+            && group.label == label
+        {
+            group.entries.push(idx);
+        } else {
+            groups.push(LauncherGroup {
+                label,
+                entries: vec![idx],
+            });
+        }
+    }
+    groups
+}
+
 fn build_launcher_view(s: &DesktopState) -> LauncherView {
     let scope = s.launcher_scope();
     let query = s.launcher_effective_query();
@@ -351,32 +378,14 @@ fn build_launcher_view(s: &DesktopState) -> LauncherView {
     for item in &mut items {
         adjust_launcher_item(s, item);
     }
-    let order = launcher_group_order(scope);
-    let mut buckets: Vec<(&'static str, Vec<LauncherItem>)> =
-        order.iter().map(|&label| (label, Vec::new())).collect();
-    for item in items {
-        let label = launcher_group_label(scope, &item);
-        if let Some((_, bucket)) = buckets.iter_mut().find(|(l, _)| *l == label) {
-            bucket.push(item);
-        } else {
-            buckets.push((label, vec![item]));
-        }
-    }
-    let mut groups: Vec<LauncherGroup> = Vec::new();
-    let mut visible: Vec<LauncherItem> = Vec::new();
-    for (label, bucket) in buckets {
-        let mut entries = Vec::new();
-        for item in bucket {
-            let idx = visible.len();
-            if idx < LAUNCHER_MAX_VISIBLE {
-                visible.push(item);
-                entries.push(idx);
-            }
-        }
-        if !entries.is_empty() {
-            groups.push(LauncherGroup { label, entries });
-        }
-    }
+    // Keep query_launcher_augmented's ranked order everywhere except the empty All overview.
+    let ordered = if scope == LauncherScope::All && query.trim().is_empty() {
+        reorder_empty_all_overview(items)
+    } else {
+        items
+    };
+    let visible: Vec<LauncherItem> = ordered.into_iter().take(LAUNCHER_MAX_VISIBLE).collect();
+    let groups = group_contiguous(scope, &visible);
     LauncherView {
         groups,
         visible,
@@ -423,7 +432,8 @@ pub(crate) fn handle_launcher_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut
             || is_ctrl_letter(ev, 'j');
         let is_up = (no_mods && matches!(ev.key, Key::Up)) || is_ctrl_letter(ev, 'p');
         let is_escape = no_mods && matches!(ev.key, Key::Escape);
-        if is_escape {
+        let is_backspace = no_mods && matches!(ev.key, Key::Backspace);
+        if is_escape || (is_backspace && branch_search_query(st).is_empty()) {
             st.leave_launcher_branches();
             tx.focus(LAUNCHER_INPUT_KEY, true);
             return true;
@@ -906,10 +916,21 @@ fn render_launcher_row(
                 execute_launcher_entry(st, &item_key, tx);
                 return true;
             }
+            let is_list_nav = (no_mods
+                && matches!(
+                    ev.key,
+                    Key::Down | Key::Up | Key::Home | Key::End | Key::PageDown | Key::PageUp
+                ))
+                || is_ctrl_letter(ev, 'n')
+                || is_ctrl_letter(ev, 'p')
+                || is_ctrl_letter(ev, 'j');
             let prev_sel = st.app.launcher_selected;
             st.app.launcher_selected = idx;
             if handle_launcher_key(st, ev, tx) {
-                if st.app.launcher_open && st.launcher_route() == LauncherRoute::Main {
+                if is_list_nav
+                    && st.app.launcher_open
+                    && st.launcher_route() == LauncherRoute::Main
+                {
                     let list = launcher_visible_items(st);
                     if let Some(new_item) = list.get(st.app.launcher_selected) {
                         tx.focus(
@@ -1225,19 +1246,32 @@ fn render_main_results(
             t,
         ));
     } else {
-        for group in &view.groups {
+        let mut seen_labels: Vec<&'static str> = Vec::new();
+        for (group_idx, group) in view.groups.iter().enumerate() {
             if group.entries.is_empty() {
                 continue;
             }
             let slug = launcher_slug(group.label);
+            let repeated = seen_labels.contains(&group.label);
+            seen_labels.push(group.label);
+            let group_key = if repeated {
+                format!("launcher-group-{slug}-{group_idx}")
+            } else {
+                format!("launcher-group-{slug}")
+            };
+            let heading_key = if repeated {
+                format!("launcher-group-heading-{slug}-{group_idx}")
+            } else {
+                format!("launcher-group-heading-{slug}")
+            };
             let mut block = col()
-                .key(format!("launcher-group-{slug}"))
+                .key(group_key)
                 .w_full()
                 .min_w(0.0)
                 .gap(2.0)
                 .child(
                     text(group.label)
-                        .key(format!("launcher-group-heading-{slug}"))
+                        .key(heading_key)
                         .font(k.ty.small_medium)
                         .color(t.muted)
                         .px(8.0)
@@ -1789,12 +1823,17 @@ pub(super) fn push_launcher(
         } else {
             "next"
         };
+        let esc_label = if s.launcher_scope() != LauncherScope::All && text.trim().is_empty() {
+            "back"
+        } else {
+            "close"
+        };
         let footer = launcher_footer(
             vec![
                 footer_hint("↑↓", "navigate", k, t),
                 footer_hint("↵", "run", k, t),
                 footer_hint("Tab", tab_label, k, t),
-                footer_hint("Esc", "close", k, t),
+                footer_hint("Esc", esc_label, k, t),
             ],
             status,
             k,
@@ -3133,6 +3172,35 @@ mod redesign_tests {
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
     }
 
+    fn has_exact_text(rt: &Runtime<DesktopState>, text: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+    }
+
+    fn execute_launcher_action(
+        rt: &mut Runtime<DesktopState>,
+        query: &str,
+        action_id: &'static str,
+        clock: &mut f64,
+    ) {
+        rt.update(|s, _| s.open_launcher(query));
+        *clock += 0.05;
+        rt.frame(*clock);
+        let items = launcher_visible_items(&rt.state);
+        let idx = items
+            .iter()
+            .position(|it| it.kind == LauncherItemKind::Action(action_id))
+            .unwrap_or_else(|| panic!("missing action:{action_id} for {query}: {items:?}"));
+        rt.update(|s, tx| {
+            s.app.launcher_selected = idx;
+            tx.focus(LAUNCHER_INPUT_KEY, true);
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+        press(rt, Key::Enter, clock);
+    }
+
     #[test]
     fn visible_vector_executes_augmented_parity_item_not_base_index() {
         let (mut st, _rx) = launcher_state();
@@ -3158,6 +3226,85 @@ mod redesign_tests {
             "Enter must execute the visible parity item, not base index 0"
         );
         assert!(!rt.state.app.launcher_open);
+    }
+
+    #[test]
+    fn parity_actions_route_through_shared_dispatcher() {
+        let mut clock = 1.0;
+
+        let (mut st, mut rx) = launcher_state();
+        st.app.server_meta.extensions.push("classifier-hub".into());
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        execute_launcher_action(&mut rt, ">classifier hub", "classifier-hub", &mut clock);
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(rt.state.app.active_modal, None);
+        assert_eq!(
+            rt.state.overlay,
+            Some(crate::app_state::Overlay::ClassifierHub),
+            "classifier-hub must open its real overlay"
+        );
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::LoadClassifierActivity)),
+            "classifier-hub must load activity: {cmds:?}"
+        );
+
+        let (st, mut rx) = launcher_state();
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        execute_launcher_action(&mut rt, ">pocket models", "pocket-models", &mut clock);
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::Hush),
+            "pocket-models must open the real Pocket Models sheet"
+        );
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::LoadHushStatus))
+                || cmds.iter().any(|c| matches!(c, BackendCommand::LoadLocalClassifier)),
+            "pocket-models must load sheet data: {cmds:?}"
+        );
+
+        let (st, _rx) = launcher_state();
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        execute_launcher_action(&mut rt, ">history-search", "history-search", &mut clock);
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(rt.state.overlay, Some(crate::app_state::Overlay::HistorySearch));
+
+        let (st, mut rx) = launcher_state();
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        execute_launcher_action(&mut rt, ">filter-tags", "filter-tags", &mut clock);
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(rt.state.overlay, Some(crate::app_state::Overlay::FilterTags));
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::LoadSessionTags)),
+            "filter-tags must load tags: {cmds:?}"
+        );
+
+        let (st, mut rx) = launcher_state();
+        let cid = st.app.active_session.expect("active session");
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        execute_launcher_action(&mut rt, ">ask-someone", "ask-someone", &mut clock);
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(rt.state.overlay, Some(crate::app_state::Overlay::AskSomeone));
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::LoadAskSomeone { conv_id } if *conv_id == cid)),
+            "ask-someone must load the active session: {cmds:?}"
+        );
+
+        let (st, mut rx) = launcher_state();
+        let cid = st.app.active_session.expect("active session");
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        execute_launcher_action(&mut rt, ">export markdown", "export-markdown", &mut clock);
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(rt.state.app.active_modal, Some(ActiveModal::SessionMenu));
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::ExportMarkdown { id } if *id == cid)),
+            "export-markdown must use the parity state-managed path: {cmds:?}"
+        );
     }
 
     #[test]
@@ -3834,6 +3981,333 @@ mod redesign_tests {
                 "wheel must scroll results at {viewport:?}"
             );
         }
+    }
+
+    #[test]
+    fn query_results_keep_ranked_order_and_cap_after_visible_order() {
+        let (mut st, _rx) = launcher_state();
+        st.app.sessions.push(SessionListItem {
+            id: 9100,
+            title: Some("Pocket review session".into()),
+            cwd: "/home/user/src/project".into(),
+            updated_at: 1_700_100_000_000,
+            model: Some("claude-sonnet-4-6".into()),
+            ..Default::default()
+        });
+        // Empty All is the one explicit curated overview exception.
+        st.open_launcher("");
+        let raw_empty = query_launcher_augmented(&st, "");
+        let view_empty = build_launcher_view(&st);
+        assert_eq!(view_empty.total, raw_empty.len());
+        assert_eq!(view_empty.visible.len(), raw_empty.len().min(LAUNCHER_MAX_VISIBLE));
+        assert_eq!(
+            launcher_group_label(LauncherScope::All, &view_empty.visible[0]),
+            "THIS SESSION",
+            "empty All overview keeps the documented THIS SESSION-first look"
+        );
+
+        // Typed unified query preserves query_launcher_augmented order exactly.
+        st.open_launcher("pocket");
+        let raw = query_launcher_augmented(&st, "pocket");
+        assert!(raw.iter().any(|it| matches!(it.kind, LauncherItemKind::Action(_))));
+        assert!(raw.iter().any(|it| matches!(it.kind, LauncherItemKind::Session(_))));
+        let view = build_launcher_view(&st);
+        let raw_ids: Vec<&str> = raw.iter().map(|it| it.id.as_str()).collect();
+        let visible_ids: Vec<&str> = view.visible.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            visible_ids,
+            raw_ids[..visible_ids.len()],
+            "typed unified query must keep raw rank order"
+        );
+        assert_eq!(view.total, raw.len());
+        let mut flat = Vec::new();
+        for group in &view.groups {
+            for &idx in &group.entries {
+                assert_eq!(
+                    launcher_group_label(LauncherScope::All, &view.visible[idx]),
+                    group.label
+                );
+                flat.push(idx);
+            }
+        }
+        assert_eq!(flat, (0..view.visible.len()).collect::<Vec<_>>());
+
+        // Scoped order also stays untouched by presentation headings.
+        st.open_launcher("#");
+        let raw_themes = query_launcher_augmented(&st, "#");
+        let view_themes = build_launcher_view(&st);
+        let raw_theme_ids: Vec<&str> = raw_themes.iter().map(|it| it.id.as_str()).collect();
+        let theme_ids: Vec<&str> = view_themes.visible.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(theme_ids, raw_theme_ids[..theme_ids.len()]);
+        assert_eq!(view_themes.total, raw_themes.len());
+
+        // Cap applies after preserving raw order for a large unified query.
+        let (mut st, _rx) = launcher_state();
+        for i in 0..240u64 {
+            st.app.sessions.push(SessionListItem {
+                id: 9200 + i,
+                title: Some(format!("Pocket session {i}")),
+                cwd: "/home/user/src/project".into(),
+                updated_at: 1_700_200_000_000 + i,
+                model: Some("claude-sonnet-4-6".into()),
+                ..Default::default()
+            });
+        }
+        st.open_launcher("pocket");
+        let raw = query_launcher_augmented(&st, "pocket");
+        assert!(raw.len() > LAUNCHER_MAX_VISIBLE);
+        let view = build_launcher_view(&st);
+        assert_eq!(view.total, raw.len());
+        assert_eq!(view.visible.len(), LAUNCHER_MAX_VISIBLE);
+        let raw_ids: Vec<&str> = raw
+            .iter()
+            .take(LAUNCHER_MAX_VISIBLE)
+            .map(|it| it.id.as_str())
+            .collect();
+        let visible_ids: Vec<&str> = view.visible.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(visible_ids, raw_ids, "cap must retain the highest-ranked items");
+        let total = view.total;
+        let rt = run_rt(st, (860.0, 560.0));
+        let count = format!("{LAUNCHER_MAX_VISIBLE} of {total} items");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(count.as_str())),
+            "footer count must report the truthful capped total ({count})"
+        );
+        assert!(has_key(&rt, "launcher-truncated-cue"));
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn opening_launcher_dismisses_standalone_branch_picker_and_transients() {
+        let (mut st, mut rx) = launcher_state();
+        attach_branches(&mut st, Some(sample_branches(0)));
+        st.run_named_action("branch-picker");
+        assert_eq!(st.app.active_modal, Some(ActiveModal::BranchPicker));
+        let mut rt = run_rt(st, (1100.0, 760.0));
+        drain(&mut rx);
+        let mut clock = 1.0;
+        press_text(&mut rt, "feat", &mut clock);
+        assert_eq!(branch_search_query(&rt.state), "feat");
+        set_branch_selected(&mut rt.state, 1);
+        assert_eq!(branch_selected_index(&rt.state), 1);
+
+        rt.update(|s, _| s.open_launcher(""));
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(rt.state.app.launcher_open);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "opening launcher dismisses the standalone picker"
+        );
+        assert_eq!(branch_search_query(&rt.state), "");
+        assert_eq!(branch_selected_index(&rt.state), 0);
+        assert!(!has_key(&rt, "branch-picker-header"));
+
+        press(&mut rt, Key::Escape, &mut clock);
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "Esc after opening launcher must not reveal a stale standalone picker"
+        );
+        assert_eq!(branch_search_query(&rt.state), "");
+    }
+
+    #[test]
+    fn inline_branch_activation_leaves_no_standalone_picker_underneath() {
+        let (mut st, mut rx) = launcher_state();
+        attach_branches(&mut st, Some(sample_branches(0)));
+        let cid = st.app.active_session.expect("active session");
+        st.run_named_action("branch-picker");
+        assert_eq!(st.app.active_modal, Some(ActiveModal::BranchPicker));
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        drain(&mut rx);
+        assert!(has_key(&rt, "branch-picker-header"));
+
+        rt.update(|s, _| s.open_launcher(""));
+        rt.frame(1.0);
+        assert_eq!(rt.state.app.active_modal, None);
+        rt.click("launcher-branch-anchor");
+        rt.frame(1.1);
+        assert_eq!(rt.state.launcher_route(), LauncherRoute::Branches);
+        drain(&mut rx);
+        assert!(!has_key(&rt, "branch-picker-header"));
+        rt.click("branch-local-feat/polish");
+        rt.frame(1.2);
+        let actions = switch_actions(&mut rx);
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [AppAction::SwitchBranch { id, name, create: false, track: None }]
+                    if *id == cid && name == "feat/polish"
+            ),
+            "inline branch selection must dispatch SwitchBranch: {actions:?}"
+        );
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "no standalone BranchPicker may remain under the closed inline route"
+        );
+        assert_eq!(branch_search_query(&rt.state), "");
+    }
+
+    #[test]
+    fn launcher_close_without_inline_ownership_preserves_standalone_picker_state() {
+        let (mut st, _rx) = launcher_state();
+        st.open_launcher("");
+        st.app.active_modal = Some(ActiveModal::BranchPicker);
+        let mut edit = rune::TextEdit::default();
+        edit.replace_text("feat");
+        st.surface_text_edits
+            .insert(KEY_BRANCH_SEARCH.to_string(), edit);
+        set_branch_selected(&mut st, 1);
+        st.close_launcher(false);
+        assert_eq!(st.app.active_modal, Some(ActiveModal::BranchPicker));
+        assert_eq!(branch_search_query(&st), "feat");
+        assert_eq!(branch_selected_index(&st), 1);
+    }
+
+    #[test]
+    fn escape_and_backspace_scope_reset_focus_search_not_row() {
+        let (mut st, _rx) = launcher_state();
+        st.open_launcher(">");
+        let row_key = {
+            let items = launcher_visible_items(&st);
+            launcher_row_key(0, &items[0])
+        };
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        let mut clock = 1.0;
+        rt.update(|_, tx| tx.focus(&row_key, true));
+        rt.frame(clock + 0.05);
+        assert_eq!(rt.presented_focus_key(), Some(row_key.as_str()));
+        press(&mut rt, Key::Escape, &mut clock);
+        assert!(rt.state.app.launcher_open);
+        assert_eq!(rt.state.launcher_scope(), LauncherScope::All);
+        assert!(
+            rt.state.launcher_edit.focused
+                || matches!(rt.presented_focus_key(), Some("input") | Some(LAUNCHER_INPUT_KEY)),
+            "Esc scope reset from a row must focus the search input"
+        );
+
+        rt.update(|s, _| s.open_launcher(">"));
+        rt.frame(clock + 0.05);
+        let row_key = {
+            let items = launcher_visible_items(&rt.state);
+            launcher_row_key(0, &items[0])
+        };
+        rt.update(|_, tx| tx.focus(&row_key, true));
+        rt.frame(clock + 0.1);
+        press(&mut rt, Key::Backspace, &mut clock);
+        assert!(rt.state.app.launcher_open);
+        assert_eq!(rt.state.launcher_scope(), LauncherScope::All);
+        assert!(
+            rt.state.launcher_edit.focused
+                || matches!(rt.presented_focus_key(), Some("input") | Some(LAUNCHER_INPUT_KEY)),
+            "Backspace scope reset from a row must focus the search input"
+        );
+    }
+
+    #[test]
+    fn inline_branch_backspace_from_controls_leaves_when_filter_empty() {
+        for control in [
+            "launcher-branch-back",
+            "launcher-branch-token",
+            "launcher-close",
+        ] {
+            let (mut st, mut rx) = launcher_state();
+            attach_branches(&mut st, Some(sample_branches(0)));
+            open_inline_branches(&mut st, "");
+            let mut rt = run_rt(st, (1280.0, 800.0));
+            drain(&mut rx);
+            let mut clock = 1.0;
+            rt.update(|_, tx| tx.focus(control, true));
+            rt.frame(clock + 0.05);
+            assert_eq!(rt.presented_focus_key(), Some(control));
+            press(&mut rt, Key::Backspace, &mut clock);
+            assert_eq!(
+                rt.state.launcher_route(),
+                LauncherRoute::Main,
+                "Backspace from {control} must leave Branches"
+            );
+            assert!(rt.state.app.launcher_open, "Backspace leaves route, not launcher");
+            assert!(
+                rt.state.launcher_edit.focused
+                    || matches!(rt.presented_focus_key(), Some("input") | Some(LAUNCHER_INPUT_KEY)),
+                "Backspace from {control} must restore input focus"
+            );
+        }
+    }
+
+    #[test]
+    fn footer_escape_hint_matches_first_escape_across_scopes_and_branches() {
+        let (mut st, _rx) = launcher_state();
+        attach_branches(&mut st, Some(sample_branches(0)));
+        st.open_launcher("");
+        let mut rt = run_rt(st, (1280.0, 800.0));
+        let mut clock = 1.0;
+
+        // All/Main empty: first Esc closes.
+        assert!(has_exact_text(&rt, "close"));
+        assert!(!has_exact_text(&rt, "back"));
+
+        // Scoped Main empty: first Esc returns to All, so the hint says back.
+        rt.click("launcher-scope-themes");
+        rt.frame(clock + 0.05);
+        assert_eq!(rt.state.launcher_scope(), LauncherScope::Themes);
+        assert!(has_exact_text(&rt, "back"), "scoped empty footer must say Esc back");
+        assert!(!has_exact_text(&rt, "close"));
+
+        // Backspace resets the empty scope too, focuses search, and the hint updates.
+        rt.update(|_, tx| tx.focus("launcher-scope-themes", true));
+        rt.frame(clock + 0.05);
+        press(&mut rt, Key::Backspace, &mut clock);
+        assert_eq!(rt.state.launcher_scope(), LauncherScope::All);
+        assert!(rt.state.app.launcher_open);
+        assert!(
+            rt.state.launcher_edit.focused
+                || matches!(rt.presented_focus_key(), Some("input") | Some(LAUNCHER_INPUT_KEY))
+        );
+        assert!(has_exact_text(&rt, "close"));
+        assert!(!has_exact_text(&rt, "back"));
+
+        // Escape resets an empty scoped view once, focuses search, then updates to close.
+        rt.click("launcher-scope-themes");
+        rt.frame(clock + 0.05);
+        assert!(has_exact_text(&rt, "back"));
+        press(&mut rt, Key::Escape, &mut clock);
+        assert_eq!(rt.state.launcher_scope(), LauncherScope::All);
+        assert!(rt.state.app.launcher_open);
+        assert!(
+            rt.state.launcher_edit.focused
+                || matches!(rt.presented_focus_key(), Some("input") | Some(LAUNCHER_INPUT_KEY))
+        );
+        assert!(has_exact_text(&rt, "close"));
+        assert!(!has_exact_text(&rt, "back"));
+
+        // Scoped with pending query text: Esc closes, so the hint says close.
+        rt.update(|s, _| s.open_launcher("#lo"));
+        rt.frame(clock + 0.05);
+        assert_eq!(rt.state.launcher_scope(), LauncherScope::Themes);
+        assert!(has_exact_text(&rt, "close"));
+        assert!(!has_exact_text(&rt, "back"));
+        press(&mut rt, Key::Escape, &mut clock);
+        assert!(!rt.state.app.launcher_open);
+
+        // Branches says back; Esc returns to Main and updates according to saved state.
+        rt.update(|s, _| s.open_launcher(""));
+        rt.frame(clock + 0.05);
+        rt.click("launcher-branch-anchor");
+        rt.frame(clock + 0.1);
+        assert_eq!(rt.state.launcher_route(), LauncherRoute::Branches);
+        assert!(has_exact_text(&rt, "back"));
+        assert!(!has_exact_text(&rt, "close"));
+        press(&mut rt, Key::Escape, &mut clock);
+        assert_eq!(rt.state.launcher_route(), LauncherRoute::Main);
+        assert_eq!(rt.state.launcher_scope(), LauncherScope::All);
+        assert!(rt.state.app.launcher_open);
+        assert!(has_exact_text(&rt, "close"));
+        assert!(!has_exact_text(&rt, "back"));
     }
 
     #[test]
