@@ -4,6 +4,7 @@ use pp_protocol::types::{ConversationId, HushStatus};
 use rune::TextEdit;
 use serde_json::Value;
 
+use crate::dictation::Waveform;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::worker::BackendCommand;
 
@@ -49,6 +50,7 @@ struct DictationBase {
 struct ActiveDictation {
     session_id: u64,
     target: DictationTarget,
+    waveform: Waveform,
     base: DictationBase,
     from: usize,
     seen: usize,
@@ -83,6 +85,24 @@ impl DictationState {
 
     pub fn is_listening_for(&self, target: DictationTarget) -> bool {
         matches!(&self.phase, DictationPhase::Listening(a) if a.target == target)
+    }
+
+    pub fn waveform(&self) -> Option<Waveform> {
+        match &self.phase {
+            DictationPhase::Listening(active) => Some(active.waveform),
+            _ => None,
+        }
+    }
+
+    pub(super) fn update_waveform(&mut self, session_id: u64, waveform: Waveform) -> bool {
+        if let DictationPhase::Listening(active) = &mut self.phase
+            && active.session_id == session_id
+            && active.waveform != waveform
+        {
+            active.waveform = waveform;
+            return true;
+        }
+        false
     }
 
     pub fn active_target(&self) -> Option<DictationTarget> {
@@ -453,6 +473,7 @@ impl DesktopState {
         self.dictation.phase = DictationPhase::Listening(ActiveDictation {
             session_id,
             target,
+            waveform: Waveform::default(),
             base,
             from,
             seen: 0,
@@ -795,6 +816,33 @@ mod tests {
 
         st.on_hush_status_loaded(hush_status("unavailable", "Unsupported."));
         assert_eq!(st.session_mic_button_state(101), MicButtonState::Hidden);
+    }
+
+    #[test]
+    fn waveform_updates_only_the_current_listening_session() {
+        let (mut st, _rx) = ready_state();
+        let level = |session_id| crate::worker::BackendEvent::DictationWaveform {
+            session_id,
+            waveform: Waveform([90; 28]),
+        };
+        assert!(!st.apply_backend_event_changed(level(1)));
+        assert!(st.start_dictation(DictationTarget::Session(101)));
+        let first = st.dictation.active_session_id().unwrap();
+        assert!(st.apply_backend_event_changed(level(first)));
+        assert_eq!(st.dictation.waveform(), Some(Waveform([90; 28])));
+        assert!(!st.apply_backend_event_changed(level(first)));
+        st.stop_dictation(false);
+        assert_eq!(st.dictation.waveform(), None);
+        assert!(!st.apply_backend_event_changed(level(first)));
+
+        assert!(st.start_dictation(DictationTarget::Pip));
+        let second = st.dictation.active_session_id().unwrap();
+        assert!(!st.apply_backend_event_changed(level(first)));
+        assert_eq!(st.dictation.waveform(), Some(Waveform::default()));
+        assert!(st.apply_backend_event_changed(level(second)));
+        st.on_dictation_error(second, "Device lost".into());
+        assert_eq!(st.dictation.waveform(), None);
+        assert!(!st.apply_backend_event_changed(level(second)));
     }
 
     #[test]

@@ -3,10 +3,13 @@
 
 pub mod capture;
 pub mod chunker;
+mod meter;
 pub mod resampler;
 
+pub use meter::Waveform;
+
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pp_protocol::{PocketClient, ProtocolError};
 use tokio::sync::mpsc as tokio_mpsc;
@@ -152,25 +155,24 @@ pub async fn run_dictation_session(
         }
     };
 
-    let drain_samples = |sample_rx: &mut tokio_mpsc::UnboundedReceiver<Vec<f32>>,
-                         resampler: &mut PcmResampler,
-                         scratch: &mut Vec<i16>,
-                         chunker: &mut PcmChunker| {
-        while let Ok(raw) = sample_rx.try_recv() {
-            scratch.clear();
-            resampler.push_interleaved(&raw, scratch);
-            chunker.push(scratch);
+    let mut meter = meter::InputMeter::new(Instant::now());
+    let mut ingest = |raw: &[f32], chunker: &mut PcmChunker, listening: bool| {
+        scratch_i16.clear();
+        resampler.push_interleaved(raw, &mut scratch_i16);
+        chunker.push(&scratch_i16);
+        if listening && let Some(waveform) = meter.push(&scratch_i16, Instant::now()) {
+            emit(BackendEvent::DictationWaveform {
+                session_id,
+                waveform,
+            });
         }
     };
 
     loop {
         // 1. Drain any ready audio samples and send chunks strictly one HTTP request at a time.
-        drain_samples(
-            &mut sample_rx,
-            &mut resampler,
-            &mut scratch_i16,
-            &mut chunker,
-        );
+        while let Ok(raw) = sample_rx.try_recv() {
+            ingest(&raw, &mut chunker, capture_slot.is_some());
+        }
 
         while !aborted {
             let Some(chunk) = chunker.take_chunk(flushed) else {
@@ -206,6 +208,10 @@ pub async fn run_dictation_session(
                             }
                         }
                         res = &mut req => break Some(res),
+                        // Keep the meter live even while Hush is processing the previous chunk.
+                        Some(raw) = sample_rx.recv(), if !flushed => {
+                            ingest(&raw, &mut chunker, true);
+                        }
                     }
                 }
             };
@@ -244,12 +250,9 @@ pub async fn run_dictation_session(
             }
 
             // Pick up any samples that arrived while the HTTP request was in flight.
-            drain_samples(
-                &mut sample_rx,
-                &mut resampler,
-                &mut scratch_i16,
-                &mut chunker,
-            );
+            while let Ok(raw) = sample_rx.try_recv() {
+                ingest(&raw, &mut chunker, capture_slot.is_some());
+            }
         }
 
         if aborted {
@@ -291,11 +294,7 @@ pub async fn run_dictation_session(
             }
             maybe_raw = sample_rx.recv() => {
                 match maybe_raw {
-                    Some(raw) => {
-                        scratch_i16.clear();
-                        resampler.push_interleaved(&raw, &mut scratch_i16);
-                        chunker.push(&scratch_i16);
-                    }
+                    Some(raw) => ingest(&raw, &mut chunker, true),
                     None => {
                         let lost = capture_slot.as_ref().and_then(|h| match h.state() {
                             CaptureState::DeviceLost(reason) => Some(reason),
@@ -480,7 +479,8 @@ mod tests {
             "microphone must be released on stop"
         );
 
-        let evs = events.lock().unwrap();
+        let mut evs = events.lock().unwrap();
+        evs.retain(|event| !matches!(event, BackendEvent::DictationWaveform { .. }));
         assert!(matches!(
             &evs[0],
             BackendEvent::DictationResult { session_id: 7, final_text, partial }
@@ -495,6 +495,45 @@ mod tests {
             evs.last(),
             Some(BackendEvent::DictationEnded { session_id: 7 })
         ));
+    }
+
+    #[tokio::test]
+    async fn meter_follows_capture_while_hush_request_is_pending() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PocketClient::new(format!("http://{}", listener.local_addr().unwrap()), "tok").unwrap();
+        let backend = Arc::new(FakeAudioCapture::new(
+            CaptureSpec {
+                sample_rate: 16_000,
+                channels: 1,
+            },
+            |mic| assert!(mic.push_samples(&[0.0; 4000])),
+        ));
+        let (ctrl_tx, ctrl_rx) = tokio_mpsc::unbounded_channel();
+        let (tx, mut events) = tokio_mpsc::unbounded_channel();
+        let session = tokio::spawn(run_dictation_session(
+            17,
+            client,
+            backend.clone(),
+            ctrl_rx,
+            Arc::new(move |event| tx.send(event).unwrap()),
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.read_exact(&mut [0; 1]).await.unwrap();
+            let mic = backend.last_control().unwrap();
+            tokio::time::sleep(Duration::from_millis(45)).await;
+            assert!(mic.push_samples(&[0.2; 720]));
+            assert!(matches!(
+                events.recv().await,
+                Some(BackendEvent::DictationWaveform { session_id: 17, waveform }) if waveform.0[27] > 0
+            ));
+            ctrl_tx.send(DictationControl::Abort).unwrap();
+            session.await.unwrap();
+            assert!(!mic.push_samples(&[0.2; 720]));
+            assert!(matches!(events.recv().await, Some(BackendEvent::DictationEnded { session_id: 17 })));
+            assert!(events.recv().await.is_none());
+        }).await.unwrap();
     }
 
     #[tokio::test]

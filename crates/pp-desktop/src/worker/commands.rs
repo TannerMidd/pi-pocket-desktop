@@ -2050,6 +2050,10 @@ pub enum BackendEvent {
     DictationEnded {
         session_id: u64,
     },
+    DictationWaveform {
+        session_id: u64,
+        waveform: crate::dictation::Waveform,
+    },
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
