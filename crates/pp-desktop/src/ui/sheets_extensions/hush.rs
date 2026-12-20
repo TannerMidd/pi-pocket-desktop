@@ -12,15 +12,17 @@
 //! Only the owner changes model files; other people see Hush read-only and Pulse Nano as
 //! owner-only.
 
-use pp_protocol::types::{HushStatus, HushTier, LocalClassifierStatus};
+use pp_protocol::types::{HushStatus, HushTier, LocalClassifierStatus, LocalModelStatus};
 use pp_state::{ActiveModal, AppAction};
 use rune::{Color, El, Icon, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 use serde_json::Value;
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, SettingsSection, assistant_enabled, pip_available};
+use crate::assistant_shortcut::{host_key_platform, shortcut_text};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{
     badge_pill, badge_pill_icon, close_modal, modal_header, progress_bar, sheet_button,
     sheet_toggle,
@@ -35,6 +37,14 @@ pub(crate) const LOCAL_CLASSIFIER_SPEC: &str = "local/pulse-nano";
 const SHEET_TITLE: &str = "Pocket Models";
 const SHEET_SUBTITLE: &str = "Local models on this server";
 const HUSH_ABOUT: &str = "Local dictation: speech to text on this server. English on Lite and Accurate; 25 European languages on Multilingual.";
+const PIPPEN_ABOUT: &str = "Spoken replies: PiP reads its answers aloud. English only for now.";
+const PIPPEN_SIZE_FALLBACK_MB: u32 = 38;
+const PIPPEN_CREDIT: &str = "ONNX Runtime (MIT) runs the Pippen 18.2M FP16 voice model (about 38 MB) on the CPU. Its weights and tokenizer are licensed under CC-BY-4.0, derived from Kyutai's pocket-tts-without-voice-cloning and the Mimi decoder, fine-tuned on synthetic Pippen speech only: no real human voice was recorded or cloned. It comes from the TannerMidd/pippen-voice release on GitHub, checked against pinned SHA-256 sums.";
+const ASSISTANT_ABOUT: &str = "Hush (dictation) and Pippen voice run locally — no audio leaves this machine. Pippen voice supports English only for now; Hush adds 25 European languages on its Multilingual tier.";
+const ASK_VOICE: &str = "Spoken replies need Pippen voice. Ask the owner to set this up.";
+const NEEDS_VOICE: &str = "Requires Pippen voice · this device";
+const NO_PIP: &str = "Assistant mode also needs PiP, which is off here: turn it on in Extensions.";
+const NOT_YOURS: &str = "The mic in the message box uses Hush. Assistant mode talks to PiP, which is the owner's alone here.";
 const PULSE_ABOUT: &str = "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening. English only for now. Images and custom schemas still need a cloud classifier.";
 const PULSE_OWNER_ONLY: &str = "Managed by the owner.";
 const PULSE_REMOVE_TEXT: &str = "Its files are deleted from this server, and the features that use it stop until another classifier is chosen.";
@@ -54,6 +64,12 @@ static HUSH_ICON: Icon = Icon {
     name: "mic",
     view: 24.0,
     body: r#"<path d="M12 2a3 3 0 00-3 3v7a3 3 0 006 0V5a3 3 0 00-3-3z M19 10v2a7 7 0 01-14 0v-2 M12 19v3" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+static SPEAKER_ICON: Icon = Icon {
+    name: "speaker",
+    view: 24.0,
+    body: r#"<path d="M4 9.5h3L12 5v14l-5-4.5H4z M15.5 8.5a5 5 0 010 7 M18.5 5.5a9 9 0 010 13" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 /// Real download progress parsed from a server status `detail` string (`"<done> of <total> MB"`),
@@ -110,14 +126,36 @@ pub(crate) fn parse_download_progress(state: &str, detail: &str) -> Option<Downl
     None
 }
 
+/// Multi-step "Get assistant ready" progress (`web/pocket-models.js` `run`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssistantSetupRun {
+    pub active: bool,
+    pub spoken: bool,
+    /// Current step: `"hush"`, `"pippen"`, or `"done"`.
+    pub stage: &'static str,
+    pub failed_at: Option<&'static str>,
+    pub error: Option<String>,
+}
+
 /// UI state of the Pocket Models sheet, stored behind `Box` on `DesktopState`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct HushSheetState {
     pub status: Option<HushStatus>,
     pub loading: bool,
     pub busy: bool,
     pub error: Option<String>,
     pub confirm_remove: bool,
+    /// Pippen voice (local TTS) status (`GET /api/x/pippen-voice/status`).
+    pub pippen_status: Option<LocalModelStatus>,
+    pub pippen_loading: bool,
+    pub pippen_busy: bool,
+    pub pippen_off: bool,
+    pub pippen_error: Option<String>,
+    pub pippen_confirm_remove: bool,
+    /// Whether "Get assistant ready" includes Pippen voice + Spoken replies (default `true`).
+    pub include_spoken_replies: bool,
+    /// Active or recently finished "Get assistant ready" orchestration.
+    pub assistant_setup: Option<AssistantSetupRun>,
     /// Local Pulse Nano classifier status (owner-only).
     pub pulse_status: Option<LocalClassifierStatus>,
     pub pulse_loading: bool,
@@ -126,8 +164,41 @@ pub struct HushSheetState {
     pub pulse_confirm_remove: bool,
 }
 
+impl Default for HushSheetState {
+    fn default() -> Self {
+        Self {
+            status: None,
+            loading: false,
+            busy: false,
+            error: None,
+            confirm_remove: false,
+            pippen_status: None,
+            pippen_loading: false,
+            pippen_busy: false,
+            pippen_off: false,
+            pippen_error: None,
+            pippen_confirm_remove: false,
+            include_spoken_replies: true,
+            assistant_setup: None,
+            pulse_status: None,
+            pulse_loading: false,
+            pulse_busy: false,
+            pulse_error: None,
+            pulse_confirm_remove: false,
+        }
+    }
+}
+
 impl HushSheetState {
     pub fn status_updated(&mut self, status: HushStatus) {
+        if let Some(run) = self.assistant_setup.as_mut()
+            && !run.active
+            && run.failed_at == Some("hush")
+            && status.model.state == "ready"
+        {
+            run.failed_at = None;
+            run.error = None;
+        }
         self.status = Some(status);
         self.loading = false;
         self.busy = false;
@@ -139,6 +210,37 @@ impl HushSheetState {
         self.loading = false;
         self.busy = false;
         self.error = Some(error);
+    }
+
+    pub fn pippen_status_updated(&mut self, status: LocalModelStatus) {
+        if let Some(run) = self.assistant_setup.as_mut()
+            && !run.active
+            && run.failed_at == Some("pippen")
+            && status.state == "ready"
+        {
+            run.failed_at = None;
+            run.error = None;
+        }
+        self.pippen_status = Some(status);
+        self.pippen_loading = false;
+        self.pippen_busy = false;
+        self.pippen_off = false;
+        self.pippen_error = None;
+        self.pippen_confirm_remove = false;
+    }
+
+    pub fn pippen_marked_off(&mut self) {
+        self.pippen_status = None;
+        self.pippen_loading = false;
+        self.pippen_busy = false;
+        self.pippen_off = true;
+        self.pippen_confirm_remove = false;
+    }
+
+    pub fn pippen_failed(&mut self, error: String) {
+        self.pippen_loading = false;
+        self.pippen_busy = false;
+        self.pippen_error = Some(error);
     }
 
     pub fn pulse_status_updated(&mut self, status: LocalClassifierStatus) {
@@ -174,6 +276,122 @@ impl HushSheetState {
     }
 }
 
+impl DesktopState {
+    /// Starts the owner's one-click "Get assistant ready" setup flow (`web/pocket-models.js` `getAssistantReady`):
+    /// sets up Hush, then (when `include_spoken`) Pippen voice, and turns on Spoken replies.
+    pub fn start_assistant_setup(&mut self, include_spoken: bool) {
+        if !is_owner(self) {
+            return;
+        }
+        if self
+            .hush_ui
+            .assistant_setup
+            .as_ref()
+            .is_some_and(|r| r.active)
+        {
+            return;
+        }
+        self.hush_ui.error = None;
+        self.hush_ui.pippen_error = None;
+        self.hush_ui.assistant_setup = Some(AssistantSetupRun {
+            active: true,
+            spoken: include_spoken,
+            stage: "hush",
+            failed_at: None,
+            error: None,
+        });
+        self.advance_assistant_setup_run();
+    }
+
+    /// Advances an active "Get assistant ready" setup run when Hush or Pippen status updates.
+    pub fn advance_assistant_setup_run(&mut self) {
+        let Some(run) = self.hush_ui.assistant_setup.clone() else {
+            return;
+        };
+        if !run.active {
+            return;
+        }
+
+        let hush_state = self
+            .hush_ui
+            .status
+            .as_ref()
+            .map(|s| s.model.state.as_str());
+        let pippen_state = self.hush_ui.pippen_status.as_ref().map(|s| s.state.as_str());
+
+        match run.stage {
+            "hush" => match hush_state {
+                Some("ready") => {
+                    if run.spoken {
+                        if let Some(r) = self.hush_ui.assistant_setup.as_mut() {
+                            r.stage = "pippen";
+                        }
+                        self.advance_assistant_setup_run();
+                    } else if let Some(r) = self.hush_ui.assistant_setup.as_mut() {
+                        r.stage = "done";
+                        r.active = false;
+                    }
+                }
+                Some("installing") => {}
+                Some("failed") | Some("unavailable") => {
+                    let detail = self
+                        .hush_ui
+                        .status
+                        .as_ref()
+                        .map(|s| s.model.detail.clone())
+                        .unwrap_or_else(|| "Hush setup failed.".to_string());
+                    self.fail_assistant_setup_step("hush", detail);
+                }
+                _ => {
+                    if !self.hush_ui.busy {
+                        self.hush_ui.busy = true;
+                        self.hush_ui.error = None;
+                        self.send_command(BackendCommand::HushSetup);
+                    }
+                }
+            },
+            "pippen" => match pippen_state {
+                Some("ready") => {
+                    self.app.assistant_speak = true;
+                    self.save_prefs();
+                    if let Some(r) = self.hush_ui.assistant_setup.as_mut() {
+                        r.stage = "done";
+                        r.active = false;
+                    }
+                }
+                Some("installing") => {}
+                Some("failed") | Some("unavailable") => {
+                    let detail = self
+                        .hush_ui
+                        .pippen_status
+                        .as_ref()
+                        .map(|s| s.detail.clone())
+                        .unwrap_or_else(|| "Pippen voice setup failed.".to_string());
+                    self.fail_assistant_setup_step("pippen", detail);
+                }
+                _ => {
+                    if !self.hush_ui.pippen_busy {
+                        self.hush_ui.pippen_busy = true;
+                        self.hush_ui.pippen_error = None;
+                        self.send_command(BackendCommand::PippenSetup);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    pub fn fail_assistant_setup_step(&mut self, step: &'static str, error: String) {
+        if let Some(run) = self.hush_ui.assistant_setup.as_mut()
+            && run.active
+        {
+            run.active = false;
+            run.failed_at = Some(step);
+            run.error = Some(error);
+        }
+    }
+}
+
 fn is_owner(s: &DesktopState) -> bool {
     s.app.user.role.eq_ignore_ascii_case("owner")
 }
@@ -182,19 +400,34 @@ fn can_view_status(s: &DesktopState) -> bool {
     !s.app.user.role.eq_ignore_ascii_case("viewer")
 }
 
-/// Opens the Pocket Models sheet and asks the server for Hush status (when the person may read
-/// it) and Pulse Nano status (for the owner).
+/// Opens the Pocket Models sheet and asks the server for Hush, Pippen voice (when the person may
+/// read them), and Pulse Nano status (for the owner).
 pub fn open_pocket_models_sheet(st: &mut DesktopState) {
     st.hush_ui.error = None;
     st.hush_ui.confirm_remove = false;
+    st.hush_ui.pippen_error = None;
+    st.hush_ui.pippen_confirm_remove = false;
     st.hush_ui.pulse_error = None;
     st.hush_ui.pulse_confirm_remove = false;
     st.app.active_modal = Some(ActiveModal::Hush);
     if can_view_status(st) {
         st.hush_ui.loading = st.hush_ui.status.is_none();
         st.send_command(BackendCommand::LoadHushStatus);
+        if server_feature_available(st, ServerFeature::VoiceReadAloud) {
+            if st.hush_ui.pippen_status.is_none()
+                && let Some(known) = st.assistant.pippen_status.clone()
+            {
+                st.hush_ui.pippen_status = Some(known);
+            }
+            st.hush_ui.pippen_loading =
+                st.hush_ui.pippen_status.is_none() && !st.hush_ui.pippen_off;
+            st.send_command(BackendCommand::LoadPippenStatus);
+        } else {
+            st.hush_ui.pippen_loading = false;
+        }
     } else {
         st.hush_ui.loading = false;
+        st.hush_ui.pippen_loading = false;
     }
     if is_owner(st) {
         if st.hush_ui.pulse_status.is_none()
@@ -1326,10 +1559,832 @@ fn render_pulse_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     )
 }
 
+fn pippen_state_chip(status: &LocalModelStatus, t: &PocketTokens) -> (&'static str, Color, Color) {
+    let ready = status.state == "ready";
+    if ready && status.update_available {
+        ("Update", t.warn, t.warn_soft)
+    } else {
+        match status.state.as_str() {
+            "ready" => ("Ready", t.ok, t.ok_soft),
+            "installing" => ("Setting up", t.brand, t.brand_soft),
+            "failed" => ("Failed", t.err, t.err_soft),
+            "unavailable" => ("Unavailable", t.muted, t.well),
+            _ => ("Not set up", t.muted, t.well),
+        }
+    }
+}
+
+fn render_pippen_status_body(
+    s: &DesktopState,
+    status: &LocalModelStatus,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Vec<El> {
+    let owner = is_owner(s);
+    let state = status.state.as_str();
+    let installing = state == "installing";
+    let unavailable = state == "unavailable";
+    let ready = state == "ready";
+    let failed = state == "failed";
+    let update_available = ready && status.update_available;
+    let run_working = s
+        .hush_ui
+        .assistant_setup
+        .as_ref()
+        .is_some_and(|r| r.active && r.spoken);
+    let working = s.hush_ui.pippen_busy || installing || run_working;
+
+    let mut out = Vec::new();
+
+    let size_mb = if status.size_mb > 0 {
+        status.size_mb
+    } else {
+        PIPPEN_SIZE_FALLBACK_MB
+    };
+    let version = status
+        .version
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| format!("v{v}"))
+        .unwrap_or_else(|| "—".to_string());
+    let size_label = if ready || update_available {
+        "On disk"
+    } else {
+        "Size"
+    };
+    let size = if ready || update_available {
+        format!("{size_mb} MB")
+    } else {
+        format!("≈{size_mb} MB")
+    };
+    let facts = [
+        ("Version", version),
+        (size_label, size),
+        ("Licence", "CC-BY-4.0".to_string()),
+    ];
+    out.push(facts_row("pippen-facts", &facts, k, t));
+
+    if installing {
+        out.push(render_progress_box(
+            "pippen",
+            "Pippen voice",
+            state,
+            &status.detail,
+            if owner { CAN_CLOSE } else { OWNER_SETTING_UP },
+            k,
+            t,
+        ));
+    } else if failed && !status.detail.trim().is_empty() {
+        out.push(error_box(
+            "pippen-failure",
+            &failure_text(&status.detail),
+            k,
+            t,
+        ));
+    } else if (unavailable || state == "missing") && !status.detail.trim().is_empty() {
+        out.push(
+            col().key("pippen-note").w_full().min_w(0.0).child(
+                text(status.detail.trim())
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            ),
+        );
+    }
+
+    if let Some(update_error) = status
+        .update_error
+        .as_deref()
+        .filter(|e| !e.trim().is_empty())
+    {
+        out.push(error_box(
+            "pippen-update-error",
+            &format!("Update failed: {}", failure_text(update_error)),
+            k,
+            t,
+        ));
+    }
+
+    if let Some(err) = s.hush_ui.pippen_error.as_deref() {
+        out.push(error_box("pippen-action-error", err, k, t));
+    }
+
+    if !owner {
+        if ready && !status.detail.trim().is_empty() {
+            out.push(
+                text(status.detail.trim())
+                    .key("pippen-status-detail")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            );
+        }
+        out.push(
+            col()
+                .key("pippen-read-only")
+                .w_full()
+                .min_w(0.0)
+                .px(16.0)
+                .py(12.0)
+                .radius(t.r_control)
+                .fill(t.well)
+                .border(1.0, t.hair)
+                .child(
+                    text(if can_view_status(s) {
+                        if ready || update_available {
+                            "Only the owner can set up, update, or remove Pippen voice."
+                        } else {
+                            "Ask the owner to set this up."
+                        }
+                    } else {
+                        "Only people who can send messages use it."
+                    })
+                    .font(k.ty.ui)
+                    .color(t.muted)
+                    .flow(),
+                ),
+        );
+        out.push(
+            text(PIPPEN_CREDIT)
+                .key("pippen-credit")
+                .font(k.ty.small)
+                .color(t.faint)
+                .flow(),
+        );
+        return out;
+    }
+
+    let show_setup = matches!(state, "missing" | "failed") && !unavailable && !installing;
+    let show_update = update_available && !installing;
+    let show_remove = (ready || update_available) && !installing;
+    let mut actions = row()
+        .key("pippen-actions")
+        .w_full()
+        .min_w(0.0)
+        .pt(2.0)
+        .gap(10.0)
+        .items_center()
+        .flex_wrap();
+    let mut has_actions = false;
+
+    if show_setup {
+        has_actions = true;
+        let (vis, acc) = if failed {
+            ("Retry", "Retry Pippen voice")
+        } else {
+            ("Set up", "Set up Pippen voice")
+        };
+        actions = actions.child(action_button_named(
+            "pippen-setup",
+            vis,
+            acc,
+            ButtonTone::Primary,
+            working,
+            k,
+            t,
+            |st| {
+                st.hush_ui.pippen_busy = true;
+                st.hush_ui.pippen_error = None;
+                st.hush_ui.pippen_confirm_remove = false;
+                st.send_command(BackendCommand::PippenSetup);
+            },
+        ));
+    }
+
+    if show_update {
+        has_actions = true;
+        let latest = status.latest_version.trim();
+        let (vis, acc) = if latest.is_empty() {
+            ("Update".to_string(), "Update Pippen voice".to_string())
+        } else {
+            let v = format!("Update to v{latest}");
+            (v.clone(), format!("{v} (Pippen voice)"))
+        };
+        actions = actions.child(action_button_named(
+            "pippen-update",
+            &vis,
+            &acc,
+            ButtonTone::Primary,
+            working,
+            k,
+            t,
+            |st| {
+                st.hush_ui.pippen_busy = true;
+                st.hush_ui.pippen_error = None;
+                st.hush_ui.pippen_confirm_remove = false;
+                st.send_command(BackendCommand::PippenSetup);
+            },
+        ));
+    }
+
+    if show_remove {
+        has_actions = true;
+        actions = actions.child(action_button_named(
+            "pippen-remove",
+            "Remove",
+            "Remove Pippen voice",
+            ButtonTone::Secondary,
+            working,
+            k,
+            t,
+            |st| {
+                st.hush_ui.pippen_confirm_remove = true;
+            },
+        ));
+    }
+
+    if has_actions {
+        out.push(actions);
+    }
+
+    if s.hush_ui.pippen_confirm_remove {
+        let text_body = format!(
+            "Its files are deleted from this server. Setting it up again downloads about {size_mb} MB."
+        );
+        out.push(
+            col()
+                .key("pippen-remove-confirm")
+                .w_full()
+                .min_w(0.0)
+                .padding(16.0)
+                .gap(12.0)
+                .radius(t.r_card)
+                .fill(t.warn_soft)
+                .border(1.0, t.warn.alpha(0.55))
+                .child(
+                    text("Remove Pippen voice's model?")
+                        .font(k.ty.ui_medium)
+                        .color(t.warn),
+                )
+                .child(text(text_body).font(k.ty.ui).color(t.text).flow())
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(10.0)
+                        .items_center()
+                        .justify_end()
+                        .flex_wrap()
+                        .child(action_button_named(
+                            "pippen-remove-cancel",
+                            "Cancel",
+                            "Cancel removing Pippen voice",
+                            ButtonTone::Secondary,
+                            false,
+                            k,
+                            t,
+                            |st| {
+                                st.hush_ui.pippen_confirm_remove = false;
+                            },
+                        ))
+                        .child(action_button_named(
+                            "pippen-remove-confirm-yes",
+                            "Remove",
+                            "Remove Pippen voice's model",
+                            ButtonTone::Danger,
+                            false,
+                            k,
+                            t,
+                            |st| {
+                                st.hush_ui.pippen_confirm_remove = false;
+                                st.hush_ui.pippen_busy = true;
+                                st.hush_ui.pippen_error = None;
+                                st.send_command(BackendCommand::PippenRemove);
+                            },
+                        )),
+                ),
+        );
+    }
+
+    out.push(
+        text(PIPPEN_CREDIT)
+            .key("pippen-credit")
+            .font(k.ty.small)
+            .color(t.faint)
+            .flow(),
+    );
+
+    out
+}
+
+fn render_pippen_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let status = s
+        .hush_ui
+        .pippen_status
+        .as_ref()
+        .or(s.assistant.pippen_status.as_ref());
+    let waiting_in_run = s
+        .hush_ui
+        .assistant_setup
+        .as_ref()
+        .is_some_and(|r| r.active && r.spoken && r.stage == "hush");
+
+    let chip = if waiting_in_run {
+        ("Waiting", t.muted, t.well, &icons::CHECK)
+    } else {
+        match status {
+            Some(st) => {
+                let (word, fg, bg) = pippen_state_chip(st, t);
+                let icon = if st.state == "failed" {
+                    &icons::ALERT
+                } else {
+                    &icons::CHECK
+                };
+                (word, fg, bg, icon)
+            }
+            None if !can_view_status(s) => ("Unavailable", t.muted, t.well, &icons::ALERT),
+            None if s.hush_ui.pippen_off => ("Off", t.muted, t.well, &icons::CHECK),
+            None if s.hush_ui.pippen_loading => ("Checking", t.muted, t.well, &icons::CHECK),
+            None => ("Not set up", t.muted, t.well, &icons::CHECK),
+        }
+    };
+
+    let children = match status {
+        Some(st) => render_pippen_status_body(s, st, k, t),
+        None => {
+            let mut out = Vec::new();
+            let facts = [
+                ("Version", "—".to_string()),
+                ("Size", format!("≈{PIPPEN_SIZE_FALLBACK_MB} MB")),
+                ("Licence", "CC-BY-4.0".to_string()),
+            ];
+            out.push(facts_row("pippen-facts", &facts, k, t));
+            if let Some(err) = s.hush_ui.pippen_error.as_deref() {
+                out.push(error_box("pippen-load-error", err, k, t));
+            } else if waiting_in_run {
+                out.push(
+                    text("Starts when Hush is set up.")
+                        .key("pippen-waiting-note")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                );
+            } else if s.hush_ui.pippen_loading && can_view_status(s) {
+                out.push(
+                    text("Checking Pippen voice…")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                );
+            } else if !can_view_status(s) {
+                out.push(
+                    text("Only people who can send messages use it.")
+                        .key("pippen-read-only")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                );
+            } else if is_owner(s) {
+                out.push(
+                    text(format!(
+                        "Downloads ~{PIPPEN_SIZE_FALLBACK_MB} MB and enables the extension."
+                    ))
+                    .key("pippen-off-note")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+                );
+                out.push(
+                    row()
+                        .key("pippen-actions")
+                        .w_full()
+                        .min_w(0.0)
+                        .pt(2.0)
+                        .gap(10.0)
+                        .items_center()
+                        .flex_wrap()
+                        .child(action_button_named(
+                            "pippen-setup",
+                            "Set up",
+                            "Set up Pippen voice",
+                            ButtonTone::Primary,
+                            s.hush_ui.pippen_busy || waiting_in_run,
+                            k,
+                            t,
+                            |st| {
+                                st.hush_ui.pippen_busy = true;
+                                st.hush_ui.pippen_error = None;
+                                st.send_command(BackendCommand::PippenSetup);
+                            },
+                        )),
+                );
+            } else {
+                out.push(
+                    text("Ask the owner to set this up.")
+                        .key("pippen-read-only")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                );
+            }
+            out.push(
+                text(PIPPEN_CREDIT)
+                    .key("pippen-credit")
+                    .font(k.ty.small)
+                    .color(t.faint)
+                    .flow(),
+            );
+            out
+        }
+    };
+
+    model_card(
+        "pippen-card",
+        &SPEAKER_ICON,
+        "Pippen voice",
+        None,
+        chip,
+        PIPPEN_ABOUT,
+        children,
+        k,
+        t,
+    )
+}
+
+fn render_spoken_replies_row(s: &DesktopState, voice_ready: bool, k: &Kit, t: &PocketTokens) -> El {
+    let on = voice_ready && s.app.assistant_speak;
+    let disabled = !voice_ready || !s.app.assistant_mode;
+    let desc = if voice_ready {
+        "PiP reads answers aloud · this device"
+    } else {
+        NEEDS_VOICE
+    };
+
+    let pill_label = if on { "On" } else { "Off" };
+    let toggle_body = row()
+        .key("models-spoken-replies-toggle")
+        .min_h(34.0)
+        .px(14.0)
+        .py(6.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(if on { t.brand_soft } else { t.card_raised })
+        .border(
+            1.0,
+            if on {
+                t.brand.alpha(0.5)
+            } else {
+                t.hair_strong
+            },
+        )
+        .hover_fill(if on { t.brand_soft } else { k.c.hover })
+        .child(
+            text(pill_label)
+                .font(k.ty.ui_medium)
+                .color(if on { t.brand } else { t.text }),
+        );
+    let control = if disabled {
+        sheet_button(toggle_body, "Spoken replies", true, k, |_| {})
+    } else {
+        sheet_toggle(toggle_body, "Spoken replies", None, on, k, |st| {
+            st.app.assistant_speak = !st.app.assistant_speak;
+            st.save_prefs();
+        })
+    };
+
+    row()
+        .key("models-spoken-replies-row")
+        .w_full()
+        .min_w(0.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(12.0)
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .radius(t.r_control)
+        .fill(t.well)
+        .border(1.0, t.hair)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text("Spoken replies").font(k.ty.ui_medium).color(t.text))
+                .child(text(desc).font(k.ty.small).color(t.muted).flow()),
+        )
+        .child(control)
+}
+
+fn render_assistant_hero(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let owner = is_owner(s);
+    let pip = pip_available(s);
+    let hush = s.hush_ui.status.as_ref();
+    let voice = s
+        .hush_ui
+        .pippen_status
+        .as_ref()
+        .or(s.assistant.pippen_status.as_ref());
+    let hush_ready = hush.is_some_and(|h| h.model.state == "ready");
+    let voice_ready = voice.is_some_and(|v| v.state == "ready");
+    let run = s.hush_ui.assistant_setup.as_ref();
+    let run_active = run.is_some_and(|r| r.active);
+    let working = run_active
+        || hush.is_some_and(|h| h.model.state == "installing")
+        || voice.is_some_and(|v| v.state == "installing");
+    let failed_at = if run_active {
+        None
+    } else {
+        run.and_then(|r| r.failed_at)
+            .filter(|&step| match step {
+                "hush" => !hush_ready,
+                "pippen" => !voice_ready,
+                _ => false,
+            })
+    };
+
+    let (title, summary): (String, String) = if !can_view_status(s) {
+        (
+            "Dictation is not for viewers".to_string(),
+            VIEW_ONLY.to_string(),
+        )
+    } else if working {
+        let step_text = if hush.is_some_and(|h| h.model.state == "installing") {
+            "Setting up Hush…"
+        } else if voice.is_some_and(|v| v.state == "installing") {
+            "Setting up Pippen voice…"
+        } else {
+            "Getting assistant ready…"
+        };
+        (
+            "Getting ready".to_string(),
+            format!(
+                "{step_text} {}",
+                if owner { CAN_CLOSE } else { OWNER_SETTING_UP }
+            ),
+        )
+    } else if let Some(step) = failed_at {
+        let title = if step == "hush" {
+            "Dictation did not set up"
+        } else {
+            "Spoken replies did not set up"
+        };
+        let detail = run
+            .and_then(|r| r.error.as_deref())
+            .filter(|e| !e.trim().is_empty())
+            .unwrap_or("Check the model card below and try again.");
+        (title.to_string(), detail.to_string())
+    } else if hush_ready {
+        let title = if pip && (voice_ready || owner) {
+            "Ready to talk"
+        } else {
+            "Dictation is ready"
+        };
+        let summary = if !pip {
+            if owner { NO_PIP } else { NOT_YOURS }.to_string()
+        } else if voice_ready {
+            "Dictation and spoken replies run locally.".to_string()
+        } else if owner {
+            "Dictation runs locally. Spoken replies not set up.".to_string()
+        } else {
+            ASK_VOICE.to_string()
+        };
+        (title.to_string(), summary)
+    } else if owner {
+        (
+            "Talk to PiP, on this server".to_string(),
+            ASSISTANT_ABOUT.to_string(),
+        )
+    } else {
+        (
+            "Dictation is not set up".to_string(),
+            ASK_OWNER.to_string(),
+        )
+    };
+
+    let mic_badge = el()
+        .size(28.0, 28.0)
+        .center()
+        .radius(t.r_control)
+        .fill(if hush_ready { t.brand_soft } else { t.well })
+        .border(
+            1.0,
+            if hush_ready {
+                t.brand.alpha(0.35)
+            } else {
+                t.hair
+            },
+        )
+        .child(icons::svg(&HUSH_ICON, 14.0, if hush_ready { t.brand } else { t.muted }).a11y_hidden());
+    let speaker_badge = el()
+        .size(28.0, 28.0)
+        .center()
+        .radius(t.r_control)
+        .fill(if voice_ready { t.brand_soft } else { t.well })
+        .border(
+            1.0,
+            if voice_ready {
+                t.brand.alpha(0.35)
+            } else {
+                t.hair
+            },
+        )
+        .child(
+            icons::svg(
+                &SPEAKER_ICON,
+                14.0,
+                if voice_ready { t.brand } else { t.muted },
+            )
+            .a11y_hidden(),
+        );
+
+    let mut hero = col()
+        .key("models-assistant-hero")
+        .role("group")
+        .label("Assistant")
+        .w_full()
+        .min_w(0.0)
+        .padding(20.0)
+        .gap(14.0)
+        .radius(t.r_card)
+        .fill(t.card_raised)
+        .border(
+            1.0,
+            if failed_at.is_some() {
+                t.err.alpha(0.45)
+            } else {
+                t.hair_strong
+            },
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .items_center()
+                .flex_wrap()
+                .child(row().gap(6.0).items_center().child(mic_badge).child(speaker_badge))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text("Assistant").font(k.ty.small_medium).color(t.brand))
+                        .child(text(title).font(k.ty.body_medium).color(t.text).flow()),
+                ),
+        )
+        .child(text(summary).font(k.ty.ui).color(t.muted).flow());
+
+    if owner && !working && can_view_status(s) {
+        if let Some(step) = failed_at {
+            let spoken = run.map_or(step != "hush", |r| r.spoken);
+            hero = hero.child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(10.0)
+                    .items_center()
+                    .flex_wrap()
+                    .child(action_button_named(
+                        "models-assistant-retry",
+                        "Try again",
+                        "Try setting up Assistant again",
+                        ButtonTone::Primary,
+                        false,
+                        k,
+                        t,
+                        move |st| st.start_assistant_setup(spoken),
+                    )),
+            );
+        } else if !hush_ready {
+            let include_spoken = s.hush_ui.include_spoken_replies || voice_ready;
+            let mut setup_row = row()
+                .key("models-assistant-setup-controls")
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .items_center()
+                .flex_wrap()
+                .child(action_button_named(
+                    "models-get-assistant-ready",
+                    "Get assistant ready",
+                    "Get assistant ready",
+                    ButtonTone::Primary,
+                    false,
+                    k,
+                    t,
+                    move |st| st.start_assistant_setup(include_spoken),
+                ));
+            if !voice_ready {
+                let inc = s.hush_ui.include_spoken_replies;
+                let inc_body = row()
+                    .key("models-include-spoken")
+                    .min_h(36.0)
+                    .px(12.0)
+                    .py(6.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(t.r_control)
+                    .fill(if inc { t.brand_soft } else { t.card })
+                    .border(1.0, if inc { t.brand.alpha(0.45) } else { t.hair_strong })
+                    .hover_fill(if inc { t.brand_soft } else { k.c.hover })
+                    .child(
+                        text(if inc {
+                            "Include spoken replies (≈38 MB): On"
+                        } else {
+                            "Include spoken replies (≈38 MB): Off"
+                        })
+                        .font(k.ty.small_medium)
+                        .color(if inc { t.brand } else { t.muted }),
+                    );
+                setup_row = setup_row.child(sheet_toggle(
+                    inc_body,
+                    "Include spoken replies (about 38 MB)",
+                    None,
+                    inc,
+                    k,
+                    |st| {
+                        st.hush_ui.include_spoken_replies = !st.hush_ui.include_spoken_replies;
+                    },
+                ));
+            }
+            hero = hero.child(setup_row);
+        } else if !voice_ready {
+            hero = hero.child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(10.0)
+                    .items_center()
+                    .flex_wrap()
+                    .child(action_button_named(
+                        "models-setup-spoken-replies",
+                        "Set up spoken replies (≈38 MB)",
+                        "Set up spoken replies",
+                        ButtonTone::Secondary,
+                        false,
+                        k,
+                        t,
+                        |st| st.start_assistant_setup(true),
+                    )),
+            );
+        }
+    }
+
+    if pip && hush_ready && can_view_status(s) && !working {
+        hero = hero.child(render_spoken_replies_row(s, voice_ready, k, t));
+    }
+
+    if pip && can_view_status(s) {
+        let platform = host_key_platform();
+        let sc = s.resolved_assistant_shortcut(platform);
+        let sc_label = shortcut_text(&sc, platform);
+        let mut sc_actions = row().gap(8.0).items_center().flex_wrap();
+        if hush_ready && !working && assistant_enabled(s) {
+            sc_actions = sc_actions.child(action_button_named(
+                "models-assistant-try",
+                "Try it",
+                "Try Assistant mode",
+                ButtonTone::Secondary,
+                false,
+                k,
+                t,
+                |st| st.open_assistant(),
+            ));
+        }
+        sc_actions = sc_actions.child(action_button_named(
+            "models-assistant-shortcut-change",
+            "Change",
+            "Change Assistant shortcut",
+            ButtonTone::Secondary,
+            false,
+            k,
+            t,
+            |st| {
+                st.open_settings_section(SettingsSection::Assistant);
+            },
+        ));
+        hero = hero.child(
+            row()
+                .key("models-assistant-shortcut")
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .child(
+                    text(format!("Hold {sc_label} to talk"))
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                )
+                .child(sc_actions),
+        );
+    }
+
+    hero
+}
+
 /// Renders the unified Pocket Models modal card (`ActiveModal::Hush`).
 pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let hush_status = s.hush_ui.status.as_ref();
+    let pippen_status = s
+        .hush_ui
+        .pippen_status
+        .as_ref()
+        .or(s.assistant.pippen_status.as_ref());
     let pulse_status = s.hush_ui.pulse_status.as_ref().or(s
         .app
         .server_meta
@@ -1337,10 +2392,11 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
         .as_ref());
 
     let subtitle = if is_owner(s) {
-        if hush_status.is_some() || pulse_status.is_some() {
+        if hush_status.is_some() || pippen_status.is_some() || pulse_status.is_some() {
             let ready_count = usize::from(hush_status.is_some_and(|h| h.model.state == "ready"))
+                + usize::from(pippen_status.is_some_and(|p| p.state == "ready"))
                 + usize::from(pulse_status.is_some_and(|p| p.state == "ready"));
-            format!("{ready_count} of 2 set up · on this server")
+            format!("{ready_count} of 3 set up · on this server")
         } else {
             SHEET_SUBTITLE.to_string()
         }
@@ -1361,6 +2417,11 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
                     st.hush_ui.loading = true;
                     st.hush_ui.error = None;
                     st.send_command(BackendCommand::LoadHushStatus);
+                    if server_feature_available(st, ServerFeature::VoiceReadAloud) {
+                        st.hush_ui.pippen_loading = true;
+                        st.hush_ui.pippen_error = None;
+                        st.send_command(BackendCommand::LoadPippenStatus);
+                    }
                 }
                 if is_owner(st) {
                     st.hush_ui.pulse_loading = true;
@@ -1381,15 +2442,19 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
         &t,
     );
 
-    let body = col()
+    let mut body = col()
         .key("hush-body")
         .w_full()
         .min_w(0.0)
         .px(28.0)
         .py(24.0)
         .gap(20.0)
-        .child(render_hush_card(s, k, &t))
-        .child(render_pulse_card(s, k, &t));
+        .child(render_assistant_hero(s, k, &t))
+        .child(render_hush_card(s, k, &t));
+    if server_feature_available(s, ServerFeature::VoiceReadAloud) {
+        body = body.child(render_pippen_card(s, k, &t));
+    }
+    body = body.child(render_pulse_card(s, k, &t));
 
     let footer = row()
         .key("hush-footer")
@@ -2596,5 +3661,149 @@ mod tests {
                 "Hush Done button must close modal at {viewport:?}"
             );
         }
+    }
+
+    #[test]
+    fn pippen_voice_card_states_non_owner_safety_and_assistant_hero() {
+        let step = |rt: &mut Runtime<DesktopState>, clock: &mut f64| {
+            for _ in 0..3 {
+                *clock += 0.25;
+                rt.frame(*clock);
+            }
+        };
+        let has_key = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.server_meta.pip = true;
+        st.app.server_meta.extensions = vec![
+            "hush".into(),
+            "pippen-voice".into(),
+            "pulse-nano".into(),
+        ];
+        st.on_hush_status_loaded(status("missing", ""));
+        st.on_pippen_status_loaded(LocalModelStatus {
+            state: "missing".into(),
+            detail: String::new(),
+            model: "supertonic-2".into(),
+            size_mb: 38,
+            version: None,
+            latest_version: "1.0.0".into(),
+            update_available: false,
+            update_error: None,
+        });
+        st.app.active_modal = Some(ActiveModal::Hush);
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        step(&mut rt, &mut clock);
+
+        assert_no_horizontal_overflow(&rt, "hush-modal-card", "Pippen missing owner");
+        assert!(has_key(&rt, "models-assistant-hero"));
+        assert!(has_key(&rt, "models-get-assistant-ready"));
+        assert!(has_key(&rt, "pippen-card"));
+        assert!(has_key(&rt, "pippen-setup"));
+
+        // Clicking "Get assistant ready" kicks off Hush setup first (step 1 of 2).
+        while rx.try_recv().is_ok() {}
+        click_key(&mut rt, "models-get-assistant-ready", &mut clock);
+        let cmds: Vec<BackendCommand> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::HushSetup)),
+            "Get assistant ready must start Hush setup first: {cmds:?}"
+        );
+
+        // Once Hush becomes ready, multi-step setup advances to Pippen voice!
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::HushStatusLoaded(Box::new(status(
+                "ready", "",
+            ))));
+        });
+        step(&mut rt, &mut clock);
+        let cmds: Vec<BackendCommand> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::PippenSetup)),
+            "Hush ready during Get assistant ready must advance to PippenSetup: {cmds:?}"
+        );
+
+        // Pippen installing progress shows explicit X of Y MB + % bar.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::PippenStatusLoaded(Box::new(
+                LocalModelStatus {
+                    state: "installing".into(),
+                    detail: "Downloading the voice: 18 of 38 MB…".into(),
+                    model: "supertonic-2".into(),
+                    size_mb: 38,
+                    version: None,
+                    latest_version: "1.0.0".into(),
+                    update_available: false,
+                    update_error: None,
+                },
+            )));
+        });
+        step(&mut rt, &mut clock);
+        assert!(has_text(&rt, "18 of 38 MB"));
+        assert!(has_text(&rt, "47%"));
+        assert_no_horizontal_overflow(&rt, "hush-modal-card", "Pippen installing");
+
+        // Pippen becomes ready -> finishes multi-step setup and enables spoken replies!
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::PippenStatusLoaded(Box::new(
+                LocalModelStatus {
+                    state: "ready".into(),
+                    detail: String::new(),
+                    model: "supertonic-2".into(),
+                    size_mb: 38,
+                    version: Some("1.0.0".into()),
+                    latest_version: "1.0.0".into(),
+                    update_available: false,
+                    update_error: None,
+                },
+            )));
+        });
+        step(&mut rt, &mut clock);
+        assert!(
+            rt.state.app.assistant_speak,
+            "Completing Get assistant ready with spoken replies must enable assistant_speak"
+        );
+        assert!(has_key(&rt, "models-assistant-try"));
+        assert!(has_key(&rt, "pippen-remove"));
+
+        // Arm & confirm Remove sends BackendCommand::PippenRemove.
+        while rx.try_recv().is_ok() {}
+        click_key(&mut rt, "pippen-remove", &mut clock);
+        assert!(has_key(&rt, "pippen-remove-confirm-yes"));
+        click_key(&mut rt, "pippen-remove-confirm-yes", &mut clock);
+        let cmds: Vec<BackendCommand> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            cmds.iter().any(|c| matches!(c, BackendCommand::PippenRemove)),
+            "Confirming Pippen remove must emit PippenRemove: {cmds:?}"
+        );
+
+        // Non-owner steerer sees read-only Pippen card (no setup/remove buttons).
+        rt.update(|s, _| {
+            s.app.user.role = "steerer".into();
+        });
+        step(&mut rt, &mut clock);
+        assert!(has_key(&rt, "pippen-card"));
+        assert!(!has_key(&rt, "pippen-remove"));
+        assert!(!has_key(&rt, "pippen-setup"));
+
+        // Viewer sees only read-only notices and no setup/remove/refresh actions.
+        rt.update(|s, _| {
+            s.app.user.role = "viewer".into();
+        });
+        step(&mut rt, &mut clock);
+        assert!(has_key(&rt, "pippen-read-only"));
+        assert!(!has_key(&rt, "pippen-setup"));
+        assert!(!has_key(&rt, "pippen-remove"));
+        assert!(!has_key(&rt, "hush-refresh"));
     }
 }

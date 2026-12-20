@@ -878,6 +878,12 @@ pub struct AppState {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    /// Whether Assistant mode (hold-to-talk voice overlay) is enabled on this device (`LocalPrefs::assistant_mode`).
+    pub assistant_mode: bool,
+    /// Whether Assistant mode speaks PiP's replies aloud via Pippen voice (`LocalPrefs::assistant_speak`).
+    pub assistant_speak: bool,
+    /// Custom hold-to-talk shortcut, or `None` for the platform default (`LocalPrefs::assistant_shortcut`).
+    pub assistant_shortcut: Option<crate::prefs::AssistantShortcut>,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -1130,6 +1136,9 @@ impl Default for AppState {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            assistant_mode: true,
+            assistant_speak: false,
+            assistant_shortcut: None,
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──

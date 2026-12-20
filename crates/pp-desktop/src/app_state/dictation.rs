@@ -79,6 +79,12 @@ pub struct DictationState {
 }
 
 impl DictationState {
+    /// Allocates a unique dictation session id shared between composer dictation and Assistant mode.
+    pub fn allocate_session_id(&mut self) -> u64 {
+        self.next_session_id = self.next_session_id.saturating_add(1);
+        self.next_session_id
+    }
+
     pub fn is_listening(&self) -> bool {
         matches!(self.phase, DictationPhase::Listening(_))
     }
@@ -459,6 +465,9 @@ impl DesktopState {
         // One dictation at a time: end any prior session first (`web/voice.js:312-315`).
         if self.dictation.active_session_id().is_some() {
             self.stop_dictation(true);
+        }
+        if self.assistant.dictation_session_id.is_some() {
+            self.cancel_assistant_hold(None);
         }
 
         let Some(edit) = self.edit_for_target(target) else {

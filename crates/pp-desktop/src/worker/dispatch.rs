@@ -417,7 +417,10 @@ async fn handle_command(
         | BackendCommand::HushSetTier { .. }
         | BackendCommand::LoadLocalClassifier
         | BackendCommand::SetupLocalClassifier
-        | BackendCommand::RemoveLocalClassifier) => {
+        | BackendCommand::RemoveLocalClassifier
+        | BackendCommand::LoadPippenStatus
+        | BackendCommand::PippenSetup
+        | BackendCommand::PippenRemove) => {
             super::cmd_hush::handle(client, emit, cmd).await?;
         }
         // ── lane: design ──────────────────────────────────────────────────
@@ -464,7 +467,13 @@ async fn handle_command(
         // Handled in the worker loop (`spawn/mod.rs`); they never reach this dispatcher.
         BackendCommand::StartDictation { .. }
         | BackendCommand::StopDictation { .. }
-        | BackendCommand::AbortDictation { .. } => {}
+        | BackendCommand::AbortDictation { .. }
+        | BackendCommand::AssistantAsk { .. }
+        | BackendCommand::StopAssistantTurn { .. }
+        | BackendCommand::AssistantPrepareSpeech
+        | BackendCommand::AssistantPrefetchSpeech { .. }
+        | BackendCommand::AssistantSpeak { .. }
+        | BackendCommand::AssistantStopSpeech => {}
         // ── lane: notify ──────────────────────────────────────────────────
         //    notify: add new items at the end of this lane.
         // ── end of notify lane header ──

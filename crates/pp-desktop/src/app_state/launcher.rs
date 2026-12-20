@@ -481,6 +481,7 @@ impl DesktopState {
                 self.dispatch(AppAction::LoadProviders);
             }
             "shortcuts" => self.app.active_modal = Some(ActiveModal::Shortcuts),
+            "assistant" => self.open_assistant(),
             "context-info" => self.app.active_modal = Some(ActiveModal::ContextInfo),
             "toggle-sidebar" => {
                 self.app.sidebar_folded = !self.app.sidebar_folded;

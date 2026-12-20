@@ -610,6 +610,24 @@ pub(crate) fn spawn_backend_worker_with_store(
                     let _ = ctrl_tx.send(crate::dictation::DictationControl::Abort);
                 }
             };
+            let mut assistant_turn_task: Option<(
+                u64,
+                watch::Sender<bool>,
+                tokio::task::JoinHandle<()>,
+            )> = None;
+            let stop_assistant_turn = |slot: &mut Option<(
+                u64,
+                watch::Sender<bool>,
+                tokio::task::JoinHandle<()>,
+            )>| {
+                if let Some((_, cancel_tx, handle)) = slot.take() {
+                    let _ = cancel_tx.send(true);
+                    handle.abort();
+                }
+            };
+            let mut speech_coordinator = crate::speech::SpeechCoordinator::new(Arc::new(
+                crate::speech::RuneAudioPlayback,
+            ));
             let mut spawned_child: Option<tokio::process::Child> = None;
             // The address of `spawned_child`, the process of a stale start (X-207).
             let mut spawned_url: Option<String> = None;
@@ -1016,6 +1034,8 @@ pub(crate) fn spawn_backend_worker_with_store(
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
                                 abort_dictation(&mut dictation_task);
+                                stop_assistant_turn(&mut assistant_turn_task);
+                                speech_coordinator.stop();
                                 server_app_owned.store(false, Ordering::Relaxed);
                                 connect_to!(url, token, choice, false, true);
                             }
@@ -1153,6 +1173,8 @@ pub(crate) fn spawn_backend_worker_with_store(
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
                                 abort_dictation(&mut dictation_task);
+                                stop_assistant_turn(&mut assistant_turn_task);
+                                speech_coordinator.stop();
                                 server_app_owned.store(false, Ordering::Relaxed);
                                 connect_to!(url, token, choice, false, true);
                             }
@@ -1223,6 +1245,8 @@ pub(crate) fn spawn_backend_worker_with_store(
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
                                     abort_dictation(&mut dictation_task);
+                                    stop_assistant_turn(&mut assistant_turn_task);
+                                    speech_coordinator.stop();
                                 }
                                 // X-251: a start whose result waits still runs.
                                 let running = start_runs(
@@ -1250,6 +1274,8 @@ pub(crate) fn spawn_backend_worker_with_store(
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
                                     abort_dictation(&mut dictation_task);
+                                    stop_assistant_turn(&mut assistant_turn_task);
+                                    speech_coordinator.stop();
                                     let choice = server_choice.next();
                                     server_app_owned.store(false, Ordering::Relaxed);
                                     connect_to!(url, token, choice, true, true);
@@ -1355,6 +1381,8 @@ pub(crate) fn spawn_backend_worker_with_store(
                                         stop_browser_frames(&mut browser_frames_task);
                                         stop_agy_polling(&mut agy_poll_task);
                                         abort_dictation(&mut dictation_task);
+                                        stop_assistant_turn(&mut assistant_turn_task);
+                                        speech_coordinator.stop();
                                     }
                                     leave_connection(keep, &mut sse_shutdown, &mut active_client);
 
@@ -1417,6 +1445,8 @@ pub(crate) fn spawn_backend_worker_with_store(
                                         stop_browser_frames(&mut browser_frames_task);
                                         stop_agy_polling(&mut agy_poll_task);
                                         abort_dictation(&mut dictation_task);
+                                        stop_assistant_turn(&mut assistant_turn_task);
+                                        speech_coordinator.stop();
                                     }
                                     leave_connection(keep, &mut sse_shutdown, &mut active_client);
 
@@ -1553,6 +1583,87 @@ pub(crate) fn spawn_backend_worker_with_store(
                                     abort_dictation(&mut dictation_task);
                                 }
                             }
+                            BackendCommand::AssistantAsk {
+                                turn_seq,
+                                text,
+                                request_id,
+                                visible,
+                            } => {
+                                stop_assistant_turn(&mut assistant_turn_task);
+                                let Some(client) = active_client.clone() else {
+                                    emit(BackendEvent::AssistantAskFailed {
+                                        turn_seq,
+                                        status: None,
+                                        error: "Not connected to a Pi Pocket server.".into(),
+                                    });
+                                    continue;
+                                };
+                                let (cancel_tx, cancel_rx) = watch::channel(false);
+                                let emit_turn = scope.emit.clone();
+                                let handle = tokio::spawn(super::cmd_assistant::run_assistant_turn(
+                                    turn_seq,
+                                    text,
+                                    request_id,
+                                    visible,
+                                    client,
+                                    cancel_rx,
+                                    emit_turn,
+                                ));
+                                assistant_turn_task = Some((turn_seq, cancel_tx, handle));
+                            }
+                            BackendCommand::StopAssistantTurn { turn_seq } => {
+                                if let Some((active_seq, _, _)) = assistant_turn_task.as_ref()
+                                    && (*active_seq == turn_seq || turn_seq == 0)
+                                {
+                                    stop_assistant_turn(&mut assistant_turn_task);
+                                }
+                            }
+                            BackendCommand::AssistantPrepareSpeech => {
+                                if let Some(client) = active_client.clone() {
+                                    speech_coordinator.handle(
+                                        client,
+                                        scope.emit.clone(),
+                                        crate::speech::SpeechCommand::Prepare,
+                                    );
+                                }
+                            }
+                            BackendCommand::AssistantPrefetchSpeech { text } => {
+                                if let Some(client) = active_client.clone() {
+                                    speech_coordinator.handle(
+                                        client,
+                                        scope.emit.clone(),
+                                        crate::speech::SpeechCommand::Prefetch { text },
+                                    );
+                                }
+                            }
+                            BackendCommand::AssistantSpeak {
+                                turn_seq,
+                                utterance_id,
+                                text,
+                                queue,
+                            } => {
+                                if let Some(client) = active_client.clone() {
+                                    speech_coordinator.handle(
+                                        client,
+                                        scope.emit.clone(),
+                                        crate::speech::SpeechCommand::Speak {
+                                            turn_seq,
+                                            utterance_id,
+                                            text,
+                                            queue,
+                                        },
+                                    );
+                                } else {
+                                    emit(BackendEvent::AssistantSpeechFailed {
+                                        turn_seq,
+                                        utterance_id,
+                                        error: "Not connected to a Pi Pocket server.".into(),
+                                    });
+                                }
+                            }
+                            BackendCommand::AssistantStopSpeech => {
+                                speech_coordinator.stop();
+                            }
                             BackendCommand::App(AppAction::SwitchSession(id)) => {
                                 switch_seq += 1;
                                 switch_session(
@@ -1575,6 +1686,8 @@ pub(crate) fn spawn_backend_worker_with_store(
                                 saved_connection = None;
                                 emit(BackendEvent::SavedServerChanged { url: None });
                                 abort_dictation(&mut dictation_task);
+                                stop_assistant_turn(&mut assistant_turn_task);
+                                speech_coordinator.stop();
                                 super::cmd_account::sign_out_worker(active_client.take(), sse_shutdown.take(), &sse_link, &shared_connection_id, &scope.emit, &scope.emit_server);
                             }
                             other => {
@@ -1634,6 +1747,8 @@ pub(crate) fn spawn_backend_worker_with_store(
             stop_browser_frames(&mut browser_frames_task);
             stop_agy_polling(&mut agy_poll_task);
             abort_dictation(&mut dictation_task);
+            stop_assistant_turn(&mut assistant_turn_task);
+            speech_coordinator.stop();
             if let Some(sd) = sse_shutdown.take() {
                 let _ = sd.send(true);
             }

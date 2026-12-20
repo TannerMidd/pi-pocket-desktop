@@ -87,6 +87,7 @@ fn launcher_action_supported(s: &DesktopState, id: &str) -> bool {
         "design" => server_feature_available(s, ServerFeature::DesignStudio),
         "agy-runs" | "agy-defaults" => server_feature_available(s, ServerFeature::Antigravity),
         "toggle-pip" => server_feature_available(s, ServerFeature::AssistantMode),
+        "assistant" => crate::app_state::assistant_enabled(s),
         "usage-spend" => server_feature_available(s, ServerFeature::Usage),
         "cleanup" => server_feature_available(s, ServerFeature::SessionCleanup),
         "classifier-hub" => crate::ext_ui::classifier_hub::classifier_hub_available(s),
@@ -145,6 +146,8 @@ pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<Lau
         let badge = localize_shortcut(spec.badge);
         let extra_keywords = match spec.id {
             "notifications" => "approvals chat finished alerts push",
+            "assistant" => "voice speak pippen hush hold to talk mic",
+            "pocket-models" => "hush pippen voice pulse nano dictation speech tts",
             _ => "",
         };
         let matches = q.is_empty()
@@ -674,6 +677,7 @@ fn action_icon(id: &str) -> &'static rune::Icon {
         "open-changes" | "toggle-changes" => &icons::DIFF,
         "chat-people" | "people-manage" | "invite" | "ask-someone" => &icons::USERS,
         "toggle-pip" => &icons::PIP,
+        "assistant" => &icons::MIC,
         "toggle-sidebar" => &icons::SIDEBAR,
         "toggle-peeks" => &icons::TILES,
         "toggle-thinking" => &icons::CPU,

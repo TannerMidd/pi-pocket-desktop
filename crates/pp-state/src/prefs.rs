@@ -759,6 +759,29 @@ impl Default for NotifyPrefs {
     }
 }
 
+/// Custom hold-to-talk shortcut for Assistant mode (`web/assistant-shortcut.js`, `LocalPrefs::assistant_shortcut`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantShortcut {
+    /// Physical key code name in DOM `KeyboardEvent.code` form (`"Space"`, `"KeyV"`, `"F2"`, etc.).
+    pub code: String,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub meta: bool,
+}
+
+impl AssistantShortcut {
+    /// `true` when the shortcut has a non-empty key code and at least one modifier key.
+    pub fn is_valid(&self) -> bool {
+        !self.code.trim().is_empty() && (self.ctrl || self.alt || self.shift || self.meta)
+    }
+}
+
 /// Persistent local desktop preferences saved to `~/.config/pi-pocket-rune/prefs.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -979,6 +1002,15 @@ pub struct LocalPrefs {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    /// Whether Assistant mode (hold-to-talk PiP voice overlay) is enabled on this device (`web/theme.js` `assistantMode`).
+    #[serde(default = "default_true")]
+    pub assistant_mode: bool,
+    /// Whether PiP speaks replies aloud via Pippen voice in Assistant mode (`web/theme.js` `assistantSpeak`).
+    #[serde(default)]
+    pub assistant_speak: bool,
+    /// Custom hold-to-talk shortcut for Assistant mode, or `None` for the platform default (`web/theme.js` `assistantShortcut`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_shortcut: Option<AssistantShortcut>,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -1131,6 +1163,9 @@ impl Default for LocalPrefs {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            assistant_mode: true,
+            assistant_speak: false,
+            assistant_shortcut: None,
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -2458,6 +2493,41 @@ mod tests {
         let sanitized = LocalPrefs::load_from(&path);
         assert_eq!(sanitized.pip_floating_size, None);
         assert_eq!(sanitized.code_ligatures, CodeLigaturesPref::On);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assistant_voice_prefs_roundtrip_and_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "pp-state-voice-prefs-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("prefs.json");
+
+        let defaults = LocalPrefs::default();
+        assert!(defaults.assistant_mode);
+        assert!(!defaults.assistant_speak);
+        assert!(defaults.assistant_shortcut.is_none());
+
+        let custom = LocalPrefs {
+            assistant_mode: false,
+            assistant_speak: true,
+            assistant_shortcut: Some(AssistantShortcut {
+                code: "KeyZ".into(),
+                ctrl: true,
+                alt: true,
+                shift: false,
+                meta: false,
+            }),
+            ..LocalPrefs::default()
+        };
+        custom.save_to(&path).expect("save voice prefs");
+        let loaded = LocalPrefs::load_from(&path);
+        assert!(!loaded.assistant_mode);
+        assert!(loaded.assistant_speak);
+        assert_eq!(loaded.assistant_shortcut, custom.assistant_shortcut);
 
         let _ = fs::remove_dir_all(&dir);
     }

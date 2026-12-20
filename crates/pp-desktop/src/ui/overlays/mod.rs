@@ -1,4 +1,5 @@
 pub(crate) mod appearance;
+mod assistant;
 mod branch_picker;
 pub(crate) mod connect;
 mod launcher;
@@ -207,9 +208,16 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
         owner_only: true,
     },
     ParityActionSpec {
+        id: "assistant",
+        title: "Assistant mode",
+        subtitle: "Talk to PiP with voice and optional spoken replies",
+        badge: "Voice",
+        owner_only: false,
+    },
+    ParityActionSpec {
         id: "pocket-models",
         title: "Pocket Models",
-        subtitle: "Local dictation (Hush) and Pulse Nano classifier",
+        subtitle: "Local dictation (Hush), Pippen voice, and Pulse Nano",
         badge: "Models",
         owner_only: false,
     },
@@ -234,7 +242,7 @@ pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> 
             ActiveModal::NewSession => push_new_session(&mut overlays, s, k, &t),
             ActiveModal::Connect => push_connect(&mut overlays, s, k, &t),
             ActiveModal::BranchPicker => push_branch_picker(&mut overlays, s, k, &t),
-            ActiveModal::Shortcuts => push_shortcuts(&mut overlays, k, &t),
+            ActiveModal::Shortcuts => push_shortcuts(&mut overlays, s, k, &t),
             ActiveModal::ContextInfo => {
                 overlays.push(crate::ui::sheets_settings::render_context_info_enhanced(
                     s, k,
@@ -408,6 +416,10 @@ pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> 
         push_launcher(&mut overlays, s, k, &t, geometry);
     }
 
+    if let Some(ov) = assistant::render_assistant_overlay(s, k) {
+        overlays.push(ov);
+    }
+
     overlays
 }
 
@@ -490,6 +502,9 @@ pub(crate) fn run_parity_or_named_action(st: &mut DesktopState, action_id: &str)
         }
         "classifier-hub" => {
             crate::ext_ui::classifier_hub::open_classifier_hub(st);
+        }
+        "assistant" => {
+            st.open_assistant();
         }
         "pocket-models" => {
             crate::ui::sheets_extensions::open_pocket_models_sheet(st);

@@ -38,6 +38,7 @@ struct MenuAccess {
     browser_available: bool,
     triggers_available: bool,
     pip_available: bool,
+    assistant_available: bool,
     design_available: bool,
     agy_available: bool,
     cleanup_available: bool,
@@ -116,6 +117,7 @@ impl MenuAccess {
         let triggers_available = extension_available(s, "triggers");
         let pip_available =
             s.app.server_meta.pip && server_feature_available(s, ServerFeature::AssistantMode);
+        let assistant_available = crate::app_state::assistant_enabled(s);
         let design_available = server_feature_available(s, ServerFeature::DesignStudio);
         let agy_available = server_feature_available(s, ServerFeature::Antigravity);
         let cleanup_available = server_feature_available(s, ServerFeature::SessionCleanup);
@@ -145,6 +147,7 @@ impl MenuAccess {
             browser_available,
             triggers_available,
             pip_available,
+            assistant_available,
             design_available,
             agy_available,
             cleanup_available,
@@ -384,6 +387,14 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
             "Meta-assistant side panel",
         );
     }
+    if access.assistant_available {
+        push_act(
+            &mut rows,
+            "assistant",
+            "Assistant mode".to_string(),
+            "Voice conversation with PiP",
+        );
+    }
     if access.is_session && access.can_start && !access.released {
         push_act(
             &mut rows,
@@ -493,11 +504,19 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
             "API keys, OAuth & custom endpoints",
         );
     }
+    if !access.has_session && access.assistant_available {
+        push_act(
+            &mut rows,
+            "assistant",
+            "Assistant mode",
+            "Voice conversation with PiP",
+        );
+    }
     push_act(
         &mut rows,
         "pocket-models",
         "Pocket Models",
-        "Local dictation (Hush) & Pulse Nano",
+        "Local dictation (Hush), Pippen voice & Pulse Nano",
     );
     if access.usage_available {
         push_act(

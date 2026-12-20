@@ -89,6 +89,10 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
             "appearance reading look palette font layout motion device",
         ),
         category_entry(
+            SettingsSection::Assistant,
+            "assistant voice speech pippen hush shortcut hold to talk spoken replies device",
+        ),
+        category_entry(
             SettingsSection::Models,
             "models default auto-compact auto compact classifier subagents server",
         ),
@@ -399,6 +403,38 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
         "message box buttons composer order hide show reset",
         "appearance-composer-toggle-core-plan",
     ));
+
+    // Assistant & Voice (device-local).
+    out.push(SearchEntry::new(
+        SettingsSection::Assistant,
+        "Assistant mode",
+        "Talk to PiP with the hold-to-talk shortcut or the Assistant overlay.",
+        "assistant mode voice pip hold to talk mic",
+        "settings-assistant-mode",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Assistant,
+        "Hold-to-talk shortcut",
+        "Custom key chord to hold anywhere in the app and speak to PiP.",
+        "shortcut hotkey keybinding hold to talk voice assistant",
+        "settings-assistant-shortcut",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Assistant,
+        "Spoken replies",
+        "Read PiP's replies aloud using Pippen voice on this server.",
+        "spoken replies tts pippen voice speech audio",
+        "settings-assistant-speak",
+    ));
+    if crate::ui::boards::can_steer(s) {
+        out.push(SearchEntry::new(
+            SettingsSection::Assistant,
+            "Pocket Models voice setup",
+            "Set up Hush dictation and Pippen voice on this server.",
+            "pocket models hush pippen voice dictation setup",
+            "settings-assistant-setup",
+        ));
+    }
 
     // Auto-Compact & Models (server; feature gates and real data).
     if server_feature_available(s, ServerFeature::ModelAutoCompact) {

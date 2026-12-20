@@ -91,7 +91,7 @@ pub fn render_parity_overlay(s: &DesktopState, k: &Kit, geometry: OverlayGeometr
 
     match ov {
         Overlay::ModelPicker => push_model_picker(&mut overlays, s, k, &t, geometry),
-        Overlay::Shortcuts => push_shortcuts(&mut overlays, k, &t),
+        Overlay::Shortcuts => push_shortcuts(&mut overlays, s, k, &t),
         Overlay::Find => push_find(&mut overlays, s, k, &t),
         Overlay::MessageActions { entry_id } => {
             push_message_actions(&mut overlays, s, *entry_id, k, &t);

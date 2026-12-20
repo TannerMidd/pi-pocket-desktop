@@ -1,3 +1,4 @@
+mod assistant;
 mod auto_compact;
 mod classifier;
 mod default_model;
@@ -17,6 +18,7 @@ use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 
+pub(crate) use self::assistant::render_assistant_pane;
 pub(crate) use self::default_model::apply_default_model;
 
 /// Real Auto-Compact & Models pane body for the unified Settings workspace.

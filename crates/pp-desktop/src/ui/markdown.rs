@@ -1421,7 +1421,10 @@ pub fn md_ctx(s: &DesktopState, conv: Option<ConversationId>, k: &Kit) -> MdCtx 
 /// Opens the session that a `/s/<id>` link names, when this server has it.
 fn open_session_link(st: &mut DesktopState, id: &str) {
     match id.parse::<ConversationId>() {
-        Ok(id) if st.app.session_by_id(id).is_some() => st.select_session(id),
+        Ok(id) if st.app.session_by_id(id).is_some() => {
+            st.close_assistant();
+            st.select_session(id);
+        }
         _ => st
             .app
             .push_notice("error", format!("Session {id} is not on this server.")),

@@ -446,10 +446,15 @@ fn render_module_inspector(
                     .grow(1.0)
                     .flow(),
             );
-        if port.module == "hush" {
+        if port.module == "hush" || port.module == "pippen-voice" {
+            let btn_label = if port.module == "hush" {
+                "Open Hush"
+            } else {
+                "Open Pocket Models"
+            };
             native_row = native_row.child(primary_button(
                 format!("ext-open-native-{}", m.file),
-                "Open Hush",
+                btn_label,
                 k,
                 t,
                 |st| {
