@@ -1,3 +1,5 @@
+mod codex;
+
 use std::collections::{HashMap, HashSet};
 
 use pp_protocol::ConversationId;
@@ -53,6 +55,7 @@ pub enum UsageRefreshNote {
 /// and expanded team cards).
 #[derive(Debug, Default)]
 pub struct UsageSpendUiState {
+    codex: codex::ReportState,
     pub editing: Option<SpendEditTarget>,
     pub saving: bool,
     pub error: Option<String>,
@@ -143,6 +146,9 @@ impl DesktopState {
     /// a one-shot auto-refresh of refreshable subscription providers once the snapshot lands.
     pub fn open_usage_spend_modal(&mut self) {
         self.app.active_modal = Some(ActiveModal::UsageSpend);
+        if !matches!(self.usage_spend_ui.codex, codex::ReportState::Loading(_)) {
+            self.usage_spend_ui.codex = Default::default();
+        }
         self.load_usage_snapshot(true);
         self.dispatch(AppAction::LoadSpend);
     }
@@ -678,6 +684,10 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
     );
 
     let mut content = col().w_full().min_w(0.0).px(28.0).py(24.0).gap(20.0);
+
+    if let Some(section) = codex::section(s, k, &t) {
+        content = content.child(section);
+    }
 
     // --- Section 1: Provider Rate-Limit Windows ---
     let section_subtitle = if refreshing {
@@ -2517,6 +2527,217 @@ mod b212e_tests {
             ]
         }))
         .expect("populated subscription snapshot")
+    }
+
+    fn codex_hello(role: &str, module: &str) -> BackendEvent {
+        let hello = serde_json::from_value(json!({
+            "connection": "remote-1",
+            "user": {"id":"u-owner", "name":"Alice", "role":role},
+            "server": {"ui":[{"module": module}]}
+        }))
+        .unwrap();
+        BackendEvent::Server(ServerEvent::Hello(Box::new(hello)))
+    }
+
+    fn codex_reply(request_id: uuid::Uuid) -> BackendEvent {
+        BackendEvent::CodexUsageLoaded {
+            request_id,
+            result: Ok(pp_protocol::types::CodexUsage {
+                at: 1_797_500_000_000,
+                limits: serde_json::from_value(json!([
+                    {"label":"5 hours", "percent":23, "level":"ok", "resetsAt":"2026-12-20T10:30:00.000Z"},
+                    {"label":"Model X, Week", "percent":91, "level":"critical"}
+                ]))
+                .unwrap(),
+            }),
+        }
+    }
+
+    fn codex_request(
+        rx: &mut mpsc::UnboundedReceiver<BackendCommand>,
+        expect_fresh: bool,
+    ) -> uuid::Uuid {
+        let mut requests = drain_cmds(rx).into_iter().filter_map(|cmd| match cmd {
+            BackendCommand::LoadCodexUsage {
+                connection,
+                request_id,
+                fresh,
+            } => {
+                assert_eq!(fresh, expect_fresh);
+                assert_eq!(connection, "remote-1");
+                Some(request_id)
+            }
+            _ => None,
+        });
+        let request = requests.next().expect("one Codex request");
+        assert!(requests.next().is_none());
+        request
+    }
+
+    #[test]
+    fn codex_usage_requires_explicit_intent_and_keeps_provider_accounts_separate() {
+        for size in [(860.0, 560.0), (1440.0, 900.0)] {
+            let (mut rt, mut rx) = run_usage("owner", "u-owner", size);
+            rt.update(|s, _| {
+                s.app.connection = pp_state::ConnectionStatus::Connected {
+                    url: "https://remote.example".into(),
+                };
+                s.take_backend_event(codex_hello("owner", "subscription-usage"));
+                s.open_usage_spend_modal();
+                s.app.usage_snapshot = Some(serde_json::from_value(json!({
+                    "at": 1_797_500_000_000_u64,
+                    "providers": [
+                        {"id":"openai", "name":"OpenAI", "kind":"key", "status":"reported",
+                         "windows":[{"id":"api", "label":"API window", "left":34}]},
+                        {"id":"openai-codex", "name":"Pi Codex", "kind":"subscription", "status":"no-data"}
+                    ]
+                })).unwrap());
+                s.take_backend_event(BackendEvent::UsageLoaded);
+            });
+            let mut clock = 1.0;
+            rt.frame(clock);
+            let button = find_el(&rt, "usage-codex-check");
+            assert_eq!(button.role, "button");
+            assert!(button.focusable && button.target[3] >= 36.0);
+            assert_eq!(button.accessible_name.as_deref(), Some("Check limits"));
+            assert!(
+                !drain_cmds(&mut rx)
+                    .iter()
+                    .any(|cmd| matches!(cmd, BackendCommand::LoadCodexUsage { .. }))
+            );
+            for _ in 0..10 {
+                key_press(&mut rt, Key::Tab, &mut clock);
+                if rt.presented_focus_key() == Some("usage-codex-check") {
+                    break;
+                }
+            }
+            assert_eq!(rt.presented_focus_key(), Some("usage-codex-check"));
+            key_press(&mut rt, Key::Enter, &mut clock);
+            assert!(find_el(&rt, "usage-codex-check").disabled);
+            let id = codex_request(&mut rx, false);
+            rt.update(|s, _| s.take_backend_event(codex_reply(id)));
+            clock += 0.5;
+            rt.frame(clock);
+            let texts = collect_texts(&rt);
+            for label in [
+                "ChatGPT (Codex CLI)",
+                "Model X, Week",
+                "23% used",
+                "91% used",
+                "Resets 2026-12-20 10:30 UTC",
+                "Refresh limits",
+                "API window",
+                "66% used",
+                "Pi Codex",
+                "No usage yet. Updates after next request.",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t == label),
+                    "missing {label}: {texts:?}"
+                );
+            }
+            assert!(!texts.iter().any(|t| t == "77% used"));
+            let elements = rt.elements();
+            let index = elements
+                .iter()
+                .position(|e| e.key.as_deref() == Some("usage-codex-bar-0"))
+                .unwrap();
+            let fill = elements.iter().find(|e| e.parent == Some(index)).unwrap();
+            assert!((fill.rect[2] / elements[index].rect[2] - 0.23).abs() < 0.01);
+            assert_no_horizontal_overflow(&rt, "usage-spend-panel", "Codex and Pi usage");
+            click_key(&mut rt, "usage-codex-check", &mut clock);
+            let second = codex_request(&mut rx, true);
+            rt.update(|s, _| {
+                s.take_backend_event(BackendEvent::CodexUsageLoaded {
+                    request_id: second,
+                    result: Err("Could not load ChatGPT limits. Try again."),
+                });
+            });
+            rt.frame(clock + 0.5);
+            let texts = collect_texts(&rt);
+            assert!(texts.iter().any(|t| t == "Try again"));
+            assert!(!texts.iter().any(|t| t == "23% used"));
+        }
+    }
+
+    #[test]
+    fn codex_usage_requires_owner_and_enabled_module_and_handles_offline() {
+        let (mut rt, mut rx) = run_usage("owner", "u-owner", (900.0, 700.0));
+        rt.update(|s, _| {
+            s.app.connection = pp_state::ConnectionStatus::Connected {
+                url: "https://remote.example".into(),
+            };
+        });
+        for (i, (role, module)) in [
+            ("viewer", "subscription-usage"),
+            ("owner", "other-subscription-usage"),
+            ("owner", "subscription-usage"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rt.update(|s, _| {
+                s.take_backend_event(codex_hello(role, module));
+                if i == 2 {
+                    let ext = serde_json::from_value(json!({
+                        "modules":[{"file":"subscription-usage.ts", "enabled":false}]
+                    }))
+                    .unwrap();
+                    s.take_backend_event(BackendEvent::Server(ServerEvent::ExtensionsLoaded(ext)));
+                }
+            });
+            rt.frame(1.0 + i as f64);
+            assert!(
+                !collect_texts(&rt)
+                    .iter()
+                    .any(|t| t == "ChatGPT (Codex CLI)")
+            );
+        }
+        rt.update(|s, _| {
+            s.app.extensions = None;
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Disconnected {
+                reason: String::new(),
+            }));
+        });
+        rt.frame(5.0);
+        assert!(find_el(&rt, "usage-codex-check").disabled);
+        assert!(
+            !drain_cmds(&mut rx)
+                .iter()
+                .any(|cmd| matches!(cmd, BackendCommand::LoadCodexUsage { .. }))
+        );
+    }
+
+    #[test]
+    fn codex_usage_drops_late_replies_on_removal_switch_and_sign_out() {
+        for change in ["remove", "switch", "sign out"] {
+            let (mut rt, mut rx) = run_usage("owner", "u-owner", (900.0, 700.0));
+            rt.update(|s, _| {
+                s.app.server_url = "https://remote.example".into();
+                s.app.connection = pp_state::ConnectionStatus::Connected {
+                    url: s.app.server_url.clone(),
+                };
+                s.take_backend_event(codex_hello("owner", "subscription-usage"));
+            });
+            let mut clock = 1.0;
+            rt.frame(clock);
+            click_key(&mut rt, "usage-codex-check", &mut clock);
+            let id = codex_request(&mut rx, false);
+            rt.update(|s, _| {
+                match change {
+                    "remove" => s.take_backend_event(codex_hello("owner", "other")),
+                    "switch" => {
+                        s.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+                            url: "https://other.example".into(),
+                        }))
+                    }
+                    _ => s.complete_sign_out(),
+                }
+                assert!(matches!(s.usage_spend_ui.codex, codex::ReportState::Idle));
+                s.take_backend_event(codex_reply(id));
+                assert!(matches!(s.usage_spend_ui.codex, codex::ReportState::Idle));
+            });
+        }
     }
 
     #[test]

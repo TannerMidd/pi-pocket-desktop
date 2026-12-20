@@ -1,5 +1,23 @@
 use super::*;
 
+/// The server's Codex CLI sign-in, not a Pi provider or a Pi usage window.
+#[derive(Debug, Clone)]
+pub struct CodexUsage {
+    pub at: u64,
+    pub limits: Vec<CodexLimit>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexLimit {
+    pub label: String,
+    /// Used, not remaining.
+    pub percent: f64,
+    pub resets_at: Option<String>,
+    #[serde(default)]
+    pub level: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionCommandInfo {
