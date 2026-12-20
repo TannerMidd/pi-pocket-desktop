@@ -14,6 +14,15 @@ pub(crate) fn kit_focus_ring(el: El, k: &Kit) -> El {
     k.focus_ring(el, fr.width, fr.offset)
 }
 
+/// Kit focus ring drawn flush inside the control edge, for rows that fill a clipped card.
+pub(crate) fn kit_focus_ring_inset(el: El, k: &Kit) -> El {
+    let fr = k
+        .metrics
+        .focus_ring
+        .unwrap_or_else(|| FocusRingMetrics::kit(k));
+    k.focus_ring(el, fr.width, -fr.width)
+}
+
 /// Wraps a sheet button visual `El` with button semantics (`role="button"`, accessible name,
 /// keyboard focus with the kit focus ring, Return and Space activation, and disabled handling)
 /// without changing its rest-state appearance.
@@ -89,6 +98,27 @@ pub(crate) fn sheet_toggle_tx(
         .label(label)
         .press_on_return(true)
         .on_toggle_tx(on_toggle);
+    if let Some(desc) = description {
+        toggle = toggle.description(desc);
+    }
+    toggle.build()
+}
+
+/// Toggle with an inset focus ring, for flush rows inside a clipped settings card.
+pub(crate) fn sheet_toggle_inset(
+    content: El,
+    label: impl Into<String>,
+    description: Option<&str>,
+    active: bool,
+    k: &Kit,
+    on_toggle: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let content =
+        kit_focus_ring_inset(content.motion(motion::control()).cursor(Cursor::Pointer).hit(), k);
+    let mut toggle = headless::Toggle::new(active, content)
+        .label(label)
+        .press_on_return(true)
+        .on_toggle(on_toggle);
     if let Some(desc) = description {
         toggle = toggle.description(desc);
     }
@@ -464,7 +494,7 @@ pub(crate) fn settings_toggle_row(
     if !last {
         body = body.border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
     }
-    sheet_toggle(body, title, Some(desc), on, k, on_toggle)
+    sheet_toggle_inset(body, title, Some(desc), on, k, on_toggle)
 }
 
 /// A segmented settings row inside a flush hairline list.

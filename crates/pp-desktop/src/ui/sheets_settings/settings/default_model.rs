@@ -10,7 +10,7 @@ use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::super::widgets::{
-    badge_pill, choice_pill, compact_icon_btn, danger_icon_btn, format_tokens, sheet_toggle,
+    badge_pill, choice_pill, compact_icon_btn, danger_icon_btn, format_tokens, sheet_toggle_inset,
 };
 
 const DEFAULT_THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
@@ -121,6 +121,7 @@ fn close_default_model_picker(st: &mut DesktopState, tx: &mut rune::Tx) {
     st.settings_ws.default_model_open = false;
     st.settings_ws.default_model_filter.clear();
     tx.focus("settings-default-model-picker", true);
+    tx.scroll_into_view_in("settings-workspace-scroll", "settings-default-model-picker");
 }
 
 fn toggle_default_model_picker(st: &mut DesktopState, tx: &mut rune::Tx) {
@@ -130,7 +131,11 @@ fn toggle_default_model_picker(st: &mut DesktopState, tx: &mut rune::Tx) {
         st.settings_ws.default_model_open = true;
         st.settings_ws.default_model_filter.clear();
         tx.focus("settings-default-model-filter", true);
-        tx.scroll_into_view_in("settings-workspace-scroll", "settings-default-model-drawer");
+        tx.instant();
+        tx.scroll_center_unless_visible_in(
+            "settings-workspace-scroll",
+            "settings-default-model-controls",
+        );
     }
 }
 
@@ -298,6 +303,7 @@ fn render_default_model_drawer(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         close_default_model_picker,
     );
     let header = row()
+        .key("settings-default-model-header")
         .w_full()
         .min_w(0.0)
         .gap(8.0)
@@ -334,6 +340,7 @@ fn render_default_model_drawer(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         .child(filter_input);
 
     let mut controls = col()
+        .key("settings-default-model-controls")
         .w_full()
         .min_w(0.0)
         .gap(10.0)
@@ -489,7 +496,7 @@ fn render_default_model_drawer(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         "No default set: falls back to project default, last picked, then Pi's global default."
     };
     let done_body = row()
-        .key("settings-default-model-done")
+        .key("settings-default-model-close-picker")
         .min_h(36.0)
         .px(13.0)
         .py(6.0)
@@ -499,21 +506,26 @@ fn render_default_model_drawer(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         .motion(crate::ui::motion::control())
         .hover_fill(t.brand_fill_hover)
         .press_fill(t.brand_fill_pressed)
-        .child(text("Done").font(k.ty.ui_medium).color(t.brand_fill_ink));
+        .child(text("Close picker").font(k.ty.ui_medium).color(t.brand_fill_ink));
     let done = crate::ui::sheets_settings::widgets::sheet_button_tx(
         done_body,
-        "Done",
+        "Close picker",
         false,
         k,
         close_default_model_picker,
     );
     let drawer_footer = row()
+        .key("settings-default-model-footer")
         .w_full()
         .min_w(0.0)
         .gap(10.0)
+        .pt(8.0)
         .items_center()
         .justify_between()
         .flex_wrap()
+        .fill(t.card)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .sticky_bottom(0.0)
         .child(
             text(footer_note)
                 .font(k.ty.caption())
@@ -636,7 +648,7 @@ fn render_default_model_row(
                 ),
         )
         .child(badges.a11y_hidden());
-    sheet_toggle(
+    sheet_toggle_inset(
         body,
         format!("{display_name} ({}/{})", m.provider, m.id),
         None,

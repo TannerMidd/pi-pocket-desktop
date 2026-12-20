@@ -4,7 +4,7 @@ use rune_kit::Kit;
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle_inset};
 
 // ---------------------------------------------------------------------------
 // Notifications settings pane (`web/notify.js:185-359`, P-165, owner decision A6)
@@ -99,7 +99,7 @@ fn toggle_setting_row(
         content = content.border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
     }
 
-    sheet_toggle(content, title, Some(desc), on, k, on_toggle)
+    sheet_toggle_inset(content, title, Some(desc), on, k, on_toggle)
 }
 
 fn hairline_list(children: Vec<El>, t: &PocketTokens) -> El {
@@ -391,7 +391,7 @@ mod b221c_tests {
                     color,
                     ..
                 } if (*width - 2.0).abs() < 0.05
-                    && (*offset - 2.0).abs() < 0.05
+                    && ((*offset - 2.0).abs() < 0.05 || (*offset + 2.0).abs() < 0.05)
                     && color_close(*color, ring_color)
             )
         })

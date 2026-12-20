@@ -164,9 +164,15 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
     }
 
     let palette_grid = render_palette_grid(s, is_desktop_theme, desktop_name, k, t);
-    let layout_controls = render_layout_controls(s, k, t);
-    let conversation_controls = render_conversation_controls(s, k, t);
-    let quote_controls = render_quote_controls(s, k, t);
+    let mut layout_controls = render_layout_controls(s, k, t);
+    let more_layout_controls = layout_controls.split_off(4);
+    let mut conversation_controls = render_conversation_controls(s, k, t);
+    let conversation_extras = conversation_controls.split_off(3);
+    let mut quote_controls = render_quote_controls(s, k, t);
+    let mut quote_principal = Vec::new();
+    if !quote_controls.is_empty() {
+        quote_principal.push(quote_controls.remove(0));
+    }
 
     let list_container = |children: Vec<El>| -> El {
         col()
@@ -181,13 +187,17 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
     };
 
     let mut conversation_and_quotes = conversation_controls;
-    conversation_and_quotes.push(
-        col()
-            .key("appearance-quotes-section")
-            .w_full()
-            .min_w(0.0)
-            .children(quote_controls),
-    );
+    conversation_and_quotes.extend(quote_principal);
+    if !quote_controls.is_empty() {
+        conversation_and_quotes.push(
+            col()
+                .key("appearance-quotes-section")
+                .w_full()
+                .min_w(0.0)
+                .children(quote_controls),
+        );
+    }
+    conversation_and_quotes.extend(conversation_extras);
 
     col()
         .key("appearance-pane")
@@ -232,6 +242,43 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
                 )
                 .child(look_grid),
         )
+        .child(
+            col()
+                .key("appearance-layout-section")
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .child(text("LAYOUT & MOTION").font(k.ty.ui_medium).color(t.muted))
+                .child(list_container(layout_controls)),
+        )
+        .child(
+            col()
+                .key("appearance-conversation-section")
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .child(
+                    text("CONVERSATION & QUOTES")
+                        .key("appearance-quotes-heading")
+                        .font(k.ty.ui_medium)
+                        .color(t.muted),
+                )
+                .child(list_container(conversation_and_quotes)),
+        )
+        .child(
+            col()
+                .key("appearance-display-section")
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .child(
+                    text("DISPLAY & WORKSPACE")
+                        .key("appearance-display-heading")
+                        .font(k.ty.ui_medium)
+                        .color(t.muted),
+                )
+                .child(list_container(more_layout_controls)),
+        )
         .children(self::themes::render_server_themes(s, k, t))
         .child(
             col()
@@ -259,29 +306,6 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
                         ),
                 )
                 .child(palette_grid),
-        )
-        .child(
-            col()
-                .key("appearance-layout-section")
-                .w_full()
-                .min_w(0.0)
-                .gap(10.0)
-                .child(text("LAYOUT & MOTION").font(k.ty.ui_medium).color(t.muted))
-                .child(list_container(layout_controls)),
-        )
-        .child(
-            col()
-                .key("appearance-conversation-section")
-                .w_full()
-                .min_w(0.0)
-                .gap(10.0)
-                .child(
-                    text("CONVERSATION & QUOTES")
-                        .key("appearance-quotes-heading")
-                        .font(k.ty.ui_medium)
-                        .color(t.muted),
-                )
-                .child(list_container(conversation_and_quotes)),
         )
         .child(self::status_items::render_status_items_section(s, k, t))
         .child(self::composer_items::render_composer_items_section(s, k, t))
@@ -374,8 +398,12 @@ mod t75_tests {
         assert_eq!(theme.spec.bg, 0x211e1b, "Lantern's folder colors apply");
 
         // B3-29b server theme palette choice still works and keeps the Lantern look.
+        rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", "server-theme-cat"));
+        rt.frame(3.4);
         rt.click("server-theme-cat");
         rt.frame(3.5);
+        rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", "server-theme-use-cat"));
+        rt.frame(3.9);
         rt.click("server-theme-use-cat");
         rt.frame(4.0);
         assert_eq!(rt.state.app.look, ThemeLook::Lantern);
@@ -383,12 +411,16 @@ mod t75_tests {
         assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x1e1e2e);
 
         // Clicking the already-active Lantern look is a no-op (keeps the chosen palette).
+        rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", "look-card-lantern"));
+        rt.frame(4.9);
         rt.click("look-card-lantern");
         rt.frame(5.0);
         assert_eq!(rt.state.app.look, ThemeLook::Lantern);
         assert_eq!(rt.state.theme_id, "cat");
 
         // Switching to Pocket (which has no folder colors) keeps the B3-29b palette.
+        rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", "look-card-pocket"));
+        rt.frame(5.9);
         rt.click("look-card-pocket");
         rt.frame(6.0);
         assert_eq!(rt.state.app.look, ThemeLook::Pocket);
@@ -699,8 +731,12 @@ mod t80_tests {
         );
 
         // 5. Applying via the server theme row's "Use this look" button also works.
+        rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", "server-theme-gallery-look"));
+        rt.frame(4.4);
         rt.click("server-theme-gallery-look");
         rt.frame(4.5);
+        rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", "server-theme-use-gallery-look"));
+        rt.frame(4.9);
         rt.click("server-theme-use-gallery-look");
         rt.frame(5.0);
         assert_eq!(

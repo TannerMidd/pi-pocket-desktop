@@ -904,10 +904,15 @@ mod b329b_tests {
             assert!(has_key(&rt, &format!("pal-card-{id}")), "a card for the palette `{id}`");
         }
         assert_no_horizontal_overflow(&rt, "server-themes", "server theme rows");
+        let click_visible = |rt: &mut Runtime<DesktopState>, key: &str| {
+            rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", key));
+            rt.frame(0.5);
+            rt.click(key);
+        };
 
-        rt.click("server-theme-cat");
+        click_visible(&mut rt, "server-theme-cat");
         assert_eq!(rt.state.theme_ui.open.as_deref(), Some("cat"));
-        rt.click("server-theme-use-cat");
+        click_visible(&mut rt, "server-theme-use-cat");
         assert_eq!(rt.state.theme_id, "cat");
         let theme = PocketTheme::from_state(&rt.state);
         assert_eq!(theme.spec.bg, 0x1e1e2e, "the theme's dark colors are in use");
@@ -931,11 +936,6 @@ mod b329b_tests {
         );
 
         // The owner's tools of a theme of their own: Duplicate, Edit with Pi, Remove, and fonts.
-        let click_visible = |rt: &mut Runtime<DesktopState>, key: &str| {
-            rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", key));
-            rt.frame(0.5);
-            rt.click(key);
-        };
         click_visible(&mut rt, "server-theme-reader");
         for key in [
             "server-theme-use-reader",
@@ -993,6 +993,8 @@ mod b329b_tests {
         drain(&mut rx);
         let mut rt = run(st);
         assert!(has_key(&rt, "theme-default-tools"));
+        rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", "theme-default-use"));
+        rt.frame(1.0);
         rt.click("theme-default-use");
         let sent = drain(&mut rx);
         assert!(
@@ -1145,14 +1147,21 @@ mod t80_tests {
     }
 
     #[inline(never)]
+    fn click_visible(rt: &mut Runtime<DesktopState>, key: &str) {
+        rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", key));
+        rt.frame(0.5);
+        rt.click(key);
+    }
+
+    #[inline(never)]
     fn scenario_duplicate_default_cancel_and_custom_name() {
         let (st, mut rx) = make_state();
         let mut rt = run(st);
         drain(&mut rx);
 
-        rt.click("server-theme-reader");
+        click_visible(&mut rt, "server-theme-reader");
         rt.frame(2.5);
-        rt.click("server-theme-duplicate-reader");
+        click_visible(&mut rt, "server-theme-duplicate-reader");
         rt.frame(3.0);
 
         let sent_immediately = drain(&mut rx);
@@ -1172,7 +1181,7 @@ mod t80_tests {
         assert_no_horizontal_overflow(&rt, "server-themes", "duplicate name form");
 
         // Cancel closes the form without sending DuplicateTheme.
-        rt.click("server-theme-duplicate-cancel-reader");
+        click_visible(&mut rt, "server-theme-duplicate-cancel-reader");
         rt.frame(3.5);
         assert!(
             !has_key(&rt, "server-theme-duplicate-input-reader"),
@@ -1186,9 +1195,9 @@ mod t80_tests {
         );
 
         // Re-open Duplicate and save default `My Reader`.
-        rt.click("server-theme-duplicate-reader");
+        click_visible(&mut rt, "server-theme-duplicate-reader");
         rt.frame(4.0);
-        rt.click("server-theme-duplicate-save-reader");
+        click_visible(&mut rt, "server-theme-duplicate-save-reader");
         rt.frame(4.5);
         let sent_default = drain(&mut rx);
         assert!(
@@ -1211,9 +1220,9 @@ mod t80_tests {
         let mut rt = run(st);
         drain(&mut rx);
 
-        rt.click("server-theme-reader");
+        click_visible(&mut rt, "server-theme-reader");
         rt.frame(2.5);
-        rt.click("server-theme-duplicate-reader");
+        click_visible(&mut rt, "server-theme-duplicate-reader");
         rt.frame(3.0);
 
         // Select all & clear -> blank name must disable Save and send nothing.
@@ -1235,7 +1244,7 @@ mod t80_tests {
             save_el.disabled,
             "X-179: Save button must be disabled when name is empty"
         );
-        rt.click("server-theme-duplicate-save-reader");
+        click_visible(&mut rt, "server-theme-duplicate-save-reader");
         rt.frame(4.0);
         assert!(
             !drain(&mut rx)
@@ -1251,7 +1260,7 @@ mod t80_tests {
             mods: Mods::NONE,
         });
         rt.frame(4.5);
-        rt.click("server-theme-duplicate-save-reader");
+        click_visible(&mut rt, "server-theme-duplicate-save-reader");
         rt.frame(5.0);
         let sent_clamped = drain(&mut rx);
         let expected_60 = "A".repeat(60);

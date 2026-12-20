@@ -99,6 +99,7 @@ pub(crate) fn handle_settings_workspace_escape(st: &mut DesktopState, tx: &mut T
         st.settings_ws.default_model_open = false;
         st.settings_ws.default_model_filter.clear();
         tx.focus("settings-default-model-picker", true);
+        tx.scroll_into_view_in(SCROLL_KEY, "settings-default-model-picker");
         return true;
     }
     if !st.settings_ws.search_query().is_empty() {
@@ -500,7 +501,6 @@ fn render_sidebar(
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .pocket_scroll_bar(k)
         .child(
             col()
                 .key("settings-workspace-nav")
@@ -541,7 +541,8 @@ fn render_sidebar(
                         .child(tabs.remove(0))
                         .child(tabs.remove(0)),
                 ),
-        );
+        )
+        .pocket_scroll_bar(k);
     let nav = col()
         .key("settings-nav-tablist")
         .w_full()

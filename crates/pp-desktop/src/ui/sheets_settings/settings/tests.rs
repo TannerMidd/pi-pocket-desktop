@@ -290,7 +290,7 @@ fn b112d_p161_default_model_choose_sets_thinking_and_clears() {
     );
 
     // Close picker back to Server Settings (scroll position stays at Default Model)
-    rt.click("settings-default-model-done");
+    rt.click("settings-default-model-close-picker");
     settle(&mut rt, 10.0);
     assert!(has_key(&rt, "settings-workspace-panel"));
     assert!(!has_key(&rt, "settings-default-model-modal-panel"));
@@ -343,7 +343,7 @@ fn b112d_p161_default_model_picker_handles_long_names_without_overflow() {
         "settings-workspace-panel",
         "Default model picker with long model names",
     );
-    rt.click("settings-default-model-done");
+    rt.click("settings-default-model-close-picker");
     settle(&mut rt, 6.0);
 }
 
@@ -418,7 +418,7 @@ fn t62_has_kit_focus_ring(
                 color,
                 ..
             } if (*width - 2.0).abs() < 0.05
-                && (*offset - 2.0).abs() < 0.05
+                && ((*offset - 2.0).abs() < 0.05 || (*offset + 2.0).abs() < 0.05)
                 && (color.r - ring_color.r).abs() < 1e-3
                 && (color.g - ring_color.g).abs() < 1e-3
                 && (color.b - ring_color.b).abs() < 1e-3

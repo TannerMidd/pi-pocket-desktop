@@ -7,7 +7,7 @@ use pp_protocol::types::{
 use pp_state::{
     ActiveModal, AppAction, ConnectionStatus, LocalPrefs, MotionPref, QuoteStyle, ThemeLook,
 };
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -168,6 +168,20 @@ fn live(rt: &Runtime<DesktopState>, key: &str) -> Option<rune::ElementInfo> {
         .find(|e| !e.exiting && e.key.as_deref() == Some(key))
 }
 
+fn a11y_name(el: &rune::ElementInfo) -> String {
+    el.accessible_name
+        .clone()
+        .or_else(|| el.label.clone())
+        .unwrap_or_default()
+}
+
+fn color_close(a: Color, b: Color) -> bool {
+    (a.r - b.r).abs() < 1e-3
+        && (a.g - b.g).abs() < 1e-3
+        && (a.b - b.b).abs() < 1e-3
+        && (a.a - b.a).abs() < 1e-3
+}
+
 fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
     live(rt, key).is_some()
 }
@@ -278,6 +292,17 @@ fn workspace_layout_1920_notifications_and_runtime_fit_without_scrolling() {
         (sidebar[2] - 240.0).abs() <= 1.0,
         "sidebar width {sidebar:?}"
     );
+    let nav_area = rect_of(&rt, "settings-workspace-nav-scroll-scroll-area");
+    let nav_viewport = rect_of(&rt, "settings-workspace-nav-scroll");
+    let nav_content = rect_of(&rt, "settings-workspace-nav");
+    assert!(
+        (nav_viewport[3] - nav_area[3]).abs() <= 1.0,
+        "nav viewport must fill the tablist area; viewport={nav_viewport:?} area={nav_area:?}"
+    );
+    assert!(
+        nav_content[1] <= nav_viewport[1] + 8.0,
+        "nav content must start at the top; content={nav_content:?} viewport={nav_viewport:?}"
+    );
     for section in SettingsSection::ALL {
         let nav =
             live(&rt, &section.nav_key()).unwrap_or_else(|| panic!("missing nav {}", section.id()));
@@ -361,6 +386,17 @@ fn workspace_860x560_large_font_scrolls_internally_with_fixed_chrome() {
         assert!(
             panel[1] + panel[3] <= 560.0 - 23.5,
             "{section:?}: panel bottom {panel:?}"
+        );
+        let nav_area = rect_of(&rt, "settings-workspace-nav-scroll-scroll-area");
+        let nav_viewport = rect_of(&rt, "settings-workspace-nav-scroll");
+        let nav_content = rect_of(&rt, "settings-workspace-nav");
+        assert!(
+            (nav_viewport[3] - nav_area[3]).abs() <= 1.0,
+            "{section:?}: nav viewport must fill the tablist area; viewport={nav_viewport:?} area={nav_area:?}"
+        );
+        assert!(
+            nav_content[1] <= nav_viewport[1] + 8.0,
+            "{section:?}: nav content must start at the top; content={nav_content:?} viewport={nav_viewport:?}"
         );
         assert_no_horizontal_overflow(
             &rt,
@@ -1391,8 +1427,8 @@ fn models_inline_picker_choose_clear_done_no_nested_modal_and_appearance_control
         )),
         "choosing a default model must dispatch UpdateServerSetting(defaultModel), got {cmds:?}"
     );
-    // Done collapses and restores focus to Choose without closing Settings.
-    rt.click("settings-default-model-done");
+    // Close picker collapses and restores focus to Choose without closing Settings.
+    rt.click("settings-default-model-close-picker");
     frames(&mut rt, 5.0, 4);
     assert!(!has_key(&rt, "settings-default-model-drawer"));
     assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Settings));
@@ -1417,5 +1453,271 @@ fn models_inline_picker_choose_clear_done_no_nested_modal_and_appearance_control
     assert!(
         !has_key(&rt, "settings-default-model-clear"),
         "clear button disappears when no default is set"
+    );
+}
+
+#[test]
+fn search_jump_paints_visible_cue_and_keeps_enter_toggle() {
+    let (mut st, _rx, _fake) = rich_state("owner");
+    st.open_settings_section(SettingsSection::Notifications);
+    let mut rt = run(st, (1920.0, 1080.0));
+    let ring_color = crate::theme_kit::build_kit_cached_for_state(&rt.state)
+        .c
+        .border_focus;
+    let target_key = "notifications-in-app-completions";
+
+    // Unfocused baseline: the destination paints no focus ring.
+    let baseline_idx = rt
+        .elements()
+        .iter()
+        .position(|e| !e.exiting && e.key.as_deref() == Some(target_key))
+        .expect("baseline destination exists");
+    let baseline = rt.frame_snapshot(1.5);
+    assert!(
+        !baseline.snapshot.commands.iter().any(|cmd| matches!(
+            cmd,
+            PaintCommand::Outline { element_index, .. } if *element_index == Some(baseline_idx)
+        )),
+        "unfocused destination must not paint a focus ring"
+    );
+
+    // Pointer-focus the filter, type a query, and press Enter (same modality as the live audit).
+    rt.click("settings-nav-runtime");
+    frames(&mut rt, 2.0, 3);
+    rt.click("settings-search-input");
+    frames(&mut rt, 2.5, 2);
+    assert!(
+        focus_within(&rt, "settings-search-input"),
+        "click must focus the filter; focus={}",
+        focused_path(&rt)
+    );
+    let mut clock = 3.0;
+    press_key(
+        &mut rt,
+        Key::Text("in-app completion".into()),
+        &mut clock,
+    );
+    assert!(has_key(&rt, "settings-search-result-0"));
+    press_key(&mut rt, Key::Enter, &mut clock);
+    frames(&mut rt, 4.0, 4);
+    assert_eq!(rt.state.settings_ws.section, SettingsSection::Notifications);
+    assert_eq!(rt.presented_focus_key(), Some(target_key));
+    let target_el = live(&rt, target_key).expect("destination row");
+    assert!(
+        target_el.focus_visible,
+        "search-jump destination must be focus-visible; focus={}",
+        focused_path(&rt)
+    );
+    assert!(!rt.state.app.notify_prefs.in_app_completions);
+
+    let target_idx = rt
+        .elements()
+        .iter()
+        .position(|e| !e.exiting && e.key.as_deref() == Some(target_key))
+        .expect("destination index");
+    let snap = rt.frame_snapshot(clock + 1.0);
+    let visible_ring = snap.snapshot.commands.iter().any(|cmd| matches!(
+        cmd,
+        PaintCommand::Outline {
+            element_index,
+            shape,
+            width,
+            offset,
+            color,
+            ..
+        } if *element_index == Some(target_idx)
+            && (*width - 2.0).abs() < 0.05
+            && (*offset + 2.0).abs() < 0.05
+            && color_close(*color, ring_color)
+            && shape.rect[0] >= target_el.rect[0] - 0.5
+            && shape.rect[1] >= target_el.rect[1] - 0.5
+            && shape.rect[0] + shape.rect[2] <= target_el.rect[0] + target_el.rect[2] + 0.5
+            && shape.rect[1] + shape.rect[3] <= target_el.rect[1] + target_el.rect[3] + 0.5
+    ));
+    assert!(
+        visible_ring,
+        "search-jump destination must paint an inset kit focus ring inside its clipped card"
+    );
+
+    // A second Enter still toggles the focused control.
+    press_key(&mut rt, Key::Enter, &mut clock);
+    frames(&mut rt, 5.0, 4);
+    assert!(
+        rt.state.app.notify_prefs.in_app_completions,
+        "Enter on the search-jump destination must toggle the preference"
+    );
+}
+
+#[test]
+fn models_inline_drawer_close_picker_label_and_compact_header_visibility() {
+    // Distinct accessible labels: drawer closes only the picker; footer Done closes Settings.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    st.open_settings_section(SettingsSection::Models);
+    let mut rt = run(st, (1440.0, 900.0));
+    rt.update(|_, tx| tx.scroll_center_in_instant(SCROLL_KEY, "settings-default-model-picker"));
+    frames(&mut rt, 2.0, 2);
+    rt.click("settings-default-model-picker");
+    frames(&mut rt, 3.0, 4);
+    let close_picker = live(&rt, "settings-default-model-close-picker").expect("drawer Close picker");
+    assert_eq!(close_picker.role, "button");
+    assert_eq!(a11y_name(&close_picker), "Close picker");
+    assert!(has_text(&rt, "Close picker"));
+    let footer_done = live(&rt, "settings-workspace-done").expect("footer Done");
+    assert_eq!(footer_done.role, "button");
+    assert_eq!(a11y_name(&footer_done), "Done");
+    let duplicate_done: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.role == "button"
+                && e.path.contains("/settings-default-model-drawer/")
+                && a11y_name(e) == "Done"
+        })
+        .collect();
+    assert!(
+        duplicate_done.is_empty(),
+        "inline drawer must not expose a second Done button: {duplicate_done:?}"
+    );
+    rt.click("settings-default-model-close-picker");
+    frames(&mut rt, 4.0, 4);
+    assert!(!has_key(&rt, "settings-default-model-drawer"));
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("settings-default-model-picker"));
+    rt.click("settings-default-model-picker");
+    frames(&mut rt, 5.0, 4);
+    assert!(has_key(&rt, "settings-default-model-drawer"));
+    rt.click("settings-workspace-done");
+    frames(&mut rt, 6.0, 4);
+    assert_eq!(rt.state.app.active_modal, None, "footer Done closes Settings");
+    drop(rt);
+
+    // Compact geometry: scroll Models down, open the drawer, and keep its header controls visible.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    st.open_settings_section(SettingsSection::Models);
+    st.app.server_meta.default_model = None;
+    st.app.server_meta.model_auto_compact_at.clear();
+    for i in 0..8 {
+        let mut model = st.app.models[0].clone();
+        model.id = format!("extra-{i}");
+        model.name = format!("Extra model {i}");
+        model.reasoning = false;
+        st.app.models.push(model);
+    }
+    let mut rt = run(st, (860.0, 560.0));
+    rt.update(|_, tx| tx.scroll_to_instant(SCROLL_KEY, 0.0, 262.0));
+    frames(&mut rt, 2.0, 3);
+    let scroll = rect_of(&rt, SCROLL_KEY);
+    let choose = rect_of(&rt, "settings-default-model-picker");
+    assert!(
+        choose[1] >= scroll[1] - 1.0 && choose[1] + choose[3] <= scroll[1] + scroll[3] + 1.0,
+        "test setup: Choose must be visible after the compact scroll; choose={choose:?} scroll={scroll:?}"
+    );
+    rt.click("settings-default-model-picker");
+    frames(&mut rt, 3.0, 4);
+    let scroll = rect_of(&rt, SCROLL_KEY);
+    for key in [
+        "settings-default-model-header",
+        "settings-default-model-refresh",
+        "settings-default-model-close",
+        "settings-default-model-filter",
+        "settings-default-model-close-picker",
+    ] {
+        let r = rect_of(&rt, key);
+        assert!(
+            r[1] >= scroll[1] - 1.0 && r[1] + r[3] <= scroll[1] + scroll[3] + 1.0,
+            "compact drawer: `{key}` must be visible immediately; rect={r:?} scroll={scroll:?}"
+        );
+    }
+    assert!(
+        focus_within(&rt, "settings-default-model-filter"),
+        "compact drawer filter keeps focus; focus={}",
+        focused_path(&rt)
+    );
+    let list_max = rt
+        .scroll_max_f64("settings-default-model-scroll")
+        .map(|(_, y)| y)
+        .unwrap_or(0.0);
+    assert!(
+        list_max > 0.5,
+        "long model list must scroll inside the drawer, max={list_max}"
+    );
+    let close_picker_key = "settings-default-model-close-picker";
+    rt.click(close_picker_key);
+    frames(&mut rt, 5.0, 4);
+    assert!(!has_key(&rt, "settings-default-model-drawer"));
+    assert_eq!(rt.presented_focus_key(), Some("settings-default-model-picker"));
+}
+
+#[test]
+fn appearance_principal_controls_precede_theme_and_palette_galleries() {
+    let (mut st, _rx, _fake) = rich_state("owner");
+    st.app.active_modal = Some(ActiveModal::Appearance);
+    let mut rt = run(st, (1440.0, 900.0));
+    let all_keys = [
+        "look-card-pocket",
+        "look-card-lantern",
+        "pal-card-desktop-omarchy",
+        "appearance-font-inc",
+        "appearance-font-dec",
+        "appearance-column-width-comfortable",
+        "appearance-switch-sidebar",
+        "appearance-motion-auto",
+        "appearance-thinking-folded",
+        "appearance-tool-calls-stay-open",
+        "appearance-fold-activity",
+        "appearance-quote-reply",
+        "appearance-density-comfortable",
+        "appearance-folded-lessons-card",
+        "appearance-wait-for-updates",
+        "appearance-tiling",
+        "appearance-peeks",
+        "appearance-wallpaper",
+        "appearance-sidebar-open",
+        "appearance-pip-floating",
+        "appearance-code-ligatures-theme",
+        "server-theme-pocket",
+        "theme-default-use",
+        "appearance-quote-style-fade",
+        "appearance-ask-pip-quote",
+        "appearance-status-toggle-core-context",
+        "appearance-composer-toggle-core-plan",
+    ];
+    for key in all_keys {
+        assert!(has_key(&rt, key), "Appearance missing real control `{key}`");
+    }
+    let gallery_top = rect_of(&rt, "appearance-palettes-section")[1]
+        .min(rect_of(&rt, "server-theme-pocket")[1]);
+    let principal = [
+        "look-card-pocket",
+        "appearance-font-size-row",
+        "appearance-column-width",
+        "appearance-switch-sessions",
+        "appearance-motion",
+        "appearance-thinking",
+        "appearance-tool-calls",
+        "appearance-fold-activity",
+        "appearance-quote-reply",
+    ];
+    let mut previous = f32::NEG_INFINITY;
+    for key in principal {
+        let y = rect_of(&rt, key)[1];
+        assert!(
+            y >= previous,
+            "`{key}` must follow the previous principal control; y={y} previous={previous}"
+        );
+        assert!(
+            y < gallery_top,
+            "`{key}` must come before themes and palettes; y={y} gallery={gallery_top}"
+        );
+        previous = y;
+    }
+    rt.update(|_, tx| tx.scroll_to_bottom_instant(SCROLL_KEY));
+    frames(&mut rt, 2.0, 3);
+    let scroll = rect_of(&rt, SCROLL_KEY);
+    let bottom = rect_of(&rt, "appearance-composer-toggle-core-plan");
+    assert!(
+        bottom[1] >= scroll[1] - 1.0 && bottom[1] + bottom[3] <= scroll[1] + scroll[3] + 1.0,
+        "lower appearance controls stay reachable by scrolling; bottom={bottom:?} scroll={scroll:?}"
     );
 }

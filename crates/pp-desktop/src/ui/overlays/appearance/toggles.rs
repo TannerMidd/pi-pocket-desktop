@@ -9,7 +9,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring_inset, sheet_button, sheet_toggle};
 
 pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
     let mut rows = Vec::new();
@@ -533,6 +533,8 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
                 .key("appearance-quote-style")
                 .w_full()
                 .min_w(0.0)
+                .px(16.0)
+                .py(10.0)
                 .items_center()
                 .justify_between()
                 .gap(12.0)
@@ -635,7 +637,7 @@ fn keyed_toggle_setting_row(
         content = content.opacity(0.6);
     }
 
-    let content = kit_focus_ring(
+    let content = kit_focus_ring_inset(
         if disabled {
             content.hit()
         } else {
@@ -785,7 +787,7 @@ mod a11y19_tests {
                     color,
                     ..
                 } if (*width - 2.0).abs() < 0.05
-                    && (*offset - 2.0).abs() < 0.05
+                    && ((*offset - 2.0).abs() < 0.05 || (*offset + 2.0).abs() < 0.05)
                     && color_close(*color, ring_color)
             )
         })

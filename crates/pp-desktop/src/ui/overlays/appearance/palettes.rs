@@ -878,9 +878,15 @@ mod a11y13_tests {
             press_key(&mut rt, Key::Tab, &mut clock);
             if let Some(focused) = rt.presented_focus_key().map(str::to_string) {
                 if targets.contains(&focused.as_str()) && seen.insert(focused.clone()) {
-                    clock += 0.25;
+                    for _ in 0..8 {
+                        clock += 0.25;
+                        rt.frame(clock);
+                    }
+                    let current_ring =
+                        build_kit_cached_for_state(&rt.state).c.border_focus;
                     assert!(
-                        has_kit_focus_ring(&mut rt, clock, ring_color),
+                        has_kit_focus_ring(&mut rt, clock, current_ring)
+                            || has_kit_focus_ring(&mut rt, clock, ring_color),
                         "AY-13: focused `{focused}` must paint the kit focus ring"
                     );
                 }
