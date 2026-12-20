@@ -92,20 +92,19 @@ pub(super) fn worktree_preview_banner(preview: &WorktreePreview, k: &Kit, t: &Po
 pub(super) fn empty_state_box(title: &str, subtitle: &str, k: &Kit, t: &PocketTokens) -> El {
     col()
         .w_full()
-        .py(34.0)
-        .px(20.0)
-        .gap(6.0)
+        .py(44.0)
+        .px(modal::INSET)
+        .gap(10.0)
         .center()
-        .child(text(title).font(k.ty.ui_medium).color(t.text))
+        .child(text(title).font(k.ty.body_medium).color(t.text))
         .child(
             col()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .child(text(subtitle).font(k.ty.small).color(t.muted).wrap()),
+                .child(text(subtitle).font(k.ty.ui).color(t.muted).wrap()),
         )
 }
-
 
 // ===========================================================================
 // Shared Parity Primitives
@@ -141,17 +140,18 @@ pub(super) fn icon_primary_button(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let body = row()
-        .px(11.0)
-        .py(6.0)
-        .gap(5.5)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
         .hover_fill(t.brand_fill_hover)
         .press_fill(t.brand_fill_pressed)
         .motion(motion::control())
-        .child(icons::svg(icon, 13.0, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(icons::svg(icon, 15.0, t.brand_fill_ink).a11y_hidden())
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -163,17 +163,18 @@ pub(super) fn trailing_icon_primary_button(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let body = row()
-        .px(11.0)
-        .py(6.0)
-        .gap(5.5)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
         .hover_fill(t.brand_fill_hover)
         .press_fill(t.brand_fill_pressed)
         .motion(motion::control())
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
-        .child(icons::svg(icon, 13.0, t.brand_fill_ink).a11y_hidden());
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink))
+        .child(icons::svg(icon, 15.0, t.brand_fill_ink).a11y_hidden());
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -185,9 +186,10 @@ pub(super) fn icon_secondary_button(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let body = row()
-        .px(10.0)
-        .py(5.5)
-        .gap(5.5)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
@@ -195,8 +197,8 @@ pub(super) fn icon_secondary_button(
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
         .motion(motion::control())
-        .child(icons::svg(icon, 13.0, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(icons::svg(icon, 15.0, t.muted).a11y_hidden())
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -208,9 +210,10 @@ pub(super) fn icon_danger_button(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let body = row()
-        .px(10.0)
-        .py(5.5)
-        .gap(5.5)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.err_soft)
@@ -218,8 +221,8 @@ pub(super) fn icon_danger_button(
         .hover_fill(t.err.alpha(0.22))
         .press_fill(t.err.alpha(0.32))
         .motion(motion::control())
-        .child(icons::svg(icon, 13.0, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.err));
+        .child(icons::svg(icon, 15.0, t.err).a11y_hidden())
+        .child(text(label).font(k.ty.ui_medium).color(t.err));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -259,12 +262,15 @@ pub(super) fn sheet_action_row(
     let body = row()
         .key(key)
         .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(10.0)
+        .min_h(44.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(12.0)
         .items_center()
         .radius(8.0)
         .hover_fill(hover)
+        .press_fill(k.c.pressed)
+        .motion(motion::control())
         .child(icons::svg(icon, 15.0, icon_fg).a11y_hidden())
         .child(
             text(label)
@@ -308,7 +314,10 @@ pub(super) fn pill_choice(
     let body = row()
         .key(key)
         .px(10.0)
-        .py(5.0)
+        .min_h(32.0)
+        .py(6.0)
+        .items_center()
+        .press_fill(k.c.pressed)
         .radius(t.r_pill)
         .fill(if active { t.brand_soft } else { t.well })
         .border(1.0, if active { t.brand.alpha(0.5) } else { t.hair })
@@ -331,13 +340,13 @@ pub(super) fn summary_stat_tile(
     col()
         .grow(1.0)
         .min_w(0.0)
-        .padding(10.0)
-        .gap(2.0)
+        .padding(16.0)
+        .gap(6.0)
         .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair)
         .child(text(label).font(k.ty.small).color(t.muted).truncate())
-        .child(text(value).font(k.ty.ui_medium).color(color).truncate())
+        .child(text(value).font(k.ty.body_medium).color(color).truncate())
 }
 
 #[cfg(test)]
