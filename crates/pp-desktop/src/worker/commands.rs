@@ -1685,6 +1685,10 @@ pub enum BackendEvent {
         file_idx: usize,
         text: Option<String>,
     },
+    ChangesLoadFailed {
+        conv_id: ConversationId,
+        error: String,
+    },
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──

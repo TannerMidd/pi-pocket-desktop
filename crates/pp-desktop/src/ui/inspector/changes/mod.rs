@@ -20,7 +20,7 @@ use crate::ui::working_mark::{WorkingKind, working_mark};
 use self::diff::render_diff_area;
 use self::row::render_changed_file_row_for_state;
 pub(crate) use self::row::revert_notice_text;
-use super::widgets::{badge_pill, empty_state, icon_small_button};
+use super::widgets::{badge_pill, empty_state, icon_primary_button, icon_small_button};
 
 // ---------------------------------------------------------------------------
 // Changes Tab state helpers (layout mode, Auto threshold, folder tree)
@@ -516,7 +516,7 @@ pub(crate) fn render_changes_tab(
 ) -> El {
     rune::memo::track_generation(&s.changes_ui_gen);
 
-    let Some(room) = room else {
+    let (Some(cid), Some(room)) = (s.app.active_session, room) else {
         return empty_state(
             "No active session",
             "Select a session to inspect git changes.",
@@ -524,7 +524,6 @@ pub(crate) fn render_changes_tab(
             t,
         );
     };
-    let cid = room.header.id;
 
     let branch_label = room
         .changes
@@ -715,11 +714,9 @@ pub(crate) fn render_changes_tab(
             "Side-by-side split diff layout",
         ));
 
+    let reload = move |st: &mut DesktopState| st.dispatch(AppAction::LoadChanges(cid));
     let refresh_btn =
-        icon_small_button(&icons::RELOAD, "Refresh", k, t, move |st: &mut DesktopState| {
-            st.dispatch(AppAction::LoadChanges(cid));
-        })
-        .key("changes-refresh");
+        icon_small_button(&icons::RELOAD, "Refresh", k, t, reload).key("changes-refresh");
 
     let viewed_badge = if total_files > 0 {
         let all_done = viewed_count == total_files;
@@ -799,6 +796,16 @@ pub(crate) fn render_changes_tab(
         .child(toolbar);
 
     let Some(changes) = &room.changes else {
+        if let Some(error) = &room.changes_error {
+            return root.child(
+                empty_state("Could not load changes", error, k, t)
+                    .key("changes-error")
+                    .child(
+                        icon_primary_button(&icons::RELOAD, "Retry", k, t, reload)
+                            .key("changes-retry"),
+                    ),
+            );
+        }
         return root.child(
             row()
                 .key("changes-loading")
@@ -864,7 +871,7 @@ mod tests {
     use pp_protocol::types::{
         ChangedFile, ChangesResponse, RepoMeta, ServerEvent, SessionListItem,
     };
-    use pp_state::{DIFF_AUTO_SPLIT_WIDTH, DiffLayout, InspectorTab, RoomState};
+    use pp_state::{AppAction, DIFF_AUTO_SPLIT_WIDTH, DiffLayout, InspectorTab, RoomState};
     use rune::{Env, Runtime};
     use rune_kit::diff::DiffMode;
     use tokio::sync::mpsc as tokio_mpsc;
@@ -1018,6 +1025,48 @@ mod tests {
         let ready = element_text_inside(&rt, "changes-tab");
         assert!(ready.contains("Working tree is clean"));
         assert!(!ready.contains("Loading changes"));
+    }
+
+    #[test]
+    fn changes_initial_failure_replaces_spinner_and_retry_reloads_the_room() {
+        let (mut rt, mut rx) = changes_runtime_with_files(Vec::new(), None, None, (1280.0, 800.0));
+        let changes = rt.state.app.rooms[&101].changes.clone().unwrap();
+        rt.update(|s, _| {
+            s.app.rooms.get_mut(&101).unwrap().changes = None;
+        });
+        rt.frame(3.0);
+        assert!(element_text_inside(&rt, "changes-tab").contains("Loading changes"));
+
+        let failure = BackendEvent::ChangesLoadFailed {
+            conv_id: 101,
+            error: "Cannot reach the server".into(),
+        };
+        rt.update(|s, _| s.apply_backend_event(failure.clone()));
+        rt.frame(3.5);
+        let failed = element_text_inside(&rt, "changes-tab");
+        assert!(failed.contains("Cannot reach the server") && failed.contains("Retry"));
+        assert!(!failed.contains("Loading changes") && !failed.contains("clean"));
+
+        drain_cmds(&mut rx);
+        rt.click("changes-retry");
+        rt.frame(4.0);
+        assert!(
+            drain_cmds(&mut rx)
+                .iter()
+                .any(|cmd| matches!(cmd, BackendCommand::App(AppAction::LoadChanges(101))))
+        );
+        assert!(element_text_inside(&rt, "changes-tab").contains("Loading changes"));
+
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::ChangesLoaded {
+                conversation_id: 101,
+                changes,
+            }));
+            s.apply_backend_event(failure);
+        });
+        rt.frame(4.5);
+        assert!(rt.state.app.rooms[&101].changes_error.is_none());
+        assert!(element_text_inside(&rt, "changes-tab").contains("Working tree is clean"));
     }
 
     #[test]

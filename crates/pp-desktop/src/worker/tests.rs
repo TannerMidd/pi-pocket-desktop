@@ -149,6 +149,10 @@ async fn passive_commands_never_emit_action_error_while_user_actions_do() {
     )));
     assert!(captured.iter().any(|e| matches!(
         e,
+        BackendEvent::ChangesLoadFailed { conv_id: 77, error } if error == "Not found"
+    )));
+    assert!(captured.iter().any(|e| matches!(
+        e,
         BackendEvent::BrowserLoadFailed { conv_id: 77, error }
             if error == "The browser is off."
     )));

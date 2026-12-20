@@ -1579,7 +1579,12 @@ pub(crate) fn spawn_backend_worker_with_store(
                             }
                             other => {
                                 let Some(client) = active_client.clone() else {
-                                    if !other.is_passive() {
+                                    if let BackendCommand::App(AppAction::LoadChanges(id)) = &other {
+                                        (scope.emit)(BackendEvent::ChangesLoadFailed {
+                                            conv_id: *id,
+                                            error: "Not connected to a Pi Pocket server".into(),
+                                        });
+                                    } else if !other.is_passive() {
                                         emit_server(ServerEvent::ActionError(
                                             "Not connected to a Pi Pocket server".into(),
                                         ));

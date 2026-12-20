@@ -370,7 +370,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             changes,
         } => {
             state.prune_viewed_diffs_for_changes(conversation_id, &changes);
-            state.rooms.entry(conversation_id).or_default().changes = Some(changes);
+            let room = state.rooms.entry(conversation_id).or_default();
+            room.changes_error = None;
+            room.changes = Some(changes);
         }
         ServerEvent::DiffLoaded {
             conversation_id,

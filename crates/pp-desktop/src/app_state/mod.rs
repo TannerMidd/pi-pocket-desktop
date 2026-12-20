@@ -2230,6 +2230,13 @@ impl DesktopState {
                         Some(normalized_peek_ids(ids))
                     };
             }
+            AppAction::LoadChanges(id) => {
+                if let Some(room) = self.app.rooms.get_mut(id)
+                    && room.changes_error.take().is_some()
+                {
+                    self.bump_changes_ui();
+                }
+            }
             AppAction::ViewFile { id, .. } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
                     room.selected_file_line = None;

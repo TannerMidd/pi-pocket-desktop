@@ -525,6 +525,7 @@ pub struct RoomState {
     // ── end of panels.changes lane header ──
     /// Latest known patch fingerprint per file path (updated on `ServerEvent::DiffLoaded`).
     pub diff_patch_hashes: HashMap<String, String>,
+    pub changes_error: Option<String>,
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──

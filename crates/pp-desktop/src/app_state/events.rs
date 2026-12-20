@@ -1172,6 +1172,13 @@ impl DesktopState {
             } => {
                 self.apply_diff_context_text(conv_id, &path, file_idx, text);
             }
+            BackendEvent::ChangesLoadFailed { conv_id, error } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                if room.changes.is_none() {
+                    room.changes_error = Some(error);
+                    self.bump_changes_ui();
+                }
+            }
             // ── lane: panels.files_browser ────────────────────────────────────
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──

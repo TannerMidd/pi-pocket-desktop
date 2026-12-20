@@ -623,7 +623,12 @@ pub(super) async fn handle_action(
         //    panels.changes: add new items at the end of this lane.
         // ── end of panels.changes lane header ──
         AppAction::LoadChanges(id) => {
-            let changes = client.get_changes(id).await?;
+            let changes = client.get_changes(id).await.inspect_err(|err| {
+                emit_ev(BackendEvent::ChangesLoadFailed {
+                    conv_id: id,
+                    error: super::user_facing_error(err),
+                });
+            })?;
             let first_path = changes.files.first().map(|f| f.path.clone());
             emit(ServerEvent::ChangesLoaded {
                 conversation_id: id,
