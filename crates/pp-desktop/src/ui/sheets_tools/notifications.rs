@@ -33,9 +33,9 @@ fn toggle_setting_row(
         dimmed,
         last,
     } = spec;
-    // Only the switch affordance dims. Text keeps the passing muted ink so labels stay at
-    // WCAG AA contrast (>= 4.5:1) while the row remains editable.
-    let switch_opacity = if dimmed { 0.55 } else { 1.0 };
+    // Only the toggle track dims. Visible text (including the On/Off state label) keeps the
+    // passing muted ink so it stays at WCAG AA contrast (>= 4.5:1) while the row remains editable.
+    let track_opacity = if dimmed { 0.55 } else { 1.0 };
     let track = row()
         .w(36.0)
         .h(20.0)
@@ -45,6 +45,7 @@ fn toggle_setting_row(
         .radius(t.r_pill)
         .fill(if on { t.brand_fill } else { t.well })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
+        .opacity(track_opacity)
         .child(if on { el().grow(1.0) } else { el() })
         .child(
             el().size(14.0, 14.0)
@@ -57,7 +58,6 @@ fn toggle_setting_row(
     let switch = row()
         .gap(8.0)
         .items_center()
-        .opacity(switch_opacity)
         .a11y_hidden()
         .child(state_label)
         .child(track);
@@ -679,6 +679,8 @@ mod b221c_tests {
             st.app.palette_index = pal_idx;
             st.theme_id = palette_id.into();
             st.app.notify_prefs.enabled = false;
+            // Keep one child off so dimmed rows show both On and Off state labels.
+            st.app.notify_prefs.done = false;
             st.app.active_modal = Some(ActiveModal::Notifications);
             let mut rt = Runtime::new(st, crate::ui::render_root, WIDE, Env::new(true, 1.0));
             for step in 0..4 {
@@ -712,6 +714,34 @@ mod b221c_tests {
                     ratio >= 4.5,
                     "{palette_id}: OS-off label {label:?} contrast {ratio:.2} must be >= 4.5"
                 );
+            }
+            for state_label in ["On", "Off"] {
+                let labels: Vec<_> = rt
+                    .elements()
+                    .into_iter()
+                    .filter(|e| {
+                        !e.exiting
+                            && e.text.as_deref() == Some(state_label)
+                            && e.path.contains("notifications-kind-")
+                    })
+                    .collect();
+                assert!(
+                    !labels.is_empty(),
+                    "{palette_id}: OS-off children must show {state_label:?} state labels"
+                );
+                for el in labels {
+                    assert!(
+                        el.opacity >= 0.99,
+                        "{palette_id}: state label {state_label:?} must keep full opacity, got {}",
+                        el.opacity
+                    );
+                    let ratio =
+                        crate::theme_kit::contrast_ratio(el.text_color.unwrap(), t.card);
+                    assert!(
+                        ratio >= 4.5,
+                        "{palette_id}: state label {state_label:?} contrast {ratio:.2} must be >= 4.5"
+                    );
+                }
             }
             let note = find_text("OS alerts are off. In-app pop-ups work independently.");
             assert!(note.opacity >= 0.99, "{palette_id}: OS-off note stays visible");
