@@ -9,6 +9,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::ui::tab_list::{TabNav, tab_list};
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
 use super::widgets::{pill_badge, small_action_btn};
@@ -47,21 +48,27 @@ pub(super) fn render_studio_header(
 ) -> El {
     let browser_url = design_browser_url(&s.app.server_url, conv_id, selected_art, active_version);
 
+    let error = s.design.artifacts_error.as_ref().filter(|_| !s.design.artifacts_loading);
+    let retry = error.is_some();
     let refresh_btn = small_action_btn(
         "design-hdr-refresh",
         &icons::RELOAD,
-        "Refresh",
+        if retry { "Retry" } else { "Refresh" },
         false,
         k,
         t,
         move |st: &mut DesktopState| {
             st.design.artifacts_loading = true;
-            st.design.system_loading = true;
+            st.design.artifacts_error = None;
             st.send_command(BackendCommand::LoadDesignArtifacts { conv_id });
+            if retry {
+                return;
+            }
             if crate::ui::server_compat::server_feature_available(
                 st,
                 crate::ui::server_compat::ServerFeature::DesignSystem,
             ) {
+                st.design.system_loading = true;
                 st.send_command(BackendCommand::LoadDesignSystem {
                     conv_id,
                     revision: None,
@@ -170,14 +177,13 @@ pub(super) fn render_studio_header(
                 .truncate()
                 .fluid(),
         )
-        .child(pill_badge(
-            format!("{}", artifacts.len()),
-            t.muted,
-            t.well,
-            t.hair,
-            k,
-            t,
-        ));
+        .child(if s.design.artifacts_loading {
+            working_mark(WorkingKind::Spinner, 14.0, t.brand, "design-artifacts-spinner", t)
+        } else if artifacts.is_empty() && (retry || !s.design.artifacts_by_room.contains_key(&conv_id)) {
+            el()
+        } else {
+            pill_badge(artifacts.len().to_string(), t.muted, t.well, t.hair, k, t)
+        });
 
     let mut actions_group = row()
         .key("design-hdr-actions")
@@ -212,6 +218,18 @@ pub(super) fn render_studio_header(
         .fill(t.pane)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(title_row);
+
+    if let Some(error) = error {
+        header = header.child(
+            text(error)
+                .key("design-artifacts-error")
+                .font(k.ty.small)
+                .color(t.err)
+                .w_full()
+                .truncate()
+                .help(error.clone()),
+        );
+    }
 
     // Artifact picker pills row
     if !artifacts.is_empty() {

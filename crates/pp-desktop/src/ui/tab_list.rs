@@ -60,7 +60,7 @@ impl TabNav {
     ) -> El {
         let keys = Rc::clone(&self.keys);
         let scroll = self.scroll.clone();
-        let mut tab = sheet_button(content, name, false, k, on_select);
+        let mut tab = sheet_button(content.motion(super::motion::control()), name, false, k, on_select);
         if self.inset_ring {
             let width = k.metrics.focus_ring.unwrap_or_else(|| FocusRingMetrics::kit(k)).width;
             tab = tab.focus_ring(width, -width, k.c.border_focus);

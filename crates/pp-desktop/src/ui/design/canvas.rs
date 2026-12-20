@@ -10,7 +10,9 @@ use crate::app_state::{
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
+use crate::ui::motion::loaded;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
 use super::docks;
@@ -233,11 +235,7 @@ pub(super) fn render_canvas_tab(
             small_action_btn(
                 "design-render-btn",
                 &icons::EYE,
-                if s.design.preview_loading {
-                    "Rendering…"
-                } else {
-                    "Render"
-                },
+                "Render",
                 true,
                 k,
                 t,
@@ -545,10 +543,10 @@ pub(super) fn render_canvas_tab(
             ));
         } else {
             let img_opt = s.decoded_images.get(&expected_key).or_else(|| {
-                s.design
-                    .preview_key
-                    .as_deref()
-                    .and_then(|pk| s.decoded_images.get(pk))
+                if s.design.preview_loading || s.design.preview_error.is_some() {
+                    return None;
+                }
+                s.design.preview_key.as_ref().and_then(|key| s.decoded_images.get(key))
             });
 
             let bezel_chrome = row()
@@ -597,6 +595,17 @@ pub(super) fn render_canvas_tab(
                 DesignViewport::Mobile => 480.0,
             };
 
+            let placeholder = |key: &'static str| {
+                col()
+                    .key(key)
+                    .w_full()
+                    .min_w(0.0)
+                    .h(frame_h)
+                    .padding(20.0)
+                    .center()
+                    .gap(8.0)
+                    .fill(canvas_bg)
+            };
             let viewport_content =
                 if let Some(img) = img_opt {
                     let preview_box = match s.design.zoom {
@@ -630,43 +639,26 @@ pub(super) fn render_canvas_tab(
                                 )
                         }
                     };
-                    col()
-                    .key(format!("design-preview-img-{expected_key}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .child(preview_box)
-                    .child(
+                    loaded(
                         col()
-                            .key("design-preview-caption")
+                            .key(format!("design-preview-img-{expected_key}"))
                             .w_full()
                             .min_w(0.0)
-                            .px(10.0)
-                            .py(6.0)
-                            .fill(t.card)
-                            .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-                            .child(
-                                text("Static picture. Open in Browser to scroll, click and run it.")
-                                    .font(k.ty.small)
-                                    .color(t.muted)
-                                    .w_full()
-                                    .flow(),
-                            ),
+                            .child(preview_box),
                     )
                 } else if s.design.preview_loading {
-                    col()
-                        .key("design-preview-loading")
-                        .w_full()
-                        .min_w(0.0)
-                        .h(340.0)
-                        .padding(20.0)
-                        .center()
-                        .gap(8.0)
-                        .fill(canvas_bg)
-                        .child(icons::svg(&icons::SPARKLE, 24.0, t.brand))
+                    placeholder("design-preview-loading")
+                        .child(working_mark(
+                            WorkingKind::Spinner,
+                            20.0,
+                            t.brand,
+                            "design-preview-spinner",
+                            t,
+                        ))
                         .child(
                             text("Rendering Chromium preview…")
                                 .font(k.ty.ui_medium)
-                                .color(t.text)
+                                .color(t.ink_on(canvas_bg))
                                 .w_full()
                                 .align(Align::Center)
                                 .flow(),
@@ -685,20 +677,12 @@ pub(super) fn render_canvas_tab(
                         )
                 } else if let Some(err) = s.design.preview_error.as_deref() {
                     let aid_retry = art.id.clone();
-                    col()
-                        .key("design-preview-error")
-                        .w_full()
-                        .min_w(0.0)
-                        .h(300.0)
-                        .padding(20.0)
-                        .center()
-                        .gap(8.0)
-                        .fill(canvas_bg)
+                    placeholder("design-preview-error")
                         .child(icons::svg(&icons::ALERT, 22.0, t.warn))
                         .child(
                             text("Preview unavailable")
                                 .font(k.ty.ui_medium)
-                                .color(t.text)
+                                .color(t.ink_on(canvas_bg))
                                 .w_full()
                                 .align(Align::Center)
                                 .flow(),
@@ -724,20 +708,12 @@ pub(super) fn render_canvas_tab(
                         ))
                 } else {
                     let aid_go = art.id.clone();
-                    col()
-                        .key("design-preview-idle")
-                        .w_full()
-                        .min_w(0.0)
-                        .h(300.0)
-                        .padding(20.0)
-                        .center()
-                        .gap(8.0)
-                        .fill(canvas_bg)
-                        .child(icons::svg(&icons::EYE, 22.0, t.muted))
+                    placeholder("design-preview-idle")
+                        .child(icons::svg(&icons::EYE, 22.0, canvas_fg))
                         .child(
                             text("Ready to capture preview")
                                 .font(k.ty.ui_medium)
-                                .color(t.text)
+                                .color(t.ink_on(canvas_bg))
                                 .w_full()
                                 .align(Align::Center)
                                 .flow(),
@@ -768,7 +744,24 @@ pub(super) fn render_canvas_tab(
                     .border(1.0, t.hair_strong)
                     .clip_rounded(t.r_card)
                     .child(bezel_chrome)
-                    .child(viewport_content),
+                    .child(viewport_content)
+                    .child(
+                        col()
+                            .key("design-preview-caption")
+                            .w_full()
+                            .min_w(0.0)
+                            .px(10.0)
+                            .py(6.0)
+                            .fill(t.card)
+                            .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                            .child(
+                                text("Static picture. Open in Browser to scroll, click and run it.")
+                                    .font(k.ty.small)
+                                    .color(t.muted)
+                                    .w_full()
+                                    .flow(),
+                            ),
+                    ),
             );
         }
 
@@ -992,7 +985,7 @@ pub(super) fn render_canvas_tab(
                     )),
             );
 
-        inner = inner.child(starter_card);
+        inner = inner.child(loaded(starter_card));
     }
 
     col()

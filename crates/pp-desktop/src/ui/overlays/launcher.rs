@@ -5,7 +5,8 @@ use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text}
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::text_flow::TextFlow;
+use crate::theme_kit::{PocketScrollBar, PocketTokens, ensure_contrast};
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
@@ -283,6 +284,8 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         s.app.launcher_selected.min(total_visible - 1)
     };
 
+    let muted = ensure_contrast(t.muted, t.card_raised, 4.5, t.is_light);
+    let card_muted = ensure_contrast(t.muted, t.card, 4.5, t.is_light);
     let prefix_pill = |prefix: &'static str, label: &'static str| -> El {
         let active = !prefix.is_empty() && s.app.launcher_query.trim_start().starts_with(prefix);
         let pill_body = row()
@@ -306,7 +309,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             .child(
                 text(label)
                     .font(k.ty.small_medium)
-                    .color(if active { t.brand } else { t.muted }),
+                    .color(if active { t.brand } else { card_muted }),
             );
         sheet_toggle(pill_body, label, None, active, k, move |st: &mut DesktopState| {
             let next = if active { "" } else { prefix };
@@ -317,6 +320,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
     let prefix_row = row()
         .key("launcher-prefixes")
         .w_full()
+        .flex_wrap()
         .px(14.0)
         .pt(12.0)
         .pb(6.0)
@@ -326,7 +330,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .child(prefix_pill("@", "@ Sessions"))
         .child(prefix_pill("#", "# Themes"))
         .child(el().grow(1.0))
-        .child(text(icons::mod_chord("K")).font(k.ty.small.mono()).color(t.faint));
+        .child(text(icons::mod_chord("K")).font(k.ty.small.mono()).color(muted));
 
     let search_input = TextInput::new(&s.launcher_edit)
         .placeholder("Search actions (>), sessions (@), or themes (#)…")
@@ -343,10 +347,8 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             let list = query_launcher_augmented(st, &st.app.launcher_query);
             let visible_len = list.len().min(LAUNCHER_MAX_VISIBLE);
             let idx = st.app.launcher_selected.min(visible_len.saturating_sub(1));
-            if let Some(item) = list.get(idx).cloned() {
-                execute_launcher_entry(st, &item, tx);
-            } else {
-                st.close_launcher(false);
+            if let Some(item) = list.get(idx) {
+                execute_launcher_entry(st, item, tx);
             }
         })
         .on_key_preview(handle_launcher_key)
@@ -371,21 +373,23 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .gap(3.0);
     if visible.is_empty() {
         list_inner = list_inner.child(
-            col().w_full().py(26.0).center().child(
+            col().w_full().min_w(0.0).py(26.0).center().child(
                 text("No matching actions, sessions, or themes")
                     .font(k.ty.small)
-                    .color(t.muted),
+                    .color(muted)
+                    .flow(),
             ),
         );
     } else {
         for (idx, item) in visible.iter().enumerate() {
             let is_selected = idx == selected;
-            list_inner = list_inner.child(render_launcher_row(idx, item, is_selected, k, t));
+            list_inner = list_inner.child(render_launcher_row(idx, item, is_selected, k, t, muted));
         }
     }
 
     let results = col()
         .key("launcher-results")
+        .instant_changes()
         .w_full()
         .h(380.0)
         .shrink()
@@ -409,7 +413,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .child(
             text("↑↓ · Ctrl N/P · PgUp/PgDn navigate · ↵ select · Esc close")
                 .font(k.ty.small)
-                .color(t.faint)
+                .color(card_muted)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -417,7 +421,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .child(
             text(format!("{total_visible} shown"))
                 .font(k.ty.small)
-                .color(t.faint),
+                .color(card_muted),
         );
 
     let card = col()
@@ -450,6 +454,7 @@ fn render_launcher_row(
     selected: bool,
     k: &Kit,
     t: &PocketTokens,
+    muted: Color,
 ) -> El {
     let leading = match item.kind {
         LauncherItemKind::Theme(palette_idx) => {
@@ -506,7 +511,7 @@ fn render_launcher_row(
         text_col = text_col.child(
             text(&item.subtitle)
                 .font(k.ty.small)
-                .color(t.muted)
+                .color(muted)
                 .truncate()
                 .a11y_hidden(),
         );
@@ -1329,6 +1334,67 @@ mod a11y14_tests {
             rt.frame(f64::from(step) * 0.25);
         }
         rt
+    }
+
+    #[test]
+    fn long_result_badge_truncates_inside_the_row() {
+        let mut rt = Runtime::new(
+            DesktopState::default(),
+            |s, _| {
+                let k = build_kit_cached_for_state(s);
+                let t = k.ext::<PocketTokens>();
+                row().key("compact-result").w(120.0).child(badge_pill(
+                    "very-long-unbroken-result-badge",
+                    t.text,
+                    t.card,
+                    &k,
+                    &t,
+                ))
+            },
+            (120.0, 40.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert_no_horizontal_overflow(&rt, "compact-result", "launcher badge");
+        assert!(rt.elements().iter().any(|e| e.truncate && e.text_cut));
+    }
+
+    #[test]
+    fn unmatched_enter_keeps_search_text_and_focus() {
+        let query = ">no-such-97fd-action";
+        let mut rt = run_launcher(demo_launcher_state(query), WIDE);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        rt.frame(1.6);
+        assert!(rt.state.app.launcher_open);
+        assert_eq!(rt.state.app.launcher_query, query);
+        assert_eq!(rt.state.launcher_edit.text, query);
+        assert!(rt.state.launcher_edit.focused);
+    }
+
+    #[test]
+    fn narrow_launcher_wraps_prefixes_and_empty_hint() {
+        let rt = run_launcher(demo_launcher_state(">no-such-97fd-action"), (280.0, 700.0));
+        let first = rect_of(&rt, PREFIX_CHIPS[0].0);
+        let last = rect_of(&rt, PREFIX_CHIPS[2].0);
+        assert!(last[1] >= first[1] + first[3]);
+        assert_no_horizontal_overflow(&rt, "launcher-prefixes", "narrow prefixes");
+        assert_no_horizontal_overflow(&rt, "launcher-results", "narrow results");
+        let elements = rt.elements();
+        let find_text = |label: &str| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("missing launcher text: {label}"))
+        };
+        let hint = find_text("No matching actions, sessions, or themes");
+        assert!(hint.wrap);
+        let count = find_text("0 shown");
+        let t = *build_kit_cached_for_state(&rt.state).ext::<PocketTokens>();
+        assert!(crate::theme_kit::contrast_ratio(hint.text_color.unwrap(), t.card_raised) >= 4.5);
+        assert!(crate::theme_kit::contrast_ratio(count.text_color.unwrap(), t.card) >= 4.5);
     }
 
     fn expected_row_name(item: &LauncherItem) -> String {

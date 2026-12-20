@@ -33,7 +33,7 @@ use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32, mix};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32, ensure_contrast, mix};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -2112,6 +2112,7 @@ fn render_holding_updates_state(
 
 fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
     let folder = folder_basename(&room.header.cwd);
+    let muted = ensure_contrast(t.muted, t.card, 4.5, t.is_light);
     let dot_color = color_u32(folder_color_hex(&room.header.cwd));
     let branch_label = room
         .branch
@@ -2137,7 +2138,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                 room.header.cwd.as_str()
             })
             .font(k.ty.mono)
-            .color(t.muted)
+            .color(muted)
             .flow(),
         );
 
@@ -2201,7 +2202,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                 .child(
                     text("Ask a question, describe a change, type / for slash commands, or !cmd to run a shell command.")
                         .font(k.ty.ui)
-                        .color(t.faint)
+                        .color(muted)
                         .wrap(),
                 ),
         )
@@ -3176,6 +3177,18 @@ mod tests {
         room.history_entries = history;
         room.entries_rev = room.entries_rev.wrapping_add(1);
         st
+    }
+
+    #[test]
+    fn empty_transcript_instructions_contrast_with_the_card() {
+        let rt = run(t77_clean_room(vec![], vec![]), (1280.0, 800.0));
+        let elements = rt.elements();
+        let hint = elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref().is_some_and(|s| s.starts_with("Ask a question,")))
+            .expect("empty transcript instructions");
+        let card = &elements[hint.parent.unwrap()];
+        assert!(crate::theme_kit::contrast_ratio(hint.text_color.unwrap(), card.fill) >= 4.5);
     }
 
     #[test]

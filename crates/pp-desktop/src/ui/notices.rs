@@ -594,7 +594,8 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
     // Info notices sit at the bottom of the main column (above the composer or status bar) so
     // they never cover the top bar, top of the transcript, or Home's "New session" button (X-209).
     // Warning and error alerts stay pinned below the top bar.
-    if !is_alert {
+    let card = crate::ui::motion::notice(card, is_alert);
+    let layer = if !is_alert {
         let bottom_offset = notice_bottom_offset(s, main_rect);
         if let Some([mx, _my, mw, _mh]) = main_rect {
             row()
@@ -632,7 +633,8 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
             .pr(right_inset + 1.0 + TOAST_MARGIN_X)
             .justify_center()
             .child(card)
-    }
+    };
+    crate::ui::motion::notice_layer(layer)
 }
 
 #[cfg(test)]

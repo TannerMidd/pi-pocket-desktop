@@ -792,6 +792,7 @@ pub(super) fn render_composer_toolbar(
 
     let send_btn = row()
         .key("composer-send-btn")
+        .motion(crate::ui::motion::control())
         .help(send_help)
         .center()
         .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
@@ -803,7 +804,9 @@ pub(super) fn render_composer_toolbar(
             .hit()
             .fill(t.brand_soft)
             .border(1.0, t.brand.alpha(0.35))
-            .child(Loader::new().size(14.0).color(t.brand).build(k));
+            .child(crate::ui::motion::glyph(
+                Loader::new().size(14.0).color(t.brand).build(k).key("composer-send-loader"),
+            ));
         headless::Button::new(body)
             .label(send_label)
             .disabled(true)
@@ -816,9 +819,11 @@ pub(super) fn render_composer_toolbar(
                 .hit()
                 .fill(active_fill)
                 .hover_fill(k.on(k.c.submit_hover, active_fill))
-                .child(
-                    icons::svg(send_icon, send_icon_size, t.ink_on(active_fill)).a11y_hidden(),
-                ),
+                .child(crate::ui::motion::glyph(
+                    icons::svg(send_icon, send_icon_size, t.ink_on(active_fill))
+                        .key("composer-send-icon")
+                        .a11y_hidden(),
+                )),
             k,
         );
         headless::Button::new(body)
@@ -841,14 +846,15 @@ pub(super) fn render_composer_toolbar(
             .hit()
             .fill(t.card_raised)
             .border(1.0, if error_any { t.err.alpha(0.4) } else { t.hair })
-            .child(
+            .child(crate::ui::motion::glyph(
                 icons::svg(
                     send_icon,
                     send_icon_size,
                     if error_any { t.err.alpha(0.7) } else { t.faint },
                 )
+                .key("composer-send-icon")
                 .a11y_hidden(),
-            );
+            ));
         headless::Button::new(body)
             .label(send_label)
             .disabled(true)
@@ -1363,6 +1369,7 @@ mod tests {
         );
         assert!(send_btn.disabled, "composer-send-btn must be disabled while sending");
         assert!(send_btn.busy, "composer-send-btn must report busy while sending");
+        assert_eq!(find(&rt, "composer-send-loader").opacity, 1.0);
         assert!(
             !send_btn.focusable,
             "composer-send-btn must not be pressable/focusable while sending"
@@ -1416,6 +1423,8 @@ mod tests {
             "composer-send-btn must return to Send after SubmitAccepted"
         );
         assert!(!send_btn_after.busy);
+        assert_eq!(send_btn.rect[2..], send_btn_after.rect[2..]);
+        assert_eq!(find(&rt, "composer-send-icon").opacity, 1.0);
         assert!(
             !find(&rt, "composer-quote-dismiss").disabled,
             "quote dismiss must re-enable after SubmitAccepted"

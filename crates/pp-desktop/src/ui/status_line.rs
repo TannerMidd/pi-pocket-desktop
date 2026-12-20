@@ -70,8 +70,9 @@ fn fit(
 ) -> (Form, Vec<(Slot, Pill)>) {
     let mut form = Form::FULL;
     let mut items = build_items(s, room, k, t, form);
+    let mut spare = avail - line_width(&items, form);
     for step in MOVES {
-        if line_width(&items, form) <= avail {
+        if spare >= 0.0 {
             break;
         }
         let next = form.with(*step);
@@ -83,6 +84,18 @@ fn fit(
             continue;
         }
         items = build_items(s, room, k, t, form);
+        spare = avail - line_width(&items, form);
+    }
+
+    // Choose the form at natural widths. Never shorten or drop an item for digit padding.
+    for part in items.iter_mut().flat_map(|(_, pill)| &mut pill.parts) {
+        if let Part::Readout(_, _, _, width, reserved) = part {
+            let extra = *reserved - *width;
+            if extra > 0.0 && extra <= spare {
+                *width = *reserved;
+                spare -= extra;
+            }
+        }
     }
     (form, items)
 }
@@ -481,6 +494,7 @@ impl Form {
 
 enum Part {
     Text(String, TextStyle, Color),
+    Readout(String, TextStyle, Color, f32, f32),
     Dot(f32, Color),
     /// A dot that pulses, keyed (`ui/working_mark.rs`, OWN-1c).
     Pulse(&'static str, f32, Color),
@@ -489,9 +503,15 @@ enum Part {
 }
 
 impl Part {
+    fn readout(value: String, sample: &str, style: TextStyle, color: Color) -> Self {
+        let width = text_width(&value, style);
+        Self::Readout(value, style, color, width, text_width(sample, style))
+    }
+
     fn width(&self) -> f32 {
         match self {
             Part::Text(s, style, _) => text_width(s, *style),
+            Part::Readout(_, _, _, width, _) => *width,
             Part::Dot(size, _) | Part::Pulse(_, size, _) | Part::Icon(_, size, _) => *size,
             Part::Meter { w, .. } => *w,
         }
@@ -500,6 +520,7 @@ impl Part {
     fn into_el(self, t: &PocketTokens) -> El {
         match self {
             Part::Text(s, style, color) => text(s).font(style).color(color),
+            Part::Readout(s, style, color, width, _) => text(s).font(style).color(color).min_w(width),
             Part::Dot(size, color) => el().size(size, size).radius(size / 2.0).fill(color),
             Part::Pulse(key, size, color) => crate::ui::working_mark::working_mark(
                 crate::ui::working_mark::WorkingKind::Pulse,
@@ -515,7 +536,13 @@ impl Part {
                 .radius(1.75)
                 .fill(t.hair_strong)
                 .clip_rounded(1.75)
-                .child(el().w_frac(frac).h_full().fill(fill)),
+                .child(
+                    el().key("status-context-fill")
+                        .w_frac(frac)
+                        .h_full()
+                        .frame_motion(super::motion::meter())
+                        .fill(fill),
+                ),
         }
     }
 }
@@ -730,9 +757,10 @@ fn build_slot(
         Slot::Sandbox => room.and_then(|r| sandbox_pill(s, r, k, t, form)),
         Slot::People => room.and_then(|r| people_pill(r, k, t, form)),
         Slot::Perf => room.and_then(|r| {
-            format_perf_readout(r.stats.ttft_ms, r.stats.tokens_per_sec).map(|perf| {
-                Pill::new("status-perf", t).part(Part::Text(perf, k.ty.small.mono(), t.muted))
-            })
+            let (perf, sample) = format_perf_readout(r.stats.ttft_ms, r.stats.tokens_per_sec)?;
+            Some(Pill::new("status-perf", t).part(Part::readout(
+                perf, sample, k.ty.small.mono(), t.muted,
+            )))
         }),
         Slot::Cache => room.and_then(|r| cache_readout(r, k, t)),
         Slot::Usage => s
@@ -984,8 +1012,9 @@ fn context_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<
                 fill: fill_color,
             });
         }
-        return Some(pill.part(Part::Text(
+        return Some(pill.part(Part::readout(
             format!("{:.0}%", clamped.round()),
+            "100%",
             k.ty.small_medium.mono(),
             pct_color,
         )));
@@ -1271,8 +1300,9 @@ fn people_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<P
 fn cache_readout(r: &RoomState, k: &Kit, t: &PocketTokens) -> Option<Pill> {
     let rate = r.stats.cache_rate.filter(|v| v.is_finite() && *v >= 0.0)?;
     let pct = if rate <= 1.0 { rate * 100.0 } else { rate };
-    Some(Pill::new("status-cache", t).part(Part::Text(
+    Some(Pill::new("status-cache", t).part(Part::readout(
         format!("cache {:.0}%", pct.clamp(0.0, 100.0).round()),
+        "cache 100%",
         k.ty.small.mono(),
         t.muted,
     )))
@@ -1372,17 +1402,20 @@ fn usage_status_pill(
     };
 
     let low_prefix = if is_low { "Low " } else { "" };
-    let shown = if let Some(pct) = window_percent_used(win) {
+    let (shown, sample) = if let Some(pct) = window_percent_used(win) {
         let tag = win.tag.trim();
-        if form.short(Short::Used) {
-            format!("{low_prefix}{pct}")
-        } else if form.short(Short::Window) || tag.is_empty() {
-            format!("{low_prefix}{pct} used")
-        } else {
-            format!("{low_prefix}{tag} {pct} used")
-        }
+        let label = |pct: &str| {
+            if form.short(Short::Used) {
+                format!("{low_prefix}{pct}")
+            } else if form.short(Short::Window) || tag.is_empty() {
+                format!("{low_prefix}{pct} used")
+            } else {
+                format!("{low_prefix}{tag} {pct} used")
+            }
+        };
+        (label(&pct), label("100%"))
     } else {
-        format!("{low_prefix}{}", sum.text)
+        (format!("{low_prefix}{}", sum.text), String::new())
     };
 
     Some(
@@ -1400,7 +1433,7 @@ fn usage_status_pill(
             .hover(k.c.hover)
             .border(border)
             .part(Part::Icon(icon, 12.0, fg))
-            .part(Part::Text(shown, style, fg)),
+            .part(Part::readout(shown, &sample, style, fg)),
     )
 }
 
@@ -1415,7 +1448,7 @@ fn spend_pill(s: &DesktopState, r: &RoomState, k: &Kit, t: &PocketTokens) -> Opt
         return None;
     }
 
-    let (spend_text, color) = match budget {
+    let (spend_text, sample, color) = match budget {
         Some(b) if b > 0.0 => {
             let col = if spent >= b {
                 t.err
@@ -1424,9 +1457,14 @@ fn spend_pill(s: &DesktopState, r: &RoomState, k: &Kit, t: &PocketTokens) -> Opt
             } else {
                 t.text
             };
-            (format!("{}/{}", format_usd(spent), format_usd(b)), col)
+            let limit = format_usd(b);
+            (
+                format!("{}/{limit}", format_usd(spent)),
+                format!("$99.99/{limit}"),
+                col,
+            )
         }
-        _ => (format_usd(spent), t.text),
+        _ => (format_usd(spent), "$99.99".to_string(), t.text),
     };
 
     Some(
@@ -1439,7 +1477,9 @@ fn spend_pill(s: &DesktopState, r: &RoomState, k: &Kit, t: &PocketTokens) -> Opt
             .keyboard_button()
             .px(6.0)
             .hover(k.c.hover)
-            .part(Part::Text(spend_text, k.ty.small_medium.mono(), color)),
+            .part(Part::readout(
+                spend_text, &sample, k.ty.small_medium.mono(), color,
+            )),
     )
 }
 
@@ -1647,7 +1687,7 @@ fn is_agy_run_active(run: &AgyRunSummary) -> bool {
     run.ended_at.is_none() && run.outcome.trim().is_empty()
 }
 
-fn format_perf_readout(ttft_ms: Option<u64>, tps: Option<f64>) -> Option<String> {
+fn format_perf_readout(ttft_ms: Option<u64>, tps: Option<f64>) -> Option<(String, &'static str)> {
     let ttft_str = ttft_ms.filter(|&ms| ms > 0).map(|ms| {
         if ms >= 1000 {
             format!("{:.1}s", ms as f64 / 1000.0)
@@ -1660,9 +1700,9 @@ fn format_perf_readout(ttft_ms: Option<u64>, tps: Option<f64>) -> Option<String>
         .map(|v| format!("{:.0} t/s", v.round()));
 
     match (ttft_str, tps_str) {
-        (Some(a), Some(b)) => Some(format!("{a} · {b}")),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
+        (Some(a), Some(b)) => Some((format!("{a} · {b}"), "999ms · 999 t/s")),
+        (Some(a), None) => Some((a, "999ms")),
+        (None, Some(b)) => Some((b, "999 t/s")),
         (None, None) => None,
     }
 }
@@ -1818,7 +1858,7 @@ mod tests {
                 .parts
                 .iter()
                 .filter_map(|p| match p {
-                    Part::Text(s, ..) => Some(s.as_str()),
+                    Part::Text(s, ..) | Part::Readout(s, ..) => Some(s.as_str()),
                     _ => None,
                 })
                 .collect();
@@ -1865,6 +1905,53 @@ mod tests {
             .iter()
             .position(|m| *m == Move::Drop(slot))
             .unwrap_or(usize::MAX)
+    }
+
+    #[test]
+    fn numeric_reservations_never_cost_a_form_or_pill() {
+        let st = busy_state();
+        let k = crate::theme_kit::build_kit_cached_for_state(&st);
+        let t = k.ext::<PocketTokens>();
+        let room = st.app.active_room();
+        let natural = build_items(&st, room, &k, &t, Form::FULL);
+        let available = line_width(&natural, Form::FULL);
+        let (form, items) = fit(&st, room, &k, &t, available);
+        assert_eq!(form, Form::FULL);
+        assert_eq!(line_width(&items, form), available);
+        let (_, wide) = fit(&st, room, &k, &t, available + 200.0);
+        assert!(line_width(&wide, form) > available);
+    }
+
+    #[test]
+    fn numeric_updates_move_the_fill_without_moving_neighboring_pills() {
+        let mut rt = run(busy_state(), line_only, (1800.0, 120.0));
+        let keys = [
+            "status-context-meter",
+            "status-perf",
+            "status-cache",
+            "status-usage-pill",
+            "status-spend",
+        ];
+        let before = keys.map(|key| rect(&rt, key).unwrap());
+        let fill = |rt: &Runtime<DesktopState>| rect(rt, "status-context-fill").unwrap()[2];
+        let start = fill(&rt);
+        rt.update(|s, tx| {
+            let room = s.app.rooms.get_mut(&101).unwrap();
+            room.stats.context_tokens = Some(200_000);
+            room.stats.cache_rate = Some(0.09);
+            room.stats.tokens_per_sec = Some(9.0);
+            room.header.spend.spent = 9.0;
+            room.stats.cost = 0.0;
+            s.app.usage_snapshot.as_mut().unwrap().providers[0].windows[0].left = Some(92);
+            tx.animated();
+        });
+        rt.frame(0.0);
+        rt.frame(0.04);
+        let mid = fill(&rt);
+        rt.frame(0.2);
+        assert!(start < mid && mid < fill(&rt));
+        assert_eq!(before, keys.map(|key| rect(&rt, key).unwrap()));
+        check_line(&rt, "updated readouts");
     }
 
     #[test]

@@ -888,17 +888,15 @@ impl DesktopState {
         let mut changed = false;
 
         // Runs on every poll: read the active room in place, never clone it.
-        let Some((conv_id, needs_tick)) = self.app.active_room().map(|room| {
-            let now_ms = live_now_ms(self, room);
-            (room.header.id, live_needs_second_tick(room, now_ms))
-        }) else {
+        let Some(room) = self.app.active_room().filter(|_| self.workspace_board.is_none()) else {
             tx.cancel_wake(LIVE_COUNTDOWN_WAKE_KEY);
             tx.cancel_wake(LIVE_TURN_EXIT_WAKE_KEY);
             self.live_last_tick_sec = None;
             return false;
         };
 
-        if needs_tick && now.is_finite() {
+        let conv_id = room.header.id;
+        if live_needs_second_tick(room, live_now_ms(self, room)) && now.is_finite() {
             let sec = now.floor() as i64;
             tx.wake_at_key(LIVE_COUNTDOWN_WAKE_KEY, now.floor() + 1.0);
             if self.live_last_tick_sec != Some(sec) {
@@ -1772,9 +1770,15 @@ mod tests {
         );
         assert!(st.tick_live_line(1.0, &mut tx), "next whole second redraws");
 
+        st.workspace_board = Some(crate::app_state::WorkspaceBoard::Running);
+        assert!(!st.tick_live_line(2.0, &mut tx));
+        assert!(st.live_last_tick_sec.is_none());
+        st.workspace_board = None;
+        assert!(st.tick_live_line(2.1, &mut tx));
+
         // Once countdown clears, ticking stops
         st.app.rooms.get_mut(&7).unwrap().live.generation = None;
-        assert!(!st.tick_live_line(2.0, &mut tx));
+        assert!(!st.tick_live_line(3.0, &mut tx));
         assert!(st.live_last_tick_sec.is_none());
     }
 

@@ -863,7 +863,8 @@ pub fn render_floating_pip_overlay(
             .w(6.0)
             .cursor(Cursor::ResizeEw)
             .a11y_hidden()
-            .on_drag(move |st: &mut DesktopState, drag, _tx| {
+            .on_drag(move |st: &mut DesktopState, drag, tx| {
+                tx.instant();
                 apply_pip_resize_drag(st, drag.phase, drag.cancelled, -drag.dx, 0.0, layout);
             });
         let top_handle = el()
@@ -872,7 +873,8 @@ pub fn render_floating_pip_overlay(
             .h(6.0)
             .cursor(Cursor::ResizeNs)
             .a11y_hidden()
-            .on_drag(move |st: &mut DesktopState, drag, _tx| {
+            .on_drag(move |st: &mut DesktopState, drag, tx| {
+                tx.instant();
                 apply_pip_resize_drag(st, drag.phase, drag.cancelled, 0.0, -drag.dy, layout);
             });
         let corner_handle = el()
@@ -881,7 +883,8 @@ pub fn render_floating_pip_overlay(
             .size(14.0, 14.0)
             .cursor(Cursor::ResizeNwse)
             .a11y_hidden()
-            .on_drag(move |st: &mut DesktopState, drag, _tx| {
+            .on_drag(move |st: &mut DesktopState, drag, tx| {
+                tx.instant();
                 apply_pip_resize_drag(st, drag.phase, drag.cancelled, -drag.dx, -drag.dy, layout);
             });
         panel = panel
@@ -1032,7 +1035,8 @@ fn render_pip_panel(
         title_grip = title_grip
             .cursor(Cursor::Grab)
             .help("Drag to move PiP")
-            .on_drag(move |st: &mut DesktopState, drag, _tx| {
+            .on_drag(move |st: &mut DesktopState, drag, tx| {
+                tx.instant();
                 apply_pip_move_drag(st, drag.phase, drag.cancelled, drag.dx, drag.dy, layout);
             });
     }

@@ -874,7 +874,7 @@ fn render_filter_select(
             ));
         }
 
-        wrap = wrap.child(menu);
+        wrap = wrap.child(crate::ui::motion::menu(menu, -5.0));
     }
 
     wrap
@@ -1029,7 +1029,7 @@ fn render_sort_select(
             ));
         }
 
-        wrap = wrap.child(menu);
+        wrap = wrap.child(crate::ui::motion::menu(menu, -5.0));
     }
 
     wrap

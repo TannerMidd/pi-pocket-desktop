@@ -526,14 +526,15 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
 
     let frame = col()
         .key("settings-default-model-modal-frame")
+        .transition(rune::Transition::none())
         .w(600.0)
         .max_w_frac(0.92)
         .max_h_frac(0.90)
         .min_h(0.0)
         .shrink()
-        .child(panel);
+        .child(crate::ui::motion::panel(panel));
 
-    col()
+    let backdrop = col()
         .key("settings-default-model-modal-backdrop")
         .absolute(0.0, 0.0)
         .w_full()
@@ -541,7 +542,8 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         .padding(24.0)
         .center()
         .fill(t.desk.alpha(0.62))
-        .child(frame)
+        .child(frame);
+    crate::ui::motion::backdrop(backdrop)
 }
 
 fn render_default_model_row(

@@ -13,7 +13,9 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::motion::loaded;
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::working_mark::{WorkingKind, working_mark};
 
 use self::diff::render_diff_area;
 use self::row::render_changed_file_row_for_state;
@@ -530,7 +532,7 @@ pub(crate) fn render_changes_tab(
         .and_then(|c| c.repo.as_ref())
         .and_then(|r| r.branch.as_deref())
         .or_else(|| room.branch.as_ref().map(BranchStatus::label))
-        .unwrap_or("HEAD");
+        .unwrap_or(if room.changes.is_some() { "HEAD" } else { "…" });
 
     let changed_files: &[ChangedFile] = room
         .changes
@@ -749,14 +751,14 @@ pub(crate) fn render_changes_tab(
         .items_center()
         .flex_wrap()
         .child(branch_pill)
-        .child(
+        .children(room.changes.as_ref().map(|_| {
             text(format!(
                 "{total_files} {}",
                 if total_files == 1 { "file" } else { "files" }
             ))
             .font(k.ty.small)
-            .color(t.muted),
-        );
+            .color(t.muted)
+        }));
 
     if let Some(vb) = viewed_badge {
         top_meta = top_meta.child(vb);
@@ -783,6 +785,32 @@ pub(crate) fn render_changes_tab(
                 .child(mode_toggle)
                 .child(refresh_btn),
         );
+
+    let root = col()
+        .key("changes-tab")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .on_layout_tx(|st: &mut DesktopState, rect, tx| {
+            if !st.sync_changes_inspector_width(rect[2]) {
+                tx.live_only();
+            }
+        })
+        .child(toolbar);
+
+    let Some(changes) = &room.changes else {
+        return root.child(
+            row()
+                .key("changes-loading")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .center()
+                .gap(8.0)
+                .child(working_mark(WorkingKind::Spinner, 14.0, t.brand, "changes-spinner", t))
+                .child(text("Loading changes…").font(k.ty.small).color(t.muted)),
+        );
+    };
 
     let strip_ver = changes_strip_memo_key(s, cid, room, changed_files, viewed_count);
     let strip_inner = rune::memo("changes-file-strip-memo", strip_ver, || {
@@ -815,37 +843,20 @@ pub(crate) fn render_changes_tab(
         .child(strip_inner)
         .pocket_scroll_bar(k);
 
-    let has_repo = room.changes.as_ref().is_some_and(|c| c.repo.is_some());
-    let pi_only: &[PiEditedFile] = room
-        .changes
-        .as_ref()
-        .map_or(&[], |c| c.pi_only.as_slice());
-
-    let mut root = col()
-        .key("changes-tab")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .on_layout_tx(|st: &mut DesktopState, rect, tx| {
-            if !st.sync_changes_inspector_width(rect[2]) {
-                tx.live_only();
-            }
-        })
-        .child(toolbar);
-
-    if changed_files.is_empty() && !pi_only.is_empty() {
-        if has_repo {
-            root = root.child(file_strip);
-        }
-        root.child(render_pi_only_section(s, has_repo, pi_only, true, k, t))
-    } else {
-        let diff_area = render_diff_area(s, changed_files.is_empty(), k, t);
-        root = root.child(file_strip).child(diff_area);
-        if !pi_only.is_empty() {
-            root = root.child(render_pi_only_section(s, has_repo, pi_only, false, k, t));
-        }
-        root
+    let has_repo = changes.repo.is_some();
+    let pi_only = &changes.pi_only;
+    let empty = changed_files.is_empty();
+    let mut body = col().key("changes-content").w_full().grow(1.0).min_h(0.0);
+    if has_repo || !empty {
+        body = body.child(file_strip);
     }
+    if !empty || pi_only.is_empty() {
+        body = body.child(render_diff_area(s, empty, k, t));
+    }
+    if !pi_only.is_empty() {
+        body = body.child(render_pi_only_section(s, has_repo, pi_only, empty, k, t));
+    }
+    root.child(loaded(body))
 }
 
 #[cfg(test)]
@@ -982,6 +993,31 @@ mod tests {
             out.push(cmd);
         }
         out
+    }
+
+    #[test]
+    fn changes_waits_for_a_response_before_reporting_a_clean_tree() {
+        let (mut rt, _rx) = changes_runtime_with_files(Vec::new(), None, None, (1280.0, 800.0));
+        let changes = rt.state.app.rooms[&101].changes.clone().unwrap();
+        rt.update(|s, _| {
+            s.app.rooms.get_mut(&101).unwrap().changes = None;
+            s.bump_changes_ui();
+        });
+        rt.frame(3.0);
+        let pending = element_text_inside(&rt, "changes-tab");
+        assert!(pending.contains("Loading changes"));
+        assert!(!pending.contains("clean") && !pending.contains("No changes"));
+        assert!(!pending.contains("0 files"));
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::ChangesLoaded {
+                conversation_id: 101,
+                changes,
+            }));
+        });
+        rt.frame(3.5);
+        let ready = element_text_inside(&rt, "changes-tab");
+        assert!(ready.contains("Working tree is clean"));
+        assert!(!ready.contains("Loading changes"));
     }
 
     #[test]

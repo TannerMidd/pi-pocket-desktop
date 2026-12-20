@@ -2244,13 +2244,13 @@ fn alpha7_fluid_spring_motion_animates_with_overshoot_and_zero_idle_wakes() {
 
     // 1. Verify Fluid spring parameters match web damping 0.78 (bounce = 1 - 0.78 = 0.22).
     const {
-        assert!(motion::FLUID_SPRING.bounce > 0.0);
+        assert!(crate::ui::motion::FLUID_SPRING.bounce > 0.0);
         assert!(motion::FLUID_TOOL_BODY_SPRING.bounce > 0.0);
     }
     assert!(
-        (motion::FLUID_SPRING.bounce - 0.22).abs() < 1e-4,
+        (crate::ui::motion::FLUID_SPRING.bounce - 0.22).abs() < 1e-4,
         "FLUID_SPRING must carry web damping 0.78 (~2% overshoot), got {:?}",
-        motion::FLUID_SPRING
+        crate::ui::motion::FLUID_SPRING
     );
     assert_eq!(
         motion::TOOL_BODY_SPRING.bounce,

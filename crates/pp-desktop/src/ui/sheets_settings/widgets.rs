@@ -4,7 +4,7 @@ use rune_kit::{FocusRingMetrics, Kit, headless};
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
+use crate::ui::{icons, motion};
 
 pub(crate) fn kit_focus_ring(el: El, k: &Kit) -> El {
     let fr = k
@@ -50,7 +50,7 @@ pub(crate) fn sheet_toggle(
     k: &Kit,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let content = kit_focus_ring(content.cursor(Cursor::Pointer).hit(), k);
+    let content = kit_focus_ring(content.motion(motion::control()).cursor(Cursor::Pointer).hit(), k);
     let mut toggle = headless::Toggle::new(active, content)
         .label(label)
         .press_on_return(true)
@@ -92,14 +92,15 @@ pub(crate) fn modal_shell(key: &str, width: f32, max_h: f32, t: &PocketTokens, c
 
     let frame = col()
         .key(format!("{key}-frame"))
+        .transition(rune::Transition::none())
         .w(width)
         .max_w_frac(0.92)
         .max_h_frac(0.90)
         .min_h(0.0)
         .shrink()
-        .child(panel);
+        .child(motion::panel(panel));
 
-    col()
+    let backdrop = col()
         .key(format!("{key}-backdrop"))
         .absolute(0.0, 0.0)
         .w_full()
@@ -107,7 +108,8 @@ pub(crate) fn modal_shell(key: &str, width: f32, max_h: f32, t: &PocketTokens, c
         .padding(24.0)
         .center()
         .fill(t.desk.alpha(0.62))
-        .child(frame)
+        .child(frame);
+    motion::backdrop(backdrop)
 }
 
 pub(crate) fn modal_header(
@@ -222,25 +224,17 @@ pub(crate) fn metric_tile(label: &str, value: &str, value_color: Color, k: &Kit,
 }
 
 pub(crate) fn progress_bar(frac: f32, height: f32, color: Color, t: &PocketTokens) -> El {
-    let f = frac.clamp(0.0, 1.0);
-    if f <= 0.0 {
-        el().w_full().h(height).radius(t.r_pill).fill(t.well)
-    } else if f >= 1.0 {
-        el().w_full()
-            .h(height)
-            .radius(t.r_pill)
-            .fill(t.well)
-            .child(el().w_full().h_full().radius(t.r_pill).fill(color))
-    } else {
-        row()
-            .w_full()
-            .h(height)
-            .radius(t.r_pill)
-            .fill(t.well)
-            .clip_rounded(t.r_pill)
-            .child(el().h_full().grow(f).fill(color))
-            .child(el().h_full().grow(1.0 - f))
-    }
+    el().w_full()
+        .h(height)
+        .radius(t.r_pill)
+        .fill(t.well)
+        .clip_rounded(t.r_pill)
+        .child(
+            el().w_frac(frac.clamp(0.0, 1.0))
+                .h_full()
+                .frame_motion(motion::meter())
+                .fill(color),
+        )
 }
 
 pub(crate) fn segmented_container(t: &PocketTokens) -> El {
@@ -337,9 +331,8 @@ pub(crate) fn toggle_row(
         .radius(t.r_pill)
         .fill(if on { t.brand_fill } else { t.card })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(if on { el().grow(1.0) } else { el() })
         .child(
-            el().size(14.0, 14.0)
+            motion::switch_thumb(el(), on)
                 .radius(t.r_pill)
                 .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
@@ -417,6 +410,9 @@ pub(crate) fn primary_btn(
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
+        .motion(motion::control())
+        .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed())
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
 }
@@ -438,6 +434,9 @@ pub(crate) fn primary_icon_btn(
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
+        .motion(motion::control())
+        .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed())
         .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
@@ -458,7 +457,9 @@ pub(crate) fn secondary_btn(
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
+        .motion(motion::control())
         .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
         .child(text(label).font(k.ty.small_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
 }
@@ -481,7 +482,9 @@ pub(crate) fn secondary_icon_btn(
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
+        .motion(motion::control())
         .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
         .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
@@ -526,7 +529,9 @@ pub(crate) fn compact_btn(
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
+        .motion(motion::control())
         .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
         .child(text(label).font(k.ty.small_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
 }
@@ -566,7 +571,7 @@ pub(crate) fn compact_icon_btn_disabled(
         .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.text));
     if !disabled {
-        body = body.hover_fill(k.c.hover);
+        body = body.motion(motion::control()).hover_fill(k.c.hover).press_fill(k.c.pressed);
     }
     sheet_button(body, label, disabled, k, on_press)
 }
@@ -980,6 +985,37 @@ mod t46_tests {
             0,
             "disabled helper must never run on_press on click, Return, or Space"
         );
+    }
+
+    #[test]
+    fn sheet_buttons_show_hover_and_press_fills_without_changing_geometry() {
+        let st = DesktopState::default();
+        let k = build_kit_cached_for_state(&st);
+        let t = k.ext::<PocketTokens>();
+        let mut rt = Runtime::new(st, |s, _| {
+            let k = build_kit_cached_for_state(s);
+            let t = k.ext::<PocketTokens>();
+            col().padding(10.0)
+                .child(primary_btn("primary", "Apply", &k, &t, |_| {}))
+                .child(secondary_btn("secondary", "Cancel", &k, &t, |_| {}))
+        }, (300.0, 120.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for (key, hover, press) in [
+            ("primary", t.brand_fill_hover, t.brand_fill_pressed()),
+            ("secondary", k.c.hover, k.c.pressed),
+        ] {
+            let rect = find_el(&rt, key).rect;
+            let (x, y) = (rect[0] + 4.0, rect[1] + 4.0);
+            rt.pointer_move(x, y);
+            rt.frame(0.5);
+            assert!(color_close(find_el(&rt, key).effective_fill.unwrap(), hover), "{key} hover");
+            rt.pointer_down(x, y);
+            rt.frame(0.5);
+            assert!(color_close(find_el(&rt, key).effective_fill.unwrap(), press), "{key} press");
+            assert_eq!(find_el(&rt, key).rect, rect);
+            rt.pointer_up(x, y);
+            rt.frame(0.5);
+        }
     }
 
     #[test]

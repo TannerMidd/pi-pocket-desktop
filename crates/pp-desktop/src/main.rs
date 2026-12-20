@@ -130,7 +130,11 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
         // even though the completion arrived on an unprompted server commit.
         tx.animated();
     }
-    changed |= trace.note("tick_notices", s.tick_notices(now, tx));
+    let expired = s.tick_notices(now, tx);
+    if expired && !drained && s.active_resize.is_none() && !crate::ui::motion::reduced() {
+        tx.animated();
+    }
+    changed |= trace.note("tick_notices", expired);
     changed |= trace.note("tick_revert_pending", s.tick_revert_pending(now, tx));
     changed |= trace.note("tick_queue_interrupt", s.tick_queue_interrupt(now, tx));
     changed |= trace.note(
@@ -1030,6 +1034,10 @@ mod tests {
             rt.state.app.notices.is_empty(),
             "error notice must auto-expire after 9s"
         );
+        assert!(rt.elements().iter().any(|e| {
+            e.key.as_deref() == Some("notices-overlay") && e.exiting
+        }));
+        rt.frame(0.13);
         assert!(
             !rt.elements()
                 .iter()

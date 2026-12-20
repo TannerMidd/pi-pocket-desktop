@@ -15,7 +15,7 @@ use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{PocketTokens, color_u32, ensure_contrast};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
@@ -1244,6 +1244,7 @@ pub(super) fn render_session_row(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
 
+    let muted = ensure_contrast(t.muted, t.card_raised, 4.5, t.is_light);
     let mut sub_row = row().w_full().gap(5.0).items_center();
 
     if let Some(draft_text) = draft_label(s, sess, released) {
@@ -1269,7 +1270,7 @@ pub(super) fn render_session_row(
     sub_row = sub_row.child(
         text(folder_sub)
             .font(k.ty.small)
-            .color(t.muted)
+            .color(muted)
             .truncate()
             .fluid(),
     );
@@ -1285,7 +1286,7 @@ pub(super) fn render_session_row(
                 text(branch)
                     .key(format!("sess-branch-{section_tag}-{sess_id}"))
                     .font(k.ty.small)
-                    .color(t.faint)
+                    .color(muted)
                     .truncate()
                     .w(0.0)
                     .grow(1.0)
@@ -1373,7 +1374,7 @@ pub(super) fn render_session_row(
                 .child(
                     text(tag)
                         .font(TextStyle::new(9.5, 520.0).lh(12.0))
-                        .color(if active_tag { t.brand } else { t.faint })
+                        .color(if active_tag { t.brand } else { muted })
                         .truncate()
                         .fluid(),
                 );
@@ -1491,7 +1492,7 @@ pub(super) fn render_session_row(
             text(&step.text)
                 .key(format!("sess-step-{section_tag}-{sess_id}"))
                 .font(TextStyle::new(10.5, 440.0).mono().lh(13.0))
-                .color(t.faint)
+                .color(muted)
                 .truncate()
                 .shrink()
                 .min_w(0.0),
@@ -1568,7 +1569,7 @@ pub(super) fn render_session_row(
             text(age)
                 .key(format!("sess-age-{section_tag}-{sess_id}"))
                 .font(TextStyle::new(10.5, 450.0).mono().lh(13.0))
-                .color(t.faint),
+                .color(muted),
         );
     }
 
@@ -1768,6 +1769,7 @@ pub(super) fn render_session_row(
         .gap(5.0)
         .radius(8.0)
         .fill(base_fill)
+        .motion(crate::ui::motion::control())
         .border(1.0, border_col)
         .hover_fill(hover_fill)
         .hover_group()
@@ -2793,6 +2795,32 @@ mod tests {
         *clock += 0.05;
         rt.frame(*clock);
         rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    }
+
+    #[test]
+    fn active_session_metadata_contrasts_with_the_raised_row() {
+        let mut st = make_selection_test_state(&[(824, "working")]);
+        st.app.active_session = Some(824);
+        let session = &mut st.app.sessions[0];
+        session.worktree = Some(SessionWorktree {
+            path: None,
+            branch: "pocket/w-824".into(),
+            source: session.cwd.clone(),
+        });
+        session.step = Some(pp_protocol::types::SessionStep {
+            text: "Checking files".into(),
+            at: session.updated_at,
+            eta: None,
+        });
+        let rt = run(st, (1280.0, 800.0));
+        let fill = find_el(&rt, "sess-row-working-824").fill;
+        for part in ["branch", "step", "age"] {
+            let text = find_el(&rt, &format!("sess-{part}-working-824"));
+            assert!(
+                crate::theme_kit::contrast_ratio(text.text_color.unwrap(), fill) >= 4.5,
+                "{part}"
+            );
+        }
     }
 
     #[inline(never)]

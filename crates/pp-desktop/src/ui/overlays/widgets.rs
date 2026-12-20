@@ -2,8 +2,9 @@ use rune::{Color, El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
+use crate::ui::{icons, motion};
 use crate::ui::sheets_settings::widgets::sheet_button;
 
 use super::KEY_NEW_FOLDER;
@@ -25,16 +26,16 @@ pub(crate) fn push_modal<F>(
 ) where
     F: Fn(&mut DesktopState) + 'static,
 {
-    overlays.push(
+    overlays.push(motion::backdrop(
         el().key(format!("{key}-scrim"))
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
             .fill(t.desk.alpha(0.62))
             .a11y_hidden(),
-    );
+    ));
 
-    let mut panel = card
+    let panel = card
         .key(format!("{key}-panel"))
         .role("dialog")
         .w_full()
@@ -51,12 +52,15 @@ pub(crate) fn push_modal<F>(
         )
         .clip_rounded(t.r_window)
         .modal(true, on_dismiss);
-    if let Some(tr) = crate::ui::transcript::motion::modal_transition() {
-        panel = panel.transition(tr);
-    }
+    let panel = if key == "launcher" {
+        motion::launcher(panel)
+    } else {
+        motion::panel(panel)
+    };
 
     let frame = col()
         .key(format!("{key}-frame"))
+        .transition(rune::Transition::none())
         .w(width)
         .max_w_frac(0.92)
         .max_h_frac(0.86)
@@ -70,14 +74,14 @@ pub(crate) fn push_modal<F>(
         col().padding(24.0).center()
     };
 
-    overlays.push(
+    overlays.push(motion::layer(
         layer
             .key(format!("{key}-layer"))
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
             .child(frame),
-    );
+    ));
 }
 
 pub(crate) fn modal_header_with_icon(
@@ -163,7 +167,8 @@ pub(crate) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketT
         .py(2.0)
         .radius(t.r_pill)
         .fill(bg)
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
 pub(crate) fn primary_button(
@@ -177,6 +182,9 @@ pub(crate) fn primary_button(
         .py(6.0)
         .radius(t.r_control)
         .fill(t.brand_fill)
+        .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed())
+        .motion(motion::control())
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
     sheet_button(content, label, false, k, on_press)
 }
@@ -197,6 +205,8 @@ pub(crate) fn secondary_icon_button(
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .motion(motion::control())
         .child(icons::svg(icon, 13.0, t.muted).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.text));
     sheet_button(content, label, false, k, on_press)
@@ -215,6 +225,8 @@ pub(crate) fn secondary_button(
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .motion(motion::control())
         .child(text(label).font(k.ty.small_medium).color(t.text));
     sheet_button(content, label, false, k, on_press)
 }

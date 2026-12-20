@@ -359,6 +359,35 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
 
     // 3. Active tab body
     let body = match active_tab {
+        DesignTab::System => render_system_tab(s, conv_id, system_resp, k, &t),
+        _ if artifacts.is_empty()
+            && (s.design.artifacts_loading
+                || s.design.artifacts_error.is_some()
+                || !s.design.artifacts_by_room.contains_key(&conv_id)) =>
+        {
+            let status = if s.design.artifacts_loading {
+                "Loading designs…"
+            } else if s.design.artifacts_error.is_some() {
+                "Could not load designs."
+            } else {
+                "Select Refresh to load designs."
+            };
+            col()
+                .key("design-artifacts-status")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .padding(16.0)
+                .center()
+                .child(
+                    text(status)
+                        .font(k.ty.ui_medium)
+                        .color(t.muted)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
+                )
+        }
         DesignTab::Canvas => {
             render_canvas_tab(s, conv_id, &artifacts, selected_art, active_version, k, &t)
         }
@@ -366,7 +395,6 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
         DesignTab::Comments => {
             render_comments_tab(s, conv_id, selected_art, active_version, detail, k, &t)
         }
-        DesignTab::System => render_system_tab(s, conv_id, system_resp, k, &t),
         DesignTab::Check => {
             render_check_tab(s, conv_id, selected_art, active_version, check_resp, k, &t)
         }

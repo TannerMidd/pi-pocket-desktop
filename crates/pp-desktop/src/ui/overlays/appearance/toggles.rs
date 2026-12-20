@@ -531,12 +531,11 @@ fn keyed_toggle_setting_row(
         .radius(t.r_pill)
         .fill(if on { t.brand_fill } else { t.well })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(if on { el().grow(1.0) } else { el() })
-        .child(el().size(14.0, 14.0).radius(t.r_pill).fill(if on {
-            t.brand_fill_ink
-        } else {
-            t.muted
-        }));
+        .child(
+            crate::ui::motion::switch_thumb(el(), on)
+                .radius(t.r_pill)
+                .fill(if on { t.brand_fill_ink } else { t.muted }),
+        );
 
     let mut content = row()
         .key(key)

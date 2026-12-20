@@ -11,7 +11,9 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
+use crate::ui::motion::loaded;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
+use crate::ui::working_mark::{WorkingKind, working_mark};
 
 fn cwd_basename(path: &str) -> &str {
     path.trim_end_matches('/')
@@ -149,14 +151,19 @@ fn format_guard_fact(s: &DesktopState, t: &PocketTokens) -> (String, Color) {
     }
 }
 
-/// Matches `web/home.js:128-134, 189`: `"<total> · <N> working · <M> waiting"` or `"Loading…"`.
-fn format_sessions_fact(s: &DesktopState, counts: &HomeSessionCounts) -> String {
-    if counts.total == 0
+fn sessions_loading(s: &DesktopState, counts: &HomeSessionCounts) -> bool {
+    counts.total == 0
         && matches!(
             s.app.connection,
-            ConnectionStatus::Discovering | ConnectionStatus::Connecting { .. }
+            ConnectionStatus::Discovering
+                | ConnectionStatus::Connecting { .. }
+                | ConnectionStatus::Reconnecting { .. }
         )
-    {
+}
+
+/// Matches `web/home.js:128-134, 189`: `"<total> · <N> working · <M> waiting"` or `"Loading…"`.
+fn format_sessions_fact(s: &DesktopState, counts: &HomeSessionCounts) -> String {
+    if sessions_loading(s, counts) {
         return "Loading…".to_string();
     }
     let mut parts = vec![counts.total.to_string()];
@@ -436,7 +443,7 @@ fn render_session_row(
                 el().max_w(96.0).fluid().child(
                     text(short_model)
                         .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
-                        .color(t.faint)
+                        .color(t.muted)
                         .truncate(),
                 ),
             );
@@ -450,7 +457,7 @@ fn render_session_row(
             meta_row = meta_row.child(
                 text(age)
                     .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
-                    .color(t.faint),
+                    .color(t.muted),
             );
         }
 
@@ -535,7 +542,7 @@ fn render_session_row(
             el().max_w(120.0).fluid().child(
                 text(short_model)
                     .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
-                    .color(t.faint)
+                    .color(t.muted)
                     .truncate(),
             ),
         );
@@ -550,7 +557,7 @@ fn render_session_row(
             row().min_w(28.0).justify_end().items_center().child(
                 text(age)
                     .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
-                    .color(t.faint),
+                    .color(t.muted),
             ),
         );
     }
@@ -601,7 +608,7 @@ fn render_meta_kv(
             el().w(62.0).child(
                 text(label)
                     .font(TextStyle::new(12.0, 440.0).lh(17.0))
-                    .color(t.faint),
+                    .color(t.muted),
             ),
         )
         .child(val_row)
@@ -744,14 +751,15 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 t.brand_fill_ink,
             )
         } else {
+            let secondary = crate::theme_kit::ensure_contrast(t.muted, t.card_raised, 4.5, t.is_light);
             (
                 t.card,
                 t.hair,
                 t.card_raised,
                 t.hair_strong,
                 t.text,
-                t.muted,
-                t.faint,
+                secondary,
+                secondary,
                 t.muted,
             )
         };
@@ -964,7 +972,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .child(
                     text(pinned_or_working.to_string())
                         .font(TextStyle::new(11.5, 520.0).mono().lh(15.0))
-                        .color(t.faint),
+                        .color(t.muted),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
             format!("Pinned & working {pinned_or_working}"),
@@ -976,11 +984,11 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 s.app.sidebar_folded = false;
             },
         ));
-    } else if needs_attention == 0 {
+    } else if total_sessions > 0 && needs_attention == 0 {
         header_right = header_right.child(
             text("Jump back in")
                 .font(TextStyle::new(12.0, 460.0).lh(16.0))
-                .color(t.faint),
+                .color(t.muted),
         );
     }
 
@@ -1004,7 +1012,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .child(
                     text(total_sessions.to_string())
                         .font(TextStyle::new(11.5, 520.0).mono().lh(15.0))
-                        .color(t.faint),
+                        .color(t.muted),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
             format!("All sessions {total_sessions}"),
@@ -1033,7 +1041,16 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         )
         .child(header_right);
 
-    let session_table = if top_sessions.is_empty() {
+    let session_table = if sessions_loading(s, &counts) {
+        row()
+            .key("home-jump-loading")
+            .w_full()
+            .min_h(150.0)
+            .gap(8.0)
+            .center()
+            .child(working_mark(WorkingKind::Spinner, 14.0, t.brand, "home-spinner", &t))
+            .child(text("Loading sessions…").font(k.ty.ui_medium).color(t.muted))
+    } else if top_sessions.is_empty() {
         col()
             .key("home-jump-empty")
             .w_full()
@@ -1101,7 +1118,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 );
             }
         }
-        rows_col
+        loaded(rows_col)
     };
 
     let sub_links = row()
@@ -1478,6 +1495,22 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn home_waits_for_sessions_before_showing_empty_actions() {
+        let mut st = home_state();
+        st.app.sessions.clear();
+        st.app.connection = ConnectionStatus::Connecting { url: String::new() };
+        let mut rt = run_home(st, (800.0, 600.0));
+        assert!(has_key(&rt, "home-jump-loading"));
+        assert!(!has_key(&rt, "home-jump-empty"));
+        rt.update(|s, _| {
+            s.app.connection = ConnectionStatus::Connected { url: String::new() };
+        });
+        rt.frame(2.0);
+        assert!(has_key(&rt, "home-empty-connect"));
+        assert!(!has_key(&rt, "home-jump-loading"));
     }
 
     #[test]
@@ -3230,6 +3263,16 @@ mod t125_tests {
                 .iter()
                 .position(|e| !e.exiting && e.key.as_deref() == Some(row_key.as_str()))
                 .unwrap_or_else(|| panic!("{label}: missing `{row_key}`"));
+            if id == 902 {
+                let pane = all.iter().find(|e| e.key.as_deref() == Some("home-root")).unwrap().fill;
+                for value in ["faux-1", "1m"] {
+                    let ink = all.iter().enumerate()
+                        .find(|(i, e)| is_descendant_of(&all, *i, row_idx) && e.text.as_deref() == Some(value))
+                        .and_then(|(_, e)| e.text_color)
+                        .unwrap();
+                    assert!(crate::theme_kit::contrast_ratio(ink, pane) >= 4.5, "{value}");
+                }
+            }
             let row_rect = rect_of(&rt, &row_key);
             let title_rect = all
                 .iter()

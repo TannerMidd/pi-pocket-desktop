@@ -539,23 +539,11 @@ pub fn sort_provider_views(views: &mut [ProviderUsageView<'_>]) {
 /// Text shown for a provider without windows (`Silent` in `web/sheets/usage.js`).
 pub fn silent_provider_note(status: &str, refreshable: bool, refreshing: bool) -> &'static str {
     match status.trim().to_ascii_lowercase().as_str() {
-        "no-data" => {
-            if refreshable && refreshing {
-                "Checking latest usage…"
-            } else if refreshable {
-                "No usage yet. Refresh or send a message."
-            } else {
-                "No usage yet. Updates after next request."
-            }
-        }
+        "no-data" if !refreshable => "No usage yet. Updates after next request.",
+        "no-data" if refreshing => "No usage yet.",
+        "no-data" => "No usage yet. Refresh or send a message.",
         "not-reported" => "This provider does not report usage.",
-        _ => {
-            if refreshable && refreshing {
-                "Checking latest usage…"
-            } else {
-                "No active rate-limit windows reported."
-            }
-        }
+        _ => "No active rate-limit windows reported.",
     }
 }
 

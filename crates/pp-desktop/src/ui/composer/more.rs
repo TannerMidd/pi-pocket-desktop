@@ -148,6 +148,7 @@ pub(super) fn render_more_control(
         .center()
         .size(btn_size, btn_size)
         .radius(8.0)
+        .motion(crate::ui::motion::control())
         .fill(if open {
             t.card_raised
         } else if has_news {
@@ -185,13 +186,7 @@ pub(super) fn render_more_control(
         .press_on_return(true)
         .expanded(open)
         .has_popup(HasPopup::Menu)
-        .on_press(|_s: &mut DesktopState, tx: &mut Tx| {
-            let next = !MORE_MENU_OPEN.get();
-            set_more_menu_open(next);
-            if next {
-                tx.instant();
-            }
-        })
+        .on_press(|_: &mut DesktopState| set_more_menu_open(!MORE_MENU_OPEN.get()))
         .build();
 
     let mut wrap = row()
@@ -318,7 +313,7 @@ pub(super) fn render_more_control(
             menu = menu.child(item_btn);
         }
 
-        wrap = wrap.child(menu);
+        wrap = wrap.child(crate::ui::motion::menu(menu, 5.0));
     }
 
     wrap

@@ -9,6 +9,7 @@ pub mod icons;
 pub mod inspector;
 pub mod markdown;
 mod memo_versions;
+pub(crate) mod motion;
 pub mod overlays;
 pub mod overlays_parity;
 #[cfg(test)]
@@ -143,12 +144,11 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         pp_state::MotionPref::Reduced => cx.reduced_motion(true),
     }
     working_mark::follow_motion(s.app.motion);
-    transcript::motion::follow_system_reduced_motion(sys_reduced);
-    transcript::motion::follow_motion_pref(s.app.motion);
+    motion::follow(s.app.motion, sys_reduced);
     let k = build_kit_cached_for_state(s);
     crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();
-    let theme_key = s.theme_memo_key();
+    let theme_key = (s.theme_memo_key(), motion::reduced());
     // The view reads the window width (not the height) to place the inspector.
     let window_w = cx.window_width();
     let tiled = s.app.tiling;
@@ -881,7 +881,8 @@ fn resize_gutter(
         .fill(base_fill)
         .hover_fill(hover_fill)
         .cursor(Cursor::ResizeColumn)
-        .on_drag(move |s: &mut DesktopState, drag, _tx| {
+        .on_drag(move |s: &mut DesktopState, drag, tx| {
+            tx.instant();
             apply_resize_drag_phase(
                 s,
                 kind,

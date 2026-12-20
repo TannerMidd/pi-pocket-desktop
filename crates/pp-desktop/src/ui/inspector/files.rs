@@ -10,7 +10,7 @@ use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, ensure_contrast};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 
@@ -620,10 +620,12 @@ pub(super) fn render_files_tab(
         ),
         || {
             let changes = ChangeIndex::from_room(room);
+            let muted = ensure_contrast(t.muted, t.panel, 4.5, t.is_light);
             let mut list_col = col().w_full().padding(6.0).gap(2.0);
 
             // Session Artifacts quick-open strip
             if !room.artifacts.is_empty() {
+                let version_color = ensure_contrast(t.muted, t.card_raised, 4.5, t.is_light);
                 let all_artifacts_btn = sheet_button(
                     row()
                         .key("files-all-artifacts")
@@ -666,7 +668,7 @@ pub(super) fn render_files_tab(
                                     .child(
                                         text(format!("SESSION ARTIFACTS ({})", room.artifacts.len()))
                                             .font(k.ty.small_medium)
-                                            .color(t.faint),
+                                            .color(muted),
                                     ),
                             )
                             .child(all_artifacts_btn),
@@ -715,7 +717,7 @@ pub(super) fn render_files_tab(
                                 .child(
                                     text(format!("v{ver}"))
                                         .font(k.ty.mono)
-                                        .color(t.faint)
+                                        .color(version_color)
                                         .a11y_hidden(),
                                 ),
                             title,
@@ -805,7 +807,7 @@ pub(super) fn render_files_tab(
                                     .color(if selected { t.brand } else { t.text }),
                                 Span::new(dir_start, combined.len())
                                     .size(k.ty.small.size)
-                                    .color(t.faint),
+                                    .color(muted),
                             ];
                             rich(combined, spans)
                                 .font(k.ty.ui_compact)
@@ -899,7 +901,7 @@ pub(super) fn render_files_tab(
                                     "Showing {MAX_SHOWN_MATCHES} of {total_files} matching files — refine filter"
                                 ))
                                 .font(k.ty.small)
-                                .color(t.faint)
+                                .color(muted)
                                 .flow(),
                             ),
                         );
@@ -1169,7 +1171,7 @@ pub(super) fn render_files_tab(
                                 "Only the first {MAX_SHOWN_TREE_ROWS} visible entries are listed — type to filter"
                             ))
                             .font(k.ty.small)
-                            .color(t.faint)
+                            .color(muted)
                             .flow(),
                         ),
                     );
@@ -1262,6 +1264,31 @@ mod tests {
             *clock += 0.1;
             rt.frame(*clock);
         }
+    }
+
+    #[test]
+    fn file_filter_limit_hint_has_readable_contrast() {
+        use crate::theme_kit::{PocketTokens, build_kit_cached_for_state, contrast_ratio};
+
+        let files: Vec<_> = (0..=super::MAX_SHOWN_MATCHES)
+            .map(|i| format!("src/file{i}.rs"))
+            .collect();
+        let (mut rt, _) = files_tab_runtime(
+            files.iter().map(String::as_str).collect(),
+            None,
+            (1280.0, 800.0),
+        );
+        rt.update(|st, _| st.file_filter_edit.replace_text(".rs"));
+        rt.frame(2.0);
+        let panel = build_kit_cached_for_state(&rt.state)
+            .ext::<PocketTokens>()
+            .panel;
+        let hint = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.text.as_deref().is_some_and(|s| s.ends_with("refine filter")))
+            .expect("file match limit hint");
+        assert!(contrast_ratio(hint.text_color.unwrap(), panel) >= 4.5);
     }
 
     #[test]

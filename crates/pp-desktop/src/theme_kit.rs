@@ -226,6 +226,14 @@ pub struct PocketTokens {
 }
 
 impl PocketTokens {
+    pub fn brand_fill_pressed(&self) -> Color {
+        if self.is_light {
+            mix(self.brand_fill, self.text, 0.22)
+        } else {
+            mix(self.brand_fill, self.desk, 0.14)
+        }
+    }
+
     /// Returns a high-contrast foreground ink (`>= 4.5:1` WCAG AA) for any filled surface `bg`
     /// such as `t.brand`, `t.ok`, `t.warn`, `t.err`, or `t.text`.
     #[inline]

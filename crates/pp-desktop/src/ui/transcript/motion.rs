@@ -26,7 +26,7 @@
 //! - **Motion preference**: follows `App::motion` (`Auto` -> OS reduced motion, `Full` -> always
 //!   animate, `Reduced` -> final state immediately with no track and no wake).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ClientBlock, ClientEntry, ConversationId};
@@ -36,14 +36,10 @@ use pp_state::{
 use rune::{Beat, Easing, El, GrowthSpec, Sequence, Spring, SpringPair, StreamEdge, Transition, edge};
 
 use crate::app_state::DesktopState;
+use crate::ui::motion::{FLUID_SPRING, WEB_EASE_OUT};
 
 use super::inline_artifact;
 use super::shell::PendingShellRow;
-
-/// Smooth native ease-out curve (`cubic-bezier(0.16, 0.72, 0.30, 1.0)`): starts briskly and
-/// decelerates gently across the full 220–260 ms entrance so both opacity and vertical rise
-/// read clearly across 60 Hz and 120 Hz frames before settling cleanly with zero bounce.
-pub(crate) const WEB_EASE_OUT: Easing = Easing::cubic(0.16, 0.72, 0.30, 1.0);
 
 /// Duration of a standard transcript item entrance (seconds).
 pub(crate) const ITEM_ENTER_SECS: f64 = 0.24;
@@ -69,10 +65,6 @@ pub(crate) const TOOL_BODY_SPRING: Spring = Spring::new(0.20, 0.0);
 
 /// Web `--ease-glide` (`cubic-bezier(0.16, 1, 0.3, 1)`): slows smoothly to rest without overshoot.
 pub(crate) const FLUID_EASE_GLIDE: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
-
-/// Web Fluid spring (`web/style.css` `--ease-spring`, damping ratio ζ = 0.78 -> bounce = 0.22,
-/// ~2 % overshoot) for floating surfaces, overlays, and Fluid UI entrances.
-pub(crate) const FLUID_SPRING: Spring = Spring::new(0.36, 0.22);
 
 /// Fast critically damped exit spring matching web `--t-exit: 150ms`.
 pub(crate) const FLUID_EXIT_SPRING: Spring = Spring::new(0.15, 0.0);
@@ -155,33 +147,8 @@ const FLUID_STEP_ENTER_BEATS: &[Beat] = &[
         .easing(WEB_EASE_OUT),
 ];
 
-thread_local! {
-    /// Latest OS reduced-motion setting sampled in `ui::render_root`.
-    static SYSTEM_REDUCED: Cell<bool> = const { Cell::new(false) };
-    /// Latest Appearance motion preference sampled in `ui::render_root`.
-    static CURRENT_MOTION: Cell<MotionPref> = const { Cell::new(MotionPref::Auto) };
-}
-
-/// Records the host OS reduced-motion preference for this frame (`ui::render_root`).
-pub(crate) fn follow_system_reduced_motion(reduced: bool) {
-    SYSTEM_REDUCED.set(reduced);
-}
-
-/// Records the Appearance motion preference for this frame (`ui::render_root`).
-pub(crate) fn follow_motion_pref(motion: MotionPref) {
-    CURRENT_MOTION.set(motion);
-}
-
-/// Effective reduced-motion state combining `App::motion` and OS reduced-motion:
-/// - `Reduced`: always true (no animations, no wakes)
-/// - `Full` / `Fluid`: always false (animate even if OS prefers reduced motion)
-/// - `Auto`: follows OS reduced-motion
 pub(crate) fn is_reduced(s: &DesktopState) -> bool {
-    match s.app.motion {
-        MotionPref::Reduced => true,
-        MotionPref::Full | MotionPref::Fluid => false,
-        MotionPref::Auto => SYSTEM_REDUCED.get(),
-    }
+    crate::ui::motion::is_reduced(s.app.motion)
 }
 
 /// Whether Fluid spring motion is active (`Appearance → Motion → Fluid`, never chosen by Auto).
@@ -220,23 +187,6 @@ pub(crate) fn tool_card_growth_for(s: &DesktopState) -> GrowthSpec {
             line_lag: false,
             ..edge::NO_MASK
         },
-    }
-}
-
-/// Transition for modals/sheets based on the current frame's motion preference (`ui::render_root`):
-/// - `Reduced` (or `Auto` with OS reduced motion): `Transition::none()` (instant, zero wakes)
-/// - `Fluid`: spring float-in (`FLUID_SPRING`, ~2 % overshoot) and crisp exit (`FLUID_EXIT_SPRING`)
-/// - `Full` / `Auto`: `None` (preserves Rune default modal behavior)
-pub(crate) fn modal_transition() -> Option<Transition> {
-    match CURRENT_MOTION.get() {
-        MotionPref::Reduced => Some(Transition::none()),
-        MotionPref::Auto if SYSTEM_REDUCED.get() => Some(Transition::none()),
-        MotionPref::Fluid => Some(
-            Transition::offset(0.0, 12.0)
-                .combined(Transition::scale(0.97))
-                .springs(SpringPair::new(FLUID_SPRING, FLUID_EXIT_SPRING)),
-        ),
-        MotionPref::Full | MotionPref::Auto => None,
     }
 }
 

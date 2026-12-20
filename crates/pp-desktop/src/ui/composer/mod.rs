@@ -189,6 +189,8 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
 
     let mut card = col()
         .key("composer-card")
+        .motion(crate::ui::motion::control())
+        .frame_motion(rune::Anim::INSTANT)
         .busy(sending)
         .w_full()
         .radius(14.0)

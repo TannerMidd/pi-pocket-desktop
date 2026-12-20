@@ -602,19 +602,6 @@ pub(crate) fn push_model_picker(
         .child(refresh_btn)
         .child(close_btn);
 
-    let usage_row = crate::ui::server_compat::server_feature_available(
-        s,
-        crate::ui::server_compat::ServerFeature::Usage,
-    )
-    .then(|| {
-        let snap = s.app.usage_snapshot.as_ref()?;
-        let cm = current_model?;
-        let now_ms = usage_server_now_ms(s, snap);
-        let view = resolve_provider_usage_at(snap, &cm.provider, Some(&cm.model_id), now_ms)?;
-        Some(render_usage_row(&view, k, t))
-    })
-    .flatten();
-
     let list = build_picker_list(s);
     let active_idx = if list.entries.is_empty() {
         0
@@ -996,8 +983,23 @@ pub(crate) fn push_model_picker(
         .min_w(0.0)
         .min_h(0.0)
         .child(header);
-    if let Some(usage_el) = usage_row {
-        card = card.child(usage_el);
+    if let Some(cm) = current_model
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::Usage,
+        )
+    {
+        // Reserve one scaled line and the row padding before the provider snapshot arrives.
+        let line = k.ty.small.line_px().max(k.ty.small_medium.line_px()).max(12.0).ceil();
+        let view = s.app.usage_snapshot.as_ref().and_then(|snap| {
+            let now_ms = usage_server_now_ms(s, snap);
+            resolve_provider_usage_at(snap, &cm.provider, Some(&cm.model_id), now_ms)
+        });
+        let slot = match view {
+            Some(view) => render_usage_row(&view, k, t),
+            None => el().w_full().a11y_hidden(),
+        };
+        card = card.child(slot.min_h(line + 16.0));
     }
     card = card.child(controls).child(
         col()
@@ -1104,20 +1106,25 @@ fn render_model_row(
         m.id.clone()
     };
 
+    let mut description = format!("Model ID: {}", m.id);
+    if is_default {
+        description.push_str(", default");
+    }
+    if is_active {
+        description.push_str(", active");
+    }
     let mut badges = row().gap(5.0).items_center();
     if m.context_window > 0 {
-        badges = badges.child(badge_pill(
-            &format_context_window(m.context_window),
-            t.muted,
-            t.card,
-            k,
-            t,
-        ));
+        let context = format_context_window(m.context_window);
+        description.push_str(&format!(", {context} context window"));
+        badges = badges.child(badge_pill(&context, t.muted, t.card, k, t));
     }
     if m.reasoning {
+        description.push_str(", Reasoning");
         badges = badges.child(badge_pill("Reasoning", t.spark, t.card, k, t));
     }
     if m.images {
+        description.push_str(", Images");
         badges = badges.child(badge_pill("Images", t.link, t.card, k, t));
     }
     if is_active {
@@ -1173,7 +1180,7 @@ fn render_model_row(
         .child(
             text(sub_label)
                 .font(k.ty.mono)
-                .color(if is_default { t.muted } else { t.faint })
+                .color(t.muted)
                 .fluid()
                 .truncate(),
         );
@@ -1224,7 +1231,8 @@ fn render_model_row(
         move |st: &mut DesktopState| {
             select_model(st, prov_cl.clone(), id_cl.clone());
         },
-    );
+    )
+    .description(description);
 
     let (row_fill, row_border) = if is_active {
         (t.brand_soft, t.brand.alpha(0.42))
@@ -1360,6 +1368,36 @@ mod t55_tests {
             out.push(cmd);
         }
         out
+    }
+
+    #[test]
+    fn model_buttons_describe_ids_status_and_visible_capabilities() {
+        let (mut st, _rx) = model_picker_state(
+            "owner",
+            ("faux", "faux-1"),
+            "medium",
+            Some(("faux", "faux-2", Some("medium"))),
+        );
+        st.app.models[0].name = "First".into();
+        let rt = run(st, VIEW);
+        let tree = rt.accessibility_tree();
+        for (label, description) in [
+            (
+                "First, faux",
+                "Model ID: faux-1, active, 128k context window, Reasoning, Images",
+            ),
+            (
+                "faux-2, faux",
+                "Model ID: faux-2, default, 128k context window, Reasoning",
+            ),
+        ] {
+            assert!(
+                tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(label) && node.description() == Some(description)
+                }),
+                "missing description for {label}"
+            );
+        }
     }
 
     #[test]
@@ -2048,7 +2086,7 @@ mod b225a_tests {
 
     #[test]
     fn b225a_p159_usage_row_shows_provider_window_and_opens_usage_modal() {
-        let (mut st, mut rx) = base_picker_state(
+        let (st, mut rx) = base_picker_state(
             vec![model(
                 "faux",
                 "m1",
@@ -2061,7 +2099,7 @@ mod b225a_tests {
             ("faux", "m1"),
             "off",
         );
-        st.app.usage_snapshot = Some(UsageSnapshot {
+        let snapshot = UsageSnapshot {
             at: 1_797_500_000_000,
             providers: vec![UsageProvider {
                 id: "faux".into(),
@@ -2096,9 +2134,15 @@ mod b225a_tests {
                 ],
                 ..Default::default()
             }],
-        });
+        };
 
         let mut rt = run(st, VIEW);
+        assert!(find_by_key(&rt, "model-picker-usage-row").is_none());
+        let controls = find_by_key(&rt, "model-picker-controls").unwrap().rect;
+        rt.update(|s, _| s.app.usage_snapshot = Some(snapshot));
+        rt.frame(0.0);
+        rt.frame(0.6);
+        assert_eq!(controls, find_by_key(&rt, "model-picker-controls").unwrap().rect);
         let row_btn = find_by_key(&rt, "model-picker-usage-row")
             .expect("P-159: usage row must render for session provider");
         assert_eq!(row_btn.role, "button", "P-159: usage row must have button role");

@@ -45,6 +45,7 @@ pub(super) fn render_pending_attachments_row(
 ) -> El {
     let mut chips = row()
         .key("composer-attachments-row")
+        .transition(rune::Transition::none())
         .w_full()
         .flex_wrap()
         .items_center()
@@ -149,6 +150,7 @@ fn render_attachment_chip(
 
     let mut chip = row()
         .key(format!("pending-att-{local_id}"))
+        .motion(crate::ui::motion::control())
         .items_center()
         .gap(7.0)
         .pl(5.0)
@@ -202,7 +204,7 @@ fn render_attachment_chip(
         chip = chip.child(retry_btn);
     }
 
-    chip.child(dismiss_icon_button(
+    crate::ui::motion::loaded(chip.child(dismiss_icon_button(
         format!("pending-att-remove-{local_id}"),
         "Remove attachment",
         k,
@@ -210,7 +212,7 @@ fn render_attachment_chip(
         move |s: &mut DesktopState| {
             s.remove_pending_attachment(local_id);
         },
-    ))
+    )))
 }
 
 pub(super) fn render_inline_files_strip(inline_on: bool, k: &Kit, t: &PocketTokens) -> El {
@@ -278,6 +280,30 @@ mod tests {
             .key("test-att-root")
             .w_full()
             .child(render_composer(s, room, &k))
+    }
+
+    #[test]
+    fn attachment_fades_once_without_replaying_on_upload_change() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, tx| {
+            s.enqueue_attachment_upload(101, PathBuf::from("example.txt"));
+            tx.instant();
+        });
+        let id = rt.state.pending_attachments.of(101)[0].local_id;
+        let key = format!("pending-att-{id}");
+        rt.frame(0.0);
+        assert!(rt.presented(&key).unwrap().1 < 0.1);
+        rt.frame(0.2);
+        rt.update(|s, _| {
+            let att = &mut s.pending_attachments.of_mut(101)[0];
+            att.uploading = false;
+            att.error = Some("Upload failed".into());
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.presented(&key).unwrap().1, 1.0);
     }
 
     #[test]
