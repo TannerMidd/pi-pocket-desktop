@@ -23,13 +23,269 @@ fn local_start_reason(reason: &str) -> String {
     }
 }
 
+/// The active launcher scope: all results or one prefixed group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LauncherScope {
+    #[default]
+    All,
+    Actions,
+    Sessions,
+    Themes,
+}
+
+impl LauncherScope {
+    pub(crate) const ALL: &'static [Self] =
+        &[Self::All, Self::Actions, Self::Sessions, Self::Themes];
+
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Actions => ">",
+            Self::Sessions => "@",
+            Self::Themes => "#",
+        }
+    }
+
+    pub(crate) fn token_label(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Actions => "> Actions",
+            Self::Sessions => "@ Sessions",
+            Self::Themes => "# Themes",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Actions => "Actions",
+            Self::Sessions => "Sessions",
+            Self::Themes => "Themes",
+        }
+    }
+
+    pub(crate) fn placeholder(self) -> &'static str {
+        match self {
+            Self::All => "Jump to session, run action, or type >, @, #…",
+            Self::Actions => "Filter actions…",
+            Self::Sessions => "Filter sessions by title, folder, or model…",
+            Self::Themes => "Filter looks and color palettes…",
+        }
+    }
+
+    pub(crate) fn from_prefix(prefix: &str) -> Self {
+        match prefix {
+            ">" => Self::Actions,
+            "@" => Self::Sessions,
+            "#" => Self::Themes,
+            _ => Self::All,
+        }
+    }
+}
+
+/// Launcher main results or the in-place git branch picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LauncherRoute {
+    #[default]
+    Main,
+    Branches,
+}
+
+/// Transient launcher shell state (owned by `DesktopState`, boxed).
+#[derive(Debug, Default)]
+pub(crate) struct LauncherShellState {
+    pub(crate) scope: LauncherScope,
+    pub(crate) route: LauncherRoute,
+    /// Saved `(scope, text, selected)` while the in-place Branches route is open.
+    pub(crate) branches_return: Option<(LauncherScope, String, usize)>,
+}
+
+fn parse_launcher_query(query: &str) -> (LauncherScope, String) {
+    if let Some(rest) = query.strip_prefix('>') {
+        (LauncherScope::Actions, rest.to_string())
+    } else if let Some(rest) = query.strip_prefix('@') {
+        (LauncherScope::Sessions, rest.to_string())
+    } else if let Some(rest) = query.strip_prefix('#') {
+        (LauncherScope::Themes, rest.to_string())
+    } else {
+        (LauncherScope::All, query.to_string())
+    }
+}
+
+fn leading_scope_prefix(text: &str) -> Option<(LauncherScope, String)> {
+    let first = text.chars().next()?;
+    let scope = match first {
+        '>' => LauncherScope::Actions,
+        '@' => LauncherScope::Sessions,
+        '#' => LauncherScope::Themes,
+        _ => return None,
+    };
+    Some((scope, text[first.len_utf8()..].trim_start().to_string()))
+}
+
 impl DesktopState {
     pub fn open_launcher(&mut self, prefix: &str) {
+        let (scope, text) = parse_launcher_query(prefix);
         self.app.launcher_open = true;
         self.app.launcher_query = prefix.to_string();
         self.app.launcher_selected = 0;
         self.app.preview_palette_id = None;
-        self.launcher_edit.replace_text(prefix);
+        self.launcher_edit.replace_text(&text);
+        self.launcher_shell = Some(Box::new(LauncherShellState {
+            scope,
+            route: LauncherRoute::Main,
+            branches_return: None,
+        }));
+        self.clear_branch_picker_transients();
+    }
+
+    /// The active launcher scope, parsing `launcher_query` when transient state was not set
+    /// through [`Self::open_launcher`] (direct test and demo callers).
+    pub(crate) fn launcher_scope(&self) -> LauncherScope {
+        if let Some(shell) = self.launcher_shell.as_ref() {
+            shell.scope
+        } else {
+            parse_launcher_query(&self.app.launcher_query).0
+        }
+    }
+
+    pub(crate) fn launcher_route(&self) -> LauncherRoute {
+        self.launcher_shell
+            .as_ref()
+            .map_or(LauncherRoute::Main, |shell| shell.route)
+    }
+
+    /// Free text in the launcher input (without the scope prefix).
+    pub(crate) fn launcher_text(&self) -> String {
+        if self.launcher_shell.is_some() {
+            self.launcher_edit.text.clone()
+        } else {
+            parse_launcher_query(&self.app.launcher_query).1
+        }
+    }
+
+    /// Full query sent to `query_launcher`: scope prefix plus free text.
+    pub(crate) fn launcher_effective_query(&self) -> String {
+        format!(
+            "{}{}",
+            self.launcher_scope().prefix(),
+            self.launcher_text()
+        )
+    }
+
+    /// Ensures transient launcher state exists (for direct `launcher_open = true` callers).
+    pub(crate) fn ensure_launcher_shell(&mut self) -> &mut LauncherShellState {
+        if self.launcher_shell.is_none() {
+            let (scope, text) = parse_launcher_query(&self.app.launcher_query);
+            if self.launcher_edit.text != text {
+                self.launcher_edit.replace_text(&text);
+            }
+            self.launcher_shell = Some(Box::new(LauncherShellState {
+                scope,
+                route: LauncherRoute::Main,
+                branches_return: None,
+            }));
+        }
+        self.launcher_shell.as_mut().expect("launcher shell")
+    }
+
+    /// Applies a query input change: leading `>`, `@`, `#` switch scope and strip the prefix;
+    /// selection resets, palette preview clears, and `launcher_query` follows scope + text.
+    pub(crate) fn on_launcher_edit_changed(&mut self) {
+        if !self.app.launcher_open {
+            return;
+        }
+        let mut text = self.launcher_edit.text.clone();
+        if let Some((scope, rest)) = leading_scope_prefix(&text) {
+            let shell = self.ensure_launcher_shell();
+            shell.scope = scope;
+            self.launcher_edit.replace_text(&rest);
+            text = rest;
+        }
+        let scope = self.launcher_scope();
+        self.app.launcher_query = format!("{}{}", scope.prefix(), text);
+        self.app.launcher_selected = 0;
+        self.app.preview_palette_id = None;
+    }
+
+    pub(crate) fn set_launcher_scope(&mut self, scope: LauncherScope) {
+        if !self.app.launcher_open {
+            return;
+        }
+        self.ensure_launcher_shell().scope = scope;
+        let text = self.launcher_edit.text.clone();
+        self.app.launcher_query = format!("{}{}", scope.prefix(), text);
+        self.app.launcher_selected = 0;
+        self.app.preview_palette_id = None;
+    }
+
+    pub(crate) fn cycle_launcher_scope(&mut self, delta: isize) {
+        let all = LauncherScope::ALL;
+        let cur = all
+            .iter()
+            .position(|&scope| scope == self.launcher_scope())
+            .unwrap_or(0) as isize;
+        let len = all.len() as isize;
+        let next = all[((cur + delta) % len + len) as usize % all.len()];
+        self.set_launcher_scope(next);
+    }
+
+    pub(crate) fn clear_launcher_text(&mut self) {
+        if !self.app.launcher_open {
+            return;
+        }
+        self.ensure_launcher_shell();
+        self.launcher_edit.clear();
+        let scope = self.launcher_scope();
+        self.app.launcher_query = scope.prefix().to_string();
+        self.app.launcher_selected = 0;
+        self.app.preview_palette_id = None;
+    }
+
+    /// Enters the in-place Branches route, dispatching one real `LoadBranches` request.
+    pub(crate) fn enter_launcher_branches(&mut self) {
+        if !self.app.launcher_open || self.launcher_route() == LauncherRoute::Branches {
+            return;
+        }
+        let scope = self.launcher_scope();
+        let text = self.launcher_text();
+        let selected = self.app.launcher_selected;
+        let shell = self.ensure_launcher_shell();
+        shell.branches_return = Some((scope, text, selected));
+        shell.route = LauncherRoute::Branches;
+        self.app.preview_palette_id = None;
+        self.clear_branch_picker_transients();
+        if let Some(id) = self.app.active_session {
+            self.dispatch(AppAction::LoadBranches(id));
+        }
+    }
+
+    /// Returns from the in-place Branches route to the launcher, restoring scope, text and
+    /// selection.
+    pub(crate) fn leave_launcher_branches(&mut self) {
+        if !self.app.launcher_open {
+            return;
+        }
+        let Some(shell) = self.launcher_shell.as_ref() else {
+            return;
+        };
+        if shell.route != LauncherRoute::Branches {
+            return;
+        }
+        let saved = shell
+            .branches_return
+            .clone()
+            .unwrap_or_else(|| (shell.scope, String::new(), 0));
+        if let Some(shell) = self.launcher_shell.as_mut() {
+            shell.route = LauncherRoute::Main;
+            shell.scope = saved.0;
+            shell.branches_return = None;
+        }
+        self.app.launcher_query = format!("{}{}", saved.0.prefix(), saved.1);
+        self.launcher_edit.replace_text(&saved.1);
+        self.app.launcher_selected = saved.2;
+        self.app.preview_palette_id = None;
+        self.clear_branch_picker_transients();
     }
 
     pub fn close_launcher(&mut self, keep_preview: bool) {
@@ -43,6 +299,8 @@ impl DesktopState {
             self.app.preview_palette_id = None;
         }
         self.app.launcher_open = false;
+        self.launcher_shell = None;
+        self.clear_branch_picker_transients();
     }
 
     pub fn execute_launcher_item(&mut self, idx: usize) {
@@ -59,7 +317,7 @@ impl DesktopState {
             LauncherItemKind::Theme(palette_idx) => {
                 let id = palette_at(palette_idx).id.to_string();
                 self.select_theme_id(id);
-                self.app.launcher_open = false;
+                self.close_launcher(false);
             }
             LauncherItemKind::Look(look) => {
                 self.close_launcher(false);
