@@ -105,6 +105,19 @@ fn removing_a_used_route_from_the_server_fixture_fails() {
 }
 
 #[test]
+fn optional_subscription_usage_gap_is_limited_to_the_registered_get() {
+    let mut gaps = load_desktop_gaps();
+    gaps.retain(|g| g.key.contains("/api/x/subscription-usage/"));
+    let route = DesktopRoute::parse_key("GET /api/x/subscription-usage/usage");
+    let wrong_method = DesktopRoute::parse_key("POST /api/x/subscription-usage/usage");
+    let wrong_path = DesktopRoute::parse_key("GET /api/x/subscription-usage/other");
+    let report = check_desktop_routes(&[route, wrong_method, wrong_path], &[], &gaps);
+    assert_eq!(report.errors.len(), 2, "{:?}", report.errors);
+    assert!(report.errors[0].starts_with("POST /api/x/subscription-usage/usage "));
+    assert!(report.errors[1].starts_with("GET /api/x/subscription-usage/other "));
+}
+
+#[test]
 fn a_new_untriaged_server_route_fails() {
     let server = load_server_routes();
     let desktop = scan_workspace();
@@ -1570,6 +1583,10 @@ async fn live_server_responses_decode() {
         client.gallery_reach().await,
     )
     .await;
+    live.skip(
+        "GET /api/x/subscription-usage/usage",
+        "optional gallery extension; a live probe would request the owner's provider usage",
+    );
     live.skip(
         "GET /api/x/gallery/update/*",
         "needs an extension installed from the gallery",
