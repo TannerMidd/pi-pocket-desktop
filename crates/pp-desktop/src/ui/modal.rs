@@ -81,6 +81,84 @@ pub(super) fn shell(
     )
 }
 
+pub(super) const WORKSPACE_WIDTH: f32 = 1040.0;
+pub(super) const WORKSPACE_MAX_HEIGHT: f32 = 820.0;
+
+/// Opt-in wide workspace shell (`1040 x 820` max) used by the unified Settings workspace.
+/// Existing modal callers keep [`shell`] unchanged.
+pub(super) fn workspace_shell(
+    key: &str,
+    window: (f32, f32),
+    top_inset: f32,
+    t: &PocketTokens,
+    card: El,
+    on_dismiss: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let (window_w, window_h) = window;
+    let avail_w = (window_w - 2.0 * EDGE).max(0.0);
+    let width = WORKSPACE_WIDTH.min(avail_w);
+    let safe_top = top_inset.max(0.0);
+    let avail_h = (window_h - safe_top - 2.0 * EDGE).max(0.0);
+    let height = WORKSPACE_MAX_HEIGHT.min(avail_h);
+
+    let panel = card
+        .key(format!("{key}-panel"))
+        .role("dialog")
+        .w_full()
+        .h(height)
+        .min_h(0.0)
+        .shrink()
+        .fill(t.panel)
+        .radius(t.r_window)
+        .border(1.0, t.hair_strong)
+        .shadow(
+            18.0,
+            48.0,
+            Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.52 }),
+        )
+        .clip_rounded(t.r_window)
+        .modal(true, on_dismiss);
+    let frame = col()
+        .key(format!("{key}-frame"))
+        .transition(rune::Transition::none())
+        .w(width)
+        .h(height)
+        .max_w_frac(1.0)
+        .min_h(0.0)
+        .shrink()
+        .child(motion::panel(panel));
+    let position = col()
+        .pt(safe_top + EDGE)
+        .px(EDGE)
+        .pb(EDGE)
+        .w_full()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .transition(rune::Transition::none())
+        .child(frame);
+    let dim = t.desk.alpha(0.68);
+    let scrim = motion::backdrop(
+        el().key(format!("{key}-scrim"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .enter_in_instant()
+            .fill(dim)
+            .outline(96.0, 0.0, dim)
+            .a11y_hidden(),
+    );
+    motion::layer(
+        col()
+            .key(format!("{key}-layer"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .child(scrim)
+            .child(position),
+    )
+}
+
 pub(super) fn body(key: &str) -> El {
     col().key(key).w_full().min_w(0.0).padding(INSET).gap(18.0)
 }
@@ -313,16 +391,10 @@ mod tests {
     fn shared_headers_keep_their_close_actions_and_scaled_titles() {
         for (modal, key, title, close_key) in [
             (
-                Some(ActiveModal::Settings),
-                "settings-studio",
-                "Server Settings",
-                "settings-studio-close",
-            ),
-            (
-                Some(ActiveModal::Appearance),
-                "appearance",
-                "Appearance & Layout",
-                "modal-close-Appearance & Layout",
+                Some(ActiveModal::Connect),
+                "connect",
+                "Connect to Pi Pocket Server",
+                "modal-close-Connect to Pi Pocket Server",
             ),
             (
                 Some(ActiveModal::Artifacts),

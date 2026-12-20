@@ -447,7 +447,7 @@ mod t80_tests {
 
     fn scroll_into_view(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
         for _ in 0..24 {
-            let scroller = rect_of(rt, "appearance-scroll");
+            let scroller = rect_of(rt, "settings-workspace-scroll");
             let target = rect_of(rt, key);
             if target[1] >= scroller[1] + 4.0
                 && target[1] + target[3] <= scroller[1] + scroller[3] - 4.0
@@ -766,7 +766,7 @@ mod a11y13_tests {
             rt.frame(f64::from(step) * 0.25);
         }
 
-        assert_no_horizontal_overflow(&rt, "appearance-scroll", "A11Y-13 appearance scroll");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-scroll", "A11Y-13 appearance scroll");
 
         let els = rt.elements();
         let audit = rt.a11y_audit();

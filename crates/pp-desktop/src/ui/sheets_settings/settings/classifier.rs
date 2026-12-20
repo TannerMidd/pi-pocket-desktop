@@ -6,9 +6,11 @@ use serde_json::Value;
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::{icons, motion};
+use crate::ui::motion;
 
-use super::super::widgets::{choice_pill, section_card, sheet_button};
+use super::super::widgets::{
+    choice_pill, settings_group_heading, settings_hairline_card, sheet_button,
+};
 
 // --- Section 6: Classifier Model ---
 
@@ -118,12 +120,22 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
         .child(clf_pills)
         .child(local_row);
 
-    section_card(
-        &icons::SPARKLE,
-        "Classifier Model",
-        "Fast model used for session titles, summaries, and lightweight classification.",
-        body,
-        k,
-        t,
-    )
+    col()
+        .key("settings-clf-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(settings_group_heading(
+            "settings-clf-heading",
+            "CLASSIFIER MODEL",
+            Some("Titles, summaries & lightweight classification"),
+            None,
+            k,
+            t,
+        ))
+        .child(settings_hairline_card(
+            "settings-clf-card",
+            vec![body.padding(16.0)],
+            t,
+        ))
 }

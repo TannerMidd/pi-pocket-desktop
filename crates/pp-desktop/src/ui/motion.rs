@@ -188,16 +188,16 @@ mod tests {
                 tx.animated();
             });
             rt.frame(0.0);
-            assert_eq!(rt.presented("appearance-panel").unwrap().1, 1.0, "{pref:?}");
-            let scrim = rt.presented("appearance-scrim").unwrap().1;
+            assert_eq!(rt.presented("settings-workspace-panel").unwrap().1, 1.0, "{pref:?}");
+            let scrim = rt.presented("settings-workspace-scrim").unwrap().1;
             assert_eq!(scrim > 0.99, instant, "{pref:?} scrim: {scrim}");
-            let initial_scale = rt.presented_pose("appearance-panel").unwrap().scale();
+            let initial_scale = rt.presented_pose("settings-workspace-panel").unwrap().scale();
             assert!((initial_scale - if instant { 1.0 } else { 0.94 }).abs() < 0.001);
             rt.frame(0.05);
             let panel = rt
                 .elements()
                 .into_iter()
-                .find(|el| el.key.as_deref() == Some("appearance-panel"))
+                .find(|el| el.key.as_deref() == Some("settings-workspace-panel"))
                 .unwrap();
             assert_eq!(panel.opacity, 1.0, "{pref:?}");
             if instant {
@@ -206,7 +206,7 @@ mod tests {
                 assert!(panel.scale < 1.0, "{pref:?}: scale {}", panel.scale);
             }
             rt.frame(0.6);
-            assert_eq!(rt.presented("appearance-panel").unwrap().1, 1.0);
+            assert_eq!(rt.presented("settings-workspace-panel").unwrap().1, 1.0);
             rt.update(|s, tx| {
                 s.app.active_modal = None;
                 tx.animated();
@@ -215,7 +215,7 @@ mod tests {
             let exiting = |rt: &Runtime<DesktopState>| {
                 rt.elements()
                     .iter()
-                    .any(|el| el.exiting && el.key.as_deref() == Some("appearance-layer"))
+                    .any(|el| el.exiting && el.key.as_deref() == Some("settings-workspace-layer"))
             };
             assert_eq!(exiting(&rt), !instant);
             if !instant {
@@ -223,7 +223,7 @@ mod tests {
                 let layer = rt
                     .elements()
                     .into_iter()
-                    .find(|el| el.exiting && el.key.as_deref() == Some("appearance-layer"))
+                    .find(|el| el.exiting && el.key.as_deref() == Some("settings-workspace-layer"))
                     .unwrap();
                 assert!(
                     (0.97..1.0).contains(&layer.scale),

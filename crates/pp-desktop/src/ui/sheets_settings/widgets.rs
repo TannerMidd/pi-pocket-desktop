@@ -39,6 +39,29 @@ pub(crate) fn sheet_button(
     }
 }
 
+/// Like [`sheet_button`], with a `Tx` so the action can move focus or scroll.
+pub(crate) fn sheet_button_tx(
+    content: El,
+    label: impl Into<String>,
+    disabled: bool,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState, &mut rune::Tx) + 'static,
+) -> El {
+    if disabled {
+        headless::Button::new(k.disabled_dim(content, true))
+            .label(label)
+            .disabled(true)
+            .build()
+    } else {
+        let content = kit_focus_ring(content.cursor(Cursor::Pointer).hit(), k);
+        headless::Button::new(content)
+            .label(label)
+            .press_on_return(true)
+            .on_press(on_press)
+            .build()
+    }
+}
+
 /// Wraps a toggleable sheet control (`segment_item`, `choice_pill`, `toggle_row`) with
 /// `role="button"`, `aria-pressed` state, keyboard focus with the kit focus ring, and Return/Space
 /// activation without changing its rest-state appearance.
@@ -312,6 +335,172 @@ pub(crate) fn toggle_row(
         )
         .child(track);
     sheet_toggle(body, title, Some(desc), on, k, on_toggle)
+}
+
+/// Group heading used by Settings workspace panes: small uppercase label, optional note, and
+/// optional trailing status element.
+pub(crate) fn settings_group_heading(
+    key: impl Into<String>,
+    title: &str,
+    note: Option<&str>,
+    trailing: Option<El>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let mut row_el = row()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(
+            text(title)
+                .font(k.ty.ui_medium)
+                .color(t.muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
+    if let Some(note) = note {
+        row_el = row_el.child(
+            text(note)
+                .font(k.ty.small)
+                .color(t.muted)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        );
+    }
+    if let Some(trailing) = trailing {
+        row_el = row_el.child(trailing);
+    }
+    row_el
+}
+
+/// Flush hairline card that holds settings rows separated by hairlines.
+pub(crate) fn settings_hairline_card(
+    key: impl Into<String>,
+    children: Vec<El>,
+    t: &PocketTokens,
+) -> El {
+    col()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .gap(0.0)
+        .radius(t.r_card)
+        .fill(t.card)
+        .border(1.0, t.hair)
+        .clip_rounded(t.r_card)
+        .children(children)
+}
+
+/// Flush toggle row for Settings workspace panes (same toggle semantics as [`toggle_row`],
+/// without the padded accent card). The returned element accepts `.autofocus()` for deep links.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settings_toggle_row(
+    key: impl Into<String>,
+    title: &str,
+    desc: &str,
+    on: bool,
+    last: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_toggle: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let track = row()
+        .w(36.0)
+        .h(20.0)
+        .px(2.0)
+        .items_center()
+        .justify_start()
+        .radius(t.r_pill)
+        .fill(if on { t.brand_fill } else { t.well })
+        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
+        .child(
+            motion::switch_thumb(el(), on)
+                .radius(t.r_pill)
+                .fill(if on { t.brand_fill_ink } else { t.muted }),
+        );
+    let state_label = text(if on { "On" } else { "Off" })
+        .font(k.ty.small_medium)
+        .color(t.muted);
+    let mut body = row()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .min_h(56.0)
+        .px(16.0)
+        .py(8.0)
+        .gap(12.0)
+        .items_center()
+        .fill(Color::TRANSPARENT)
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(text(title).font(k.ty.ui_medium).color(t.text).flow())
+                .child(
+                    text(desc)
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow()
+                        .a11y_hidden(),
+                ),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .items_center()
+                .a11y_hidden()
+                .child(state_label)
+                .child(track),
+        );
+    if !last {
+        body = body.border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+    }
+    sheet_toggle(body, title, Some(desc), on, k, on_toggle)
+}
+
+/// A segmented settings row inside a flush hairline list.
+pub(crate) fn settings_segment_row(
+    key: impl Into<String>,
+    title: &str,
+    desc: Option<&str>,
+    last: bool,
+    label: El,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let mut label_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(text(title).font(k.ty.ui_medium).color(t.text).flow());
+    if let Some(detail) = desc {
+        label_col = label_col.child(text(detail).font(k.ty.small).color(t.muted).flow());
+    }
+    let mut row_el = row()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .min_h(56.0)
+        .px(16.0)
+        .py(8.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(label_col)
+        .child(label);
+    if !last {
+        row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+    }
+    row_el
 }
 
 pub(crate) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> El {

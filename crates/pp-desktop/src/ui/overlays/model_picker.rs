@@ -476,6 +476,7 @@ pub(crate) fn push_model_picker(
     s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
+    _geometry: super::OverlayGeometry,
 ) {
     let active_cid = s.app.active_session;
     let room = s.app.active_room();

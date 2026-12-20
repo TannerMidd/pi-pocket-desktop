@@ -932,7 +932,7 @@ mod b329b_tests {
 
         // The owner's tools of a theme of their own: Duplicate, Edit with Pi, Remove, and fonts.
         let click_visible = |rt: &mut Runtime<DesktopState>, key: &str| {
-            rt.update(|_, tx| tx.scroll_center_in_instant("appearance-scroll", key));
+            rt.update(|_, tx| tx.scroll_center_in_instant("settings-workspace-scroll", key));
             rt.frame(0.5);
             rt.click(key);
         };
@@ -1034,7 +1034,7 @@ mod b329b_tests {
         key: &str,
     ) -> serde_json::Value {
         drain(rx);
-        rt.update(|_, tx| tx.scroll_into_view_in("appearance-scroll", key));
+        rt.update(|_, tx| tx.scroll_into_view_in("settings-workspace-scroll", key));
         rt.frame(0.5);
         rt.click(key);
         let sent: Vec<_> = drain(rx)

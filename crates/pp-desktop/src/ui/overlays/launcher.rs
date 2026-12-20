@@ -274,7 +274,13 @@ pub(crate) fn handle_launcher_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut
     true
 }
 
-pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
+pub(super) fn push_launcher(
+    overlays: &mut Vec<El>,
+    s: &DesktopState,
+    k: &Kit,
+    t: &PocketTokens,
+    _geometry: super::OverlayGeometry,
+) {
     let items = query_launcher_augmented(s, &s.app.launcher_query);
     let visible: Vec<LauncherItem> = items.into_iter().take(LAUNCHER_MAX_VISIBLE).collect();
     let total_visible = visible.len();
@@ -985,7 +991,7 @@ mod b225b_tests {
                 .any(|c| matches!(c, BackendCommand::App(AppAction::LoadProviders))),
             "default-model must dispatch LoadProviders; got {cmds:?}"
         );
-        crate::ui::sheets_settings::set_default_model_picker_open(false);
+        st.reset_settings_workspace_after_close();
 
         // Refresh models dispatches AppAction::RefreshModels
         st.run_named_action("refresh-models");

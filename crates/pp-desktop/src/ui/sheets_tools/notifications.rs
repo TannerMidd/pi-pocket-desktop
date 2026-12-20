@@ -1,14 +1,13 @@
-use rune::{El, ScrollSpec, col, el, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{modal_header, sheet_button, sheet_toggle};
+use crate::theme_kit::PocketTokens;
+use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
 // ---------------------------------------------------------------------------
-// Notifications settings sheet (`web/notify.js:185-359`, P-165, owner decision A6)
+// Notifications settings pane (`web/notify.js:185-359`, P-165, owner decision A6)
 // ---------------------------------------------------------------------------
 
 struct ToggleRowSpec {
@@ -17,6 +16,7 @@ struct ToggleRowSpec {
     desc: &'static str,
     on: bool,
     dimmed: bool,
+    last: bool,
 }
 
 fn toggle_setting_row(
@@ -31,7 +31,9 @@ fn toggle_setting_row(
         desc,
         on,
         dimmed,
+        last,
     } = spec;
+    let dim = if dimmed { 0.55 } else { 1.0 };
     let track = row()
         .w(36.0)
         .h(20.0)
@@ -39,47 +41,50 @@ fn toggle_setting_row(
         .items_center()
         .justify_start()
         .radius(t.r_pill)
-        .fill(if on && !dimmed { t.brand_fill } else { t.well })
-        .border(
-            1.0,
-            if on && !dimmed {
-                t.brand_fill
-            } else {
-                t.hair_strong
-            },
-        )
+        .fill(if on { t.brand_fill } else { t.well })
+        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
         .child(if on { el().grow(1.0) } else { el() })
         .child(
             el().size(14.0, 14.0)
                 .radius(t.r_pill)
-                .fill(if on && !dimmed {
-                    t.brand_fill_ink
-                } else {
-                    t.muted
-                }),
+                .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
+    let state_label = text(if on { "On" } else { "Off" })
+        .font(k.ty.small_medium)
+        .color(t.muted);
+    let switch = row()
+        .gap(8.0)
+        .items_center()
+        .opacity(dim)
+        .a11y_hidden()
+        .child(state_label)
+        .child(track);
 
     let title_color = if dimmed { t.muted } else { t.text };
 
-    let content = row()
+    let mut content = row()
         .key(key)
         .w_full()
-        .min_w(24.0)
-        .min_h(44.0)
+        .min_w(0.0)
+        .min_h(58.0)
         .px(16.0)
-        .py(14.0)
+        .py(8.0)
         .gap(12.0)
         .items_center()
-        .radius(t.r_card)
-        .fill(t.card)
-        .border(1.0, t.hair)
+        .fill(rune::Color::TRANSPARENT)
         .hover_fill(k.c.hover)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(4.0)
-                .child(text(title).font(k.ty.ui_medium).color(title_color).flow())
+                .gap(3.0)
+                .opacity(dim)
+                .child(
+                    text(title)
+                        .font(k.ty.ui_medium)
+                        .color(title_color)
+                        .flow(),
+                )
                 .child(
                     text(desc)
                         .font(k.ty.small)
@@ -88,36 +93,62 @@ fn toggle_setting_row(
                         .a11y_hidden(),
                 ),
         )
-        .child(track.a11y_hidden());
+        .child(switch);
+    if !last {
+        content = content.border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+    }
 
     sheet_toggle(content, title, Some(desc), on, k, on_toggle)
 }
 
-/// Renders the per-device Notifications settings sheet (`ActiveModal::Notifications`).
-pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
-    let t = k.ext::<PocketTokens>();
-    let prefs = s.app.notify_prefs;
+fn hairline_list(children: Vec<El>, t: &PocketTokens) -> El {
+    col()
+        .w_full()
+        .min_w(0.0)
+        .gap(0.0)
+        .radius(t.r_card)
+        .fill(t.card)
+        .border(1.0, t.hair)
+        .clip_rounded(t.r_card)
+        .children(children)
+}
 
-    let header = modal_header(
-        "notifications",
-        &icons::PULSE,
-        "Notifications",
-        Some("In-app pop-ups and OS alerts on this device"),
-        None,
-        k,
-        &t,
-    );
+fn group_heading(title: &'static str, note: &'static str, key: &'static str, k: &Kit, t: &PocketTokens) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(
+            text(title)
+                .font(k.ty.ui_medium)
+                .color(t.muted),
+        )
+        .child(
+            text(note)
+                .font(k.ty.small)
+                .color(t.muted)
+                .truncate(),
+        )
+}
+
+/// Real per-device Notifications pane body for the unified Settings workspace.
+pub(crate) fn render_notifications_pane(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let prefs = s.app.notify_prefs;
 
     let completions_row = toggle_setting_row(
         ToggleRowSpec {
             key: "notifications-in-app-completions",
             title: "In-app completion pop-ups",
-            desc: "Show “Pi finished”, “Completed” and “Outcome unclear” in the app",
+            desc: "Show “Pi finished”, “Completed” and “Outcome unclear” in the app. Off by default on each device.",
             on: prefs.in_app_completions,
             dimmed: false,
+            last: true,
         },
         k,
-        &t,
+        t,
         |st: &mut DesktopState| {
             st.app.notify_prefs.in_app_completions = !st.app.notify_prefs.in_app_completions;
             st.save_prefs();
@@ -131,9 +162,10 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
             desc: "Show OS alerts when this window is not in focus",
             on: prefs.enabled,
             dimmed: false,
+            last: false,
         },
         k,
-        &t,
+        t,
         |st: &mut DesktopState| {
             st.app.notify_prefs.enabled = !st.app.notify_prefs.enabled;
             st.save_prefs();
@@ -141,102 +173,116 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
     );
 
     let dimmed = !prefs.enabled;
-    let kinds_list = col()
-        .key("notifications-kinds-list")
+    let mut kinds_children = vec![master_row];
+
+    let mut subhead = row()
+        .key("notifications-subhead")
         .w_full()
         .min_w(0.0)
+        .min_h(34.0)
+        .px(16.0)
+        .py(6.0)
         .gap(12.0)
-        .child(toggle_setting_row(
+        .items_center()
+        .justify_between()
+        .fill(t.well)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(
+            text("NOTIFY ME ABOUT")
+                .key("notifications-group-title")
+                .font(k.ty.small_medium)
+                .color(t.muted),
+        );
+    if dimmed {
+        subhead = subhead.child(
+            text("OS alerts are off. In-app pop-ups work independently.")
+                .key("notifications-idle-note")
+                .font(k.ty.small)
+                .color(t.warn)
+                .flow(),
+        );
+    }
+    kinds_children.push(subhead);
+
+    type KindSpec = (
+        &'static str,
+        &'static str,
+        &'static str,
+        bool,
+        fn(&mut pp_state::NotifyPrefs),
+    );
+    let kinds: [KindSpec; 6] = [
+        ("notifications-kind-done", "Pi finished", "Runs you took part in", prefs.done, |p| p.done = !p.done),
+        ("notifications-kind-approval", "Approvals", "Lancet Guard prompts (allow or deny from the notification)", prefs.approval, |p| p.approval = !p.approval),
+        ("notifications-kind-limit", "Waiting to retry", "Waits 10+ minutes to retry", prefs.limit, |p| p.limit = !p.limit),
+        ("notifications-kind-stalled", "Stalled work", "Subagent or linked session hits its stall limit", prefs.stalled, |p| p.stalled = !p.stalled),
+        ("notifications-kind-mention", "Mentions", "When someone @mentions you in a chat", prefs.mention, |p| p.mention = !p.mention),
+        ("notifications-kind-chat", "Chat messages", "In sessions you take part in", prefs.chat, |p| p.chat = !p.chat),
+    ];
+    for (idx, (row_key, title, desc, on, toggle)) in kinds.into_iter().enumerate() {
+        kinds_children.push(toggle_setting_row(
             ToggleRowSpec {
-                key: "notifications-kind-done",
-                title: "Pi finished",
-                desc: "Runs you took part in",
-                on: prefs.done,
+                key: row_key,
+                title,
+                desc,
+                on,
                 dimmed,
+                last: idx == 5,
             },
             k,
-            &t,
-            |st: &mut DesktopState| {
-                st.app.notify_prefs.done = !st.app.notify_prefs.done;
-                st.save_prefs();
-            },
-        ))
-        .child(toggle_setting_row(
-            ToggleRowSpec {
-                key: "notifications-kind-approval",
-                title: "Approvals",
-                desc: "Lancet Guard prompts (allow or deny from the notification)",
-                on: prefs.approval,
-                dimmed,
-            },
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.app.notify_prefs.approval = !st.app.notify_prefs.approval;
-                st.save_prefs();
-            },
-        ))
-        .child(toggle_setting_row(
-            ToggleRowSpec {
-                key: "notifications-kind-limit",
-                title: "Waiting to retry",
-                desc: "Waits 10+ minutes to retry",
-                on: prefs.limit,
-                dimmed,
-            },
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.app.notify_prefs.limit = !st.app.notify_prefs.limit;
-                st.save_prefs();
-            },
-        ))
-        .child(toggle_setting_row(
-            ToggleRowSpec {
-                key: "notifications-kind-stalled",
-                title: "Stalled work",
-                desc: "Subagent or linked session hits its stall limit",
-                on: prefs.stalled,
-                dimmed,
-            },
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.app.notify_prefs.stalled = !st.app.notify_prefs.stalled;
-                st.save_prefs();
-            },
-        ))
-        .child(toggle_setting_row(
-            ToggleRowSpec {
-                key: "notifications-kind-mention",
-                title: "Mentions",
-                desc: "When someone @mentions you in a chat",
-                on: prefs.mention,
-                dimmed,
-            },
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.app.notify_prefs.mention = !st.app.notify_prefs.mention;
-                st.save_prefs();
-            },
-        ))
-        .child(toggle_setting_row(
-            ToggleRowSpec {
-                key: "notifications-kind-chat",
-                title: "Chat messages",
-                desc: "In sessions you take part in",
-                on: prefs.chat,
-                dimmed,
-            },
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.app.notify_prefs.chat = !st.app.notify_prefs.chat;
+            t,
+            move |st: &mut DesktopState| {
+                toggle(&mut st.app.notify_prefs);
                 st.save_prefs();
             },
         ));
+    }
 
+    col()
+        .key("notifications-pane")
+        .w_full()
+        .min_w(0.0)
+        .padding(24.0)
+        .gap(14.0)
+        .child(
+            col()
+                .key("notifications-in-app-group")
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(group_heading(
+                    "IN-APP",
+                    "Independent of OS alerts",
+                    "notifications-in-app-heading",
+                    k,
+                    t,
+                ))
+                .child(hairline_list(vec![completions_row], t)),
+        )
+        .child(
+            col()
+                .key("notifications-os-group")
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(group_heading(
+                    "OS ALERTS",
+                    "When this window is not in focus",
+                    "notifications-os-heading",
+                    k,
+                    t,
+                ))
+                .child(hairline_list(kinds_children, t)),
+        )
+}
+
+/// Real "Send a test notification" action used in the Notifications pane footer.
+pub(crate) fn render_notifications_test_button(
+    s: &DesktopState,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let enabled = s.app.notify_prefs.enabled;
     let test_btn_body = row()
         .key("notifications-send-test")
         .min_h(38.0)
@@ -245,16 +291,18 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
         .center()
         .radius(t.r_control)
         .fill(t.brand_fill)
+        .motion(crate::ui::motion::control())
         .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed)
         .child(
             text("Send a test notification")
                 .font(k.ty.ui_medium)
                 .color(t.brand_fill_ink),
         );
-    let test_btn = sheet_button(
+    sheet_button(
         test_btn_body,
         "Send a test notification",
-        !prefs.enabled,
+        !enabled,
         k,
         |st: &mut DesktopState| {
             if st.notify.post_test(&st.app.user.name, &st.app.notify_prefs) {
@@ -266,65 +314,7 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
                 );
             }
         },
-    );
-
-    let mut body_inner = col()
-        .key("notifications-body")
-        .w_full()
-        .min_w(0.0)
-        .padding(28.0)
-        .gap(18.0)
-        .child(completions_row)
-        .child(master_row)
-        .child(
-            text("Notify me about")
-                .key("notifications-group-title")
-                .font(k.ty.small_medium)
-                .color(t.muted),
-        );
-
-    if dimmed {
-        body_inner = body_inner.child(
-            text("OS alerts are off. In-app pop-ups work independently.")
-                .key("notifications-idle-note")
-                .font(k.ty.small)
-                .color(t.muted)
-                .flow(),
-        );
-    }
-
-    body_inner = body_inner.child(kinds_list);
-
-    let scroll_body = col()
-        .key("notifications-scroll")
-        .label("Notifications")
-        .w_full()
-        .min_w(0.0)
-        .h(520.0)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(body_inner)
-        .pocket_scroll_bar(k);
-
-    col()
-        .key("notifications-modal-card")
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(header)
-        .child(scroll_body)
-        .child(
-            row()
-                .key("notifications-footer")
-                .w_full()
-                .px(28.0)
-                .py(16.0)
-                .justify_end()
-                .fill(t.card)
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-                .child(test_btn),
-        )
+    )
 }
 
 #[cfg(test)]
@@ -553,12 +543,12 @@ mod b221c_tests {
 
         assert_no_horizontal_overflow(
             &rt,
-            "notifications-panel",
+            "settings-workspace-panel",
             &format!("B2-21c Notifications sheet {}x{}", size.0, size.1),
         );
 
         let expected_controls = [
-            ("notifications-close", "Close"),
+            ("settings-workspace-back", "Back to chat"),
             (
                 "notifications-in-app-completions",
                 "In-app completion pop-ups",
@@ -688,22 +678,22 @@ mod b221c_tests {
                 rt.frame(step as f64 * 0.25);
             }
             let rect = |rt: &Runtime<DesktopState>, key: &str| rt.presented(key).unwrap().0;
-            let close = rect(&rt, "notifications-close");
-            let scroll = rect(&rt, "notifications-scroll");
+            let close = rect(&rt, "settings-workspace-back");
+            let scroll = rect(&rt, "settings-workspace-scroll");
             let master = rect(&rt, "notifications-enabled");
             let send = rect(&rt, "notifications-send-test");
             assert!(close[1] + close[3] <= scroll[1]);
             assert!(master[0] - scroll[0] >= 24.0 && master[3] >= 44.0);
             assert!(scroll[3] > 0.0 && scroll[1] + scroll[3] <= send[1]);
             assert!(send[3] >= 38.0 && send[1] + send[3] < size.1);
-            assert_no_horizontal_overflow(&rt, "notifications-panel", "Notifications");
+            assert_no_horizontal_overflow(&rt, "settings-workspace-panel", "Notifications");
 
             if size.1 == 560.0 {
-                rt.update(|_, tx| tx.scroll_to_bottom_instant("notifications-scroll"));
+                rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-workspace-scroll"));
                 rt.frame(1.0);
                 rt.frame(1.25);
-                assert!(rt.scroll_offset_f64("notifications-scroll").unwrap().1 > 0.0);
-                assert_eq!(rect(&rt, "notifications-close"), close);
+                assert!(rt.scroll_offset_f64("settings-workspace-scroll").unwrap().1 > 0.0);
+                assert_eq!(rect(&rt, "settings-workspace-back"), close);
                 assert_eq!(rect(&rt, "notifications-send-test"), send);
             }
         }

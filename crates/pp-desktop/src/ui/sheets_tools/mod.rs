@@ -18,7 +18,7 @@ pub use self::browser::render_browser_inspector;
 pub use self::hooks::render_hooks_modal;
 pub(crate) use self::memory::{MemorySheetState, on_memory_changed};
 pub use self::memory::render_memory_modal;
-pub use self::notifications::render_notifications_modal;
+pub(crate) use self::notifications::{render_notifications_pane, render_notifications_test_button};
 pub use self::pi_sessions::render_pi_sessions_modal;
 pub use self::pip::render_floating_pip_overlay;
 pub use self::pip::render_pip_inspector;

@@ -17,6 +17,7 @@ use rune_kit::diff::DiffState;
 use rune_kit::shell::PaneState;
 
 use crate::theme_kit::{PocketPaletteSpec, PocketTheme, palette_spec_from_def};
+pub use settings_ws::{SettingsSection, SettingsWorkspaceState, is_workspace_modal, section_for_modal};
 use crate::worker::{BackendCommand, BackendEvent};
 
 mod agy;
@@ -33,6 +34,7 @@ mod launcher;
 mod notices;
 mod prefs_saver;
 mod sessions;
+mod settings_ws;
 mod slash;
 #[cfg(test)]
 mod tests;
@@ -799,6 +801,8 @@ pub struct DesktopState {
     // ── end of appearance lane header ──
     /// The server themes section of Appearance (P-051, X-35), on the heap.
     pub(crate) theme_ui: Box<crate::ui::overlays::appearance::ThemeUiState>,
+    /// Unified Settings workspace transient state (category, filter, inline default picker).
+    pub(crate) settings_ws: Box<SettingsWorkspaceState>,
     /// Kept-room update snapshots and hold state for Appearance's "Wait for updates" (P-055).
     pub(crate) session_hold: Box<SessionHoldState>,
     /// Floating PiP window & Board mode runtime + persisted geometry state (`web/pip.js`).
@@ -1214,6 +1218,7 @@ impl DesktopState {
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
             theme_ui: Box::default(),
+            settings_ws: Box::default(),
             session_hold: Box::default(),
             pip_float: Box::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────

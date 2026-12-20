@@ -2966,7 +2966,15 @@ mod tests {
 
     fn t140_settings_only(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
         let k = crate::theme_kit::build_kit_cached_for_state(s);
-        crate::ui::sheets_settings::render_settings_modal(s, &k)
+        crate::ui::sheets_settings::render_settings_workspace(
+            s,
+            &k,
+            crate::ui::overlays::OverlayGeometry {
+                window: (960.0, 760.0),
+                top_inset: 0.0,
+            },
+            pp_state::ActiveModal::Settings,
+        )
     }
 
     #[inline(never)]
@@ -3017,10 +3025,11 @@ mod tests {
             detail: Some("Lancet Guard is on but failed to load".into()),
             ..GuardStatus::default()
         };
+        st.open_settings_section(crate::app_state::SettingsSection::Runtime);
         let rt = run(st, t140_settings_only, (960.0, 760.0));
         assert_no_horizontal_overflow(
             &rt,
-            "settings-studio-panel",
+            "settings-workspace-panel",
             "T-140 X-311 settings failed guard",
         );
         assert!(

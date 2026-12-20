@@ -551,7 +551,11 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             s, &k, win_w, win_h, top_inset,
         ));
     }
-    overlay_layer.extend(overlays::render_overlays(s, &k));
+    let overlay_geometry = overlays::OverlayGeometry {
+        window: cx.window_size(),
+        top_inset: titlebar_band.map_or(0.0, |b| b.height),
+    };
+    overlay_layer.extend(overlays::render_overlays(s, &k, overlay_geometry));
     // SH-02: an overlay that opened while nothing had focus gives focus to the composer when
     // it closes. With an opener, Rune's modal layer gives focus back to it.
     if !s.workspace_had_focus && s.app.active_session.is_some() {

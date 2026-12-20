@@ -5,26 +5,26 @@ mod themes;
 mod toggles;
 
 use pp_state::{PALETTES, ThemeLook};
-use rune::{El, ScrollSpec, col, el, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::icons;
+use crate::theme_kit::PocketTokens;
 use crate::ui::sheets_settings::widgets::sheet_toggle;
 
 pub(crate) use self::palettes::launcher_swatch;
 use self::palettes::render_palette_grid;
 pub(crate) use self::themes::ThemeUiState;
 use self::toggles::{render_conversation_controls, render_layout_controls, render_quote_controls};
-use super::widgets::{badge_pill, close_active_modal, modal_header_with_icon, push_modal};
+use super::widgets::badge_pill;
 
 // ---------------------------------------------------------------------------
 // Appearance & Themes Modal
 // ---------------------------------------------------------------------------
 
-pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
+/// Real Appearance & Reading pane body reused by the unified Settings workspace.
+pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let is_desktop_theme = s.theme_id == "desktop";
     let desktop_name = s
         .app
@@ -35,26 +35,18 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
         .unwrap_or("System colors.toml");
     let resolved_theme = crate::theme_kit::PocketTheme::from_state(s);
     let look_label = s.active_look_label();
-    let subtitle = if resolved_theme.is_desktop {
+    let theme_context = if resolved_theme.is_desktop {
         format!("Desktop ({desktop_name}) · {look_label} look")
     } else {
         format!("{} · {look_label} look", resolved_theme.name)
     };
-    let header = modal_header_with_icon(
-        &icons::PALETTE,
-        "Appearance & Layout",
-        Some(&subtitle),
-        k,
-        t,
-        close_active_modal,
-    );
 
     // 1. Look selector cards (built-in Pocket / Lantern, plus usable stylesheet-only server looks: X-181)
     let active_server_look_id = s.active_server_look().map(|theme| theme.id.as_str());
     let mut look_grid = el()
         .key("look-grid")
         .w_full()
-        .auto_fill_columns(236.0)
+        .auto_fill_columns(240.0)
         .gap(12.0);
     for &look in ThemeLook::ALL {
         let active = active_server_look_id.is_none() && s.app.look == look;
@@ -119,11 +111,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 .as_deref()
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
-                .unwrap_or(if theme.has_palette() {
-                    "Server theme with own colors"
-                } else {
-                    "Server stylesheet look"
-                })
+                .unwrap_or("Server stylesheet look")
                 .to_string();
             let id = theme.id.clone();
             let card = col()
@@ -180,27 +168,84 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
     let conversation_controls = render_conversation_controls(s, k, t);
     let quote_controls = render_quote_controls(s, k, t);
 
-    let body = col()
+    let list_container = |children: Vec<El>| -> El {
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(0.0)
+            .radius(t.r_card)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .clip_rounded(t.r_card)
+            .children(children)
+    };
+
+    let mut conversation_and_quotes = conversation_controls;
+    conversation_and_quotes.push(
+        col()
+            .key("appearance-quotes-section")
+            .w_full()
+            .min_w(0.0)
+            .children(quote_controls),
+    );
+
+    col()
+        .key("appearance-pane")
         .w_full()
-        .padding(28.0)
-        .gap(20.0)
+        .min_w(0.0)
+        .padding(24.0)
+        .gap(18.0)
         .child(
             col()
+                .key("appearance-look-section")
                 .w_full()
-                .gap(12.0)
-                .child(text("LOOK").font(k.ty.ui_medium).color(t.muted))
+                .min_w(0.0)
+                .gap(10.0)
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .items_center()
+                        .justify_between()
+                        .gap(12.0)
+                        .child(text("LOOK").font(k.ty.ui_medium).color(t.muted))
+                        .child(
+                            row()
+                                .min_w(0.0)
+                                .gap(8.0)
+                                .items_center()
+                                .child(
+                                    text(theme_context)
+                                        .key("appearance-active-theme")
+                                        .font(k.ty.small)
+                                        .color(t.muted)
+                                        .truncate()
+                                        .min_w(0.0),
+                                )
+                                .child(
+                                    text("Saved per device")
+                                        .font(k.ty.small)
+                                        .color(t.muted)
+                                        .shrink(),
+                                ),
+                        ),
+                )
                 .child(look_grid),
         )
         .children(self::themes::render_server_themes(s, k, t))
         .child(
             col()
+                .key("appearance-palettes-section")
                 .w_full()
+                .min_w(0.0)
                 .gap(12.0)
                 .child(
                     row()
                         .w_full()
+                        .min_w(0.0)
                         .items_center()
                         .justify_between()
+                        .gap(12.0)
                         .child(
                             text(format!("PALETTES ({})", PALETTES.len()))
                                 .font(k.ty.ui_medium)
@@ -208,8 +253,9 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                         )
                         .child(
                             text("Hover any palette to preview live")
-                                .font(k.ty.ui)
-                                .color(t.muted),
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .truncate(),
                         ),
                 )
                 .child(palette_grid),
@@ -218,62 +264,27 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
             col()
                 .key("appearance-layout-section")
                 .w_full()
-                .gap(12.0)
-                .pt(16.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .min_w(0.0)
+                .gap(10.0)
                 .child(text("LAYOUT & MOTION").font(k.ty.ui_medium).color(t.muted))
-                .children(layout_controls),
+                .child(list_container(layout_controls)),
         )
         .child(
             col()
                 .key("appearance-conversation-section")
                 .w_full()
-                .gap(12.0)
-                .pt(16.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-                .child(text("CONVERSATION").font(k.ty.ui_medium).color(t.muted))
-                .children(conversation_controls),
-        )
-        .child(
-            col()
-                .key("appearance-quotes-section")
-                .w_full()
-                .gap(12.0)
-                .pt(16.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .min_w(0.0)
+                .gap(10.0)
                 .child(
-                    text("QUOTES")
+                    text("CONVERSATION & QUOTES")
                         .key("appearance-quotes-heading")
                         .font(k.ty.ui_medium)
                         .color(t.muted),
                 )
-                .children(quote_controls),
+                .child(list_container(conversation_and_quotes)),
         )
         .child(self::status_items::render_status_items_section(s, k, t))
-        .child(self::composer_items::render_composer_items_section(s, k, t));
-
-    let card = col().w_full().min_h(0.0).child(header).child(
-        col()
-            .key("appearance-scroll")
-            .w_full()
-            .h(800.0)
-            .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body)
-            .pocket_scroll_bar(k),
-    );
-
-    push_modal(
-        overlays,
-        "appearance",
-        880.0,
-        900.0,
-        false,
-        t,
-        card,
-        close_active_modal,
-    );
+        .child(self::composer_items::render_composer_items_section(s, k, t))
 }
 
 #[cfg(test)]
@@ -351,7 +362,7 @@ mod t75_tests {
         st.app.look = ThemeLook::Pocket;
         st.select_theme_id("gruvbox");
         let mut rt = run(st);
-        assert_no_horizontal_overflow(&rt, "appearance-scroll", "appearance with look cards");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-scroll", "appearance with look cards");
 
         // Choosing Lantern brings Lantern's own folder colors.
         rt.click("look-card-lantern");
@@ -625,7 +636,7 @@ mod t80_tests {
         });
 
         let mut rt = run(st);
-        assert_no_horizontal_overflow(&rt, "appearance-scroll", "appearance with stylesheet look");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-scroll", "appearance with stylesheet look");
 
         // 2. Stylesheet-only theme appears as a Look card with proper toggle button a11y.
         let card = rt
@@ -742,7 +753,7 @@ mod t80_tests {
         st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
         let mut rt = run(st);
 
-        assert_no_horizontal_overflow(&rt, "appearance-scroll", "X-291: appearance quotes section");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-scroll", "X-291: appearance quotes section");
 
         let els = rt.elements();
         for (key, expected_name) in [
@@ -768,7 +779,7 @@ mod t80_tests {
         }
 
         // Scroll to the quotes section and interact with each control.
-        let scroller = crate::text_flow::check::rect_of(&rt, "appearance-scroll");
+        let scroller = crate::text_flow::check::rect_of(&rt, "settings-workspace-scroll");
         for step in 0..12 {
             let bottom = crate::text_flow::check::rect_of(&rt, "appearance-ask-pip-quote");
             if bottom[1] + bottom[3] <= scroller[1] + scroller[3] - 8.0 {
@@ -889,24 +900,31 @@ mod b3_29d_tests {
     fn appearance_keeps_header_above_inset_scrolling_grid() {
         for viewport in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
             let mut rt = run_at(busy_appearance_state(), viewport);
-            let panel = rect_of(&rt, "appearance-panel");
-            let scroll = rect_of(&rt, "appearance-scroll");
+            let panel = rect_of(&rt, "settings-workspace-panel");
+            let scroll = rect_of(&rt, "settings-workspace-scroll");
             let grid = rect_of(&rt, "look-grid");
-            let close = rect_of(&rt, "modal-close-Appearance & Layout");
-            assert_no_horizontal_overflow(&rt, "appearance-panel", "appearance");
+            let close = rect_of(&rt, "settings-workspace-back");
+            assert_no_horizontal_overflow(&rt, "settings-workspace-panel", "appearance");
             assert!(panel[2] >= 720.0 && panel[2] <= viewport.0 - 48.0);
-            assert!(panel[3] <= viewport.1 * 0.88 + 1.0);
+            assert!(
+                (panel[2] - 1040.0_f32.min(viewport.0 - 48.0)).abs() <= 1.0,
+                "workspace width formula at {viewport:?}: {panel:?}"
+            );
+            assert!(
+                (panel[3] - 820.0_f32.min(viewport.1 - 48.0)).abs() <= 1.0,
+                "workspace height formula at {viewport:?}: {panel:?}"
+            );
             assert!(grid[0] - scroll[0] >= 24.0 && scroll[2] - grid[2] >= 48.0);
             assert!(close[1] + close[3] <= scroll[1]);
             rt.wheel(scroll[0] + 12.0, scroll[1] + 80.0, -160.0);
             rt.frame(2.0);
             assert!(rect_of(&rt, "look-grid")[1] < grid[1]);
-            assert_eq!(rect_of(&rt, "modal-close-Appearance & Layout"), close);
+            assert_eq!(rect_of(&rt, "settings-workspace-back"), close);
         }
     }
 
     fn scroll_into_view(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
-        let scroller = rect_of(rt, "appearance-scroll");
+        let scroller = rect_of(rt, "settings-workspace-scroll");
         let cx = scroller[0] + scroller[2] * 0.5;
         let cy = scroller[1] + scroller[3] * 0.5;
         for _ in 0..40 {
@@ -1112,7 +1130,7 @@ mod b3_29d_tests {
             rect_opt(&rt, "appearance-status-section").is_some(),
             "B3-29d: Appearance must render `appearance-status-section`"
         );
-        assert_no_horizontal_overflow(&rt, "appearance-scroll", "B3-29d appearance status items");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-scroll", "B3-29d appearance status items");
 
         let expected_controls = [
             (

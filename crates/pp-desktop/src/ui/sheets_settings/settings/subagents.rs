@@ -7,7 +7,9 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
-use super::super::widgets::{section_card, sheet_button};
+use super::super::widgets::{
+    settings_group_heading, settings_hairline_card, sheet_button,
+};
 
 // --- Section 7: Subagent Allowed Models ---
 
@@ -130,12 +132,22 @@ pub(super) fn render_subagents(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
             .child(quick_add);
     }
 
-    section_card(
-        &icons::USERS,
-        "Subagent Allowed Models",
-        "Restrict which models spawned subagents are permitted to run.",
-        subagent_body,
-        k,
-        t,
-    )
+    col()
+        .key("settings-sub-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(settings_group_heading(
+            "settings-sub-heading",
+            "SUBAGENT ALLOWED MODELS",
+            Some("Restrict which models spawned subagents may run"),
+            None,
+            k,
+            t,
+        ))
+        .child(settings_hairline_card(
+            "settings-sub-card",
+            vec![subagent_body.padding(16.0)],
+            t,
+        ))
 }

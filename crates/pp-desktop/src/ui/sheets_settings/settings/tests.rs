@@ -4,17 +4,16 @@ use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, SettingsSection};
 use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
 use crate::worker::BackendCommand;
 
 const VIEW: (f32, f32) = (1280.0, 800.0);
 
 fn settings_state() -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
-    super::set_default_model_picker_open(false);
     let (tx, rx) = mpsc::unbounded_channel();
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
-    st.app.active_modal = Some(ActiveModal::Settings);
+    st.open_settings_section(SettingsSection::Models);
     st.app.server_meta.default_model = None;
     st.app.models = vec![
         ModelSummary {
@@ -112,6 +111,7 @@ fn scroll_into_view(rt: &mut Runtime<DesktopState>, scroll_key: &str, target_key
 fn b112d_l023_guard_badge_states_match_web_and_status_line() {
     // {available: true, enabled: false} -> "Lancet Guard off"
     let (mut st, _rx) = settings_state();
+    st.settings_ws.section = SettingsSection::Runtime;
     st.app.guard = GuardStatus {
         available: true,
         enabled: false,
@@ -127,10 +127,11 @@ fn b112d_l023_guard_badge_states_match_web_and_status_line() {
         !has_text_ci(&rt, "unknown"),
         "L-023: must never show 'unknown' guard text"
     );
-    assert_no_horizontal_overflow(&rt, "settings-studio-panel", "Settings guard off");
+    assert_no_horizontal_overflow(&rt, "settings-workspace-panel", "Settings guard off");
 
     // {available: false, enabled: false} -> "Lancet Guard off" (SE-04: matches status line `guard off`)
     let (mut st, _rx) = settings_state();
+    st.settings_ws.section = SettingsSection::Runtime;
     st.app.guard = GuardStatus {
         available: false,
         enabled: false,
@@ -149,6 +150,7 @@ fn b112d_l023_guard_badge_states_match_web_and_status_line() {
 
     // {available: true, enabled: true, ready: false} -> "Lancet Guard on"
     let (mut st, _rx) = settings_state();
+    st.settings_ws.section = SettingsSection::Runtime;
     st.app.guard = GuardStatus {
         available: true,
         enabled: true,
@@ -163,6 +165,7 @@ fn b112d_l023_guard_badge_states_match_web_and_status_line() {
 
     // {available: false, enabled: true, ready: false} -> "Lancet Guard failed to load" (X-311)
     let (mut st, _rx) = settings_state();
+    st.settings_ws.section = SettingsSection::Runtime;
     st.app.guard = GuardStatus {
         available: false,
         enabled: true,
@@ -185,14 +188,15 @@ fn default_model_filter_reveals_the_first_match_and_its_provider() {
         model.id = format!("claude-{i}");
         st.app.models.push(model);
     }
-    super::set_default_model_picker_open(true);
+    st.settings_ws.section = crate::app_state::SettingsSection::Models;
+    st.settings_ws.default_model_open = true;
     let mut rt = run(st);
     rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0.0, 300.0));
     rt.frame(2.0);
     assert!(rt.scroll_offset_f64(SCROLL).unwrap().1 > 0.0);
     rt.key(rune::KeyEvent { key: rune::Key::Text("claude".into()), mods: rune::Mods::NONE });
     rt.frame(2.2);
-    assert_eq!(rt.state.model_filter_edit.text, "claude");
+    assert_eq!(rt.state.settings_ws.default_model_filter.text, "claude");
     assert_eq!(rt.scroll_offset_f64(SCROLL).unwrap().1, 0.0);
     let k = crate::theme_kit::build_kit_cached_for_state(&rt.state);
     let bg = k.ext::<crate::theme_kit::PocketTokens>().card_raised;
@@ -223,16 +227,16 @@ fn b112d_p161_default_model_choose_sets_thinking_and_clears() {
     );
 
     // Scroll Default Model section into view and open the picker in "for default" mode
-    scroll_into_view(&mut rt, "settings-modal-scroll", "settings-default-model-picker");
+    scroll_into_view(&mut rt, "settings-workspace-scroll", "settings-default-model-picker");
     rt.click("settings-default-model-picker");
     settle(&mut rt, 4.0);
     assert!(
-        has_key(&rt, "settings-default-model-modal-panel"),
-        "P-161: Choose… must open the default-model picker"
+        has_key(&rt, "settings-default-model-drawer"),
+        "P-161: Choose… must open the inline default-model picker"
     );
     assert_no_horizontal_overflow(
         &rt,
-        "settings-default-model-modal-panel",
+        "settings-workspace-panel",
         "Default model picker open",
     );
 
@@ -288,7 +292,7 @@ fn b112d_p161_default_model_choose_sets_thinking_and_clears() {
     // Close picker back to Server Settings (scroll position stays at Default Model)
     rt.click("settings-default-model-done");
     settle(&mut rt, 10.0);
-    assert!(has_key(&rt, "settings-studio-panel"));
+    assert!(has_key(&rt, "settings-workspace-panel"));
     assert!(!has_key(&rt, "settings-default-model-modal-panel"));
     assert!(
         shows_text(&rt, "Claude Opus · high"),
@@ -331,12 +335,12 @@ fn b112d_p161_default_model_picker_handles_long_names_without_overflow() {
         sign_in: Some(true),
     });
     let mut rt = run(st);
-    scroll_into_view(&mut rt, "settings-modal-scroll", "settings-default-model-picker");
+    scroll_into_view(&mut rt, "settings-workspace-scroll", "settings-default-model-picker");
     rt.click("settings-default-model-picker");
     settle(&mut rt, 4.0);
     assert_no_horizontal_overflow(
         &rt,
-        "settings-default-model-modal-panel",
+        "settings-workspace-panel",
         "Default model picker with long model names",
     );
     rt.click("settings-default-model-done");
@@ -347,6 +351,7 @@ fn b112d_p161_default_model_picker_handles_long_names_without_overflow() {
 fn t56_se04_guard_off_not_available_shows_pill_matching_status_line() {
     // PI_POCKET_GUARD=off: enabled == false, available == false, ready == false.
     let (mut st, _rx) = settings_state();
+    st.settings_ws.section = SettingsSection::Runtime;
     st.app.guard = GuardStatus {
         available: false,
         enabled: false,
@@ -368,7 +373,7 @@ fn t56_se04_guard_off_not_available_shows_pill_matching_status_line() {
     );
     assert_no_horizontal_overflow(
         &rt,
-        "settings-studio-panel",
+        "settings-workspace-panel",
         "SE-04 Settings guard off (not available)",
     );
 }
@@ -584,7 +589,7 @@ fn t62_x148_default_model_picker_close_and_rows_keyboard_and_a11y() {
     let _ = drain_cmds(&mut rx);
 
     // Open Default Model picker and check `settings-default-model-close` + `settings-dm-row-*`.
-    scroll_into_view(&mut rt, "settings-modal-scroll", "settings-default-model-picker");
+    scroll_into_view(&mut rt, "settings-workspace-scroll", "settings-default-model-picker");
     rt.click("settings-default-model-picker");
     let mut clock = 3.0;
     settle(&mut rt, clock);
@@ -608,8 +613,8 @@ fn t62_x148_default_model_picker_close_and_rows_keyboard_and_a11y() {
         .or(close_el.label.clone())
         .unwrap_or_default();
     assert_eq!(
-        close_name, "Close",
-        "X-148: `settings-default-model-close` must have accessible name \"Close\""
+        close_name, "Close picker",
+        "X-148: `settings-default-model-close` must have accessible name \"Close picker\""
     );
 
     assert_eq!(dm_row.role, "button", "X-148: default model row role button");
@@ -714,7 +719,7 @@ fn t62_x148_default_model_picker_close_and_rows_keyboard_and_a11y() {
     t62_key_press(&mut rt, rune::Key::Enter, &mut clock);
     settle(&mut rt, clock);
     assert!(
-        !has_key(&rt, "settings-default-model-modal-panel"),
+        !has_key(&rt, "settings-default-model-drawer"),
         "X-148: Return on `settings-default-model-close` must close the Default Model picker"
     );
 }
@@ -728,7 +733,7 @@ fn alpha7_settings_classifier_links_to_pocket_models_sheet() {
 
     scroll_into_view(
         &mut rt,
-        "settings-modal-scroll",
+        "settings-workspace-scroll",
         "settings-clf-pocket-models",
     );
     let link = rt
@@ -794,10 +799,10 @@ fn desktop_dialog_roomy_layout_overflow_and_footer_across_viewports() {
             rt.frame(step as f64 * 0.25);
         }
 
-        let panel = rect_of(&rt, "settings-studio-panel");
-        let scroll = rect_of(&rt, "settings-modal-scroll");
-        let footer = rect_of(&rt, "settings-studio-footer");
-        let done = t62_find_el(&rt, "settings-studio-done");
+        let panel = rect_of(&rt, "settings-workspace-panel");
+        let scroll = rect_of(&rt, "settings-workspace-scroll");
+        let footer = rect_of(&rt, "settings-workspace-footer");
+        let done = t62_find_el(&rt, "settings-workspace-done");
 
         if viewport.0 >= 1440.0 {
             assert!(
@@ -831,12 +836,12 @@ fn desktop_dialog_roomy_layout_overflow_and_footer_across_viewports() {
         );
         assert_no_horizontal_overflow(
             &rt,
-            "settings-studio-panel",
+            "settings-workspace-panel",
             &format!("Settings desktop dialog {viewport:?}"),
         );
 
         // Clicking Done closes the modal cleanly.
-        rt.click("settings-studio-done");
+        rt.click("settings-workspace-done");
         settle(&mut rt, 2.0);
         assert!(
             rt.state.app.active_modal.is_none(),

@@ -22,7 +22,7 @@ use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::worker::BackendCommand;
 
-use crate::ui::overlays::{push_model_picker, push_shortcuts};
+use crate::ui::overlays::{OverlayGeometry, push_model_picker, push_shortcuts};
 
 use self::agy::{push_agy_defaults, push_agy_run_view, push_agy_runs};
 use self::artifacts::push_artifact_viewer;
@@ -82,7 +82,7 @@ fn action_footer(t: &PocketTokens) -> El {
 }
 
 /// Renders the currently active rich desktop [`Overlay`] variant, if any.
-pub fn render_parity_overlay(s: &DesktopState, k: &Kit) -> Vec<El> {
+pub fn render_parity_overlay(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> Vec<El> {
     let Some(ov) = s.overlay.as_ref() else {
         return Vec::new();
     };
@@ -90,7 +90,7 @@ pub fn render_parity_overlay(s: &DesktopState, k: &Kit) -> Vec<El> {
     let mut overlays = Vec::new();
 
     match ov {
-        Overlay::ModelPicker => push_model_picker(&mut overlays, s, k, &t),
+        Overlay::ModelPicker => push_model_picker(&mut overlays, s, k, &t, geometry),
         Overlay::Shortcuts => push_shortcuts(&mut overlays, k, &t),
         Overlay::Find => push_find(&mut overlays, s, k, &t),
         Overlay::MessageActions { entry_id } => {

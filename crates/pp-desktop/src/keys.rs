@@ -907,7 +907,13 @@ fn dispatch_bubble_entry(
                 }
                 return true;
             }
-            if s.app.active_modal.is_some() {
+            if let Some(modal) = s.app.active_modal {
+                if crate::app_state::is_workspace_modal(modal) {
+                    if crate::ui::sheets_settings::handle_settings_workspace_escape(s, tx) {
+                        return true;
+                    }
+                    crate::ui::sheets_settings::reset_settings_workspace_state(s);
+                }
                 s.app.active_modal = None;
                 s.app.preview_palette_id = None;
                 return true;
@@ -1023,6 +1029,10 @@ pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let mod_key = mod_held(ev.mods, tx.key_platform()) || matches!(ev.key, Key::Command(_));
 
     if on_key_capture(s, ev, tx) {
+        return true;
+    }
+
+    if crate::ui::sheets_settings::handle_settings_workspace_key(s, ev, tx) {
         return true;
     }
 

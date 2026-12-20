@@ -9,12 +9,203 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
-
-use super::super::widgets::secondary_button;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 
 pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
     let mut rows = Vec::new();
+
+    rows.push(
+        row()
+            .key("appearance-font-size-row")
+            .w_full()
+            .min_w(0.0)
+            .px(16.0)
+            .py(10.0)
+            .min_h(56.0)
+            .items_center()
+            .justify_between()
+            .gap(12.0)
+            .flex_wrap()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(3.0)
+                    .child(text("Font Size").font(k.ty.body_medium).color(t.text).flow())
+                    .child(
+                        text("Base reading scale for transcripts and chrome (11px–20px).")
+                            .font(k.ty.ui)
+                            .color(t.muted)
+                            .flow(),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(appearance_small_button(
+                        "appearance-font-dec",
+                        "−",
+                        "Decrease font size",
+                        36.0,
+                        k,
+                        t,
+                        |st: &mut DesktopState| {
+                            st.app.font_size = (st.app.font_size - 1.0).clamp(11.0, 20.0);
+                            st.save_prefs();
+                        },
+                    ))
+                    .child(
+                        el().w(54.0)
+                            .min_h(36.0)
+                            .center()
+                            .radius(t.r_control)
+                            .fill(t.well)
+                            .border(1.0, t.hair)
+                            .child(
+                                text(format!("{:.0}px", s.app.font_size))
+                                    .font(k.ty.mono)
+                                    .color(t.text),
+                            ),
+                    )
+                    .child(appearance_small_button(
+                        "appearance-font-inc",
+                        "+",
+                        "Increase font size",
+                        36.0,
+                        k,
+                        t,
+                        |st: &mut DesktopState| {
+                            st.app.font_size = (st.app.font_size + 1.0).clamp(11.0, 20.0);
+                            st.save_prefs();
+                        },
+                    ))
+                    .child(appearance_small_button(
+                        "appearance-font-reset",
+                        "Reset",
+                        "Reset font size",
+                        36.0,
+                        k,
+                        t,
+                        |st: &mut DesktopState| {
+                            st.app.font_size = 14.0;
+                            st.save_prefs();
+                        },
+                    )),
+            ),
+    );
+
+    rows.push(keyed_segmented_setting_row(
+        "appearance-column-width",
+        "Column Width",
+        None,
+        k,
+        t,
+        ColumnWidth::ALL.iter().copied().map(|w| {
+            let active = s.app.column_width == w;
+            let key = match w {
+                ColumnWidth::Comfortable => "appearance-column-width-comfortable",
+                ColumnWidth::Wide => "appearance-column-width-wide",
+                ColumnWidth::Full => "appearance-column-width-full",
+            };
+            (
+                key,
+                w.label(),
+                active,
+                Box::new(move |st: &mut DesktopState| {
+                    st.app.column_width = w;
+                    st.save_prefs();
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            )
+        }),
+    ));
+
+    rows.push(keyed_segmented_setting_row(
+        "appearance-switch-sessions",
+        "Switch sessions with",
+        Some("Tabs shows the first 9 sessions above the chat and folds the sidebar"),
+        k,
+        t,
+        [
+            (
+                "appearance-switch-sidebar",
+                "Sidebar",
+                !s.app.show_session_tabs,
+                Box::new(|st: &mut DesktopState| {
+                    if st.app.show_session_tabs {
+                        st.app.show_session_tabs = false;
+                        st.app.sidebar_folded = false;
+                        st.save_prefs();
+                    }
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            ),
+            (
+                "appearance-switch-tabs",
+                "Tabs",
+                s.app.show_session_tabs,
+                Box::new(|st: &mut DesktopState| {
+                    if !st.app.show_session_tabs {
+                        st.app.show_session_tabs = true;
+                        st.app.sidebar_folded = true;
+                        st.save_prefs();
+                    }
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            ),
+        ],
+    ));
+
+    rows.push(keyed_segmented_setting_row(
+        "appearance-motion",
+        "Motion",
+        Some("Auto follows your system setting; Fluid adds spring motion"),
+        k,
+        t,
+        MotionPref::ALL.iter().copied().map(|mode| {
+            let active = s.app.motion == mode;
+            let key = match mode {
+                MotionPref::Auto => "appearance-motion-auto",
+                MotionPref::Full => "appearance-motion-full",
+                MotionPref::Fluid => "appearance-motion-fluid",
+                MotionPref::Reduced => "appearance-motion-reduced",
+            };
+            (
+                key,
+                mode.label(),
+                active,
+                Box::new(move |st: &mut DesktopState| {
+                    st.app.motion = mode;
+                    st.save_prefs();
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            )
+        }),
+    ));
+
+    // Remaining real layout controls stay reachable below the principal rows.
+    rows.push(keyed_segmented_setting_row(
+        "appearance-density",
+        "Density",
+        Some("Spacing scale for lists and conversation chrome"),
+        k,
+        t,
+        Density::ALL.iter().copied().map(|d| {
+            let active = s.app.density == d;
+            let key = match d {
+                Density::Comfortable => "appearance-density-comfortable",
+                Density::Compact => "appearance-density-compact",
+                Density::Tight => "appearance-density-tight",
+            };
+            (
+                key,
+                d.label(),
+                active,
+                Box::new(move |st: &mut DesktopState| {
+                    st.app.density = d;
+                    st.save_prefs();
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            )
+        }),
+    ));
 
     rows.push(keyed_toggle_setting_row(
         "appearance-tiling",
@@ -59,40 +250,6 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
             },
         ));
     }
-
-    rows.push(keyed_segmented_setting_row(
-        "appearance-switch-sessions",
-        "Switch sessions with",
-        Some("Tabs shows the first 9 sessions above the chat and folds the sidebar"),
-        k,
-        t,
-        [
-            (
-                "appearance-switch-sidebar",
-                "Sidebar",
-                !s.app.show_session_tabs,
-                Box::new(|st: &mut DesktopState| {
-                    if st.app.show_session_tabs {
-                        st.app.show_session_tabs = false;
-                        st.app.sidebar_folded = false;
-                        st.save_prefs();
-                    }
-                }) as Box<dyn Fn(&mut DesktopState)>,
-            ),
-            (
-                "appearance-switch-tabs",
-                "Tabs",
-                s.app.show_session_tabs,
-                Box::new(|st: &mut DesktopState| {
-                    if !st.app.show_session_tabs {
-                        st.app.show_session_tabs = true;
-                        st.app.sidebar_folded = true;
-                        st.save_prefs();
-                    }
-                }) as Box<dyn Fn(&mut DesktopState)>,
-            ),
-        ],
-    ));
 
     rows.push(keyed_segmented_setting_row(
         "appearance-sidebar-mode",
@@ -148,32 +305,6 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
     }
 
     rows.push(keyed_segmented_setting_row(
-        "appearance-motion",
-        "Motion",
-        Some("Auto follows your system setting; Fluid adds spring motion"),
-        k,
-        t,
-        MotionPref::ALL.iter().copied().map(|mode| {
-            let active = s.app.motion == mode;
-            let key = match mode {
-                MotionPref::Auto => "appearance-motion-auto",
-                MotionPref::Full => "appearance-motion-full",
-                MotionPref::Fluid => "appearance-motion-fluid",
-                MotionPref::Reduced => "appearance-motion-reduced",
-            };
-            (
-                key,
-                mode.label(),
-                active,
-                Box::new(move |st: &mut DesktopState| {
-                    st.app.motion = mode;
-                    st.save_prefs();
-                }) as Box<dyn Fn(&mut DesktopState)>,
-            )
-        }),
-    ));
-
-    rows.push(keyed_segmented_setting_row(
         "appearance-code-ligatures",
         "Code ligatures",
         Some("Joined glyphs in code (=>, !=). Theme follows the active theme; off by default"),
@@ -198,79 +329,6 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
         }),
     ));
 
-    rows.push(
-        row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .child(text("Font Size").font(k.ty.ui_medium).color(t.text))
-            .child(
-                row()
-                    .gap(6.0)
-                    .items_center()
-                    .child(secondary_button("−", k, t, |st: &mut DesktopState| {
-                        st.app.font_size = (st.app.font_size - 1.0).clamp(11.0, 20.0);
-                        st.save_prefs();
-                    }))
-                    .child(
-                        el().w(54.0)
-                            .min_h(38.0)
-                            .center()
-                            .radius(t.r_control)
-                            .fill(t.well)
-                            .border(1.0, t.hair)
-                            .child(
-                                text(format!("{:.0}px", s.app.font_size))
-                                    .font(k.ty.mono)
-                                    .color(t.text),
-                            ),
-                    )
-                    .child(secondary_button("+", k, t, |st: &mut DesktopState| {
-                        st.app.font_size = (st.app.font_size + 1.0).clamp(11.0, 20.0);
-                        st.save_prefs();
-                    }))
-                    .child(secondary_button("Reset", k, t, |st: &mut DesktopState| {
-                        st.app.font_size = 14.0;
-                        st.save_prefs();
-                    })),
-            ),
-    );
-
-    rows.push(segmented_row(
-        "Column Width",
-        k,
-        t,
-        ColumnWidth::ALL.iter().copied().map(|w| {
-            let active = s.app.column_width == w;
-            (
-                w.label(),
-                active,
-                Box::new(move |st: &mut DesktopState| {
-                    st.app.column_width = w;
-                    st.save_prefs();
-                }) as Box<dyn Fn(&mut DesktopState)>,
-            )
-        }),
-    ));
-
-    rows.push(segmented_row(
-        "Density",
-        k,
-        t,
-        Density::ALL.iter().copied().map(|d| {
-            let active = s.app.density == d;
-            (
-                d.label(),
-                active,
-                Box::new(move |st: &mut DesktopState| {
-                    st.app.density = d;
-                    st.save_prefs();
-                }) as Box<dyn Fn(&mut DesktopState)>,
-            )
-        }),
-    ));
-
     rows
 }
 
@@ -280,13 +338,21 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
 pub(super) fn render_conversation_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
     let mut rows = Vec::new();
 
-    rows.push(segmented_row(
+    rows.push(keyed_segmented_setting_row(
+        "appearance-thinking",
         "Thinking",
+        None,
         k,
         t,
         ThinkingMode::ALL.iter().copied().map(|m| {
             let active = s.app.thinking_mode == m;
+            let key = match m {
+                ThinkingMode::Off => "appearance-thinking-off",
+                ThinkingMode::Folded => "appearance-thinking-folded",
+                ThinkingMode::Open => "appearance-thinking-open",
+            };
             (
+                key,
                 m.label(),
                 active,
                 Box::new(move |st: &mut DesktopState| {
@@ -541,14 +607,13 @@ fn keyed_toggle_setting_row(
         .key(key)
         .w_full()
         .min_w(0.0)
-        .min_h(36.0)
-        .px(14.0)
-        .py(12.0)
+        .min_h(56.0)
+        .px(16.0)
+        .py(10.0)
         .gap(12.0)
         .items_center()
-        .radius(t.r_card)
-        .fill(t.card)
-        .border(1.0, t.hair)
+        .fill(Color::TRANSPARENT)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(
             col()
                 .grow(1.0)
@@ -654,72 +719,43 @@ fn keyed_segmented_setting_row<'a>(
         .key(row_key)
         .w_full()
         .min_w(0.0)
+        .min_h(56.0)
+        .px(16.0)
+        .py(10.0)
         .flex_wrap()
         .items_center()
         .justify_between()
         .gap(12.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(label_col)
         .child(group)
 }
 
-fn segmented_row<'a>(
-    label: &str,
+fn appearance_small_button(
+    key: &'static str,
+    label: &'static str,
+    description: &'static str,
+    min_w: f32,
     k: &Kit,
     t: &PocketTokens,
-    options: impl IntoIterator<Item = (&'a str, bool, Box<dyn Fn(&mut DesktopState)>)>,
+    on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let mut group = row()
-        .padding(3.0)
-        .gap(3.0)
+    let body = row()
+        .key(key)
+        .min_w(min_w)
+        .min_h(36.0)
+        .px(10.0)
+        .py(4.0)
+        .center()
         .radius(t.r_control)
-        .fill(t.well)
-        .border(1.0, t.hair);
-
-    for (opt_label, active, on_press) in options {
-        let pill = row()
-            .min_w(24.0)
-            .min_h(36.0)
-            .px(10.0)
-            .py(4.0)
-            .items_center()
-            .justify_center()
-            .radius(t.r_row)
-            .fill(if active {
-                t.card_raised
-            } else {
-                Color::TRANSPARENT
-            })
-            .border(
-                1.0,
-                if active {
-                    t.hair_strong
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .hover_fill(if active { t.card_raised } else { k.c.hover })
-            .child(text(opt_label).font(k.ty.ui_medium).color(if active {
-                t.text
-            } else {
-                t.muted
-            }));
-        group = group.child(sheet_toggle(
-            pill,
-            opt_label,
-            None,
-            active,
-            k,
-            move |st: &mut DesktopState| on_press(st),
-        ));
-    }
-
-    row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(12.0)
-        .child(text(label).font(k.ty.body_medium).color(t.text))
-        .child(group)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .motion(crate::ui::motion::control())
+        .help(description)
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
+    sheet_button(body, label, false, k, on_press)
 }
 
 #[cfg(test)]
@@ -812,7 +848,7 @@ mod a11y19_tests {
             rt.frame(clock);
         }
 
-        assert_no_horizontal_overflow(&rt, "appearance-modal", "X-309 appearance modal");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-panel", "X-309 appearance modal");
 
         let controls = [
             ("appearance-quote-reply", "Reply to a passage"),
@@ -918,8 +954,8 @@ mod a11y19_tests {
             rt.frame(clock);
         }
 
-        assert_no_horizontal_overflow(&rt, "appearance-modal", "PAR-6 appearance modal");
-        assert_no_horizontal_overflow(&rt, "appearance-scroll", "PAR-6 appearance scroll");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-panel", "PAR-6 appearance modal");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-scroll", "PAR-6 appearance scroll");
 
         let controls = [
             ("appearance-tiling", "Tiled windows"),
@@ -979,7 +1015,7 @@ mod a11y19_tests {
 
         // Scroll inside appearance-scroll and verify click interactions persist to LocalPrefs.
         let scroll_to = |rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64| {
-            let scroller = crate::text_flow::check::rect_of(rt, "appearance-scroll");
+            let scroller = crate::text_flow::check::rect_of(rt, "settings-workspace-scroll");
             let cx = scroller[0] + scroller[2] * 0.5;
             let cy = scroller[1] + scroller[3] * 0.5;
             for _ in 0..40 {
@@ -1120,7 +1156,7 @@ mod a11y19_tests {
             rt.frame(clock);
         }
 
-        assert_no_horizontal_overflow(&rt, "appearance-scroll", "alpha7 appearance scroll");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-scroll", "alpha7 appearance scroll");
 
         let controls = [
             ("appearance-pip-floating", "Floating"),
@@ -1195,7 +1231,7 @@ mod a11y19_tests {
         );
 
         let scroll_to = |rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64| {
-            let scroller = crate::text_flow::check::rect_of(rt, "appearance-scroll");
+            let scroller = crate::text_flow::check::rect_of(rt, "settings-workspace-scroll");
             let cx = scroller[0] + scroller[2] * 0.5;
             let cy = scroller[1] + scroller[3] * 0.5;
             for _ in 0..50 {

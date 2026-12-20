@@ -185,15 +185,17 @@ impl DesktopState {
                 }
             }
             "agy-defaults" => self.open_overlay(Overlay::AgyDefaults),
-            "appearance" => self.app.active_modal = Some(ActiveModal::Appearance),
+            "appearance" => {
+                self.settings_ws.reset();
+                self.app.active_modal = Some(ActiveModal::Appearance);
+            }
             "connect" => {
                 self.open_connect_modal();
             }
             "model-picker" | "switch-model" => self.app.active_modal = Some(ActiveModal::ModelPicker),
             "default-model" => {
                 self.sync_auto_compact_edit();
-                self.app.active_modal = Some(ActiveModal::Settings);
-                crate::ui::sheets_settings::set_default_model_picker_open(true);
+                self.open_settings_default_model();
                 self.dispatch(AppAction::LoadProviders);
             }
             "shortcuts" => self.app.active_modal = Some(ActiveModal::Shortcuts),
@@ -363,9 +365,14 @@ impl DesktopState {
                         .push_notice("info", "Open a session to export as Markdown");
                 }
             }
-            "settings" | "worktree-settings" => {
+            "settings" => {
                 self.sync_auto_compact_edit();
-                self.app.active_modal = Some(ActiveModal::Settings);
+                self.open_settings_section(super::SettingsSection::Notifications);
+                self.dispatch(AppAction::LoadProviders);
+            }
+            "worktree-settings" => {
+                self.sync_auto_compact_edit();
+                self.open_settings_worktree();
                 self.dispatch(AppAction::LoadProviders);
             }
             "refresh-models" => {
@@ -421,6 +428,7 @@ impl DesktopState {
                 self.dispatch(AppAction::LoadHooks);
             }
             "notifications" => {
+                self.settings_ws.reset();
                 self.app.active_modal = Some(ActiveModal::Notifications);
             }
             "relay" => {
