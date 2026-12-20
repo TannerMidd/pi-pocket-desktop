@@ -51,7 +51,7 @@ pub(super) fn shell(
     } else {
         col().px(EDGE).center()
     };
-    // Keep the backdrop and panel as siblings so their entrance fades do not multiply.
+    // The backdrop dims independently; the panel must be opaque from its first frame.
     let dim = t.desk.alpha(0.68);
     let scrim = motion::backdrop(
         el().key(format!("{key}-scrim"))

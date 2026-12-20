@@ -95,9 +95,10 @@ pub(super) fn panel(el: El) -> El {
     } else {
         ease(PANEL)
     };
-    el.transition(Transition::scale(0.94).combined(Transition::offset(0.0, 12.0)))
+    let mut transition = Transition::scale(0.94).combined(Transition::offset(0.0, 12.0));
+    transition.insertion.opacity = 1.0;
+    el.transition(transition)
         .transition_motion(rise, ease(EXIT))
-        .transition_opacity_motion(ease(POPUP), ease(EXIT))
         .enter_in_instant()
 }
 
@@ -187,10 +188,9 @@ mod tests {
                 tx.animated();
             });
             rt.frame(0.0);
-            for key in ["appearance-panel", "appearance-scrim"] {
-                let opacity = rt.presented(key).unwrap().1;
-                assert_eq!(opacity > 0.99, instant, "{pref:?} {key}: {opacity}");
-            }
+            assert_eq!(rt.presented("appearance-panel").unwrap().1, 1.0, "{pref:?}");
+            let scrim = rt.presented("appearance-scrim").unwrap().1;
+            assert_eq!(scrim > 0.99, instant, "{pref:?} scrim: {scrim}");
             let initial_scale = rt.presented_pose("appearance-panel").unwrap().scale();
             assert!((initial_scale - if instant { 1.0 } else { 0.94 }).abs() < 0.001);
             rt.frame(0.05);
@@ -199,15 +199,11 @@ mod tests {
                 .into_iter()
                 .find(|el| el.key.as_deref() == Some("appearance-panel"))
                 .unwrap();
+            assert_eq!(panel.opacity, 1.0, "{pref:?}");
             if instant {
                 assert_eq!(panel.scale, 1.0);
             } else {
-                assert!(
-                    panel.scale < 1.0 && panel.opacity > 0.0 && panel.opacity < 1.0,
-                    "{pref:?}: scale {}, opacity {}",
-                    panel.scale,
-                    panel.opacity
-                );
+                assert!(panel.scale < 1.0, "{pref:?}: scale {}", panel.scale);
             }
             rt.frame(0.6);
             assert_eq!(rt.presented("appearance-panel").unwrap().1, 1.0);
@@ -277,7 +273,8 @@ mod tests {
             rt.frame(0.0);
             rt.frame(0.04);
             let instant = pref == MotionPref::Reduced;
-            for key in ["menu", "launcher", "glyph", "preview", "toast"] {
+            assert_eq!(rt.presented("launcher").unwrap().1, 1.0, "{pref:?}");
+            for key in ["menu", "glyph", "preview", "toast"] {
                 let opacity = rt.presented(key).unwrap().1;
                 assert_eq!(opacity > 0.99, instant, "{pref:?} {key}: {opacity}");
             }
