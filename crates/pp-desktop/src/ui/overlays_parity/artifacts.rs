@@ -294,6 +294,20 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     header_actions.push(reload_btn);
     header_actions.push(share_btn);
 
+    // Keep the kind badge beside the title and Close. Wrap the buttons below on narrow panels.
+    const PANEL_WIDTH: f32 = 900.0;
+    let width = rune::memo::window_width().map_or(PANEL_WIDTH, |w| (w - 48.0).min(PANEL_WIDTH));
+    let toolbar = (width < 760.0 * k.text_scale().max(1.0)).then(|| {
+        row()
+            .key("artifact-viewer-actions")
+            .w_full()
+            .px(crate::ui::modal::INSET)
+            .py(12.0)
+            .gap(8.0)
+            .flex_wrap()
+            .items_center()
+            .children(header_actions.split_off(1))
+    });
     let header = parity_modal_header_with_actions(
         &icons::ARTIFACT,
         t.brand,
@@ -491,6 +505,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         .w_full()
         .min_h(0.0)
         .child(header)
+        .children(toolbar)
         .child(
             col()
                 .key("artifact-versions-scroll")
@@ -508,7 +523,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     push_modal(
         overlays,
         "artifact-viewer",
-        900.0,
+        PANEL_WIDTH,
         820.0,
         false,
         t,
@@ -878,6 +893,54 @@ fn render_artifact_share_panel(
         .child(publish_box.key("artifact-share-publish"))
         .child(shares_col);
     super::scroll_body("artifact-share-scroll", 620.0, inner, k)
+}
+
+#[test]
+fn html_viewer_header_actions_stay_visible_and_reachable() {
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    for size in [(390.0, 844.0), (1280.0, 800.0)] {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        open_artifact_in_viewer(&mut st, 101, "a".into(), "A".into(), "html".into(), 1, 1);
+        let mut rt = Runtime::new(st, crate::ui::render_root, size, Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0);
+        let [x, y, w, h] = rt.presented("artifact-viewer-panel").unwrap().0;
+        assert!(rt.presented("artifact-content-scroll").unwrap().0[3] > 200.0);
+        let mut pending = vec![
+            "artifact-open-design",
+            "artifact-download-btn",
+            "artifact-reload-btn",
+            "artifact-share-tab",
+            "modal-close-A",
+        ];
+        for &key in &pending {
+            let [left, top, width, height] = rt.presented(key).unwrap().0;
+            assert!(width >= 24.0 && height >= 24.0, "{key} at {size:?}");
+            assert!(
+                left >= x && left + width <= x + w && top >= y && top + height <= y + h,
+                "{key} at {size:?}"
+            );
+        }
+        for _ in 0..12 {
+            let focused = rt.presented_focus_key();
+            pending.retain(|&key| Some(key) != focused);
+            if pending.is_empty() {
+                break;
+            }
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            rt.frame(0.1);
+        }
+        assert!(pending.is_empty(), "Tab missed {pending:?} at {size:?}");
+        rt.click("artifact-share-tab");
+        assert!(rt.state.artifact_viewer.as_ref().unwrap().share_open);
+        rt.click("modal-close-A");
+        assert!(rt.state.overlay.is_none());
+    }
 }
 
 #[test]
