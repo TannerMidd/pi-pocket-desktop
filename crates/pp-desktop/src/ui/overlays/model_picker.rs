@@ -4704,24 +4704,22 @@ mod tests {
         assert_eq!(rt.state.model_picker.as_ref().unwrap().scope, scope_before);
         assert_ne!(focus_key(&rt).as_deref(), Some("model-picker-providers"));
 
-        // Window-level Ctrl+N yields while the picker is open (does not start a New Session).
+        // Window-level Mod+N (platform primary) yields while the picker is open (does not start
+        // a New Session). `Mods::CMD` is the primary key on macOS and off macOS.
         let mut handled = false;
         rt.update(|st, tx| {
             let ev = KeyEvent {
                 key: Key::Text("n".into()),
-                mods: Mods {
-                    ctrl: true,
-                    ..Mods::NONE
-                },
+                mods: Mods::CMD,
             };
             handled = crate::keys::on_key(st, &ev, tx);
         });
         assert!(
             !handled,
-            "Ctrl+N is not a global New Session while picker is up"
+            "Mod+N is not a global New Session while picker is up"
         );
         assert_eq!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker));
-        // Ctrl+M keeps reopening the picker.
+        // Mod+M keeps reopening the picker.
         press(&mut rt, Key::Escape, Mods::NONE, &mut clock); // maybe reset pending/stage
         press(&mut rt, Key::Escape, Mods::NONE, &mut clock); // close
         assert_eq!(rt.state.app.active_modal, None);
@@ -4729,17 +4727,14 @@ mod tests {
         rt.update(|st, tx| {
             let ev = KeyEvent {
                 key: Key::Text("m".into()),
-                mods: Mods {
-                    ctrl: true,
-                    ..Mods::NONE
-                },
+                mods: Mods::CMD,
             };
             opened = crate::keys::on_key(st, &ev, tx);
         });
-        assert!(opened, "Ctrl+M opens the picker");
+        assert!(opened, "Mod+M opens the picker");
         assert_eq!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker));
         assert!(rt.state.model_picker.is_some());
-        // Once closed, Ctrl+N is the global New Session again.
+        // Once closed, Mod+N is the global New Session again.
         rt.update(|st, _| {
             st.model_picker = None;
             st.app.active_modal = None;
@@ -4748,18 +4743,109 @@ mod tests {
         rt.update(|st, tx| {
             let ev = KeyEvent {
                 key: Key::Text("n".into()),
-                mods: Mods {
-                    ctrl: true,
-                    ..Mods::NONE
-                },
+                mods: Mods::CMD,
             };
             new_session = crate::keys::on_key(st, &ev, tx);
         });
         assert!(
             new_session,
-            "Ctrl+N still opens New Session outside the picker"
+            "Mod+N still opens New Session outside the picker"
         );
         assert_eq!(rt.state.app.active_modal, Some(ActiveModal::NewSession));
+    }
+
+    #[test]
+    fn global_picker_shortcuts_use_primary_modifier_on_mac_and_linux() {
+        for platform in [rune::KeyPlatform::Mac, rune::KeyPlatform::Linux] {
+            let (st, _rx) = fixture(
+                "owner",
+                vec![model(
+                    "faux",
+                    "m1",
+                    "Alpha",
+                    true,
+                    &["off", "high"],
+                    Some(true),
+                    None,
+                )],
+                Some(("faux", "m1")),
+                "off",
+                None,
+            );
+            let mut rt = run(st, (1920.0, 1080.0));
+            rt.set_key_platform(platform);
+
+            // Primary N yields to the picker's Ctrl+N handling guard.
+            let mut handled = false;
+            rt.update(|st, tx| {
+                let ev = KeyEvent {
+                    key: Key::Text("n".into()),
+                    mods: Mods::CMD,
+                };
+                handled = crate::keys::on_key(st, &ev, tx);
+            });
+            assert!(
+                !handled,
+                "{platform:?}: primary N must not open New Session while picker is up"
+            );
+            assert_eq!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker));
+
+            // Close the picker, then primary M opens it again.
+            let mut clock = 5.0;
+            press(&mut rt, Key::Escape, Mods::NONE, &mut clock);
+            assert_eq!(rt.state.app.active_modal, None);
+            let mut opened = false;
+            rt.update(|st, tx| {
+                let ev = KeyEvent {
+                    key: Key::Text("m".into()),
+                    mods: Mods::CMD,
+                };
+                opened = crate::keys::on_key(st, &ev, tx);
+            });
+            assert!(opened, "{platform:?}: primary M must open the picker");
+            assert_eq!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker));
+            assert!(rt.state.model_picker.is_some());
+
+            // Outside the picker, primary N opens New Session.
+            rt.update(|st, _| {
+                st.model_picker = None;
+                st.app.active_modal = None;
+            });
+            let mut new_session = false;
+            rt.update(|st, tx| {
+                let ev = KeyEvent {
+                    key: Key::Text("n".into()),
+                    mods: Mods::CMD,
+                };
+                new_session = crate::keys::on_key(st, &ev, tx);
+            });
+            assert!(
+                new_session,
+                "{platform:?}: primary N must open New Session outside the picker"
+            );
+            assert_eq!(rt.state.app.active_modal, Some(ActiveModal::NewSession));
+
+            // Control alone is a text binding on macOS, but is still Mod on Linux.
+            rt.update(|st, _| {
+                st.model_picker = None;
+                st.app.active_modal = None;
+            });
+            let mut ctrl_n = false;
+            rt.update(|st, tx| {
+                let ev = KeyEvent {
+                    key: Key::Text("n".into()),
+                    mods: Mods::CTRL,
+                };
+                ctrl_n = crate::keys::on_key(st, &ev, tx);
+            });
+            if platform == rune::KeyPlatform::Mac {
+                assert!(!ctrl_n, "Mac: Control+N is not the primary Mod+N");
+                assert_ne!(rt.state.app.active_modal, Some(ActiveModal::NewSession));
+            } else {
+                assert!(ctrl_n, "Linux: Ctrl+N is Mod+N");
+                assert_eq!(rt.state.app.active_modal, Some(ActiveModal::NewSession));
+            }
+        }
     }
 
     #[test]
