@@ -17,6 +17,7 @@ use rune_kit::diff::DiffState;
 use rune_kit::shell::PaneState;
 
 use crate::theme_kit::{PocketPaletteSpec, PocketTheme, palette_spec_from_def};
+pub(crate) use launcher::{LauncherRoute, LauncherScope, LauncherShellState};
 pub use settings_ws::{SettingsSection, SettingsWorkspaceState, is_workspace_modal, section_for_modal};
 use crate::worker::{BackendCommand, BackendEvent};
 
@@ -805,6 +806,8 @@ pub struct DesktopState {
     pub(crate) settings_ws: Box<SettingsWorkspaceState>,
     /// Transient model picker session state (scope, candidate, staged level, in-place pane).
     pub(crate) model_picker: Option<Box<crate::ui::overlays::ModelPickerState>>,
+    /// Command launcher transient state (scope, in-place branch route, saved state).
+    pub(crate) launcher_shell: Option<Box<LauncherShellState>>,
     /// Kept-room update snapshots and hold state for Appearance's "Wait for updates" (P-055).
     pub(crate) session_hold: Box<SessionHoldState>,
     /// Floating PiP window & Board mode runtime + persisted geometry state (`web/pip.js`).
@@ -1222,6 +1225,7 @@ impl DesktopState {
             theme_ui: Box::default(),
             settings_ws: Box::default(),
             model_picker: None,
+            launcher_shell: None,
             session_hold: Box::default(),
             pip_float: Box::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────

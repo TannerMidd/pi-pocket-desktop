@@ -1055,6 +1055,12 @@ pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
 
+    // Launcher navigation fallback (when search input isn't focused, X-17). It runs before
+    // bubble shortcuts so Esc keeps launcher semantics (Branches -> Main, scoped -> All, close).
+    if s.app.launcher_open && crate::ui::overlays::handle_launcher_key(s, ev, tx) {
+        return true;
+    }
+
     // Dispatch table-driven bubble shortcuts (Alt chords, Escape / Esc Esc, Changes keys, Home 1..5, `?`).
     for entry in SHORTCUT_TABLE {
         if matches!(
@@ -1064,11 +1070,6 @@ pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         {
             return true;
         }
-    }
-
-    // Launcher navigation fallback (when search input isn't focused, X-17)
-    if s.app.launcher_open && crate::ui::overlays::handle_launcher_key(s, ev, tx) {
-        return true;
     }
 
     // Find arrow navigation fallback (when search input isn't focused)

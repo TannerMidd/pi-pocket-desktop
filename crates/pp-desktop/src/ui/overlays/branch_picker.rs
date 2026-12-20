@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use pp_protocol::types::{BranchStatus, BranchUpstream, BranchesResponse, ConversationId};
 use pp_state::{AppAction, RoomState};
 use rune::{
@@ -19,9 +21,15 @@ use super::widgets::{
 // Branch Picker Modal (P-028, SB-05)
 // ---------------------------------------------------------------------------
 
-const KEY_BRANCH_SEARCH: &str = "__overlay__:branch_search";
+pub(super) const KEY_BRANCH_SEARCH: &str = "__overlay__:branch_search";
 const SCOPE_BRANCH_PICKER: &str = "__overlay__:branch_picker";
 const KEY_SELECTED: &str = "selected";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BranchPickerMode {
+    Standalone,
+    InPlace,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UpstreamMark {
@@ -30,7 +38,7 @@ enum UpstreamMark {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum BranchRow {
+pub(super) enum BranchRow {
     Local {
         name: String,
         current: bool,
@@ -48,13 +56,13 @@ enum BranchRow {
     },
 }
 
-fn search_query(s: &DesktopState) -> &str {
+pub(super) fn search_query(s: &DesktopState) -> &str {
     s.surface_text_edits
         .get(KEY_BRANCH_SEARCH)
         .map_or("", |ed| ed.text.as_str())
 }
 
-fn selected_index(s: &DesktopState) -> usize {
+pub(super) fn selected_index(s: &DesktopState) -> usize {
     s.surface_pending
         .get(SCOPE_BRANCH_PICKER)
         .and_then(|m| m.get(KEY_SELECTED))
@@ -62,7 +70,7 @@ fn selected_index(s: &DesktopState) -> usize {
         .map_or(0, |n| n as usize)
 }
 
-fn set_selected(st: &mut DesktopState, idx: usize) {
+pub(super) fn set_selected(st: &mut DesktopState, idx: usize) {
     st.surface_pending
         .entry(SCOPE_BRANCH_PICKER.to_string())
         .or_default()
@@ -70,13 +78,21 @@ fn set_selected(st: &mut DesktopState, idx: usize) {
 }
 
 fn close_branch_picker(st: &mut DesktopState) {
-    st.surface_text_edits.remove(KEY_BRANCH_SEARCH);
-    st.surface_pending.remove(SCOPE_BRANCH_PICKER);
+    st.clear_branch_picker_transients();
     close_active_modal(st);
 }
 
+impl DesktopState {
+    /// Removes the transient branch picker search and selected index (also used by the launcher's
+    /// in-place Branches route when it closes or leaves).
+    pub(crate) fn clear_branch_picker_transients(&mut self) {
+        self.surface_text_edits.remove(KEY_BRANCH_SEARCH);
+        self.surface_pending.remove(SCOPE_BRANCH_PICKER);
+    }
+}
+
 /// Normalizes typed text into a valid branch name fragment (spaces become dashes, matching web).
-fn as_branch_name(raw: &str) -> String {
+pub(super) fn as_branch_name(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
@@ -102,7 +118,7 @@ fn format_upstream(upstream: &BranchUpstream) -> Option<UpstreamMark> {
     }
 }
 
-fn uncommitted_line(changed: u32) -> Option<String> {
+pub(super) fn uncommitted_line(changed: u32) -> Option<String> {
     if changed == 0 {
         return None;
     }
@@ -112,7 +128,7 @@ fn uncommitted_line(changed: u32) -> Option<String> {
     ))
 }
 
-fn head_label(
+pub(super) fn head_label(
     branches: Option<&BranchesResponse>,
     room: Option<&RoomState>,
 ) -> Option<(String, bool)> {
@@ -138,7 +154,7 @@ fn head_label(
         .map(|l| (l.name.clone(), false))
 }
 
-fn why_not(s: &DesktopState, room: &RoomState) -> Option<&'static str> {
+pub(super) fn why_not(s: &DesktopState, room: &RoomState) -> Option<&'static str> {
     if s.app.user.role.eq_ignore_ascii_case("viewer") {
         return Some("Viewers can see the branch, not switch it.");
     }
@@ -156,7 +172,7 @@ fn why_not(s: &DesktopState, room: &RoomState) -> Option<&'static str> {
     None
 }
 
-fn build_rows(branches: &BranchesResponse, query: &str) -> Vec<BranchRow> {
+pub(super) fn build_rows(branches: &BranchesResponse, query: &str) -> Vec<BranchRow> {
     let needle = query.trim().to_ascii_lowercase();
     let matches = |name: &str| needle.is_empty() || name.to_ascii_lowercase().contains(&needle);
 
@@ -207,11 +223,19 @@ fn build_rows(branches: &BranchesResponse, query: &str) -> Vec<BranchRow> {
     rows
 }
 
-fn activate_row(
+fn close_after_activate(st: &mut DesktopState, mode: BranchPickerMode) {
+    match mode {
+        BranchPickerMode::Standalone => close_branch_picker(st),
+        BranchPickerMode::InPlace => st.close_launcher(false),
+    }
+}
+
+pub(super) fn activate_row(
     st: &mut DesktopState,
     cid: ConversationId,
     row: BranchRow,
     blocked: Option<&str>,
+    mode: BranchPickerMode,
 ) {
     match row {
         BranchRow::Local {
@@ -221,7 +245,9 @@ fn activate_row(
             ..
         } => {
             if current {
-                close_branch_picker(st);
+                if mode == BranchPickerMode::Standalone {
+                    close_branch_picker(st);
+                }
                 return;
             }
             if let Some(wt) = worktree {
@@ -241,7 +267,7 @@ fn activate_row(
                 create: false,
                 track: None,
             });
-            close_branch_picker(st);
+            close_after_activate(st, mode);
         }
         BranchRow::Remote { name, .. } => {
             if let Some(reason) = blocked {
@@ -254,7 +280,7 @@ fn activate_row(
                 create: false,
                 track: Some(name),
             });
-            close_branch_picker(st);
+            close_after_activate(st, mode);
         }
         BranchRow::Create { name } => {
             if let Some(reason) = blocked {
@@ -267,7 +293,7 @@ fn activate_row(
                 create: true,
                 track: None,
             });
-            close_branch_picker(st);
+            close_after_activate(st, mode);
         }
     }
 }
@@ -291,7 +317,7 @@ fn move_selection(st: &mut DesktopState, delta: isize) {
     set_selected(st, next);
 }
 
-fn branch_row_key(row_item: &BranchRow) -> String {
+pub(super) fn branch_row_key(row_item: &BranchRow) -> String {
     match row_item {
         BranchRow::Local { name, .. } => format!("branch-local-{name}"),
         BranchRow::Remote { name, .. } => format!("branch-remote-{name}"),
@@ -300,7 +326,7 @@ fn branch_row_key(row_item: &BranchRow) -> String {
 }
 
 /// The key of the active row: the search field names it as its active option (AY-15).
-fn active_row_key(s: &DesktopState) -> Option<String> {
+pub(super) fn active_row_key(s: &DesktopState) -> Option<String> {
     let branches = s.app.active_room()?.branches.as_ref()?;
     let rows = build_rows(branches, search_query(s));
     let last = rows.len().checked_sub(1)?;
@@ -308,14 +334,23 @@ fn active_row_key(s: &DesktopState) -> Option<String> {
 }
 
 /// Moves the active row and scrolls the list so it shows.
-fn move_and_reveal(st: &mut DesktopState, delta: isize, tx: &mut Tx) {
+pub(super) fn move_and_reveal_in(
+    st: &mut DesktopState,
+    delta: isize,
+    scroll_key: &str,
+    tx: &mut Tx,
+) {
     move_selection(st, delta);
     if let Some(key) = active_row_key(st) {
-        tx.scroll_into_view_in("branch-picker-scroll", key);
+        tx.scroll_into_view_in(scroll_key, key);
     }
 }
 
-fn submit_selected_branch(st: &mut DesktopState) {
+fn move_and_reveal(st: &mut DesktopState, delta: isize, tx: &mut Tx) {
+    move_and_reveal_in(st, delta, "branch-picker-scroll", tx);
+}
+
+pub(super) fn submit_selected_branch_mode(st: &mut DesktopState, mode: BranchPickerMode) {
     let Some(room) = st.app.active_room() else {
         return;
     };
@@ -330,7 +365,11 @@ fn submit_selected_branch(st: &mut DesktopState) {
     }
     let active = selected_index(st).min(rows.len() - 1);
     let picked = rows[active].clone();
-    activate_row(st, cid, picked, blocked);
+    activate_row(st, cid, picked, blocked, mode);
+}
+
+fn submit_selected_branch(st: &mut DesktopState) {
+    submit_selected_branch_mode(st, BranchPickerMode::Standalone);
 }
 
 pub(super) fn push_branch_picker(
@@ -470,6 +509,7 @@ pub(super) fn push_branch_picker(
                         blocked,
                         &from_label,
                         br.changed,
+                        BranchPickerMode::Standalone,
                         k,
                         t,
                     ));
@@ -612,13 +652,14 @@ pub(super) fn push_branch_picker(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_branch_row(
+pub(super) fn render_branch_row(
     cid: ConversationId,
     row_item: &BranchRow,
     is_selected: bool,
     blocked: Option<&'static str>,
     from_label: &str,
     changed: u32,
+    mode: BranchPickerMode,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -652,7 +693,7 @@ fn render_branch_row(
         .role("option")
         .a11y_selected(is_selected)
         .on_press(move |st: &mut DesktopState| {
-            activate_row(st, cid, row_cl.clone(), blocked);
+            activate_row(st, cid, row_cl.clone(), blocked, mode);
         });
 
     match row_item {
@@ -751,6 +792,222 @@ fn render_branch_row(
         }
     }
 
+    item
+}
+
+/// Relative age text for an inline branch row (`ago_words` of elapsed time).
+pub(super) fn branch_age_words(at: Option<u64>) -> Option<String> {
+    let at = at?;
+    if at == 0 {
+        return None;
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis() as u64;
+    Some(crate::ui::usage_view::ago_words(now.saturating_sub(at)))
+}
+
+/// One-line branch row for the launcher's in-place Branches route. It uses the same
+/// `BranchRow`/`activate_row` rules as the standalone picker.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_branch_row_inline(
+    cid: ConversationId,
+    row_item: &BranchRow,
+    is_selected: bool,
+    blocked: Option<&'static str>,
+    from_label: &str,
+    changed: u32,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let row_key = branch_row_key(row_item);
+    let is_current = matches!(row_item, BranchRow::Local { current: true, .. });
+    let (fill, border, hover) = if is_selected {
+        (t.brand_soft, t.brand.alpha(0.45), t.brand_soft)
+    } else if is_current {
+        (t.ok_soft, t.ok.alpha(0.35), t.ok_soft)
+    } else {
+        (Color::TRANSPARENT, Color::TRANSPARENT, k.c.hover)
+    };
+    let row_cl = row_item.clone();
+    let mut item = row()
+        .key(row_key)
+        .w_full()
+        .min_w(0.0)
+        .min_h(44.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
+        .items_center()
+        .radius(t.r_row)
+        .fill(fill)
+        .border(1.0, border)
+        .hover_fill(hover)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .role("option")
+        .a11y_selected(is_selected)
+        .on_press(move |st: &mut DesktopState| {
+            activate_row(
+                st,
+                cid,
+                row_cl.clone(),
+                blocked,
+                BranchPickerMode::InPlace,
+            );
+        });
+
+    let rail = el()
+        .w(3.0)
+        .h(18.0)
+        .radius(t.r_pill)
+        .fill(if is_selected {
+            t.brand
+        } else {
+            Color::TRANSPARENT
+        })
+        .a11y_hidden();
+
+    let (icon_color, title_color) = if is_current {
+        (t.ok, t.text)
+    } else {
+        (if is_selected { t.text } else { t.muted }, t.text)
+    };
+
+    match row_item {
+        BranchRow::Local {
+            name,
+            current,
+            subject,
+            at,
+            upstream,
+            worktree,
+        } => {
+            let mut sub_parts: Vec<String> = Vec::new();
+            if let Some(subj) = subject.as_deref().filter(|s| !s.trim().is_empty()) {
+                sub_parts.push(subj.trim().to_string());
+            } else if at.is_none() {
+                sub_parts.push("no commits yet".to_string());
+            }
+            if let Some(age) = branch_age_words(*at) {
+                sub_parts.push(age);
+            }
+            if let Some(wt) = worktree.as_deref().filter(|w| !w.trim().is_empty()) {
+                sub_parts.push(format!("worktree {wt}"));
+            }
+            let sub = sub_parts.join(" · ");
+            let mut text_col = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .fluid()
+                .gap(1.0)
+                .child(
+                    text(name)
+                        .font(k.ty.mono)
+                        .color(title_color)
+                        .truncate(),
+                );
+            if !sub.is_empty() {
+                text_col = text_col.child(text(sub).font(k.ty.ui).color(t.muted).truncate());
+            }
+            item = item
+                .child(rail)
+                .child(
+                    row()
+                        .size(18.0, 18.0)
+                        .center()
+                        .child(icons::svg(&icons::BRANCH, 15.0, icon_color).a11y_hidden()),
+                )
+                .child(text_col);
+            let mut trailing = row().gap(6.0).items_center();
+            let mut has_trailing = false;
+            if let Some(wt) = worktree.as_deref().filter(|w| !w.trim().is_empty()) {
+                has_trailing = true;
+                trailing = trailing.child(
+                    text("worktree")
+                        .font(k.ty.small.mono())
+                        .color(t.muted)
+                        .help(wt.to_string()),
+                );
+            }
+            if let Some(mark) = upstream.as_ref().and_then(format_upstream) {
+                has_trailing = true;
+                let pill = match mark {
+                    UpstreamMark::Gone => badge_pill("gone", t.warn, t.warn.alpha(0.16), k, t),
+                    UpstreamMark::Divergence(label) => el()
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(t.r_pill)
+                        .fill(t.card)
+                        .border(1.0, t.hair)
+                        .child(text(label).font(k.ty.small.mono()).color(t.muted)),
+                };
+                trailing = trailing.child(pill);
+            }
+            if *current {
+                has_trailing = true;
+                trailing = trailing.child(
+                    text("Current")
+                        .font(k.ty.small_medium)
+                        .color(t.brand),
+                );
+            }
+            if has_trailing {
+                item = item.child(trailing);
+            }
+        }
+        BranchRow::Remote { name, subject } => {
+            let sub = if subject.is_empty() {
+                "remote branch".to_string()
+            } else {
+                subject.clone()
+            };
+            item = item
+                .child(rail)
+                .child(
+                    row()
+                        .size(18.0, 18.0)
+                        .center()
+                        .child(icons::svg(&icons::BRANCH, 15.0, icon_color).a11y_hidden()),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .fluid()
+                        .gap(1.0)
+                        .child(text(name).font(k.ty.mono).color(title_color).truncate())
+                        .child(text(sub).font(k.ty.ui).color(t.muted).truncate()),
+                )
+                .child(badge_pill("Remote", t.link, t.link.alpha(0.14), k, t));
+        }
+        BranchRow::Create { name } => {
+            let sub = if changed > 0 {
+                format!("from {from_label}, with your uncommitted changes")
+            } else {
+                format!("from {from_label}")
+            };
+            item = item
+                .child(rail)
+                .child(icons::svg(&icons::PLUS, 15.0, t.brand))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .fluid()
+                        .gap(1.0)
+                        .child(
+                            text(format!("Create branch “{name}”"))
+                                .font(k.ty.ui_medium)
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(text(sub).font(k.ty.ui).color(t.muted).truncate()),
+                )
+                .child(badge_pill("New", t.brand, t.brand.alpha(0.16), k, t));
+        }
+    }
     item
 }
 
