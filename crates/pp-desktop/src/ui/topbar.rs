@@ -1066,9 +1066,8 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     .truncate()
                     .fluid(),
             );
-        sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
+        sub_line = sub_line.child(crate::ui::overlays::QuickAnchor::Subagent(room_id).trigger(
             row()
-                .key(format!("topbar-subagent-model-{room_id}"))
                 .shrink()
                 .min_w(44.0)
                 .max_w(160.0)
@@ -1076,14 +1075,10 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .items_center()
                 .radius(t.r_pill)
                 .hover_group()
-                .help(format!("Change subagent model ({})", icons::mod_chord("M")))
+                .help(format!("Change subagent model (Compare: {})", icons::mod_chord("M")))
                 .child(model_chip),
             format!("{model_label}: change the subagent model"),
-            false,
             k,
-            |s: &mut DesktopState| {
-                s.open_overlay(Overlay::ModelPicker);
-            },
         ));
     } else {
         if !folder_name.is_empty() {

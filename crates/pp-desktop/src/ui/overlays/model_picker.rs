@@ -23,8 +23,11 @@ use crate::ui::usage_view::{
 use super::widgets::{format_context_window, push_modal};
 use super::{THINKING_LEVELS, is_owner};
 
+mod quick;
+pub(crate) use quick::QuickAnchor;
+
 // ---------------------------------------------------------------------------
-// Model Picker (centered split decision workbench)
+// Model picker session shared by the quick menu and comparison workbench
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +50,7 @@ pub(crate) enum PickerPane {
 }
 
 pub(crate) struct ModelPickerState {
+    pub(crate) quick: Option<QuickAnchor>,
     pub(crate) scope: PickerScope,
     pub(crate) candidate: Option<ModelKey>,
     pub(crate) level: Option<String>,
@@ -71,6 +75,7 @@ impl ModelPickerState {
         let mut filter = Box::new(TextEdit::default());
         filter.replace_text(&s.model_filter_edit.text);
         Self {
+            quick: None,
             scope,
             candidate,
             level,
@@ -206,7 +211,25 @@ fn star_key(provider: &str, id: &str) -> String {
     )
 }
 
-fn resolved_candidate(s: &DesktopState, stored: Option<&ModelKey>) -> Option<ModelKey> {
+fn resolved_candidate(
+    s: &DesktopState,
+    scope: PickerScope,
+    stored: Option<&ModelKey>,
+) -> Option<ModelKey> {
+    // Enter in the menu must never apply a hidden or removed search result.
+    if let Some(p) = quick::session(s) {
+        if let Some(key) = stored
+            && let Some(m) = find_model(s, key)
+            && scope_includes(s, scope, m)
+            && matches_model_query(m, &p.filter.text)
+        {
+            return Some(key.clone());
+        }
+        return build_catalog(s, scope, &p.filter.text)
+            .entries
+            .into_iter()
+            .next();
+    }
     if let Some(k) = stored
         && model_exists(s, k)
     {
@@ -313,7 +336,7 @@ fn sync_picker_state(st: &mut DesktopState) {
     } else {
         stored_scope
     };
-    let candidate = resolved_candidate(st, stored_cand.as_ref());
+    let candidate = resolved_candidate(st, scope, stored_cand.as_ref());
     let level = effective_level(
         st,
         candidate.as_ref(),
@@ -344,7 +367,7 @@ fn derive_view(s: &DesktopState) -> PickerView {
         } else {
             p.scope
         };
-        let candidate = resolved_candidate(s, p.candidate.as_ref());
+        let candidate = resolved_candidate(s, scope, p.candidate.as_ref());
         let level = effective_level(
             s,
             candidate.as_ref(),
@@ -425,6 +448,12 @@ fn build_catalog(s: &DesktopState, scope: PickerScope, query: &str) -> CatalogLi
     let mut entries = favorites.clone();
     for (_, list) in &groups {
         entries.extend(list.iter().cloned());
+    }
+    if quick::session(s).is_some()
+        && let Some(current) = current_model_key(s)
+        && let Some(index) = entries.iter().position(|key| key == &current)
+    {
+        entries[..=index].rotate_right(1);
     }
     let all_has_matches = scope == PickerScope::Scoped
         && entries.is_empty()
@@ -650,6 +679,9 @@ fn set_scope(st: &mut DesktopState, scope: PickerScope, tx: &mut Tx) {
     }
     if let Some(p) = st.model_picker.as_mut() {
         p.scope = scope;
+        if p.quick.is_some() {
+            p.candidate = None;
+        }
     }
     sync_picker_state(st);
     let candidate = st.model_picker.as_ref().and_then(|p| p.candidate.clone());
@@ -813,6 +845,10 @@ fn reset_pending_to_active(st: &mut DesktopState, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn handle_model_picker_escape(st: &mut DesktopState, tx: &mut Tx) -> bool {
+    if quick::session(st).is_some() {
+        close_model_picker(st);
+        return true;
+    }
     ensure_picker_state(st);
     let in_providers = st
         .model_picker
@@ -1038,6 +1074,9 @@ fn catalog_filter_input(s: &DesktopState, view: &PickerView, k: &Kit) -> El {
                 &mut st.model_picker.as_mut().expect("picker state").filter
             })
             .on_change(|st: &mut DesktopState, tx: &mut Tx| {
+                if let Some(p) = st.model_picker.as_mut().filter(|p| p.quick.is_some()) {
+                    p.candidate = None;
+                }
                 sync_picker_state(st);
                 tx.scroll_to_instant("model-picker-scroll", 0.0, 0.0);
             })
@@ -1097,7 +1136,7 @@ fn handle_picker_input_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) ->
     if no_ctrl && matches!(ev.key, Key::Up) {
         return move_candidate(st, -1, tx, false);
     }
-    if no_ctrl && matches!(ev.key, Key::Tab) {
+    if no_ctrl && matches!(ev.key, Key::Tab) && quick::session(st).is_none() {
         return cycle_scope(st, tx, ev.mods.shift);
     }
     if no_ctrl && let Key::Text(s) = &ev.key {
@@ -2726,6 +2765,10 @@ pub(crate) fn push_model_picker(
     geometry: super::OverlayGeometry,
 ) {
     let view = derive_view(s);
+    if let Some(anchor) = quick::session(s).and_then(|p| p.quick) {
+        overlays.push(quick::menu(s, anchor, &view, k, t));
+        return;
+    }
     let narrow = geometry.window.0 < 960.0 || geometry.window.1 < 700.0;
     let target_h = 740.0_f32.min((geometry.window.1 * 0.86).floor()).max(320.0);
     let top_h = 64.0_f32;
@@ -2867,6 +2910,8 @@ pub(crate) fn push_model_picker(
 
 #[cfg(test)]
 mod tests {
+    mod quick_menu;
+
     use super::*;
     use pp_protocol::types::{
         AuthEventPayload, DefaultModelSpec, ProviderRow, ServerEvent, UsageHold, UsageModelHold,
