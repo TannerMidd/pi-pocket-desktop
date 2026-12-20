@@ -885,6 +885,8 @@ async fn remember_forget_saved_server_command_and_connect_dialog_ui() {
             btn.target
         );
 
+        rt.update(|_, tx| tx.scroll_center_in_instant("connect-scroll", "connect-forget-saved"));
+        rt.frame(0.5);
         rt.click("connect-forget-saved");
         for _ in 0..3 {
             rt.frame(0.1);

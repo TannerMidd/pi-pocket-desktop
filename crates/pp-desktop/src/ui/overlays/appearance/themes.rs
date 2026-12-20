@@ -931,7 +931,12 @@ mod b329b_tests {
         );
 
         // The owner's tools of a theme of their own: Duplicate, Edit with Pi, Remove, and fonts.
-        rt.click("server-theme-reader");
+        let click_visible = |rt: &mut Runtime<DesktopState>, key: &str| {
+            rt.update(|_, tx| tx.scroll_center_in_instant("appearance-scroll", key));
+            rt.frame(0.5);
+            rt.click(key);
+        };
+        click_visible(&mut rt, "server-theme-reader");
         for key in [
             "server-theme-use-reader",
             "server-theme-duplicate-reader",
@@ -942,8 +947,8 @@ mod b329b_tests {
             assert!(has_key(&rt, key), "the tool `{key}`");
         }
         assert_no_horizontal_overflow(&rt, "server-themes", "the open theme's tools");
-        rt.click("server-theme-duplicate-reader");
-        rt.click("server-theme-duplicate-save-reader");
+        click_visible(&mut rt, "server-theme-duplicate-reader");
+        click_visible(&mut rt, "server-theme-duplicate-save-reader");
         let made = drain(&mut rx);
         assert!(
             made.iter().any(|cmd| matches!(
