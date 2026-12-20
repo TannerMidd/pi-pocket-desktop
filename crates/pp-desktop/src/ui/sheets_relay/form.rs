@@ -12,8 +12,8 @@ use pp_protocol::types::{
     RelayConnectorField, RelayConnectorInput, RelayConnectorKind, RelayConnectorView,
     RelayConnectorsResponse, RelaySecretChange, RelaySessionRef,
 };
-use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, TextArea, TextInput};
+use rune::{Color, Cursor, El, TextEdit, Tx, col, el, row, text};
+use rune_kit::{Kit, TextArea, TextInput, headless};
 use serde_json::{Number, Value};
 
 use crate::app_state::DesktopState;
@@ -23,7 +23,7 @@ use crate::ui::icons;
 use crate::ui::modal;
 use crate::ui::sheets_settings::widgets::{
     badge_pill, choice_pill, compact_btn, compact_icon_btn, danger_compact_icon_btn,
-    danger_icon_btn, modal_header, secondary_btn, sheet_button, sheet_toggle,
+    danger_icon_btn, kit_focus_ring, modal_header, secondary_btn, sheet_button, sheet_toggle,
 };
 use crate::worker::BackendCommand;
 
@@ -600,7 +600,7 @@ fn form_mut(st: &mut DesktopState) -> Option<&mut RelayFormState> {
     }
 }
 
-fn submit_relay_form(st: &mut DesktopState) {
+fn submit_relay_form(st: &mut DesktopState, tx: &mut Tx) {
     let Some((editing_id, kind_clone, connector_clone)) = (|| {
         let form = match &st.relay_ui.view {
             RelaySheetView::Form(f) => f,
@@ -629,6 +629,10 @@ fn submit_relay_form(st: &mut DesktopState) {
 
     if let Err((at, msg)) = validation {
         if let Some(form) = form_mut(st) {
+            tx.scroll_center_unless_visible_in_instant(
+                "relay-scroll",
+                format!("relay-invalid-{at}"),
+            );
             form.invalid = Some((at, msg));
             form.save_error = None;
         }
@@ -1312,7 +1316,17 @@ fn render_primary_save_btn(saving: bool, k: &Kit, t: &PocketTokens) -> El {
         .radius(t.r_control)
         .fill(t.brand_fill)
         .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
-    sheet_button(body, label, saving, k, submit_relay_form)
+    let body = if saving {
+        k.disabled_dim(body, true)
+    } else {
+        kit_focus_ring(body.cursor(Cursor::Pointer).hit(), k)
+    };
+    headless::Button::new(body)
+        .label(label)
+        .disabled(saving)
+        .press_on_return(true)
+        .on_press(submit_relay_form)
+        .build()
 }
 
 fn render_form_remove_confirm(connector: &RelayConnectorView, k: &Kit, t: &PocketTokens) -> El {
@@ -2225,6 +2239,27 @@ mod tests {
         });
         st.app.active_modal = Some(ActiveModal::Relay);
         (st, rx)
+    }
+
+    #[test]
+    fn save_reveals_validation_below_expanded_session_list() {
+        let (mut st, _rx) = setup_relay(vec![discord_kind()], Vec::new());
+        let data = st.relay_ui.data.as_mut().unwrap();
+        data.sessions.extend((9..21).map(|id| RelaySessionRef {
+            id,
+            title: format!("Session {id}"),
+            archived: false,
+        }));
+        let mut form = RelayFormState::for_add(&data.kinds[0], &data.sessions, Some(7));
+        form.session_picker_open = true;
+        st.relay_ui.view = RelaySheetView::Form(Box::new(form));
+        let mut rt = run(st, (860.0, 560.0));
+        rt.click("relay-form-save");
+        rt.frame(0.0);
+        rt.frame(1.0);
+        let view = rect_of(&rt, "relay-scroll");
+        let note = rect_of(&rt, "relay-invalid-relay-field-token");
+        assert!(note[1] >= view[1] && note[1] + note[3] <= view[1] + view[3]);
     }
 
     #[test]

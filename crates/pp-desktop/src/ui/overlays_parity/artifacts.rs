@@ -1,13 +1,13 @@
 use pp_protocol::types::{ConversationId, ShareView};
-use rune::{Cursor, El, Icon, SurfaceFit, Tx, col, el, row, text};
+use rune::{Cursor, El, Icon, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 /// Lucide download icon (arrow into tray), local to the artifact viewer.
@@ -201,9 +201,10 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     .key("artifact-reload-btn");
 
     let share_label = if share_open { "Preview" } else { "Share" };
-    let share_btn = sheet_toggle(
+    let share_btn = sheet_button(
         row()
             .key("artifact-share-tab")
+            .motion(crate::ui::motion::control())
             .min_h(38.0)
             .px(14.0)
             .py(6.0)
@@ -238,8 +239,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
                 t.text
             })),
         share_label,
-        None,
-        share_open,
+        false,
         k,
         move |st: &mut DesktopState| {
             let opening = if let Some(v) = st.artifact_viewer.as_mut() {
@@ -304,17 +304,17 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     )
     .key("artifact-viewer-header");
 
-    // Version switcher pills
+    const PILL_HEIGHT: f32 = 36.0;
+    const GAP: f32 = 8.0;
+    const INSET: f32 = 12.0;
     let mut ver_row = row()
         .key("artifact-viewer-versions")
         .w_full()
         .px(28.0)
-        .py(12.0)
-        .gap(8.0)
+        .py(INSET)
+        .gap(GAP)
         .flex_wrap()
         .items_center()
-        .fill(t.card)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(
             text("Versions")
                 .key("art-ver-label")
@@ -329,7 +329,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         ver_row = ver_row.child(sheet_toggle(
             row()
                 .key(format!("art-ver-{vnum}"))
-                .min_h(36.0)
+                .min_h(PILL_HEIGHT)
                 .px(12.0)
                 .py(5.0)
                 .items_center()
@@ -491,7 +491,18 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         .w_full()
         .min_h(0.0)
         .child(header)
-        .child(ver_row)
+        .child(
+            col()
+                .key("artifact-versions-scroll")
+                .w_full()
+                .max_h(2.0 * PILL_HEIGHT + GAP + 2.0 * INSET)
+                .fill(t.card)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+                .scroll(ScrollSpec::default())
+                .scroll_margin(INSET)
+                .child(ver_row)
+                .pocket_scroll_bar(k),
+        )
         .child(body);
 
     push_modal(
@@ -869,3 +880,25 @@ fn render_artifact_share_panel(
     super::scroll_body("artifact-share-scroll", 620.0, inner, k)
 }
 
+#[test]
+fn long_version_history_keeps_preview_and_share_reachable() {
+    use rune::{Env, Runtime};
+
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    open_artifact_in_viewer(&mut st, 101, "a".into(), "A".into(), "text".into(), 1, 128);
+    let size = (860.0, 560.0);
+    let mut rt = Runtime::new(st, crate::ui::render_root, size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    assert!(rt.presented("artifact-content-scroll").unwrap().0[3] > 100.0);
+    rt.update(|_, tx| tx.scroll_into_view_in("artifact-versions-scroll", "art-ver-128"));
+    rt.frame(1.0);
+    let strip = rt.presented("artifact-versions-scroll").unwrap().0;
+    let last = rt.presented("art-ver-128").unwrap().0;
+    assert!(last[1] >= strip[1] && last[1] + last[3] <= strip[1] + strip[3] + 0.5);
+    rt.click("artifact-share-tab");
+    rt.frame(0.0);
+    rt.frame(1.0);
+    assert!(rt.presented("artifact-share-scroll").unwrap().0[3] > 100.0);
+}
