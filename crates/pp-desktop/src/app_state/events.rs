@@ -14,8 +14,7 @@ impl DesktopState {
     }
 
     /// Applies a single [`BackendEvent`] and returns whether any value read by a view changed
-    /// (X-277). Only `BackgroundOutputPolled`, `ServerEvent::Presence`, and `ServerEvent::Notify`
-    /// filter no-op updates; every other event keeps returning `true`.
+    /// (X-277). Returns `true` unless a handler explicitly filters a no-op update.
     pub(super) fn apply_backend_event_changed(&mut self, ev: BackendEvent) -> bool {
         match ev {
             BackendEvent::Server(ServerEvent::Presence(pres_ev)) => {
@@ -1942,6 +1941,12 @@ impl DesktopState {
             }
             BackendEvent::DictationEnded { session_id } => {
                 self.on_dictation_ended(session_id);
+            }
+            BackendEvent::DictationWaveform {
+                session_id,
+                waveform,
+            } => {
+                return self.dictation.update_waveform(session_id, waveform);
             }
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.

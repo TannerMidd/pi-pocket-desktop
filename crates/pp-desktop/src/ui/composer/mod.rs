@@ -22,7 +22,7 @@ use rune_kit::{
     Badge, Kit, TextAreaMetrics, TextRole, headless,
 };
 
-use crate::app_state::{DICTATION_HINT_TEXT, DesktopState, mentions_files};
+use crate::app_state::{DesktopState, mentions_files};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
@@ -281,26 +281,7 @@ fn render_composer_card(
     inner = inner.child(el().w_full().child(editor));
 
     if dictating {
-        inner = inner.child(
-            row()
-                .key("composer-dictation-hint")
-                .role("status")
-                .w_full()
-                .items_center()
-                .gap(6.0)
-                .pt(4.0)
-                .child(
-                    el().size(7.0, 7.0)
-                        .radius(3.5)
-                        .fill(t.brand)
-                        .a11y_hidden(),
-                )
-                .child(
-                    text(DICTATION_HINT_TEXT)
-                        .font(k.ty.small)
-                        .color(t.muted),
-                ),
-        );
+        inner = inner.child(crate::ui::waveform::render(s, k).key("composer-dictation-hint"));
     }
 
     // Inline `@file` "Send along" toggle chip when text contains @file path or file pill

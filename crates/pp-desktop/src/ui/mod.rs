@@ -30,6 +30,7 @@ pub(crate) mod tab_list;
 pub mod topbar;
 pub mod transcript;
 pub mod usage_view;
+pub(crate) mod waveform;
 pub mod working_mark;
 
 use rune::{Cursor, Cx, El, col, el, memo, row, text};
