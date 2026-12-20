@@ -498,7 +498,10 @@ fn render_composer_editor(
         if s.is_sending(room_id) {
             return false;
         }
-        if tx.key_repeat() && ev.key == rune::Key::Backspace && s.composer_input.marked_quote.is_some() {
+        if tx.key_repeat()
+            && ev.key == rune::Key::Backspace
+            && s.composer_input.marked_quote.is_some()
+        {
             return true;
         }
         if s.inline_quote_key(ev) {

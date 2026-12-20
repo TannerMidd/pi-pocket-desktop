@@ -7,20 +7,22 @@ use rune::TextEdit;
 
 use super::DesktopState;
 
-/// The four real settings categories in the unified workspace.
+/// The five real settings categories in the unified workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsSection {
     #[default]
     Notifications,
     Appearance,
+    Assistant,
     Models,
     Runtime,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 4] = [
+    pub const ALL: [SettingsSection; 5] = [
         SettingsSection::Notifications,
         SettingsSection::Appearance,
+        SettingsSection::Assistant,
         SettingsSection::Models,
         SettingsSection::Runtime,
     ];
@@ -29,6 +31,7 @@ impl SettingsSection {
         match self {
             SettingsSection::Notifications => "notifications",
             SettingsSection::Appearance => "appearance",
+            SettingsSection::Assistant => "assistant",
             SettingsSection::Models => "models",
             SettingsSection::Runtime => "runtime",
         }
@@ -38,6 +41,7 @@ impl SettingsSection {
         match self {
             SettingsSection::Notifications => "Notifications",
             SettingsSection::Appearance => "Appearance & Reading",
+            SettingsSection::Assistant => "Assistant & Voice",
             SettingsSection::Models => "Auto-Compact & Models",
             SettingsSection::Runtime => "Guard & Runtime",
         }
@@ -48,6 +52,9 @@ impl SettingsSection {
             SettingsSection::Notifications => "In-app pop-ups and OS alerts on this device.",
             SettingsSection::Appearance => {
                 "Look, layout scale, motion and conversation reading behavior."
+            }
+            SettingsSection::Assistant => {
+                "Hold-to-talk shortcut, Assistant mode, and spoken replies via Pippen."
             }
             SettingsSection::Models => {
                 "Context thresholds, default model for new sessions, classifier and subagents."
@@ -60,16 +67,18 @@ impl SettingsSection {
 
     pub const fn scope(self) -> &'static str {
         match self {
-            SettingsSection::Notifications | SettingsSection::Appearance => "This device",
+            SettingsSection::Notifications
+            | SettingsSection::Appearance
+            | SettingsSection::Assistant => "This device",
             SettingsSection::Models | SettingsSection::Runtime => "Server",
         }
     }
 
     pub const fn footer_note(self) -> &'static str {
         match self {
-            SettingsSection::Notifications | SettingsSection::Appearance => {
-                "Saved on this device immediately."
-            }
+            SettingsSection::Notifications
+            | SettingsSection::Appearance
+            | SettingsSection::Assistant => "Saved on this device immediately.",
             SettingsSection::Models | SettingsSection::Runtime => {
                 "Server changes save and apply immediately."
             }
@@ -95,6 +104,10 @@ pub struct SettingsWorkspaceState {
     pub default_model_filter: TextEdit,
     /// Optional control key to focus once the workspace opens (deep links).
     pub pending_focus: Option<String>,
+    /// True while recording a custom hold-to-talk shortcut in the Assistant pane.
+    pub recording_assistant_shortcut: bool,
+    /// Status or refusal message shown below the shortcut recorder: `(message, is_error)`.
+    pub shortcut_status: Option<(String, bool)>,
 }
 
 impl SettingsWorkspaceState {
@@ -104,6 +117,8 @@ impl SettingsWorkspaceState {
         self.default_model_open = false;
         self.default_model_filter.clear();
         self.pending_focus = None;
+        self.recording_assistant_shortcut = false;
+        self.shortcut_status = None;
     }
 
     pub fn search_query(&self) -> &str {

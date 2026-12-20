@@ -150,6 +150,12 @@ impl DesktopState {
                     }
                     _ => None,
                 };
+                let pippen_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "pippen-voice" => {
+                        Some((e.event.clone(), e.data.clone()))
+                    }
+                    _ => None,
+                };
                 let is_disconnected_or_closing =
                     matches!(sev, ServerEvent::Disconnected { .. } | ServerEvent::Closing);
                 let prev_detected_access = if is_hello {
@@ -279,6 +285,8 @@ impl DesktopState {
                         self.send_command(BackendCommand::LoadSandboxStatus);
                     }
                     self.maybe_load_hush_status();
+                    self.maybe_load_pippen_status();
+                    self.sync_assistant_with_server();
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
                         self.maybe_load_trust(cid, false);
@@ -383,9 +391,15 @@ impl DesktopState {
                         self.hush_ui.status_updated(status);
                     }
                     self.handle_hush_ext_event(&ev_name, &data);
+                    self.sync_assistant_with_server();
+                    self.advance_assistant_setup_run();
+                }
+                if let Some((ev_name, data)) = pippen_ext_event {
+                    self.handle_pippen_ext_event(&ev_name, &data);
                 }
                 if is_disconnected_or_closing {
                     self.stop_dictation(true);
+                    self.close_assistant();
                 } else {
                     self.stop_session_dictation_if_leaving();
                 }
@@ -1573,9 +1587,25 @@ impl DesktopState {
             BackendEvent::HushStatusLoaded(status) => {
                 self.hush_ui.status_updated((*status).clone());
                 self.on_hush_status_loaded(*status);
+                self.sync_assistant_with_server();
+                self.advance_assistant_setup_run();
             }
             BackendEvent::HushFailed { error } => {
-                self.hush_ui.failed(error);
+                self.hush_ui.failed(error.clone());
+                self.fail_assistant_setup_step("hush", error);
+            }
+            BackendEvent::PippenStatusLoaded(status) => {
+                self.hush_ui.pippen_status_updated((*status).clone());
+                self.on_pippen_status_loaded(*status);
+                self.advance_assistant_setup_run();
+            }
+            BackendEvent::PippenUnavailable => {
+                self.assistant.pippen_status = None;
+                self.hush_ui.pippen_marked_off();
+            }
+            BackendEvent::PippenFailed { error } => {
+                self.hush_ui.pippen_failed(error.clone());
+                self.fail_assistant_setup_step("pippen", error);
             }
             BackendEvent::LocalClassifierLoaded(status) => {
                 let status = *status;
@@ -1920,22 +1950,60 @@ impl DesktopState {
                 final_text,
                 partial,
             } => {
-                self.on_dictation_result(session_id, &final_text, &partial);
+                if !self.handle_assistant_dictation_result(session_id, &final_text, &partial) {
+                    self.on_dictation_result(session_id, &final_text, &partial);
+                }
             }
             BackendEvent::DictationError {
                 session_id,
                 message,
             } => {
-                self.on_dictation_error(session_id, message);
+                if !self.handle_assistant_dictation_error(session_id, &message) {
+                    self.on_dictation_error(session_id, message);
+                }
             }
             BackendEvent::DictationEnded { session_id } => {
-                self.on_dictation_ended(session_id);
+                if !self.handle_assistant_dictation_ended(session_id) {
+                    self.on_dictation_ended(session_id);
+                }
             }
             BackendEvent::DictationWaveform {
                 session_id,
                 waveform,
             } => {
+                if self.handle_assistant_dictation_waveform(session_id, waveform) {
+                    return true;
+                }
                 return self.dictation.update_waveform(session_id, waveform);
+            }
+            BackendEvent::AssistantAskFailed {
+                turn_seq,
+                status,
+                error,
+            } => {
+                self.on_assistant_ask_failed(turn_seq, status, error);
+            }
+            BackendEvent::AssistantTurnSnapshot { turn_seq, turn } => {
+                self.on_assistant_turn_snapshot(turn_seq, *turn);
+            }
+            BackendEvent::AssistantTurnStopped { turn_seq, error } => {
+                self.on_assistant_turn_stopped(turn_seq, error);
+            }
+            BackendEvent::AssistantSpeechLevel { turn_seq, level } => {
+                self.on_assistant_speech_level(turn_seq, level);
+            }
+            BackendEvent::AssistantSpeechEnded {
+                turn_seq,
+                utterance_id,
+            } => {
+                self.on_assistant_speech_ended(turn_seq, utterance_id);
+            }
+            BackendEvent::AssistantSpeechFailed {
+                turn_seq,
+                utterance_id,
+                error,
+            } => {
+                self.on_assistant_speech_failed(turn_seq, utterance_id, error);
             }
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.

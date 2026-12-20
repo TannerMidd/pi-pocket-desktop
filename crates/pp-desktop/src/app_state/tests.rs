@@ -1303,17 +1303,33 @@ fn peeks_cap_prioritizes_visible_tiles_and_clears_on_scope_change() {
     st.toggle_peeks();
     let mut changes = vec![(Team(10, 77), true), (Team(10, 20), true)];
     for id in 20..=41 {
-        st.app.sessions.push(pp_protocol::SessionListItem { id, busy: true, ..Default::default() });
+        st.app.sessions.push(pp_protocol::SessionListItem {
+            id,
+            busy: true,
+            ..Default::default()
+        });
         changes.push((Tile(id), true));
     }
     settle_peeks(&mut st, &changes);
-    assert_eq!(cg01_peek_cmds(&mut rx), vec![(20u64..40).collect::<Vec<_>>()]);
-    settle_peeks(&mut st, &[(Tile(20), false), (Tile(21), false), (Tile(22), false)]);
-    assert_eq!(cg01_peek_cmds(&mut rx), vec![(23u64..=41).chain([77]).collect::<Vec<_>>()]);
+    assert_eq!(
+        cg01_peek_cmds(&mut rx),
+        vec![(20u64..40).collect::<Vec<_>>()]
+    );
+    settle_peeks(
+        &mut st,
+        &[(Tile(20), false), (Tile(21), false), (Tile(22), false)],
+    );
+    assert_eq!(
+        cg01_peek_cmds(&mut rx),
+        vec![(23u64..=41).chain([77]).collect::<Vec<_>>()]
+    );
     st.forget_server_scope();
     assert!(st.wanted_peek_ids().is_empty());
     assert!(st.peek_slots.borrow().is_empty());
-    assert!(st.peeks_enabled, "the preference is local, not part of the server scope");
+    assert!(
+        st.peeks_enabled,
+        "the preference is local, not part of the server scope"
+    );
 }
 
 /// P-032: `server.peeks` gates the Peeks tab and every peek subscription, and a server hello
@@ -2366,7 +2382,10 @@ fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
         session_item(2),
         session_item(3),
     ])));
-    assert!(peek_cmds(&mut rx).is_empty(), "new candidates must wait for layout");
+    assert!(
+        peek_cmds(&mut rx).is_empty(),
+        "new candidates must wait for layout"
+    );
     settle_peeks(&mut st, &[(Tile(3), true)]);
     assert_eq!(
         peek_cmds(&mut rx),

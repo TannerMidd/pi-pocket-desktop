@@ -929,6 +929,8 @@ fn esc_stages_search_drawer_close_and_launcher_overlay_does_not_close_workspace(
 fn workspace_reduced_motion_opens_and_closes_instantly() {
     let (mut st, _rx, _fake) = rich_state("owner");
     st.app.motion = MotionPref::Reduced;
+    // A busy worker schedules a Peeks subscription wake, unrelated to Settings motion.
+    st.app.active_room_mut().unwrap().subagents.clear();
     st.open_settings_section(SettingsSection::Notifications);
     let mut rt = Runtime::new(
         st,

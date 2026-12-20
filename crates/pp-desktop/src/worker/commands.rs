@@ -639,6 +639,9 @@ pub enum BackendCommand {
     LoadLocalClassifier,
     SetupLocalClassifier,
     RemoveLocalClassifier,
+    LoadPippenStatus,
+    PippenSetup,
+    PippenRemove,
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -797,6 +800,32 @@ pub enum BackendCommand {
     AbortDictation {
         session_id: u64,
     },
+    /// Asks PiP in Assistant mode (`POST /api/pip/ask`) and long-polls `/api/pip/turns/:turn`.
+    AssistantAsk {
+        turn_seq: u64,
+        text: String,
+        request_id: String,
+        visible: bool,
+    },
+    /// Stops following the active Assistant mode turn (PiP keeps working on the server).
+    StopAssistantTurn {
+        turn_seq: u64,
+    },
+    /// Warms up Pippen voice on the server (`POST /api/x/pippen-voice/prepare`).
+    AssistantPrepareSpeech,
+    /// Pre-fetches the next Pippen voice utterance (`POST /api/x/pippen-voice/speak` with `queue: true`).
+    AssistantPrefetchSpeech {
+        text: String,
+    },
+    /// Synthesizes and streams one Pippen voice utterance (`POST /api/x/pippen-voice/speak`).
+    AssistantSpeak {
+        turn_seq: u64,
+        utterance_id: u64,
+        text: String,
+        queue: bool,
+    },
+    /// Stops active Pippen voice playback and cancels any in-flight speech synthesis.
+    AssistantStopSpeech,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -1221,12 +1250,14 @@ impl BackendCommand {
             // ── lane: extensions.hush ────────────────────────────────────────
             //    extensions.hush: add new items at the end of this lane.
             // ── end of extensions.hush lane header ──
-            Self::LoadHushStatus | Self::LoadLocalClassifier => true,
+            Self::LoadHushStatus | Self::LoadLocalClassifier | Self::LoadPippenStatus => true,
             Self::HushSetup
             | Self::HushRemove
             | Self::HushSetTier { .. }
             | Self::SetupLocalClassifier
-            | Self::RemoveLocalClassifier => false,
+            | Self::RemoveLocalClassifier
+            | Self::PippenSetup
+            | Self::PippenRemove => false,
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
@@ -1264,7 +1295,13 @@ impl BackendCommand {
             // ── end of pip_voice lane header ──
             Self::StartDictation { .. }
             | Self::StopDictation { .. }
-            | Self::AbortDictation { .. } => true,
+            | Self::AbortDictation { .. }
+            | Self::StopAssistantTurn { .. }
+            | Self::AssistantPrepareSpeech
+            | Self::AssistantPrefetchSpeech { .. }
+            | Self::AssistantSpeak { .. }
+            | Self::AssistantStopSpeech => true,
+            Self::AssistantAsk { .. } => false,
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1895,6 +1932,12 @@ pub enum BackendEvent {
     LocalClassifierFailed {
         error: String,
     },
+    PippenStatusLoaded(Box<pp_protocol::types::LocalModelStatus>),
+    /// `GET /api/x/pippen-voice/status` returned 404 (extension off or not authorized).
+    PippenUnavailable,
+    PippenFailed {
+        error: String,
+    },
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -2049,6 +2092,38 @@ pub enum BackendEvent {
     DictationWaveform {
         session_id: u64,
         waveform: crate::dictation::Waveform,
+    },
+    /// `POST /api/pip/ask` failed before a turn snapshot was returned.
+    AssistantAskFailed {
+        turn_seq: u64,
+        status: Option<u16>,
+        error: String,
+    },
+    /// Latest server snapshot of the active Assistant mode turn.
+    AssistantTurnSnapshot {
+        turn_seq: u64,
+        turn: Box<pp_protocol::types::AssistantTurn>,
+    },
+    /// Turn polling ended early on a terminal HTTP error (`401`/`403`/`404`).
+    AssistantTurnStopped {
+        turn_seq: u64,
+        error: String,
+    },
+    /// Live normalized spoken output RMS level (`0.0..=1.0`) while Pippen speaks.
+    AssistantSpeechLevel {
+        turn_seq: u64,
+        level: f32,
+    },
+    /// One spoken utterance finished playing cleanly.
+    AssistantSpeechEnded {
+        turn_seq: u64,
+        utterance_id: u64,
+    },
+    /// One spoken utterance failed to synthesize or play.
+    AssistantSpeechFailed {
+        turn_seq: u64,
+        utterance_id: u64,
+        error: String,
     },
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.

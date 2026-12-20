@@ -307,9 +307,13 @@ pub(crate) fn quote_reply(
         return;
     }
     if s.is_pip_board_open() && !s.is_pip_panel_open() {
-        s.pip_quote = Some(Box::new(PipQuote { text: passage.to_string(), session: None }));
+        s.pip_quote = Some(Box::new(PipQuote {
+            text: passage.to_string(),
+            session: None,
+        }));
     } else if s.app.quote_style == QuoteStyle::Separate {
-        s.app.push_quoted_entry(room_id, (entry_id, passage.to_string()));
+        s.app
+            .push_quoted_entry(room_id, (entry_id, passage.to_string()));
     } else {
         s.append_inline_quote(passage);
     }
@@ -341,11 +345,13 @@ pub(crate) fn render_quote_strips(
     if quotes.is_empty() {
         return None;
     }
-    let mut strips = col().key("composer-quote-strips").w_full().min_w(0.0).gap(4.0);
+    let mut strips = col()
+        .key("composer-quote-strips")
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0);
     for (index, (entry_id, excerpt)) in quotes.iter().enumerate() {
-        strips = strips.child(render_quote_strip(
-            room_id, index, *entry_id, excerpt, k, t,
-        ));
+        strips = strips.child(render_quote_strip(room_id, index, *entry_id, excerpt, k, t));
     }
     if quotes.len() > 1 {
         let content = row()
@@ -377,7 +383,15 @@ fn render_quote_strip(
         s.app.remove_quoted_entry(room_id, index);
     };
     quote_strip_row(
-        key, label_key, preview_key, dismiss_key, entry_id, excerpt, k, t, on_dismiss,
+        key,
+        label_key,
+        preview_key,
+        dismiss_key,
+        entry_id,
+        excerpt,
+        k,
+        t,
+        on_dismiss,
     )
 }
 
@@ -448,7 +462,11 @@ pub(crate) fn inline_quote_controls(
     }
     let marked = s.composer_input.marked_quote;
     let (label, action, color) = if marked.is_some() {
-        ("Backspace again to remove".to_owned(), "Remove quote", t.err)
+        (
+            "Backspace again to remove".to_owned(),
+            "Remove quote",
+            t.err,
+        )
     } else if n == 1 {
         ("1 quote".to_owned(), "Remove quote", t.muted)
     } else {
@@ -465,22 +483,35 @@ pub(crate) fn inline_quote_controls(
         .key("inline-quote-count")
         .w_full()
         .items_center()
-        .child(text(label).font(k.ty.text_xsmall).color(color).min_w(0.0).grow(1.0).truncate());
-    if n > 1 && marked.is_none()
+        .child(
+            text(label)
+                .font(k.ty.text_xsmall)
+                .color(color)
+                .min_w(0.0)
+                .grow(1.0)
+                .truncate(),
+        );
+    if n > 1
+        && marked.is_none()
         && let Some(at) = inline_quotes(&s.composer_edit)
             .find(|r| (r.start..=r.end + 1).contains(&s.composer_edit.focus))
             .map(|r| r.start)
     {
         controls = controls.child(super::super::with_dismiss_disabled(sending, || {
             dismiss_icon_button(
-                "inline-quote-dismiss".into(), "Remove this quote", k, t,
+                "inline-quote-dismiss".into(),
+                "Remove this quote",
+                k,
+                t,
                 move |s| s.remove_inline_quotes(Some(at)),
             )
         }));
     }
-    Some(controls.child(sheet_button(button, action, sending, k, move |s| {
-        s.remove_inline_quotes(marked);
-    })))
+    Some(
+        controls.child(sheet_button(button, action, sending, k, move |s| {
+            s.remove_inline_quotes(marked);
+        })),
+    )
 }
 
 /// One Separate quote strip: what it quotes, a one-line preview, and its × keyed `dismiss_key`.
@@ -595,18 +626,27 @@ mod tests {
         super::quote_reply(&mut st, room, 4, "Q2".into());
         st.insert_composer_text("A2");
         let draft = st.composer_edit.text.clone();
-        let expected = format!("Intro 🦀\n\n> Q1 {label}\n>\n> @private.rs\n\nA1 expanded\n\n> Q2\n\nA2");
+        let expected =
+            format!("Intro 🦀\n\n> Q1 {label}\n>\n> @private.rs\n\nA1 expanded\n\n> Q2\n\nA2");
         st.composer_inline_files = true;
         st.submit_composer();
-        let request_id = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|cmd| {
-            if let BackendCommand::SubmitWithAttachments { text, request_id, inline_files, .. } = cmd {
-                assert_eq!(text, expected);
-                assert!(!inline_files);
-                Some(request_id)
-            } else {
-                None
-            }
-        }).expect("sent message");
+        let request_id = std::iter::from_fn(|| rx.try_recv().ok())
+            .find_map(|cmd| {
+                if let BackendCommand::SubmitWithAttachments {
+                    text,
+                    request_id,
+                    inline_files,
+                    ..
+                } = cmd
+                {
+                    assert_eq!(text, expected);
+                    assert!(!inline_files);
+                    Some(request_id)
+                } else {
+                    None
+                }
+            })
+            .expect("sent message");
         st.select_session(other);
         st.submit_failed(room, &request_id, "offline");
         assert_eq!(super::inline_quotes(&st.composer_edit).count(), 0);
@@ -614,7 +654,10 @@ mod tests {
         assert_eq!(st.composer_edit.text, draft);
         assert_eq!(super::inline_quotes(&st.composer_edit).count(), 2);
         st.submit_composer();
-        assert_eq!(drain_sends(&mut rx), vec![(room, expected, Some(request_id))]);
+        assert_eq!(
+            drain_sends(&mut rx),
+            vec![(room, expected, Some(request_id))]
+        );
     }
 
     #[test]
@@ -662,7 +705,10 @@ mod tests {
         let mut rt = Runtime::new(st, composer_view, (800.0, 400.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let press = |rt: &mut Runtime<DesktopState>, key: Key| {
-            rt.key(KeyEvent { key, mods: Mods::NONE });
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::NONE,
+            });
             rt.frame(1.0);
         };
         press(&mut rt, Key::Backspace);
@@ -675,7 +721,10 @@ mod tests {
         press(&mut rt, Key::Backspace);
         assert_eq!(rt.state.composer_edit.text, "> same\n");
         rt.state.composer_edit.undo();
-        assert_eq!(super::inline_quotes(&rt.state.composer_edit).collect::<Vec<_>>(), [0..6, 8..14]);
+        assert_eq!(
+            super::inline_quotes(&rt.state.composer_edit).collect::<Vec<_>>(),
+            [0..6, 8..14]
+        );
         rt.state.composer_edit.redo();
         assert_eq!(super::inline_quotes(&rt.state.composer_edit).count(), 1);
     }
@@ -688,14 +737,23 @@ mod tests {
         st.composer_edit.replace_text("hi");
         super::quote_reply(&mut st, room, 1, "@x.rs".into());
         st.composer_edit.set_caret(2);
-        assert!(st.inline_quote_key(&KeyEvent { key: Key::Delete, mods: Mods::NONE }));
+        assert!(st.inline_quote_key(&KeyEvent {
+            key: Key::Delete,
+            mods: Mods::NONE
+        }));
         st.composer_edit.set_selection(4, 7);
-        assert!(st.inline_quote_key(&KeyEvent { key: Key::Backspace, mods: Mods::NONE }));
+        assert!(st.inline_quote_key(&KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::NONE
+        }));
         assert!(st.handle_composer_paste(room, &ClipboardContent::new("answer")));
         assert_eq!(st.composer_edit.text, "hi\n> @x.rs\nanswer");
         st.composer_edit.set_caret(6);
         assert!(st.handle_composer_paste(room, &ClipboardContent::new("a".repeat(2200))));
-        assert_eq!(st.composer_edit.text, "hi\n> @x.rs\n[Pasted text #1 · 2200 characters]answer");
+        assert_eq!(
+            st.composer_edit.text,
+            "hi\n> @x.rs\n[Pasted text #1 · 2200 characters]answer"
+        );
         st.composer_edit.set_selection(3, 10);
         st.insert_composer_text("> now ordinary");
         assert_eq!(super::inline_quotes(&st.composer_edit).count(), 0);
@@ -1633,7 +1691,11 @@ mod tests {
         assert_eq!(has_key(&rt, "inline-quote-count"), !separate);
         crate::text_flow::check::assert_no_horizontal_overflow(
             &rt,
-            if separate { "composer-quote-strips" } else { "composer-card" },
+            if separate {
+                "composer-quote-strips"
+            } else {
+                "composer-card"
+            },
             &format!("X-291: quote style {style:?} must not overflow"),
         );
         if separate {
@@ -1642,14 +1704,19 @@ mod tests {
             let k = build_kit_cached_for_state(&rt.state);
             let t = k.ext::<crate::theme_kit::PocketTokens>();
             let elements = rt.elements();
-            let strip = elements.iter().find(|e| !e.exiting
-                && e.key.as_deref() == Some("composer-quote-strip")).unwrap();
+            let strip = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("composer-quote-strip"))
+                .unwrap();
             assert_eq!(strip.fill, t.card);
             assert_eq!(strip.border_color, Some(t.link.alpha(0.75)));
             assert_eq!(strip.radius, t.r_row);
             rt.click("composer-quote-dismiss");
         } else {
-            assert_eq!(rt.state.composer_edit.text, "> quoted passage for style check\n");
+            assert_eq!(
+                rt.state.composer_edit.text,
+                "> quoted passage for style check\n"
+            );
             assert_eq!(super::inline_quotes(&rt.state.composer_edit).count(), 1);
             rt.click("inline-quote-remove");
         }

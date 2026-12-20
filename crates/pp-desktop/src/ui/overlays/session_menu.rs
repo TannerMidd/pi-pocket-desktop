@@ -36,6 +36,7 @@ struct MenuAccess {
     memory_available: bool,
     schedules_available: bool,
     triggers_available: bool,
+    assistant_available: bool,
     agy_available: bool,
     cleanup_available: bool,
     usage_available: bool,
@@ -108,6 +109,7 @@ impl MenuAccess {
         let memory_available = has_session && extension_available(s, "memory");
         let schedules_available = is_session && extension_available(s, "schedules");
         let triggers_available = extension_available(s, "triggers");
+        let assistant_available = crate::app_state::assistant_enabled(s);
         let agy_available = server_feature_available(s, ServerFeature::Antigravity);
         let cleanup_available = server_feature_available(s, ServerFeature::SessionCleanup);
         let usage_available = server_feature_available(s, ServerFeature::Usage);
@@ -134,6 +136,7 @@ impl MenuAccess {
             memory_available,
             schedules_available,
             triggers_available,
+            assistant_available,
             agy_available,
             cleanup_available,
             usage_available,
@@ -350,6 +353,14 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
             "Monitor and stop shell tasks",
         );
     }
+    if access.assistant_available {
+        push_act(
+            &mut rows,
+            "assistant",
+            "Assistant mode".to_string(),
+            "Voice conversation with PiP",
+        );
+    }
     if access.is_session && access.can_start && !access.released {
         push_act(
             &mut rows,
@@ -459,11 +470,19 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
             "API keys, OAuth & custom endpoints",
         );
     }
+    if !access.has_session && access.assistant_available {
+        push_act(
+            &mut rows,
+            "assistant",
+            "Assistant mode",
+            "Voice conversation with PiP",
+        );
+    }
     push_act(
         &mut rows,
         "pocket-models",
         "Pocket Models",
-        "Local dictation (Hush) & Pulse Nano",
+        "Local dictation (Hush), Pippen voice & Pulse Nano",
     );
     if access.usage_available {
         push_act(

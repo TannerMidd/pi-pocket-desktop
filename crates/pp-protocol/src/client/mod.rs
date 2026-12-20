@@ -49,7 +49,7 @@ pub use tools::MAX_BROWSER_FRAME_BYTES;
 mod boards;
 mod extensions;
 mod x_builtin;
-pub use x_builtin::{MAX_PCM_BODY_BYTES, UPDATE_APPLY_TIMEOUT};
+pub use x_builtin::{MAX_PCM_BODY_BYTES, PippenSpeechStream, UPDATE_APPLY_TIMEOUT};
 mod design;
 mod x_gondolin;
 mod x_relay;

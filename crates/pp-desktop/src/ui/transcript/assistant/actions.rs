@@ -157,12 +157,10 @@ pub(super) fn render_answer_actions(
                         k,
                         t,
                     )
-                    .on_press(
-                        move |state: &mut DesktopState, tx: &mut Tx| {
-                            tx.copy(copy_payload.clone());
-                            state.app.push_notice("info", "Copied reply");
-                        },
-                    ),
+                    .on_press(move |state: &mut DesktopState, tx: &mut Tx| {
+                        tx.copy(copy_payload.clone());
+                        state.app.push_notice("info", "Copied reply");
+                    }),
                 );
             }
             "ext:ask-someone:ask" if has_ask_someone && !full_markdown.is_empty() => {

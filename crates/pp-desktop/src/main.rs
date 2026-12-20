@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app_state;
+mod assistant_shortcut;
 mod dictation;
 mod ext_ui;
 mod file_dialogs;
@@ -13,6 +14,7 @@ mod prefs_writer;
 mod proc_tree;
 mod qr;
 mod quit_signals;
+mod speech;
 mod text_flow;
 mod theme_kit;
 mod ui;
@@ -59,8 +61,8 @@ use pp_state::{ActivityItem, TranscriptPart, TranscriptSegment};
 use rune::{App, AppHandle, AppSpec, Tx, Waker};
 use tokio::sync::mpsc as tokio_mpsc;
 
-use crate::app_state::DesktopState;
-use crate::keys::{on_key, on_key_capture};
+use crate::app_state::{DesktopState, HoldSource};
+use crate::keys::{on_key, on_key_capture, on_key_up_capture};
 use crate::notify::Notifier as _;
 use crate::worker::{BackendCommand, BackendEvent, LaunchConfig, QUIT_SERVER_WAIT};
 
@@ -145,6 +147,7 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     changed |= trace.note("tick_background_poll", s.tick_background_poll(now, tx));
     crate::ui::transcript::observe_turn_exit(s);
     changed |= trace.note("tick_live_line", s.tick_live_line(now, tx));
+    changed |= trace.note("tick_assistant_timers", s.tick_assistant_timers());
     changed |= trace.note("tick_usage_cooldown", s.tick_usage_cooldown(now, tx));
     changed |= trace.note("tick_cleanup_clock", s.tick_cleanup_clock(now, tx));
     changed |= trace.note(
@@ -238,15 +241,27 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
 /// server hears it as this tab's visibility (P-046, P-047).
 fn on_focus(s: &mut DesktopState, focused: bool, _tx: &mut Tx) {
     s.set_window_focused(focused);
-    if !focused && s.alt_held {
-        s.alt_held = false;
-        s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+    if !focused {
+        s.handle_assistant_blur();
+        if s.alt_held {
+            s.alt_held = false;
+            s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+        }
     }
 }
 
-/// Holding plain Alt reveals 1–9 session shortcut badges in the sidebar and top-bar tabs (P-034).
+/// Holding plain Alt reveals 1–9 session shortcut badges in the sidebar and top-bar tabs (P-034),
+/// and releasing a required modifier finishes an active Assistant keyboard hold-to-talk.
 fn on_modifiers(s: &mut DesktopState, mods: rune::Mods, tx: &mut Tx) {
-    let next = mods.alt && !mods.ctrl && !mods.cmd && !tx.key_modifier_state().alt_graph();
+    let alt_graph = tx.key_modifier_state().alt_graph();
+    if s.assistant.hold_source == Some(HoldSource::Key) {
+        let platform = tx.key_platform();
+        let sc = s.resolved_assistant_shortcut(platform);
+        if !crate::assistant_shortcut::modifiers_held(mods, alt_graph, &sc, platform) {
+            s.release_assistant_hold(Some(HoldSource::Key));
+        }
+    }
+    let next = mods.alt && !mods.ctrl && !mods.cmd && !alt_graph;
     if s.alt_held != next {
         s.alt_held = next;
         s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
@@ -385,65 +400,70 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     let mut cmd_rx_opt = Some(cmd_rx);
 
     app.on_key_capture(on_key_capture)
+        .on_key_up_capture(on_key_up_capture)
         .on_focus(on_focus)
         .on_modifiers(on_modifiers)
-        .on_quit_cleanup(QUIT_SERVER_WAIT + Duration::from_secs(1), |st, cleanup, _| {
-            st.stop_dictation(true);
-            // X-116: the newest snapshot goes to the one writer, which writes it once.
-            st.save_prefs();
-            // CONN-FIX-7b: the servers that this app started stop with it (bounded).
-            let servers = st.stop_servers_for_quit();
-            let deadline = std::time::Instant::now() + QUIT_SERVER_WAIT;
-            std::thread::spawn(move || {
-                prefs_writer::flush(Duration::from_secs(2));
-                if let Some(done) = servers {
-                    done.wait(deadline.saturating_duration_since(std::time::Instant::now()));
-                }
-                cleanup.finish();
-            });
-        })
+        .on_quit_cleanup(
+            QUIT_SERVER_WAIT + Duration::from_secs(1),
+            |st, cleanup, _| {
+                st.close_assistant();
+                st.stop_dictation(true);
+                // X-116: the newest snapshot goes to the one writer, which writes it once.
+                st.save_prefs();
+                // CONN-FIX-7b: the servers that this app started stop with it (bounded).
+                let servers = st.stop_servers_for_quit();
+                let deadline = std::time::Instant::now() + QUIT_SERVER_WAIT;
+                std::thread::spawn(move || {
+                    prefs_writer::flush(Duration::from_secs(2));
+                    if let Some(done) = servers {
+                        done.wait(deadline.saturating_duration_since(std::time::Instant::now()));
+                    }
+                    cleanup.finish();
+                });
+            },
+        )
         .init(move || {
-        let is_demo = demo_scene.is_some();
-        let mut st = DesktopState::new_with_demo(Some(cmd_tx.clone()), Some(ev_rx), is_demo);
-        let waker: Waker = Arc::new(move || wake_handle.wake());
-        st.init_image_cache(waker);
-        st.app.tab_id = tab_id_for_state.clone();
-        // Tests and demo runs keep the recording notifier: they never post.
-        if !is_demo && !cfg!(test) {
-            st.notify = notify::NotifyCenter::new(system_notifier(notify_handle.clone()));
-        }
-        if let Some(ref sc) = demo_scene {
-            st.apply_scene(sc);
-        } else if st.theme_id == "desktop" {
-            st.send_command(BackendCommand::SetDesktopThemePolling { enabled: true });
-        }
-        st
-    })
-    .on_ready(move |_win| {
-        if cfg.demo_scene.is_some() {
-            return;
-        }
-        if let Some(rx) = cmd_rx_opt.take() {
-            worker::spawn_backend_worker(
-                cfg.clone(),
-                tab_id.clone(),
-                handle.clone(),
-                ev_tx.clone(),
-                rx,
-            );
-            // CONN-FIX-8: SIGTERM and SIGINT quit as the Quit command, with its cleanup.
-            #[cfg(unix)]
-            {
-                let quit = handle.clone();
-                if let Err(err) = quit_signals::quit_on_stop_signals(
-                    move || quit.quit(),
-                    |code| std::process::exit(code),
-                ) {
-                    tracing::warn!("Could not watch for stop signals: {err}");
+            let is_demo = demo_scene.is_some();
+            let mut st = DesktopState::new_with_demo(Some(cmd_tx.clone()), Some(ev_rx), is_demo);
+            let waker: Waker = Arc::new(move || wake_handle.wake());
+            st.init_image_cache(waker);
+            st.app.tab_id = tab_id_for_state.clone();
+            // Tests and demo runs keep the recording notifier: they never post.
+            if !is_demo && !cfg!(test) {
+                st.notify = notify::NotifyCenter::new(system_notifier(notify_handle.clone()));
+            }
+            if let Some(ref sc) = demo_scene {
+                st.apply_scene(sc);
+            } else if st.theme_id == "desktop" {
+                st.send_command(BackendCommand::SetDesktopThemePolling { enabled: true });
+            }
+            st
+        })
+        .on_ready(move |_win| {
+            if cfg.demo_scene.is_some() {
+                return;
+            }
+            if let Some(rx) = cmd_rx_opt.take() {
+                worker::spawn_backend_worker(
+                    cfg.clone(),
+                    tab_id.clone(),
+                    handle.clone(),
+                    ev_tx.clone(),
+                    rx,
+                );
+                // CONN-FIX-8: SIGTERM and SIGINT quit as the Quit command, with its cleanup.
+                #[cfg(unix)]
+                {
+                    let quit = handle.clone();
+                    if let Err(err) = quit_signals::quit_on_stop_signals(
+                        move || quit.quit(),
+                        |code| std::process::exit(code),
+                    ) {
+                        tracing::warn!("Could not watch for stop signals: {err}");
+                    }
                 }
             }
-        }
-    })
+        })
 }
 
 /// What the app is: the name and the package version, which is the release tag without its `v`

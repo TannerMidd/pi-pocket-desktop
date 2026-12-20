@@ -70,6 +70,10 @@ pub const NATIVE_PORTS: &[NativePort] = &[
         place: "Hush",
     },
     NativePort {
+        module: "pippen-voice",
+        place: "Pocket Models (Pippen voice)",
+    },
+    NativePort {
         module: "pocket-relay",
         place: "Relay",
     },
@@ -602,7 +606,7 @@ mod tests {
 
     #[test]
     fn modules_without_a_port_are_not_in_the_table() {
-        for module in ["pippen-voice", "change-atlas", "Design", ""] {
+        for module in ["change-atlas", "Design", ""] {
             assert!(!has_native_port(module), "{module:?} has no native port");
         }
         assert_eq!(

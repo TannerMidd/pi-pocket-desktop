@@ -1053,6 +1053,23 @@ fn render_pip_panel(
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(title_grip);
 
+    if crate::app_state::assistant_enabled(s) {
+        status_bar = status_bar.child(pip_header_icon_btn(
+            "pip-assistant-btn",
+            &icons::MIC,
+            13.0,
+            "Assistant mode",
+            "Open Assistant voice mode",
+            false,
+            false,
+            k,
+            &t,
+            |st| {
+                st.open_assistant();
+            },
+        ));
+    }
+
     if let Some(id) = pip_id {
         if pip_busy {
             status_bar = status_bar.child(pip_header_icon_btn(

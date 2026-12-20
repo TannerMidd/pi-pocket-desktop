@@ -534,6 +534,44 @@ impl PocketClient {
             .await
     }
 
+    /// POST `/api/x/pippen-voice/speak`: streams raw PCM16LE audio chunks as the server synthesizes
+    /// them, enforcing [`MAX_PCM_BODY_BYTES`] across the stream. Dropping the returned
+    /// [`PippenSpeechStream`] aborts the HTTP request and cancels synthesis on the server.
+    pub async fn pippen_voice_speak_stream(
+        &self,
+        text: &str,
+        queue: bool,
+    ) -> Result<PippenSpeechStream, ProtocolError> {
+        let url = self.build_url("/api/x/pippen-voice/speak", &[])?;
+        let payload = serde_json::to_string(&PippenSpeakBody { text, queue })?;
+        let resp = self
+            .send_request(Method::POST, url, true, true, Some(payload))
+            .await?;
+        if resp
+            .content_length()
+            .is_some_and(|len| len > MAX_PCM_BODY_BYTES as u64)
+        {
+            return Err(ProtocolError::TooLarge {
+                limit: MAX_PCM_BODY_BYTES,
+            });
+        }
+        let headers = resp.headers().clone();
+        Ok(PippenSpeechStream {
+            sample_rate: header_text(&headers, "x-sample-rate")
+                .and_then(|v| v.parse().ok())
+                .filter(|&r| r > 0)
+                .unwrap_or(24_000),
+            channels: header_text(&headers, "x-channels")
+                .and_then(|v| v.parse().ok())
+                .filter(|&c| c > 0)
+                .unwrap_or(1),
+            sample_format: header_text(&headers, "x-sample-format"),
+            max_bytes: MAX_PCM_BODY_BYTES,
+            read_bytes: 0,
+            resp,
+        })
+    }
+
     /// POST `/api/x/pippen-voice/speak`: the whole PCM audio of `text`. `queue` keeps the person's part that plays.
     pub async fn pippen_voice_speak(
         &self,
@@ -587,6 +625,32 @@ impl PocketClient {
 struct AskSomeoneEditBody<'a> {
     title: &'a str,
     text: &'a str,
+}
+
+/// Live PCM stream returned by [`PocketClient::pippen_voice_speak_stream`].
+pub struct PippenSpeechStream {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub sample_format: Option<String>,
+    max_bytes: usize,
+    read_bytes: usize,
+    resp: reqwest::Response,
+}
+
+impl PippenSpeechStream {
+    /// Reads the next raw PCM chunk from the server, or `Ok(None)` when synthesis ends.
+    pub async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, ProtocolError> {
+        let Some(chunk) = self.resp.chunk().await? else {
+            return Ok(None);
+        };
+        if chunk.len() > self.max_bytes.saturating_sub(self.read_bytes) {
+            return Err(ProtocolError::TooLarge {
+                limit: self.max_bytes,
+            });
+        }
+        self.read_bytes += chunk.len();
+        Ok(Some(chunk.to_vec()))
+    }
 }
 
 #[cfg(test)]
@@ -938,6 +1002,44 @@ mod tests {
         );
         assert_eq!(speech.pcm, vec![1, 0, 2, 0]);
         assert_eq!(speech.sample_rate, None);
+    }
+
+    #[tokio::test]
+    async fn pippen_voice_speak_stream_yields_chunks_and_defaults() {
+        let (client, handle) =
+            mock_with("200 OK", "application/octet-stream", vec![3, 0, 4, 0, 5, 0]).await;
+        let mut stream = client
+            .pippen_voice_speak_stream("Hello there.", false)
+            .await
+            .unwrap();
+        assert_eq!(stream.sample_rate, 24_000);
+        assert_eq!(stream.channels, 1);
+        let mut all = Vec::new();
+        while let Some(chunk) = stream.next_chunk().await.unwrap() {
+            all.extend_from_slice(&chunk);
+        }
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/pippen-voice/speak",
+            Some(json!({ "text": "Hello there." })),
+        );
+        assert_eq!(all, vec![3, 0, 4, 0, 5, 0]);
+
+        let (client, handle) = mock_with("200 OK", "application/octet-stream", vec![7, 0]).await;
+        let mut queued = client
+            .pippen_voice_speak_stream("Next part.", true)
+            .await
+            .unwrap();
+        let mut all_q = Vec::new();
+        while let Some(chunk) = queued.next_chunk().await.unwrap() {
+            all_q.extend_from_slice(&chunk);
+        }
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/pippen-voice/speak",
+            Some(json!({ "text": "Next part.", "queue": true })),
+        );
+        assert_eq!(all_q, vec![7, 0]);
     }
 
     #[tokio::test]

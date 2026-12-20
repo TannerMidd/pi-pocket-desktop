@@ -22,6 +22,7 @@ pub use settings_ws::{SettingsSection, SettingsWorkspaceState, is_workspace_moda
 use crate::worker::{BackendCommand, BackendEvent};
 
 mod agy;
+mod assistant;
 mod composer;
 mod design;
 mod design_tools;
@@ -73,6 +74,7 @@ pub use agy::{
     AGY_CUSTOM, AGY_SETTINGS_SLUG, AgyDefaultsState, AgyInvalidField, AgyRunViewerState,
     agy_has_baked_effort, agy_model_groups, merge_agy_steps_response,
 };
+pub use assistant::{AssistantPhase, AssistantState, HoldSource, assistant_enabled, pip_available};
 #[cfg(test)]
 pub(crate) use composer::broken_pastes;
 pub use composer::{
@@ -871,6 +873,8 @@ pub struct DesktopState {
     // ── end of pip_voice lane header ──
     /// Native Hush dictation state and status (P-148). Boxed to keep `DesktopState` compact.
     pub dictation: Box<DictationState>,
+    /// Native Voice Assistant mode and Pippen voice state. Boxed to keep `DesktopState` compact.
+    pub assistant: Box<AssistantState>,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -1284,6 +1288,7 @@ impl DesktopState {
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
             dictation: Box::default(),
+            assistant: Box::default(),
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1507,6 +1512,12 @@ impl DesktopState {
         // ── lane: pip_voice ───────────────────────────────────────────────
         //    pip_voice: add new items at the end of this lane.
         // ── end of pip_voice lane header ──
+        self.app.assistant_mode = prefs.assistant_mode;
+        self.app.assistant_speak = prefs.assistant_speak;
+        self.app.assistant_shortcut = prefs
+            .assistant_shortcut
+            .clone()
+            .filter(pp_state::AssistantShortcut::is_valid);
         // ── lane: notify ──────────────────────────────────────────────────
         //    notify: add new items at the end of this lane.
         // ── end of notify lane header ──
@@ -1788,6 +1799,9 @@ impl DesktopState {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            assistant_mode: self.app.assistant_mode,
+            assistant_speak: self.app.assistant_speak,
+            assistant_shortcut: self.app.assistant_shortcut.clone(),
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -2060,6 +2074,14 @@ impl DesktopState {
         self.view_cache.stale.clear();
         self.stop_dictation(true);
         self.dictation.hush_status = None;
+        self.close_assistant();
+        self.assistant.pippen_status = None;
+        self.hush_ui.pippen_status = None;
+        self.hush_ui.pippen_loading = false;
+        self.hush_ui.pippen_busy = false;
+        self.hush_ui.pippen_error = None;
+        self.hush_ui.pippen_confirm_remove = false;
+        self.hush_ui.assistant_setup = None;
         self.overlay = None;
         self.decoded_images.clear();
         self.image_requests_inflight.clear();

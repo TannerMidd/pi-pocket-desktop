@@ -1324,7 +1324,10 @@ mod tests {
         assert!(!crate::app_state::mentions_files(&edit));
         edit.insert("\n@src/public.rs");
         assert!(crate::app_state::mentions_files(&edit));
-        assert_eq!(super::find_at_token_at_caret(&edit).unwrap().1, "src/public.rs");
+        assert_eq!(
+            super::find_at_token_at_caret(&edit).unwrap().1,
+            "src/public.rs"
+        );
     }
 
     #[test]

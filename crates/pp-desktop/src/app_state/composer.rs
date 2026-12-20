@@ -193,7 +193,13 @@ impl Draft {
                 last = r.end;
                 true
             });
-            Some((id, Self { text, quotes: ranges }))
+            Some((
+                id,
+                Self {
+                    text,
+                    quotes: ranges,
+                },
+            ))
         })
     }
 
@@ -238,7 +244,10 @@ impl ScopedDrafts {
     pub(super) fn export(&self) -> HashMap<PersonScope, (DraftTexts, DraftQuotes)> {
         let mut out = HashMap::new();
         for (scope, draft) in &self.entries {
-            draft.export(scope.conversation_id, out.entry(scope.person_scope()).or_default());
+            draft.export(
+                scope.conversation_id,
+                out.entry(scope.person_scope()).or_default(),
+            );
         }
         out
     }
@@ -479,7 +488,9 @@ pub(crate) fn mentions_files(edit: &TextEdit) -> bool {
     }) {
         return true;
     }
-    let mut tokens = edit.text.lines()
+    let mut tokens = edit
+        .text
+        .lines()
         .filter(|line| !quoted_line(line))
         .flat_map(str::split_whitespace);
     tokens.any(|token| {
@@ -827,7 +838,8 @@ impl DesktopState {
                     && (prev.contains("[Pasted text #") != next.contains("[Pasted text #")
                         || prev.split_whitespace().count() != next.split_whitespace().count()))
         };
-        let quotes = if self.app.active_session == Some(conv_id) && self.composer_edit.text == text {
+        let quotes = if self.app.active_session == Some(conv_id) && self.composer_edit.text == text
+        {
             inline_quotes(&self.composer_edit).collect()
         } else {
             Vec::new()
@@ -1341,7 +1353,12 @@ impl DesktopState {
             {
                 text.push_str("\n\n");
                 let shift = text.len();
-                ranges.extend(existing.quotes.iter().map(|r| r.start + shift..r.end + shift));
+                ranges.extend(
+                    existing
+                        .quotes
+                        .iter()
+                        .map(|r| r.start + shift..r.end + shift),
+                );
                 text.push_str(&existing.text);
             }
             self.set_draft_for(conv_id, text);
