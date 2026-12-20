@@ -87,28 +87,28 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Alpha, version `v0.1.0-alpha.9`. Eight pre-releases are published: `v0.1.0-alpha.1`, `v0.1.0-alpha.2`, `v0.1.0-alpha.3`, `v0.1.0-alpha.4`, `v0.1.0-alpha.5`, `v0.1.0-alpha.6`, `v0.1.0-alpha.7`, and `v0.1.0-alpha.8`.
+Current pre-release: [v0.1.0-alpha.9](https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.1.0-alpha.9).
 
 Linux x86_64 is tested live. An isolated test showed an in-app update from the published `v0.1.0-alpha.2` AppImage to `v0.1.0-alpha.3` on Linux. One person ran `v0.1.0-alpha.2` on a Windows 10 work PC: it installed, drew its window, connected to a remote server, and streamed. The macOS and Windows builds pass their tests on CI. Not tested: the Windows taskbar icon (alpha.3 adds one), the macOS `.dmg`, updates on Windows and macOS, Smart App Control, real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 
-Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-19 on `v0.1.0-alpha.4`, commit `a9368a6`): **96 %**. It is counted from a list of the web app's features taken from its code (478 measured features); a partial feature counts half. Defects are not in the figure.
+**Feature parity: 97 %** for Desktop `v0.1.0-alpha.9` (`b835e26`) against the Pi Pocket `0.36.7` web app (`0505ffc9`). Of 478 features checked in the source, 455 are full, 20 are partial and 3 are missing. Partial features count half: 465 / 478, rounded down. Two more features await live checks. This measures feature coverage, not the absence of defects.
 
 | Area | Parity |
 |---|---:|
 | Models and providers | 100 % |
-| Inspector panels | 100 % |
 | App shell, launcher, shortcuts | 100 % |
+| Inspector panels | 98 % |
 | Composer | 98 % |
 | Transcript and approvals | 98 % |
 | Settings, account, people | 97 % |
 | Linked sessions and agents | 97 % |
 | Sessions and sidebar | 96 % |
+| Looks and themes | 95 % |
 | Extensions | 93 % |
-| Looks and themes | 90 % |
-| Design canvas | 86 % |
-| Voice | 50 % |
+| Voice | 91 % |
+| Design canvas | 76 % |
 
-The table describes alpha.4. Alpha.9 adds Assistant mode, Pippen voice setup in Pocket Models, and spoken replies. Interactive HTML and Design previews, browser-side Design editing, "Open in new tab", and third-party JavaScript extension UI still require the web app. Changes since the count and the measurement method: [docs/parity.md](docs/parity.md).
+Alpha.9 adds Assistant mode, Pippen setup and spoken replies. Use the web app to replay a spoken reply, run interactive HTML, edit a rendered Design page, open a session in a new tab or use third-party JavaScript interfaces. [See the counts, remaining gaps and method](docs/parity.md).
 
 Report defects in an [issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
 
