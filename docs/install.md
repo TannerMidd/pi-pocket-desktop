@@ -1,6 +1,6 @@
 # Install
 
-Download your platform's file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each package and archive holds the app, Node.js v26.13.1, and Pi Pocket server 0.36.4. Each also holds `LICENSE` (MIT) and `THIRD-PARTY-NOTICES`, the licences of the fonts, libraries and Node.js that it ships; `install.sh` puts both in `~/.local/share/pi-pocket-desktop/`.
+Download your platform's file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each package and archive holds the app, Node.js v26.15.1, and Pi Pocket server 0.36.4. Each also holds `LICENSE` (MIT) and `THIRD-PARTY-NOTICES`, the licences of the fonts, libraries and Node.js that it ships; `install.sh` puts both in `~/.local/share/pi-pocket-desktop/`.
 
 > [!IMPORTANT]
 > The app uses the same data folder as Pi Pocket: `~/.pi-pocket` (`%USERPROFILE%\.pi-pocket` on Windows). Make a copy of that folder before the first start.
@@ -60,6 +60,8 @@ pi-pocket-desktop
 ```
 
 `install.sh` needs no root access. It puts the app in `~/.local/bin`, Node.js and the server in `~/.local/share/pi-pocket-desktop/`, and an icon and a menu entry in `~/.local/share/`. `./install.sh --help` lists its options.
+
+To replace an older managed Node.js on Linux x86_64, quit the app and run `./install.sh` from the new, verified archive. Do not use `--skip-node`. Use `./install.sh --skip-server` to keep the managed server unchanged. Copying only the desktop binary does not update an existing Node.js runtime. The installer does not update system Node.js.
 
 ## macOS
 

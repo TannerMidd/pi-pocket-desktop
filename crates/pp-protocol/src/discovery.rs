@@ -18,19 +18,19 @@ pub const NODE_DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const NODE_DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Maximum size accepted for the managed Node.js archive before SHA-256 verification (X-264).
 pub const MAX_NODE_ARCHIVE_BYTES: usize = 200 * 1024 * 1024;
-pub const BUNDLED_NODE_VERSION: &str = "26.13.1";
+pub const BUNDLED_NODE_VERSION: &str = "26.15.1";
 pub const BUNDLED_NODE_SHA256_LINUX_X64: &str =
-    "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864";
+    "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae";
 pub const BUNDLED_NODE_SHA256_LINUX_ARM64: &str =
-    "89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd";
+    "47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420";
 pub const BUNDLED_NODE_SHA256_DARWIN_ARM64: &str =
-    "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735";
+    "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515";
 pub const BUNDLED_NODE_SHA256_DARWIN_X64: &str =
-    "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f";
+    "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32";
 pub const BUNDLED_NODE_SHA256_WIN_X64: &str =
-    "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7";
+    "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e";
 pub const BUNDLED_NODE_SHA256_WIN_ARM64: &str =
-    "181ebe431b90787113a9e4fc80d38ce86d37888a353a0386de44d2872e48cb97";
+    "41319cc1ed09ff2ec785fcc23343867d03e9479c5ebed3546a7fa50fb220729a";
 
 pub type DiscoveryError = ProtocolError;
 
@@ -1250,7 +1250,7 @@ async fn download_node_archive_with(
 /// If [`locate_node_runtime`] already finds a bundled, managed, or compatible system `node`,
 /// its path is returned immediately. Otherwise on supported platforms (Linux `x86_64`/`aarch64`,
 /// macOS `aarch64`/`x86_64`, Windows `x86_64`/`aarch64`), downloads the pinned official Node.js
-/// `v26.13.1` archive, verifies its SHA-256 checksum, extracts it atomically into
+/// `v26.15.1` archive, verifies its SHA-256 checksum, extracts it atomically into
 /// [`managed_node_dir`], and returns the managed `node` executable path.
 pub async fn ensure_node_installed<F>(on_progress: F) -> Result<PathBuf, DiscoveryError>
 where
@@ -1355,7 +1355,7 @@ where
 /// Ensures a Pi Pocket server runtime is installed and ready to run.
 ///
 /// Ensures a usable Node.js runtime is available first via [`ensure_node_installed`] (downloading
-/// pinned Node.js `v26.13.1` automatically on Linux if needed). If an explicit `dev_repo_hint`
+/// pinned Node.js `v26.15.1` automatically on Linux if needed). If an explicit `dev_repo_hint`
 /// (`--dev-repo` or `PI_POCKET_REPO`) points to a valid checkout, that checkout is returned
 /// immediately. Otherwise, if an existing server runtime is already found via
 /// [`locate_server_runtime`] (without any dev checkout fallback), it is returned immediately,
@@ -2633,42 +2633,42 @@ mod tests {
             (
                 "linux",
                 "x86_64",
-                "node-v26.13.1-linux-x64.tar.xz",
+                "node-v26.15.1-linux-x64.tar.xz",
                 NodeArchiveFormat::TarXz,
                 BUNDLED_NODE_SHA256_LINUX_X64,
             ),
             (
                 "linux",
                 "aarch64",
-                "node-v26.13.1-linux-arm64.tar.xz",
+                "node-v26.15.1-linux-arm64.tar.xz",
                 NodeArchiveFormat::TarXz,
                 BUNDLED_NODE_SHA256_LINUX_ARM64,
             ),
             (
                 "macos",
                 "aarch64",
-                "node-v26.13.1-darwin-arm64.tar.gz",
+                "node-v26.15.1-darwin-arm64.tar.gz",
                 NodeArchiveFormat::TarGz,
                 BUNDLED_NODE_SHA256_DARWIN_ARM64,
             ),
             (
                 "macos",
                 "x86_64",
-                "node-v26.13.1-darwin-x64.tar.gz",
+                "node-v26.15.1-darwin-x64.tar.gz",
                 NodeArchiveFormat::TarGz,
                 BUNDLED_NODE_SHA256_DARWIN_X64,
             ),
             (
                 "windows",
                 "x86_64",
-                "node-v26.13.1-win-x64.zip",
+                "node-v26.15.1-win-x64.zip",
                 NodeArchiveFormat::Zip,
                 BUNDLED_NODE_SHA256_WIN_X64,
             ),
             (
                 "windows",
                 "aarch64",
-                "node-v26.13.1-win-arm64.zip",
+                "node-v26.15.1-win-arm64.zip",
                 NodeArchiveFormat::Zip,
                 BUNDLED_NODE_SHA256_WIN_ARM64,
             ),
@@ -2680,7 +2680,7 @@ mod tests {
             assert_eq!(target.archive_filename(), expected_file);
             assert_eq!(
                 target.download_url(),
-                format!("https://nodejs.org/dist/v26.13.1/{expected_file}")
+                format!("https://nodejs.org/dist/v26.15.1/{expected_file}")
             );
             assert_eq!(target.sha256, expected_sha);
             assert_eq!(expected_sha.len(), 64);
