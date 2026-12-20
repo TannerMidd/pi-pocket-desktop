@@ -123,6 +123,7 @@ fn done_notify(cid: u64, title: &str) -> BackendEvent {
 #[inline(never)]
 fn connected_rig() -> Rig {
     let mut r = rig();
+    r.st.app.notify_prefs.in_app_completions = true;
     let fake = Arc::new(FakeNotifier::new());
     r.st.notify = NotifyCenter::new(fake);
     r.st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {

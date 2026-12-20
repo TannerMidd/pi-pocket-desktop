@@ -29,7 +29,6 @@ impl DesktopState {
                 return visible_change;
             }
             BackendEvent::Server(ServerEvent::Notify(notify)) => {
-                // L-018, P-047: one rule for the OS notification and the notice in the app.
                 if !self.on_embedder_notify(&notify) {
                     return false;
                 }

@@ -93,7 +93,7 @@ fn toggle_setting_row(
     sheet_toggle(content, title, Some(desc), on, k, on_toggle)
 }
 
-/// Renders the per-device OS Notifications settings sheet (`ActiveModal::Notifications`).
+/// Renders the per-device Notifications settings sheet (`ActiveModal::Notifications`).
 pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let prefs = s.app.notify_prefs;
@@ -102,16 +102,32 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
         "notifications",
         &icons::PULSE,
         "Notifications",
-        Some("OS notifications on this device"),
+        Some("In-app pop-ups and OS alerts on this device"),
         None,
         k,
         &t,
     );
 
+    let completions_row = toggle_setting_row(
+        ToggleRowSpec {
+            key: "notifications-in-app-completions",
+            title: "In-app completion pop-ups",
+            desc: "Show “Pi finished”, “Completed” and “Outcome unclear” in the app",
+            on: prefs.in_app_completions,
+            dimmed: false,
+        },
+        k,
+        &t,
+        |st: &mut DesktopState| {
+            st.app.notify_prefs.in_app_completions = !st.app.notify_prefs.in_app_completions;
+            st.save_prefs();
+        },
+    );
+
     let master_row = toggle_setting_row(
         ToggleRowSpec {
             key: "notifications-enabled",
-            title: "Notifications on this device",
+            title: "OS notifications on this device",
             desc: "Show OS alerts when this window is not in focus",
             on: prefs.enabled,
             dimmed: false,
@@ -258,6 +274,7 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
         .min_w(0.0)
         .padding(28.0)
         .gap(18.0)
+        .child(completions_row)
         .child(master_row)
         .child(
             text("Notify me about")
@@ -268,7 +285,7 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
 
     if dimmed {
         body_inner = body_inner.child(
-            text("Nothing is sent until notifications on this device are on.")
+            text("OS alerts are off. In-app pop-ups work independently.")
                 .key("notifications-idle-note")
                 .font(k.ty.small)
                 .color(t.muted)
@@ -542,7 +559,11 @@ mod b221c_tests {
 
         let expected_controls = [
             ("notifications-close", "Close"),
-            ("notifications-enabled", "Notifications on this device"),
+            (
+                "notifications-in-app-completions",
+                "In-app completion pop-ups",
+            ),
+            ("notifications-enabled", "OS notifications on this device"),
             ("notifications-kind-done", "Pi finished"),
             ("notifications-kind-approval", "Approvals"),
             ("notifications-kind-limit", "Waiting to retry"),
@@ -639,7 +660,10 @@ mod b221c_tests {
         press_key(&mut rt, Key::Enter, &mut clock);
         assert!(!rt.state.app.notify_prefs.enabled);
 
+        assert!(!rt.state.app.notify_prefs.in_app_completions);
+        focus_and_press(&mut rt, "notifications-in-app-completions", &mut clock);
         let saved: LocalPrefs = rt.state.to_local_prefs();
+        assert!(saved.notify.in_app_completions);
         assert!(!saved.notify.done);
         assert!(!saved.notify.enabled);
         check_hydrated_prefs(saved);

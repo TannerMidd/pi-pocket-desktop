@@ -1,12 +1,12 @@
 //! Floating notices (toasts): undo, hover, dismiss, and expiry; and the OS notifications of the
-//! server's `embedder-notify` events, which follow the same rule (L-018, P-047).
+//! server's `embedder-notify` events.
 
 use pp_protocol::types::{ConversationId, EmbedderNotifyEvent, NoticeLink};
 use pp_state::{AppAction, InspectorTab, PeopleTab};
 use rune::{Tx, WakeKey};
 
 use super::DesktopState;
-use crate::notify::{ClickTarget, NotifyClick, NotifyEvent};
+use crate::notify::{ClickTarget, NotifyClick, NotifyEvent, is_informational_completion};
 use crate::ui::topbar::notices::{is_dismiss_notice, is_mark_read_notice};
 use crate::worker::BackendCommand;
 
@@ -187,18 +187,15 @@ impl DesktopState {
         }
     }
 
-    /// Runs an `embedder-notify` event through the rules of the OS notifications, and posts it
-    /// when they allow (P-047). Returns whether it is news: only then does the reducer show it as
-    /// a notice. An event of an archived session, or about something that happened before this
-    /// app first connected to the server, shows nowhere (L-018).
+    /// Process the OS notification first, then decide whether to queue an in-app notice.
     pub(crate) fn on_embedder_notify(&mut self, notify: &EmbedderNotifyEvent) -> bool {
         self.sync_notify_clock();
         let local = pp_state::priority::local_now_ms();
         let now = self.app.seen_clock.server_now(local).unwrap_or(local);
         let event = NotifyEvent::from_embedder(notify, now).with_sessions(&self.app.sessions);
-        self.notify
-            .handle(&event, self.window_focused, &self.app.notify_prefs)
-            .is_news()
+        let prefs = &self.app.notify_prefs;
+        let verdict = self.notify.handle(&event, self.window_focused, prefs);
+        verdict.is_news() && (prefs.in_app_completions || !is_informational_completion(notify))
     }
 
     /// The OS notifications follow the server clock of the session list: they start at the first

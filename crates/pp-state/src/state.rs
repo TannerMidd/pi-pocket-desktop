@@ -881,7 +881,7 @@ pub struct AppState {
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
-    /// Per-device OS notification settings (`LocalPrefs::notify`, P-165).
+    /// Per-device notification settings (`LocalPrefs::notify`).
     pub notify_prefs: crate::prefs::NotifyPrefs,
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.

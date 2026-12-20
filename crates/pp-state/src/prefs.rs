@@ -714,12 +714,14 @@ where
         .unwrap_or_default())
 }
 
-/// Per-device OS notification settings (`web/notify.js`, P-165, owner decision A6).
-/// Every switch defaults to `true`, matching `pi-pocket/src/server/push.ts` `DEFAULT_PREFS`.
+/// Per-device notifications. Only the OS switches follow the server's all-on defaults.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifyPrefs {
-    /// Master switch: "Notifications on this device".
+    /// Independent of the OS switches, including on upgrades from older profiles.
+    #[serde(default)]
+    pub in_app_completions: bool,
+    /// Master switch for OS alerts.
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// "Pi finished": runs you took part in.
@@ -745,6 +747,7 @@ pub struct NotifyPrefs {
 impl Default for NotifyPrefs {
     fn default() -> Self {
         Self {
+            in_app_completions: false,
             enabled: true,
             done: true,
             approval: true,
@@ -979,7 +982,7 @@ pub struct LocalPrefs {
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
-    /// Per-device OS notification settings (P-165, owner decision A6).
+    /// Per-device notification settings.
     #[serde(default)]
     pub notify: NotifyPrefs,
     // ── lane: protocol ────────────────────────────────────────────────
@@ -2139,7 +2142,7 @@ mod tests {
     }
 
     #[test]
-    fn b2_21c_prefs_default_all_on_and_old_file_loads() {
+    fn b2_21c_prefs_default_os_on_in_app_completions_off_and_old_file_loads() {
         let dir = std::env::temp_dir().join(format!("pp-prefs-b221c-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("prefs.json");
@@ -2147,6 +2150,7 @@ mod tests {
         // Defaults: master switch and all 6 kinds on (`src/server/push.ts:34`).
         let defaults = LocalPrefs::default();
         assert_eq!(defaults.notify, NotifyPrefs::default());
+        assert!(!defaults.notify.in_app_completions);
         assert!(defaults.notify.enabled);
         assert!(defaults.notify.done);
         assert!(defaults.notify.approval);
@@ -2171,15 +2175,16 @@ mod tests {
             );
         }
 
-        // An old prefs.json without `notify` loads with every switch on and writes no .bak.
+        // An old prefs.json without `notify` uses the defaults and writes no .bak.
         fs::write(&path, br#"{"themeId":"gruvbox"}"#).unwrap();
         let from_old = LocalPrefs::load_from(&path);
         assert_eq!(from_old.notify, NotifyPrefs::default());
         assert!(!dir.join("prefs.json.bak").exists());
 
-        // A partial `notify` object keeps omitted fields on.
+        // Existing OS choices do not opt a person into completion pop-ups.
         fs::write(&path, br#"{"notify":{"done":false,"mention":false}}"#).unwrap();
         let partial = LocalPrefs::load_from(&path);
+        assert!(!partial.notify.in_app_completions);
         assert!(partial.notify.enabled);
         assert!(!partial.notify.done);
         assert!(partial.notify.approval);
@@ -2192,6 +2197,7 @@ mod tests {
         // Round-trip save/load preserves non-default settings.
         let custom = LocalPrefs {
             notify: NotifyPrefs {
+                in_app_completions: true,
                 enabled: false,
                 done: false,
                 approval: true,

@@ -529,7 +529,7 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
         &mut rows,
         "notifications",
         "Notifications",
-        "OS notification alerts on this device",
+        "In-app completion pop-ups & OS alerts",
     );
     if access.relay_available {
         rows.push(MenuRowSpec::Relay {

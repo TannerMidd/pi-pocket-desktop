@@ -178,7 +178,7 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
     ParityActionSpec {
         id: "notifications",
         title: "Notifications",
-        subtitle: "OS alerts for approvals, finished runs, mentions & chat",
+        subtitle: "In-app completion pop-ups and OS alerts",
         badge: "Alerts",
         owner_only: false,
     },
