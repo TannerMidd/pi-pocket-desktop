@@ -95,6 +95,12 @@ pub(crate) fn handle_settings_workspace_escape(st: &mut DesktopState, tx: &mut T
         return false;
     }
     let section = section_for_modal(st, modal_variant);
+    if section == SettingsSection::Assistant && st.settings_ws.recording_assistant_shortcut {
+        st.settings_ws.recording_assistant_shortcut = false;
+        st.settings_ws.shortcut_status = None;
+        tx.focus("settings-assistant-shortcut", true);
+        return true;
+    }
     if section == SettingsSection::Models && st.settings_ws.default_model_open {
         st.settings_ws.default_model_open = false;
         st.settings_ws.default_model_filter.clear();
@@ -148,6 +154,10 @@ fn select_section(st: &mut DesktopState, section: SettingsSection) {
     if section != SettingsSection::Models {
         st.settings_ws.default_model_open = false;
         st.settings_ws.default_model_filter.clear();
+    }
+    if section != SettingsSection::Assistant {
+        st.settings_ws.recording_assistant_shortcut = false;
+        st.settings_ws.shortcut_status = None;
     }
     let server_section = matches!(section, SettingsSection::Models | SettingsSection::Runtime);
     let previous_server = previous_section.is_some_and(|previous| {
@@ -237,12 +247,32 @@ fn runtime_summary(s: &DesktopState) -> String {
     format!("{wait} · {guard}")
 }
 
+fn assistant_summary(s: &DesktopState) -> String {
+    if !crate::app_state::pip_available(s) {
+        return "Needs PiP".to_string();
+    }
+    if !s.app.assistant_mode {
+        return "Off".to_string();
+    }
+    let platform = crate::assistant_shortcut::host_key_platform();
+    let sc = crate::assistant_shortcut::shortcut_text(
+        &s.resolved_assistant_shortcut(platform),
+        platform,
+    );
+    if s.app.assistant_speak && s.assistant.pippen_ready() {
+        format!("{sc} · Spoken on")
+    } else {
+        sc
+    }
+}
+
 fn section_summary(s: &DesktopState, section: SettingsSection) -> String {
     match section {
         SettingsSection::Notifications => notifications_summary(s),
         SettingsSection::Appearance => {
-            format!("{} · {:.0}px", s.active_look_label(), s.app.font_size)
+            format!("{} · {}px", s.active_look_label(), s.app.font_size)
         }
+        SettingsSection::Assistant => assistant_summary(s),
         SettingsSection::Models => models_summary(s),
         SettingsSection::Runtime => runtime_summary(s),
     }
@@ -252,6 +282,7 @@ fn section_icon(section: SettingsSection) -> &'static rune::Icon {
     match section {
         SettingsSection::Notifications => &icons::PULSE,
         SettingsSection::Appearance => &icons::PALETTE,
+        SettingsSection::Assistant => &icons::MIC,
         SettingsSection::Models => &icons::SLIDERS,
         SettingsSection::Runtime => &icons::SHIELD,
     }
@@ -523,6 +554,7 @@ fn render_sidebar(
                                 .py(4.0),
                         )
                         .child(tabs.remove(0))
+                        .child(tabs.remove(0))
                         .child(tabs.remove(0)),
                 )
                 .child(
@@ -644,6 +676,7 @@ fn render_main(
             SettingsSection::Appearance => {
                 crate::ui::overlays::appearance::render_appearance_pane(s, k, t)
             }
+            SettingsSection::Assistant => super::settings::render_assistant_pane(s, k, t),
             SettingsSection::Models => super::settings::render_models_pane(s, k, t),
             SettingsSection::Runtime => super::settings::render_runtime_pane(s, k, t),
         }
@@ -686,12 +719,14 @@ fn render_pane_header(
         .as_deref()
         .map(|v| format!("Server · v{v}"))
         .unwrap_or_else(|| "Server".to_string());
-    let scope_line =
-        if section == SettingsSection::Notifications || section == SettingsSection::Appearance {
-            "This device".to_string()
-        } else {
-            version_line
-        };
+    let scope_line = if matches!(
+        section,
+        SettingsSection::Notifications | SettingsSection::Appearance | SettingsSection::Assistant
+    ) {
+        "This device".to_string()
+    } else {
+        version_line
+    };
     let crumb = if searching {
         format!("Search / “{}”", query.trim())
     } else {

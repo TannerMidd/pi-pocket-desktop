@@ -5,7 +5,8 @@ use pp_protocol::types::ConversationId;
 use pp_state::{ActiveModal, AppAction, InspectorTab};
 use rune::{Key, KeyEvent, KeyPlatform, Mods, PhysicalKeyCode, Tx};
 
-use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
+use crate::app_state::{DesktopState, HoldSource, Overlay, WorkspaceBoard, assistant_enabled};
+use crate::assistant_shortcut::{self, RecordKeyOutcome, ResolvedShortcut};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -718,11 +719,13 @@ fn changes_shortcut_ready(s: &DesktopState, ev: &KeyEvent, tx: &Tx, mod_key: boo
         && s.overlay.is_none()
         && s.app.active_modal.is_none()
         && !s.app.launcher_open
+        && !s.assistant.is_open()
         && s.workspace_board.is_none()
 }
 
 fn has_escape_layer(s: &DesktopState) -> bool {
-    s.app.launcher_open
+    s.assistant.is_open()
+        || s.app.launcher_open
         || s.overlay.is_some()
         || s.app.active_modal.is_some()
         || s.pip_float.open
@@ -827,7 +830,7 @@ fn dispatch_bubble_entry(
         }
         ShortcutId::AltPeeks if alt_only => {
             if alt_key == Some('p') {
-                s.open_inspector(InspectorTab::Peeks);
+                s.toggle_peeks();
                 return true;
             }
             false
@@ -901,6 +904,10 @@ fn dispatch_bubble_entry(
             false
         }
         ShortcutId::CloseOpen if matches!(ev.key, Key::Escape) => {
+            if s.assistant.is_open() {
+                s.close_assistant();
+                return true;
+            }
             if s.app.launcher_open {
                 s.close_launcher(false);
                 return true;
@@ -999,6 +1006,7 @@ fn dispatch_bubble_entry(
                 && s.overlay.is_none()
                 && s.app.active_modal.is_none()
                 && !s.app.launcher_open
+                && !s.assistant.is_open()
                 && s.workspace_board.is_none() =>
         {
             if let Key::Text(c) = &ev.key
@@ -1021,6 +1029,7 @@ fn dispatch_bubble_entry(
                 && !tx.text_focused()
                 && matches!(&ev.key, Key::Text(c) if c == "?")
                 && !s.app.launcher_open
+                && !s.assistant.is_open()
                 && s.overlay.is_none()
                 && s.app.active_modal.is_none() =>
         {
@@ -1031,7 +1040,108 @@ fn dispatch_bubble_entry(
     }
 }
 
+fn handle_assistant_shortcut_recording(
+    s: &mut DesktopState,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+) -> Option<bool> {
+    if !s.settings_ws.recording_assistant_shortcut {
+        return None;
+    }
+    let workspace_on_top = s
+        .app
+        .active_modal
+        .is_some_and(crate::app_state::is_workspace_modal)
+        && !s.app.launcher_open
+        && s.overlay.is_none()
+        && !s.assistant.is_open();
+    if !workspace_on_top {
+        s.settings_ws.recording_assistant_shortcut = false;
+        return None;
+    }
+    if ev.key == Key::Tab && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd {
+        s.settings_ws.recording_assistant_shortcut = false;
+        return Some(false);
+    }
+    let platform = tx.key_platform();
+    match assistant_shortcut::record_key(ev, tx, platform) {
+        RecordKeyOutcome::Pending => Some(true),
+        RecordKeyOutcome::Cancel => {
+            s.settings_ws.recording_assistant_shortcut = false;
+            s.settings_ws.shortcut_status = None;
+            Some(true)
+        }
+        RecordKeyOutcome::Refused(reason) => {
+            s.settings_ws.shortcut_status = Some((reason, true));
+            Some(true)
+        }
+        RecordKeyOutcome::Accepted(shortcut) => {
+            s.settings_ws.recording_assistant_shortcut = false;
+            let resolved = ResolvedShortcut::from_custom(&shortcut);
+            let label = assistant_shortcut::shortcut_text(&resolved, platform);
+            s.app.assistant_shortcut = Some(shortcut);
+            s.settings_ws.shortcut_status = Some((format!("Saved: {label}"), false));
+            s.save_prefs();
+            Some(true)
+        }
+    }
+}
+
+fn handle_assistant_key_down(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let platform = tx.key_platform();
+    let sc = s.resolved_assistant_shortcut(platform);
+    let alt_graph = tx.key_modifier_state().alt_graph();
+    if s.assistant.hold_source == Some(HoldSource::Key)
+        && !assistant_shortcut::modifiers_held(ev.mods, alt_graph, &sc, platform)
+    {
+        s.release_assistant_hold(Some(HoldSource::Key));
+    }
+    if let Some(code) = assistant_shortcut::event_code(ev, tx)
+        && s.assistant.pressed_code.as_deref() == Some(code.as_str())
+        && tx.key_repeat()
+    {
+        return true;
+    }
+    if assistant_shortcut::matches_shortcut(ev, tx, &sc, platform) && assistant_enabled(s) {
+        if !tx.key_repeat() {
+            s.assistant.pressed_code = assistant_shortcut::event_code(ev, tx);
+            s.start_assistant_hold(HoldSource::Key);
+        }
+        return true;
+    }
+    if s.assistant.is_open() && matches!(ev.key, Key::Escape) && ev.mods == Mods::NONE {
+        s.close_assistant();
+        return true;
+    }
+    false
+}
+
+pub(crate) fn on_key_up_capture(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let platform = tx.key_platform();
+    let sc = s.resolved_assistant_shortcut(platform);
+    let mut handled = false;
+    if s.assistant.hold_source == Some(HoldSource::Key)
+        && assistant_shortcut::releases_shortcut(ev, tx, &sc, platform)
+    {
+        s.release_assistant_hold(Some(HoldSource::Key));
+        handled = true;
+    }
+    if let Some(code) = assistant_shortcut::event_code(ev, tx)
+        && s.assistant.pressed_code.as_deref() == Some(code.as_str())
+    {
+        s.assistant.pressed_code = None;
+        handled = true;
+    }
+    handled
+}
+
 pub(crate) fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(handled) = handle_assistant_shortcut_recording(s, ev, tx) {
+        return handled;
+    }
+    if handle_assistant_key_down(s, ev, tx) {
+        return true;
+    }
     for entry in SHORTCUT_TABLE {
         if matches!(
             entry.phase,
@@ -1094,6 +1204,7 @@ pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && !ev.mods.alt
         && !ev.mods.ctrl
         && !s.app.launcher_open
+        && !s.assistant.is_open()
         && s.overlay.is_none()
         && s.app.active_modal.is_none()
     {
@@ -1954,5 +2065,133 @@ mod b225c_tests {
             row_text.contains("Start or stop dictation") && row_text.contains("Alt V"),
             "P-148: unexpected shortcut row text: {row_text:?}"
         );
+    }
+
+    #[test]
+    fn assistant_hold_to_talk_shortcut_press_release_and_escape() {
+        use crate::app_state::AssistantPhase;
+        use pp_protocol::types::HushStatus;
+        use rune::{KeyPlatform, PhysicalKeyCode};
+
+        let cases = [
+            (KeyPlatform::Linux, Mods::ALT),
+            (KeyPlatform::Mac, Mods::ALT),
+            (
+                KeyPlatform::Windows,
+                Mods {
+                    ctrl: true,
+                    shift: true,
+                    ..Mods::NONE
+                },
+            ),
+        ];
+
+        for (platform, default_mods) in cases {
+            let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+            let mut rt =
+                build_app(demo_cfg("chat")).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+            rt.set_key_platform(platform);
+            let mut clock = 0.0;
+            rt.update(|s, _| {
+                s.cmd_tx = Some(tx);
+                s.app.demo_mode = false;
+                s.app.user.role = "owner".into();
+                s.app.server_meta.pip = true;
+                let mut hush = HushStatus::default();
+                hush.model.state = "ready".into();
+                s.on_hush_status_loaded(hush);
+            });
+            step_frames(&mut rt, &mut clock, 3);
+            while rx.try_recv().is_ok() {}
+
+            // Shortcuts sheet renders dynamic Assistant mode row.
+            rt.update(|s, _| s.open_overlay(Overlay::Shortcuts));
+            step_frames(&mut rt, &mut clock, 3);
+            assert!(
+                has_live_key(&rt, "shortcut-row-assistant-hold"),
+                "{platform:?}: Shortcuts sheet must show Assistant hold-to-talk row"
+            );
+            rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::NONE,
+            });
+            step_frames(&mut rt, &mut clock, 2);
+
+            // On Windows, Alt+Space belongs to the window menu and must not open Assistant mode.
+            if platform == KeyPlatform::Windows {
+                rt.key_with(
+                    KeyEvent {
+                        key: Key::Text(" ".into()),
+                        mods: Mods::ALT,
+                    },
+                    PhysicalKeyCode::Space,
+                    Some(' '),
+                );
+                step_frames(&mut rt, &mut clock, 2);
+                assert_eq!(
+                    rt.state.assistant.phase,
+                    AssistantPhase::Closed,
+                    "Windows: Alt+Space must not open Assistant mode"
+                );
+            }
+
+            // Press the platform default hold-to-talk shortcut -> opens Assistant mode and listens.
+            rt.key_with(
+                KeyEvent {
+                    key: Key::Text(" ".into()),
+                    mods: default_mods,
+                },
+                PhysicalKeyCode::Space,
+                Some(' '),
+            );
+            step_frames(&mut rt, &mut clock, 2);
+            assert_eq!(
+                rt.state.assistant.phase,
+                AssistantPhase::Listening,
+                "{platform:?}: hold-to-talk shortcut must enter Listening"
+            );
+            let cmds: Vec<BackendCommand> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            assert!(
+                cmds.iter()
+                    .any(|c| matches!(c, BackendCommand::StartDictation { .. })),
+                "{platform:?}: Hold-to-talk keydown must start Hush dictation: {cmds:?}"
+            );
+
+            // Key-up releases the hold and transitions to Transcribing.
+            rt.key_up(KeyEvent {
+                key: Key::Text(" ".into()),
+                mods: default_mods,
+            });
+            step_frames(&mut rt, &mut clock, 2);
+            assert_eq!(
+                rt.state.assistant.phase,
+                AssistantPhase::Transcribing,
+                "{platform:?}: key-up must transition to Transcribing"
+            );
+
+            // Escape closes Assistant mode cleanly.
+            rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::NONE,
+            });
+            step_frames(&mut rt, &mut clock, 2);
+            assert_eq!(rt.state.assistant.phase, AssistantPhase::Closed);
+
+            // Non-owner cannot open Assistant mode with the hold-to-talk shortcut.
+            rt.update(|s, _| {
+                s.app.user.role = "viewer".into();
+                s.app.server_meta.pip = false;
+            });
+            rt.key_with(
+                KeyEvent {
+                    key: Key::Text(" ".into()),
+                    mods: default_mods,
+                },
+                PhysicalKeyCode::Space,
+                Some(' '),
+            );
+            step_frames(&mut rt, &mut clock, 2);
+            assert_eq!(rt.state.assistant.phase, AssistantPhase::Closed);
+        }
     }
 }

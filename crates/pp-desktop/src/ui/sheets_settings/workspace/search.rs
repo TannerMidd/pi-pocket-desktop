@@ -89,6 +89,10 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
             "appearance reading look palette font layout motion device",
         ),
         category_entry(
+            SettingsSection::Assistant,
+            "assistant voice speech pippen hush shortcut hold to talk spoken replies device",
+        ),
+        category_entry(
             SettingsSection::Models,
             "models default auto-compact auto compact classifier subagents server",
         ),
@@ -202,8 +206,8 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
     out.push(SearchEntry::new(
         SettingsSection::Appearance,
         "Font Size",
-        "Base reading scale for transcripts and chrome (11px–20px).",
-        "font size scale reading text zoom 11 20",
+        "Conversation only · 10–32 px in half-pixel steps",
+        "font size scale reading text zoom transcript 10 13 15 17 20 32",
         "appearance-font-inc",
     ));
     out.push(SearchEntry::new(
@@ -399,6 +403,59 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
         "message box buttons composer order hide show reset",
         "appearance-composer-toggle-core-plan",
     ));
+    out.push(SearchEntry::new(
+        SettingsSection::Appearance,
+        "Top bar buttons",
+        "Choose which session tools appear beside the title and in More.",
+        "layout topbar order hide show reset files changes browser people",
+        "appearance-topbar-toggle-core-subagents",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Appearance,
+        "Places",
+        "Arrange the shortcuts in Tools and the session menu.",
+        "layout places shortcuts order hide show reset launcher branch chat",
+        "appearance-places-toggle-core-files",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Appearance,
+        "Under Pi’s answers",
+        "Choose the time and actions shown under each answer.",
+        "layout reply actions order hide show reset react discuss pin copy",
+        "appearance-reply-toggle-core-time",
+    ));
+
+    // Assistant & Voice (device-local).
+    out.push(SearchEntry::new(
+        SettingsSection::Assistant,
+        "Assistant mode",
+        "Talk to PiP with the hold-to-talk shortcut or the Assistant overlay.",
+        "assistant mode voice pip hold to talk mic",
+        "settings-assistant-mode",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Assistant,
+        "Hold-to-talk shortcut",
+        "Custom key chord to hold anywhere in the app and speak to PiP.",
+        "shortcut hotkey keybinding hold to talk voice assistant",
+        "settings-assistant-shortcut",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Assistant,
+        "Spoken replies",
+        "Read PiP's replies aloud using Pippen voice on this server.",
+        "spoken replies tts pippen voice speech audio",
+        "settings-assistant-speak",
+    ));
+    if crate::ui::boards::can_steer(s) {
+        out.push(SearchEntry::new(
+            SettingsSection::Assistant,
+            "Pocket Models voice setup",
+            "Set up Hush dictation and Pippen voice on this server.",
+            "pocket models hush pippen voice dictation setup",
+            "settings-assistant-setup",
+        ));
+    }
 
     // Auto-Compact & Models (server; feature gates and real data).
     if server_feature_available(s, ServerFeature::ModelAutoCompact) {

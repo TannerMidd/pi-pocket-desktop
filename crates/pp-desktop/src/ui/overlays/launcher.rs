@@ -1,4 +1,4 @@
-use pp_state::{AppAction, LauncherItem, LauncherItemKind, palette_at, query_launcher};
+use pp_state::{AppAction, LauncherItem, LauncherItemKind, query_launcher};
 use rune::{
     AutoComplete, Color, Cursor, El, Key, KeyEvent, Orientation, ScrollSpec, TextStyle, Tx,
     col, el, row, text,
@@ -87,6 +87,7 @@ fn launcher_action_supported(s: &DesktopState, id: &str) -> bool {
         "design" => server_feature_available(s, ServerFeature::DesignStudio),
         "agy-runs" | "agy-defaults" => server_feature_available(s, ServerFeature::Antigravity),
         "toggle-pip" => server_feature_available(s, ServerFeature::AssistantMode),
+        "assistant" => crate::app_state::assistant_enabled(s),
         "usage-spend" => server_feature_available(s, ServerFeature::Usage),
         "cleanup" => server_feature_available(s, ServerFeature::SessionCleanup),
         "classifier-hub" => crate::ext_ui::classifier_hub::classifier_hub_available(s),
@@ -145,6 +146,8 @@ pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<Lau
         let badge = localize_shortcut(spec.badge);
         let extra_keywords = match spec.id {
             "notifications" => "approvals chat finished alerts push",
+            "assistant" => "voice speak pippen hush hold to talk mic",
+            "pocket-models" => "hush pippen voice pulse nano dictation speech tts",
             _ => "",
         };
         let matches = q.is_empty()
@@ -188,15 +191,11 @@ fn execute_launcher_entry(st: &mut DesktopState, item: &LauncherItem, tx: &mut T
             st.close_launcher(false);
             st.select_session(id);
         }
-        LauncherItemKind::Theme(palette_idx) => {
-            let id = palette_at(*palette_idx).id.to_string();
-            st.select_theme_id(id);
-            st.close_launcher(false);
-        }
-        LauncherItemKind::Look(look) => {
-            let look = *look;
-            st.close_launcher(false);
-            st.choose_look(look);
+        LauncherItemKind::Theme(_)
+        | LauncherItemKind::DynamicPalette(_)
+        | LauncherItemKind::Look(_)
+        | LauncherItemKind::ServerLook(_) => {
+            st.commit_launcher_theme(&item.kind);
         }
         LauncherItemKind::NewSessionInFolder(cwd) => {
             let cwd = cwd.clone();
@@ -260,8 +259,8 @@ fn launcher_group_label(scope: LauncherScope, item: &LauncherItem) -> &'static s
     }
     match &item.kind {
         LauncherItemKind::Session(_) => "SESSIONS",
-        LauncherItemKind::Look(_) => "LOOKS",
-        LauncherItemKind::Theme(_) => "PALETTES",
+        LauncherItemKind::Look(_) | LauncherItemKind::ServerLook(_) => "LOOKS",
+        LauncherItemKind::Theme(_) | LauncherItemKind::DynamicPalette(_) => "PALETTES",
         LauncherItemKind::NewSessionInFolder(_) => "WORKSPACE",
         LauncherItemKind::Action(id) if is_session_scoped_action_id(id) => "THIS SESSION",
         LauncherItemKind::Action(_) => "WORKSPACE",
@@ -287,35 +286,24 @@ fn session_display_badge(s: &DesktopState, id: u64, existing: &str) -> String {
     }
 }
 
-fn active_palette_index(s: &DesktopState) -> usize {
-    s.app
-        .preview_palette_id
-        .as_deref()
-        .and_then(pp_state::palette_by_id)
-        .map_or(s.app.palette_index, |(idx, _)| idx)
-}
-
 fn adjust_launcher_item(s: &DesktopState, item: &mut LauncherItem) {
-    match item.kind {
-        LauncherItemKind::Session(id) => {
-            item.badge = session_display_badge(s, id, &item.badge);
-        }
-        LauncherItemKind::Look(look) => {
-            item.badge = if s.app.look == look {
-                "Active".to_string()
-            } else {
-                String::new()
-            };
-        }
-        LauncherItemKind::Theme(idx) => {
-            item.badge = if idx == active_palette_index(s) {
-                "Active".to_string()
-            } else {
-                String::new()
-            };
-        }
-        LauncherItemKind::Action(_) | LauncherItemKind::NewSessionInFolder(_) => {}
+    if let LauncherItemKind::Session(id) = item.kind {
+        item.badge = session_display_badge(s, id, &item.badge);
+        return;
     }
+    let active = if let Some(id) = item.kind.look_id() {
+        id == s.active_look_id()
+    } else if let Some(id) = item.kind.palette_id() {
+        let current = s.app.preview_palette_id.as_deref().unwrap_or(&s.theme_id);
+        id == pp_state::palette_by_id(current).map_or(current, |(_, p)| p.id)
+    } else {
+        return;
+    };
+    item.badge = if active {
+        "Active".into()
+    } else {
+        String::new()
+    };
 }
 
 struct LauncherGroup {
@@ -400,13 +388,10 @@ pub(super) fn launcher_visible_items(s: &DesktopState) -> Vec<LauncherItem> {
 }
 
 fn sync_launcher_theme_preview(st: &mut DesktopState, items: &[LauncherItem]) {
-    if let Some(item) = items.get(st.app.launcher_selected)
-        && let LauncherItemKind::Theme(palette_idx) = item.kind
-    {
-        st.app.preview_palette_id = Some(palette_at(palette_idx).id.to_string());
-        return;
-    }
-    st.app.preview_palette_id = None;
+    st.app.preview_palette_id = items
+        .get(st.app.launcher_selected)
+        .and_then(|item| item.kind.palette_id())
+        .map(str::to_owned);
 }
 
 fn move_launcher_selection_to(st: &mut DesktopState, next: usize, tx: &mut Tx) {
@@ -674,6 +659,7 @@ fn action_icon(id: &str) -> &'static rune::Icon {
         "open-changes" | "toggle-changes" => &icons::DIFF,
         "chat-people" | "people-manage" | "invite" | "ask-someone" => &icons::USERS,
         "toggle-pip" => &icons::PIP,
+        "assistant" => &icons::MIC,
         "toggle-sidebar" => &icons::SIDEBAR,
         "toggle-peeks" => &icons::TILES,
         "toggle-thinking" => &icons::CPU,
@@ -757,23 +743,31 @@ fn render_launcher_row(
     idx: usize,
     item: &LauncherItem,
     selected: bool,
-    active_session: Option<u64>,
+    s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let active_session = s.app.active_session;
     let leading = match &item.kind {
-        LauncherItemKind::Theme(palette_idx) => el()
-            .key(format!("launcher-swatch-{idx}"))
-            .child(
-                super::appearance::launcher_swatch(palette_at(*palette_idx), t).a11y_hidden(),
-            ),
-        LauncherItemKind::Look(_) => row()
-            .size(18.0, 18.0)
-            .center()
-            .child(
-                icons::svg(&icons::PALETTE, 15.0, if selected { t.text } else { t.muted })
-                    .a11y_hidden(),
-            ),
+        LauncherItemKind::Theme(_) | LauncherItemKind::DynamicPalette(_) => item
+            .kind
+            .palette_id()
+            .and_then(|id| crate::theme_kit::PocketTheme::resolve_preview_id(s, id))
+            .map(|palette| {
+                super::appearance::launcher_swatch(&palette.spec, t)
+                    .key(format!("launcher-swatch-{idx}"))
+            })
+            .unwrap_or_else(el),
+        LauncherItemKind::Look(_) | LauncherItemKind::ServerLook(_) => {
+            row().size(18.0, 18.0).center().child(
+                icons::svg(
+                    &icons::PALETTE,
+                    15.0,
+                    if selected { t.text } else { t.muted },
+                )
+                .a11y_hidden(),
+            )
+        }
         LauncherItemKind::Session(id) => {
             let color = if active_session == Some(*id) {
                 t.brand
@@ -852,10 +846,7 @@ fn render_launcher_row(
 
     let item_press = item.clone();
     let item_key = item.clone();
-    let hover_palette = match item.kind {
-        LauncherItemKind::Theme(palette_idx) => Some(palette_at(palette_idx).id.to_string()),
-        _ => None,
-    };
+    let hover_palette = item.kind.palette_id().map(str::to_owned);
     let hover_palette_leave = hover_palette.clone();
 
     let mut row_el = row()
@@ -1204,7 +1195,6 @@ fn render_main_results(
     } else {
         s.app.launcher_selected.min(visible_len - 1)
     };
-    let active_session = s.app.active_session;
     let mut list = col()
         .key("launcher-list")
         .w_full()
@@ -1264,31 +1254,19 @@ fn render_main_results(
             } else {
                 format!("launcher-group-heading-{slug}")
             };
-            let mut block = col()
-                .key(group_key)
-                .w_full()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(group.label)
-                        .key(heading_key)
-                        .font(k.ty.small_medium)
-                        .color(t.muted)
-                        .px(8.0)
-                        .py(4.0),
-                );
+            let mut block = col().key(group_key).w_full().min_w(0.0).gap(2.0).child(
+                text(group.label)
+                    .key(heading_key)
+                    .font(k.ty.small_medium)
+                    .color(t.muted)
+                    .px(8.0)
+                    .py(4.0),
+            );
             for &idx in &group.entries {
                 let Some(item) = view.visible.get(idx) else {
                     continue;
                 };
-                block = block.child(render_launcher_row(
-                    idx,
-                    item,
-                    idx == selected,
-                    active_session,
-                    k,
-                    t,
-                ));
+                block = block.child(render_launcher_row(idx, item, idx == selected, s, k, t));
             }
             list = list.child(block);
         }
@@ -3590,6 +3568,65 @@ mod redesign_tests {
         rt.key(ctrl_j);
         rt.frame(clock + 0.05);
         assert_eq!(rt.state.app.launcher_selected, 0, "Ctrl+J wraps from last");
+    }
+
+    #[test]
+    fn shell_launcher_dynamic_palette_cancel_and_stable_commit() {
+        let (mut st, mut rx) = launcher_state();
+        st.app.server_themes = Some(vec![pp_state::ServerTheme {
+            id: "fjord".into(),
+            name: "Glacier".into(),
+            usable: true,
+            css: vec!["theme.css".into()],
+            colors: Some(Default::default()),
+            colors_light: Some(Default::default()),
+            ..Default::default()
+        }]);
+        st.app.desktop_theme = Some(Default::default());
+        let original = st.theme_id.clone();
+        for id in ["desktop", "fjord", "fjord@dark", "fjord@light"] {
+            st.open_launcher(&format!("#{id}"));
+            let items = launcher_visible_items(&st);
+            st.app.launcher_selected = items
+                .iter()
+                .position(|i| i.kind.palette_id() == Some(id))
+                .unwrap();
+            sync_launcher_theme_preview(&mut st, &items);
+            assert_eq!(st.app.preview_palette_id.as_deref(), Some(id));
+            st.close_launcher(false);
+            assert_eq!(st.app.preview_palette_id, None);
+            assert_eq!(st.theme_id, original);
+        }
+        assert!(drain(&mut rx).is_empty());
+        st.open_launcher("#Glacier");
+        let items = launcher_visible_items(&st);
+        let look = items
+            .iter()
+            .find(|i| i.kind.look_id() == Some("fjord"))
+            .unwrap();
+        let light = items
+            .iter()
+            .find(|i| i.kind.palette_id() == Some("fjord@light"))
+            .unwrap();
+        st.app.launcher_selected = items.iter().position(|i| i == look).unwrap();
+        sync_launcher_theme_preview(&mut st, &items);
+        assert_eq!(st.app.preview_palette_id, None);
+        st.commit_launcher_theme(&look.kind);
+        assert_eq!(st.active_look_id(), "fjord");
+        st.open_launcher("#fjord@light");
+        st.commit_launcher_theme(&light.kind);
+        assert_eq!(st.theme_id, "fjord@light");
+        assert_eq!(st.active_look_id(), "fjord");
+        assert!(!st.app.launcher_open);
+        st.open_launcher("#Glacier");
+        let items = launcher_visible_items(&st);
+        let rt = run_rt(st, (760.0, 720.0));
+        for (index, item) in items.iter().enumerate() {
+            assert_eq!(
+                has_key(&rt, &format!("launcher-swatch-{index}")),
+                item.kind.palette_id().is_some()
+            );
+        }
     }
 
     #[test]

@@ -101,7 +101,7 @@ fn rich_state(
         .favorite_models
         .insert("anthropic/claude-opus".into());
 
-    st.app.server_meta.pocket_version = Some("0.36.4".into());
+    st.app.server_meta.pocket_version = Some(pp_protocol::compat::TESTED_SERVER_VERSION.into());
     st.app.server_meta.pip = true;
     st.app.server_meta.extensions = vec!["pocket-memory".into()];
     st.app.server_meta.default_model = Some(DefaultModelSpec {
@@ -929,6 +929,8 @@ fn esc_stages_search_drawer_close_and_launcher_overlay_does_not_close_workspace(
 fn workspace_reduced_motion_opens_and_closes_instantly() {
     let (mut st, _rx, _fake) = rich_state("owner");
     st.app.motion = MotionPref::Reduced;
+    // A busy worker schedules a Peeks subscription wake, unrelated to Settings motion.
+    st.app.active_room_mut().unwrap().subagents.clear();
     st.open_settings_section(SettingsSection::Notifications);
     let mut rt = Runtime::new(
         st,
@@ -1682,6 +1684,9 @@ fn appearance_principal_controls_precede_theme_and_palette_galleries() {
         "appearance-ask-pip-quote",
         "appearance-status-toggle-core-context",
         "appearance-composer-toggle-core-plan",
+        "appearance-topbar-toggle-core-changes",
+        "appearance-places-toggle-core-files",
+        "appearance-reply-toggle-core-copy",
     ];
     for key in all_keys {
         assert!(has_key(&rt, key), "Appearance missing real control `{key}`");
@@ -1715,7 +1720,7 @@ fn appearance_principal_controls_precede_theme_and_palette_galleries() {
     rt.update(|_, tx| tx.scroll_to_bottom_instant(SCROLL_KEY));
     frames(&mut rt, 2.0, 3);
     let scroll = rect_of(&rt, SCROLL_KEY);
-    let bottom = rect_of(&rt, "appearance-composer-toggle-core-plan");
+    let bottom = rect_of(&rt, "appearance-reply-toggle-core-copy");
     assert!(
         bottom[1] >= scroll[1] - 1.0 && bottom[1] + bottom[3] <= scroll[1] + scroll[3] + 1.0,
         "lower appearance controls stay reachable by scrolling; bottom={bottom:?} scroll={scroll:?}"

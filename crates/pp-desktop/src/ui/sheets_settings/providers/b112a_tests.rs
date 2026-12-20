@@ -253,14 +253,9 @@ fn b112a_l021_custom_provider_form_fits_at_1280() {
     settle(&mut rt, 2.0);
     assert_no_horizontal_overflow(&rt, "providers-panel", "Providers sheet 1280x800");
 
-    let body = rect_of(&rt, "providers-modal-scroll");
-    let (cx, cy) = (body[0] + body[2] * 0.5, body[1] + body[3] * 0.5);
-    for i in 0..12 {
-        rt.wheel(cx, cy, -2000.0);
-        rt.frame(3.0 + i as f64 * 0.1);
-    }
-    settle(&mut rt, 5.0);
-    let body = rect_of(&rt, "providers-modal-scroll");
+    rt.click("providers-custom");
+    settle(&mut rt, 3.0);
+    let body = rect_of(&rt, "providers-detail-scroll");
     let bottom = body[1] + body[3];
     for key in [
         "custom-prov-name-wrap",
@@ -271,7 +266,7 @@ fn b112a_l021_custom_provider_form_fits_at_1280() {
         let r = rect_of(&rt, key);
         assert!(
             r[1] >= body[1] - 0.5 && r[1] + r[3] <= bottom + 0.5,
-            "L-021: `{key}` {r:?} must show whole inside the sheet body {body:?} at the end of the list"
+            "L-021: `{key}` {r:?} must show whole inside the detail pane {body:?} without scrolling"
         );
         assert!(
             r[0] >= body[0] - 0.5 && r[0] + r[2] <= body[0] + body[2] + 0.5,

@@ -1,6 +1,6 @@
 //! Native Design Studio state and actions.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignCheckResponse, DesignDetailResponse,
@@ -12,13 +12,19 @@ use pp_state::InspectorTab;
 use rune::TextEdit;
 use serde_json::{Map, Value};
 
-use crate::worker::{BackendCommand, DesignSaveKind};
+use crate::worker::{BackendCommand, DesignCheckTarget, DesignSaveKind};
+
+#[derive(Debug, Clone)]
+pub struct DesignCheck {
+    pub target: DesignCheckTarget,
+    pub result: Option<Result<DesignCheckResponse, String>>,
+}
 
 use super::DesktopState;
 use super::design_tools::{
     DesignCanvasDock, DesignCompareState, DesignTextEdit, DesignTweakKnob, DesignZoom,
     add_design_text_edit, clamp_viewport_height, clamp_viewport_width, count_deck_slides_in_html,
-    design_preview_cache_key, parse_tweaks_manifest,
+    parse_tweaks_manifest,
 };
 
 /// Active mode tab inside the native Design Studio inspector panel.
@@ -442,16 +448,10 @@ pub struct DesignStudioState {
     pub system_mode_remove_asking: Option<String>,
     /// Discard asked "Discard N?" for this count of changes.
     pub system_discard_asked: Option<usize>,
-    pub check_by_key: HashMap<(ConversationId, String), DesignCheckResponse>,
-    pub check_loading: bool,
-    pub check_error: Option<String>,
-    pub preview_key: Option<String>,
-    pub preview_loading: bool,
-    pub preview_error: Option<String>,
-    /// Per-key preview loading/error maps so Compare panes load independently (P-221).
-    pub preview_loading_keys: HashSet<String>,
-    pub preview_errors_by_key: HashMap<String, String>,
-    pub last_export: Option<DesignExportResponse>,
+    pub check: Option<DesignCheck>,
+    pub check_mode: Option<String>,
+    check_request: u64,
+    pub last_export: Option<(ConversationId, String, Option<u32>, DesignExportResponse)>,
     pub comment_text_edit: TextEdit,
     pub comment_selector_edit: TextEdit,
 }
@@ -504,14 +504,9 @@ impl Default for DesignStudioState {
             system_modes_open: false,
             system_mode_remove_asking: None,
             system_discard_asked: None,
-            check_by_key: HashMap::new(),
-            check_loading: false,
-            check_error: None,
-            preview_key: None,
-            preview_loading: false,
-            preview_error: None,
-            preview_loading_keys: HashSet::new(),
-            preview_errors_by_key: HashMap::new(),
+            check: None,
+            check_mode: None,
+            check_request: 0,
             last_export: None,
             comment_text_edit: TextEdit::default(),
             comment_selector_edit: TextEdit::default(),
@@ -845,7 +840,7 @@ impl DesktopState {
         true
     }
 
-    /// Swaps width and height of the active Design Canvas viewport and re-renders previews (P-220).
+    /// Swaps width and height of the active Design Canvas viewport (P-220).
     pub fn swap_design_viewport(&mut self) {
         if self.design.viewport == DesignViewport::Custom {
             std::mem::swap(
@@ -859,10 +854,9 @@ impl DesktopState {
         } else {
             self.design.viewport_swapped = !self.design.viewport_swapped;
         }
-        self.refresh_active_design_previews();
     }
 
-    /// Applies the custom width/height text inputs and re-renders previews (P-220).
+    /// Applies the custom width/height text inputs (P-220).
     pub fn apply_custom_design_viewport(&mut self) {
         let w = self
             .design
@@ -884,7 +878,6 @@ impl DesktopState {
         self.design.custom_height_edit = TextEdit::new(self.design.custom_height.to_string());
         self.design.viewport = DesignViewport::Custom;
         self.design.viewport_swapped = false;
-        self.refresh_active_design_previews();
     }
 
     /// Opens side-by-side PNG compare mode on the Canvas tab (P-221).
@@ -895,7 +888,6 @@ impl DesktopState {
             left: left.max(1),
             right: right.max(1),
         };
-        self.refresh_active_design_previews();
     }
 
     /// Swaps the Before and After versions in compare mode (P-221).
@@ -908,13 +900,10 @@ impl DesktopState {
         }
     }
 
-    /// Updates the compared versions and requests any uncached preview PNGs (P-221).
+    /// Updates the compared versions (P-221).
     pub fn set_design_compare_versions(&mut self, left: u32, right: u32) {
         self.design.compare.left = left.max(1);
         self.design.compare.right = right.max(1);
-        if self.design.compare.active {
-            self.refresh_active_design_previews();
-        }
     }
 
     /// Leaves side-by-side compare mode (P-221).
@@ -922,7 +911,7 @@ impl DesktopState {
         self.design.compare.active = false;
     }
 
-    /// Steps to 1-based slide `slide` on the active deck artifact and renders its PNG (P-222).
+    /// Steps to 1-based slide `slide` on the active deck artifact (P-222).
     pub fn select_design_slide(&mut self, slide: u32) {
         let Some(conv_id) = self.app.active_session else {
             return;
@@ -941,7 +930,6 @@ impl DesktopState {
         let clamped = slide.clamp(1, max_slides);
         if self.design.deck_slide != clamped {
             self.design.deck_slide = clamped;
-            self.refresh_active_design_previews();
         }
     }
 
@@ -977,7 +965,7 @@ impl DesktopState {
         map.insert(name, value);
     }
 
-    /// Saves the current working tweaks via `POST .../tweaks` and refreshes the preview (P-225).
+    /// Saves the current working tweaks via `POST .../tweaks` (P-225).
     pub fn save_design_tweaks_now(&mut self, conv_id: ConversationId, artifact_id: String) -> bool {
         if !self.design_system_can_edit() || self.design.tweaks_saving {
             return false;
@@ -1037,24 +1025,6 @@ impl DesktopState {
             if self.design.deck_slide > slides {
                 self.design.deck_slide = slides;
             }
-        }
-    }
-
-    /// Re-renders whichever preview(s) are currently visible (single or Compare pair).
-    pub fn refresh_active_design_previews(&mut self) {
-        if self.design.compare.active {
-            let Some(conv_id) = self.app.active_session else {
-                return;
-            };
-            let Some(artifact_id) = self.design.selected_artifact.clone() else {
-                return;
-            };
-            let left = self.design.compare.left;
-            let right = self.design.compare.right;
-            self.render_design_preview_for(conv_id, artifact_id.clone(), Some(left));
-            self.render_design_preview_for(conv_id, artifact_id, Some(right));
-        } else {
-            self.render_active_design_preview();
         }
     }
 
@@ -1313,8 +1283,38 @@ impl DesktopState {
             .collect()
     }
 
+    pub(super) fn reset_design_selection(&mut self) {
+        self.design.selected_artifact = None;
+        self.design.selected_version = None;
+        self.design.compare.active = false;
+        self.design.deck_slide = 1;
+        self.design.check = None;
+        self.design.check_mode = None;
+        self.design.last_export = None;
+    }
+
+    pub fn open_artifact_in_design(
+        &mut self,
+        conv_id: ConversationId,
+        artifact_id: String,
+        version: u32,
+    ) {
+        if self.app.active_session != Some(conv_id) {
+            self.select_session(conv_id);
+        }
+        if self.app.active_session != Some(conv_id) {
+            return;
+        }
+        // Seed the selection after switching. A viewer ID is literal, even for `system`.
+        self.reset_design_selection();
+        self.design.tab = DesignTab::Canvas;
+        self.design.selected_artifact = Some(artifact_id);
+        self.design.selected_version = Some(version);
+        self.open_design_studio(None);
+    }
+
     /// Opens the native Design Studio (`InspectorTab::Design`), widens the inspector pane
-    /// for comfortable canvas viewing, and loads artifacts, design system, detail, and preview.
+    /// for comfortable canvas viewing, and loads artifacts, design system, detail, and source.
     pub fn open_design_studio(&mut self, artifact_id: Option<String>) {
         let was = self.app.inspector;
         self.app.inspector = InspectorTab::Design;
@@ -1385,11 +1385,10 @@ impl DesktopState {
                     version: v,
                 });
             }
-            self.render_active_design_preview();
         }
     }
 
-    /// Selects a specific design artifact/version in Design Studio and fetches its detail & preview.
+    /// Selects a design artifact/version and fetches its detail and source.
     pub fn select_design_artifact(&mut self, artifact_id: String, version: Option<u32>) {
         let Some(conv_id) = self.app.active_session else {
             return;
@@ -1404,7 +1403,7 @@ impl DesktopState {
             self.design.selected_artifact.as_deref() != Some(artifact_id.as_str());
         self.design.selected_artifact = Some(artifact_id.clone());
         self.design.selected_version = resolved_ver;
-        self.design.preview_error = None;
+        self.design.artifacts_error = None;
         if changed_artifact {
             self.design.compare.active = false;
             self.design.deck_slide = 1;
@@ -1420,90 +1419,122 @@ impl DesktopState {
                 version: v,
             });
         }
-        self.render_active_design_preview();
     }
 
-    /// Requests a Chromium PNG preview for a specific `(conv_id, artifact_id, version)` at the
-    /// active viewport, slide (for decks), and working tweaks.
-    pub fn render_design_preview_for(
-        &mut self,
+    pub fn design_check_target(
+        &self,
         conv_id: ConversationId,
-        artifact_id: String,
-        version: Option<u32>,
-    ) {
-        let viewport = self.design.effective_viewport_api_str();
-        let ver_num = version.unwrap_or(0);
-        let is_deck = self
-            .design_artifacts_for(conv_id)
-            .iter()
-            .find(|a| a.id == artifact_id)
-            .is_some_and(DesignArtifactSummary::is_deck);
-        let slide = is_deck.then_some(self.design.deck_slide.max(1));
-        let tweaks = self.design.active_tweaks_value(conv_id, &artifact_id);
-        let cache_key = design_preview_cache_key(
+        artifact_id: &str,
+        version: u32,
+    ) -> DesignCheckTarget {
+        let sys = self.design_system_of(conv_id);
+        let wanted = self.design.backdrop.color_scheme_arg().unwrap_or("light");
+        let mode = sys.and_then(|system| {
+            let modes = &system.modes;
+            self.design
+                .check_mode
+                .as_ref()
+                .filter(|m| modes.contains(m))
+                .or_else(|| modes.iter().find(|m| m.as_str() == wanted))
+                .or_else(|| {
+                    modes.iter().find(|m| {
+                        system
+                            .schemes
+                            .get(*m)
+                            .is_some_and(|scheme| scheme == wanted)
+                    })
+                })
+                .or_else(|| modes.first())
+        });
+        let scheme = mode.map_or(wanted, |name| {
+            sys.and_then(|s| s.schemes.get(name)).map_or(
+                if name == "dark" { "dark" } else { "light" },
+                String::as_str,
+            )
+        });
+        DesignCheckTarget {
             conv_id,
-            &artifact_id,
-            ver_num,
-            &viewport,
-            slide,
-            tweaks.as_ref(),
-        );
-        if self.decoded_images.contains_key(&cache_key) {
-            if !self.design.compare.active {
-                self.design.preview_key = Some(cache_key.clone());
-                self.design.preview_loading = false;
-                self.design.preview_error = None;
-            }
-            self.design.preview_loading_keys.remove(&cache_key);
-            self.design.preview_errors_by_key.remove(&cache_key);
-            return;
-        }
-        self.design.preview_loading_keys.insert(cache_key.clone());
-        self.design.preview_errors_by_key.remove(&cache_key);
-        if !self.design.compare.active {
-            self.design.preview_loading = true;
-            self.design.preview_error = None;
-        }
-        self.send_command(BackendCommand::RenderDesignPreview {
-            conv_id,
-            artifact_id,
+            artifact_id: artifact_id.into(),
             version,
-            viewport,
-            tweaks,
-            slide,
-            cache_key,
-        });
+            viewport: self.design.check_viewport_api_str().into(),
+            canvas_size: self.design.effective_viewport_dimensions(),
+            mode: mode.cloned(),
+            color_scheme: scheme.to_string(),
+            revision: sys.map(|s| s.revision.clone()),
+        }
     }
 
-    /// Requests a crisp Chromium PNG preview for the currently selected design artifact/version/viewport.
-    pub fn render_active_design_preview(&mut self) {
-        let Some(conv_id) = self.app.active_session else {
-            return;
-        };
-        let Some(artifact_id) = self.design.selected_artifact.clone() else {
-            return;
-        };
-        let version = self.design.selected_version;
-        self.render_design_preview_for(conv_id, artifact_id, version);
-    }
-
-    /// Runs the server-side Design Check / Lint pass on the active design artifact.
     pub fn run_active_design_check(&mut self) {
-        let Some(conv_id) = self.app.active_session else {
+        let (Some(cid), Some(id), Some(version)) = (
+            self.app.active_session,
+            self.design.selected_artifact.as_deref(),
+            self.design.selected_version,
+        ) else {
             return;
         };
-        let Some(artifact_id) = self.design.selected_artifact.clone() else {
+        if !self.design_system_can_edit() {
             return;
-        };
-        self.design.check_loading = true;
-        self.design.check_error = None;
-        self.send_command(BackendCommand::RunDesignCheck {
-            conv_id,
-            artifact_id,
-            version: self.design.selected_version,
-            viewport: self.design.check_viewport_api_str().to_string(),
-            color_scheme: self.design.backdrop.color_scheme_arg().map(str::to_string),
+        }
+        let target = self.design_check_target(cid, id, version);
+        self.design.check_request = self.design.check_request.wrapping_add(1);
+        self.design.check = Some(DesignCheck {
+            target: target.clone(),
+            result: None,
         });
+        self.send_command(BackendCommand::RunDesignCheck {
+            target,
+            request: self.design.check_request,
+        });
+    }
+
+    pub(super) fn finish_design_check(
+        &mut self,
+        request: u64,
+        result: Result<DesignCheckResponse, String>,
+    ) {
+        if self.design.check_request != request {
+            return;
+        }
+        let Some(check) = self.design.check.as_ref() else {
+            return;
+        };
+        let target = &check.target;
+        if self.app.active_session != Some(target.conv_id)
+            || self.design.selected_artifact.as_ref() != Some(&target.artifact_id)
+            || self.design.selected_version != Some(target.version)
+            || *target
+                != self.design_check_target(target.conv_id, &target.artifact_id, target.version)
+        {
+            self.design.check = None;
+            return;
+        }
+        let result = result.and_then(|res| {
+            let preset = match target.viewport.as_str() {
+                "mobile" => DesignViewport::Mobile,
+                "tablet" => DesignViewport::Tablet,
+                _ => DesignViewport::Desktop,
+            };
+            if res.id != target.artifact_id
+                || res.version != target.version
+                || res
+                    .report
+                    .viewport
+                    .as_ref()
+                    .is_some_and(|v| (v.width, v.height) != preset.base_dimensions())
+                || target
+                    .mode
+                    .as_ref()
+                    .is_some_and(|m| res.report.mode.as_ref() != Some(m))
+                || res.report.color_scheme != target.color_scheme
+            {
+                Err("The check did not match this design. Refresh and try again.".into())
+            } else {
+                Ok(res)
+            }
+        });
+        if let Some(check) = self.design.check.as_mut() {
+            check.result = Some(result);
+        }
     }
 
     /// Handles SSE `ext` events emitted by `pocket-design` (`comments`, `system`, `open`).
@@ -1660,6 +1691,157 @@ mod t139_tests {
             out.push(c);
         }
         out
+    }
+
+    #[test]
+    fn design_checks_bind_session_artifact_version_mode_size_and_revision() {
+        let (mut st, mut rx) = editor_state("owner");
+        st.design.selected_artifact = Some("poster".into());
+        st.design.selected_version = Some(2);
+        st.design.viewport = super::DesignViewport::Custom;
+        st.design.check_mode = Some("dark".into());
+        st.run_active_design_check();
+        let BackendCommand::RunDesignCheck { target, request } = rx.try_recv().unwrap() else {
+            panic!("missing check")
+        };
+        assert_eq!(target.viewport, "tablet");
+        assert_eq!(target.canvas_size, (800, 600));
+        assert_eq!(target.mode.as_deref(), Some("dark"));
+        assert_eq!(target.color_scheme, "dark");
+        assert_eq!(target.revision.as_deref(), Some("rev1"));
+        assert_ne!(target, st.design_check_target(CONV + 1, "poster", 2));
+        assert_ne!(target, st.design_check_target(CONV, "another", 2));
+        assert_ne!(target, st.design_check_target(CONV, "poster", 1));
+        let response = || {
+            serde_json::from_value::<pp_protocol::types::DesignCheckResponse>(json!({
+            "id":"poster", "version":2, "report":{"colorScheme":"dark", "mode":"dark", "viewport":{"width":820, "height":1180}}
+        })).unwrap()
+        };
+        st.run_active_design_check();
+        st.apply_backend_event(BackendEvent::DesignCheckFailed {
+            request,
+            error: "obsolete".into(),
+        });
+        assert!(st.design.check.as_ref().unwrap().result.is_none());
+        let next = st.design.check_request;
+        st.apply_backend_event(BackendEvent::DesignCheckLoaded {
+            request: next,
+            response: response(),
+        });
+        assert!(matches!(
+            st.design.check.as_ref().unwrap().result,
+            Some(Ok(_))
+        ));
+        st.design.check_mode = Some("light".into());
+        assert_ne!(target, st.design_check_target(CONV, "poster", 2));
+        st.design.check_mode = Some("dark".into());
+        st.run_active_design_check();
+        st.design.custom_width += 1;
+        st.finish_design_check(st.design.check_request, Ok(response()));
+        assert!(st.design.check.is_none(), "same preset, different size");
+        st.run_active_design_check();
+        st.design
+            .system_by_room
+            .get_mut(&CONV)
+            .unwrap()
+            .system
+            .as_mut()
+            .unwrap()
+            .revision = "rev2".into();
+        st.finish_design_check(st.design.check_request, Ok(response()));
+        assert!(st.design.check.is_none(), "changed system");
+        st.run_active_design_check();
+        let mut wrong = response();
+        wrong.version = 1;
+        st.finish_design_check(st.design.check_request, Ok(wrong));
+        assert!(matches!(
+            st.design.check.as_ref().unwrap().result,
+            Some(Err(_))
+        ));
+        st.run_active_design_check();
+        st.app.active_session = Some(CONV + 1);
+        st.finish_design_check(st.design.check_request, Err("previous session".into()));
+        assert!(st.design.check.is_none());
+        let (mut viewer, mut rx) = editor_state("viewer");
+        viewer.design.selected_artifact = Some("poster".into());
+        viewer.design.selected_version = Some(2);
+        viewer.run_active_design_check();
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn artifact_handoff_pins_origin_and_version_across_session_loads() {
+        use pp_protocol::types::{DesignArtifactSummary, DesignVersionMeta};
+
+        let (mut st, mut rx) = editor_state("viewer");
+        let origin = CONV + 1;
+        let artifact = DesignArtifactSummary {
+            id: "system".into(),
+            versions: (1..=3)
+                .map(|version| DesignVersionMeta {
+                    version,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        st.design
+            .artifacts_by_room
+            .insert(CONV, vec![artifact.clone()]);
+        st.design.selected_artifact = Some(artifact.id.clone());
+        st.design.selected_version = Some(3);
+        st.design.compare.active = true;
+        st.design.deck_slide = 4;
+        st.open_artifact_in_design(origin, artifact.id.clone(), 2);
+        assert_eq!(st.app.active_session, Some(origin));
+        assert_eq!(st.app.inspector, pp_state::InspectorTab::Design);
+        assert_eq!(st.design.tab, super::DesignTab::Canvas);
+        assert!(!st.design.compare.active);
+        assert_eq!(st.design.deck_slide, 1);
+        let sources: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                BackendCommand::LoadDesignSource {
+                    conv_id,
+                    artifact_id,
+                    version,
+                } => Some((conv_id, artifact_id, version)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources, vec![(origin, artifact.id.clone(), 2)]);
+        for conv_id in [origin, CONV] {
+            st.apply_backend_event(BackendEvent::DesignArtifactsLoaded {
+                conv_id,
+                artifacts: vec![artifact.clone()],
+            });
+            assert_eq!(st.design.selected_artifact.as_deref(), Some("system"));
+            assert_eq!(st.design.selected_version, Some(2));
+        }
+        for artifacts in [
+            vec![],
+            vec![DesignArtifactSummary {
+                versions: vec![DesignVersionMeta {
+                    version: 3,
+                    ..Default::default()
+                }],
+                ..artifact.clone()
+            }],
+        ] {
+            st.apply_backend_event(BackendEvent::DesignArtifactsLoaded {
+                conv_id: origin,
+                artifacts,
+            });
+            assert_eq!(st.design.selected_artifact.as_deref(), Some("system"));
+            assert_eq!(st.design.selected_version, Some(2));
+            assert_eq!(
+                st.design.artifacts_error.is_some(),
+                !st.design.artifacts_by_room[&origin].is_empty()
+            );
+        }
+        st.select_session(CONV);
+        assert_eq!(st.design.selected_version, None);
+        assert_eq!(st.design.selected_artifact, None);
     }
 
     fn saves(rx: &mut Rx) -> Vec<(DesignSystemChange, DesignSaveKind)> {

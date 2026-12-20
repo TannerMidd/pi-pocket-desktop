@@ -69,6 +69,7 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
             AppAction::UpdateSession { id, .. }
             | AppAction::Fork { id, .. }
             | AppAction::Configure { id, .. }
+            | AppAction::ConfigurePip { id, .. }
             | AppAction::SetPlan { id, .. }
             | AppAction::ApprovePlan(id)
             | AppAction::Compact(id)

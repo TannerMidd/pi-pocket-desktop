@@ -11,8 +11,9 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::ui::motion::loaded;
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
-use crate::ui::working_mark::{WorkingKind, working_mark};
+use crate::ui::sheets_settings::widgets::{
+    kit_focus_ring, sheet_button, sheet_button_tx, sheet_toggle,
+};
 use crate::worker::BackendCommand;
 
 use super::docks;
@@ -30,7 +31,7 @@ pub(super) fn render_canvas_tab(
 ) -> El {
     let mut inner = col().w_full().min_w(0.0).padding(12.0).gap(10.0);
 
-    // 1. Canvas toolbar: Viewport switcher + Swap + Zoom, Backdrop toggle, Render, Docks, Export
+    // 1. Canvas toolbar: Viewport switcher + Swap + Zoom, Backdrop toggle, Docks, Export
     let is_deck = selected_art.is_some_and(DesignArtifactSummary::is_deck);
     let mut vp_list = vec![
         DesignViewport::Desktop,
@@ -66,7 +67,6 @@ pub(super) fn render_canvas_tab(
                     if st.design.viewport != vp {
                         st.design.viewport = vp;
                         st.design.viewport_swapped = false;
-                        st.refresh_active_design_previews();
                     }
                 },
             )
@@ -227,26 +227,6 @@ pub(super) fn render_canvas_tab(
         let vp_str = s.design.effective_viewport_api_str();
         let slide = art.is_deck().then_some(s.design.deck_slide.max(1));
         let tweaks = s.design.active_tweaks_value(conv_id, &art.id);
-        let cache_key_render =
-            design_preview_cache_key(conv_id, &aid, ver, &vp_str, slide, tweaks.as_ref());
-
-        let aid_render = aid.clone();
-        toolbar = toolbar.child(
-            small_action_btn(
-                "design-render-btn",
-                &icons::EYE,
-                "Render",
-                true,
-                k,
-                t,
-                move |st: &mut DesktopState| {
-                    st.decoded_images.remove(&cache_key_render);
-                    st.render_design_preview_for(conv_id, aid_render.clone(), Some(ver));
-                },
-            )
-            .help("Render Chromium preview on server"),
-        );
-
         // Compare toggle when multiple versions exist (P-221)
         if art.versions.len() > 1 {
             let cmp_on = s.design.compare.active;
@@ -348,6 +328,7 @@ pub(super) fn render_canvas_tab(
         // Export quick actions
         let mut export_row = row()
             .key("design-export-bar")
+            .w_full()
             .min_w(0.0)
             .gap(4.0)
             .flex_wrap()
@@ -362,32 +343,43 @@ pub(super) fn render_canvas_tab(
         } else {
             &[("png", "PNG"), ("pdf", "PDF"), ("html", "HTML Zip")]
         };
-        for &(fmt, label) in formats {
-            let aid_exp = aid.clone();
-            let vp_exp = vp_str.clone();
-            let fmt_owned = fmt.to_string();
-            let tw_exp = tweaks.clone();
-            export_row = export_row.child(small_action_btn(
-                format!("design-exp-{fmt}"),
-                &icons::EXTERNAL,
-                label,
-                false,
-                k,
-                t,
-                move |st: &mut DesktopState| {
-                    st.send_command(BackendCommand::ExportDesign {
-                        conv_id,
-                        artifact_id: aid_exp.clone(),
-                        version: Some(ver),
-                        format: fmt_owned.clone(),
-                        viewport: Some(vp_exp.clone()),
-                        tweaks: tw_exp.clone(),
-                        slide,
-                    });
-                },
-            ));
+        if s.design_system_can_edit() {
+            export_row = export_row.child(
+                text("Export to session (replaces existing files):")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            );
+            for &(fmt, label) in formats {
+                let aid_exp = aid.clone();
+                let vp_exp = vp_str.clone();
+                let fmt_owned = fmt.to_string();
+                let tw_exp = tweaks.clone();
+                export_row = export_row.child(small_action_btn(
+                    format!("design-exp-{fmt}"),
+                    &icons::EXTERNAL,
+                    label,
+                    false,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        if !st.design_system_can_edit() || st.app.active_session != Some(conv_id) {
+                            return;
+                        }
+                        st.send_command(BackendCommand::ExportDesign {
+                            conv_id,
+                            artifact_id: aid_exp.clone(),
+                            version: Some(ver),
+                            format: fmt_owned.clone(),
+                            viewport: Some(vp_exp.clone()),
+                            tweaks: tw_exp.clone(),
+                            slide: slide.filter(|_| fmt == "png"),
+                        });
+                    },
+                ));
+            }
+            toolbar = toolbar.child(export_row);
         }
-        toolbar = toolbar.child(export_row);
     }
 
     inner = inner.child(toolbar);
@@ -445,7 +437,13 @@ pub(super) fn render_canvas_tab(
     }
 
     // Last export notice banner
-    if let Some(exp) = s.design.last_export.as_ref() {
+    if let Some((cid, id, version, exp)) = s.design.last_export.as_ref()
+        && *cid == conv_id
+        && selected_art.is_some_and(|a| a.id == *id)
+        && *version == active_version
+    {
+        let relative = exp.relative.clone();
+        let name = exp.name.clone();
         let exp_path = exp.path.clone();
         inner = inner.child(
             row()
@@ -484,6 +482,29 @@ pub(super) fn render_canvas_tab(
                                 .fluid(),
                         ),
                 )
+                .child(sheet_button_tx(
+                    el().key("design-save-locally")
+                        .min_h(26.0)
+                        .px(8.0)
+                        .center()
+                        .radius(t.r_control)
+                        .fill(t.card)
+                        .border(1.0, t.hair_strong)
+                        .hover_fill(t.card_raised)
+                        .child(text("Save locally").font(k.ty.small_medium).color(t.text)),
+                    "Save locally",
+                    relative.trim().is_empty(),
+                    k,
+                    move |st: &mut DesktopState, tx: &mut Tx| {
+                        crate::ui::inspector::save_session_file(
+                            st,
+                            tx,
+                            conv_id,
+                            relative.clone(),
+                            &name,
+                        );
+                    },
+                ))
                 .child({
                     let copy_body = row()
                         .key("design-copy-export-path")
@@ -542,12 +563,7 @@ pub(super) fn render_canvas_tab(
                 s, conv_id, art, canvas_bg, canvas_fg, k, t,
             ));
         } else {
-            let img_opt = s.decoded_images.get(&expected_key).or_else(|| {
-                if s.design.preview_loading || s.design.preview_error.is_some() {
-                    return None;
-                }
-                s.design.preview_key.as_ref().and_then(|key| s.decoded_images.get(key))
-            });
+            let img_opt = s.decoded_images.get(&expected_key);
 
             let bezel_chrome = row()
                 .w_full()
@@ -606,130 +622,65 @@ pub(super) fn render_canvas_tab(
                     .gap(8.0)
                     .fill(canvas_bg)
             };
-            let viewport_content =
-                if let Some(img) = img_opt {
-                    let preview_box = match s.design.zoom {
-                        DesignZoom::Fit => el()
+            let viewport_content = if let Some(img) = img_opt {
+                let preview_box = match s.design.zoom {
+                    DesignZoom::Fit => el()
+                        .w_full()
+                        .h(frame_h)
+                        .padding(10.0)
+                        .fill(canvas_bg)
+                        .child(
+                            el().w_full()
+                                .h_full()
+                                .radius(t.r_row)
+                                .border(1.0, t.hair_strong)
+                                .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                        ),
+                    DesignZoom::Scale(scale) => {
+                        let [iw, ih] = img.size().unwrap_or([800, 600]);
+                        let scaled_w = (iw as f32 * scale).clamp(160.0, 4096.0);
+                        let scaled_h = (ih as f32 * scale).clamp(120.0, 4096.0);
+                        el().key("design-preview-zoom-scroll")
                             .w_full()
                             .h(frame_h)
                             .padding(10.0)
                             .fill(canvas_bg)
+                            .scroll_xy()
                             .child(
-                                el().w_full()
-                                    .h_full()
+                                el().size(scaled_w, scaled_h)
                                     .radius(t.r_row)
                                     .border(1.0, t.hair_strong)
                                     .pixels_fit(img.pixels(), SurfaceFit::Fit),
-                            ),
-                        DesignZoom::Scale(scale) => {
-                            let [iw, ih] = img.size().unwrap_or([800, 600]);
-                            let scaled_w = (iw as f32 * scale).clamp(160.0, 4096.0);
-                            let scaled_h = (ih as f32 * scale).clamp(120.0, 4096.0);
-                            el().key("design-preview-zoom-scroll")
-                                .w_full()
-                                .h(frame_h)
-                                .padding(10.0)
-                                .fill(canvas_bg)
-                                .scroll_xy()
-                                .child(
-                                    el().size(scaled_w, scaled_h)
-                                        .radius(t.r_row)
-                                        .border(1.0, t.hair_strong)
-                                        .pixels_fit(img.pixels(), SurfaceFit::Fit),
-                                )
-                        }
-                    };
-                    loaded(
-                        col()
-                            .key(format!("design-preview-img-{expected_key}"))
+                            )
+                    }
+                };
+                loaded(
+                    col()
+                        .key(format!("design-preview-img-{expected_key}"))
+                        .w_full()
+                        .min_w(0.0)
+                        .child(preview_box),
+                )
+            } else {
+                placeholder("design-preview-idle")
+                    .child(icons::svg(&icons::EYE, 22.0, canvas_fg))
+                    .child(
+                        text("Live preview unavailable")
+                            .font(k.ty.ui_medium)
+                            .color(t.ink_on(canvas_bg))
                             .w_full()
-                            .min_w(0.0)
-                            .child(preview_box),
+                            .align(Align::Center)
+                            .flow(),
                     )
-                } else if s.design.preview_loading {
-                    placeholder("design-preview-loading")
-                        .child(working_mark(
-                            WorkingKind::Spinner,
-                            20.0,
-                            t.brand,
-                            "design-preview-spinner",
-                            t,
-                        ))
-                        .child(
-                            text("Rendering Chromium preview…")
-                                .font(k.ty.ui_medium)
-                                .color(t.ink_on(canvas_bg))
-                                .w_full()
-                                .align(Align::Center)
-                                .flow(),
-                        )
-                        .child(
-                            text(format!(
-                                "Capturing {} ({}) screenshot on Pi Pocket server",
-                                vp.label(),
-                                dims_label
-                            ))
+                    .child(
+                        text("Open in Browser to view this version without exporting a file.")
                             .font(k.ty.small)
                             .color(canvas_fg)
                             .w_full()
                             .align(Align::Center)
                             .flow(),
-                        )
-                } else if let Some(err) = s.design.preview_error.as_deref() {
-                    let aid_retry = art.id.clone();
-                    placeholder("design-preview-error")
-                        .child(icons::svg(&icons::ALERT, 22.0, t.warn))
-                        .child(
-                            text("Preview unavailable")
-                                .font(k.ty.ui_medium)
-                                .color(t.ink_on(canvas_bg))
-                                .w_full()
-                                .align(Align::Center)
-                                .flow(),
-                        )
-                        .child(
-                            text(err)
-                                .font(k.ty.small)
-                                .color(canvas_fg)
-                                .w_full()
-                                .align(Align::Center)
-                                .flow(),
-                        )
-                        .child(small_action_btn(
-                            "design-preview-retry",
-                            &icons::RELOAD,
-                            "Retry preview",
-                            true,
-                            k,
-                            t,
-                            move |st: &mut DesktopState| {
-                                st.render_design_preview_for(conv_id, aid_retry.clone(), Some(ver));
-                            },
-                        ))
-                } else {
-                    let aid_go = art.id.clone();
-                    placeholder("design-preview-idle")
-                        .child(icons::svg(&icons::EYE, 22.0, canvas_fg))
-                        .child(
-                            text("Ready to capture preview")
-                                .font(k.ty.ui_medium)
-                                .color(t.ink_on(canvas_bg))
-                                .w_full()
-                                .align(Align::Center)
-                                .flow(),
-                        )
-                        .child(small_action_btn(
-                            "design-preview-capture",
-                            &icons::EYE,
-                            "Render Preview",
-                            true,
-                            k,
-                            t,
-                            move |st: &mut DesktopState| {
-                                st.render_design_preview_for(conv_id, aid_go.clone(), Some(ver));
-                            },
-                        ))
-                };
+                    )
+            };
 
             if art.is_deck() {
                 inner = inner.child(docks::render_deck_bar(s, conv_id, art, ver, k, t));
@@ -755,11 +706,15 @@ pub(super) fn render_canvas_tab(
                             .fill(t.card)
                             .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
                             .child(
-                                text("Static picture. Open in Browser to scroll, click and run it.")
-                                    .font(k.ty.small)
-                                    .color(t.muted)
-                                    .w_full()
-                                    .flow(),
+                                text(if img_opt.is_some() {
+                                    "Static picture. Open in Browser to scroll, click and run it."
+                                } else {
+                                    "This canvas only shows previously exported PNGs."
+                                })
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .w_full()
+                                .flow(),
                             ),
                     ),
             );

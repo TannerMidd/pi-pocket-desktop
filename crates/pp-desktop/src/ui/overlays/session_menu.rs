@@ -35,10 +35,8 @@ struct MenuAccess {
     has_link: bool,
     memory_available: bool,
     schedules_available: bool,
-    browser_available: bool,
     triggers_available: bool,
-    pip_available: bool,
-    design_available: bool,
+    assistant_available: bool,
     agy_available: bool,
     cleanup_available: bool,
     usage_available: bool,
@@ -110,13 +108,8 @@ impl MenuAccess {
         let has_link = s.active_session_link().is_some();
         let memory_available = has_session && extension_available(s, "memory");
         let schedules_available = is_session && extension_available(s, "schedules");
-        let browser_available = has_session
-            && (extension_available(s, "browser")
-                || room.is_some_and(|r| r.browser.as_ref().is_some_and(|b| b.available)));
         let triggers_available = extension_available(s, "triggers");
-        let pip_available =
-            s.app.server_meta.pip && server_feature_available(s, ServerFeature::AssistantMode);
-        let design_available = server_feature_available(s, ServerFeature::DesignStudio);
+        let assistant_available = crate::app_state::assistant_enabled(s);
         let agy_available = server_feature_available(s, ServerFeature::Antigravity);
         let cleanup_available = server_feature_available(s, ServerFeature::SessionCleanup);
         let usage_available = server_feature_available(s, ServerFeature::Usage);
@@ -142,10 +135,8 @@ impl MenuAccess {
             has_link,
             memory_available,
             schedules_available,
-            browser_available,
             triggers_available,
-            pip_available,
-            design_available,
+            assistant_available,
             agy_available,
             cleanup_available,
             usage_available,
@@ -237,20 +228,14 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
         });
     }
 
-    if access.design_available {
-        push_act(
-            &mut rows,
-            "design",
-            "Design Studio".to_string(),
-            "HTML designs, comments, tweaks & design system",
-        );
+    for place in crate::ui::layout_slots::places(s) {
+        let label = match place.action {
+            "find" => format!("Find in session ({})", icons::mod_chord("F")),
+            "launcher" => format!("Launcher ({})", icons::mod_chord("K")),
+            _ => place.item.label.to_string(),
+        };
+        push_act(&mut rows, place.action, label, place.description);
     }
-    push_act(
-        &mut rows,
-        "find",
-        format!("Find in session ({})", icons::mod_chord("F")),
-        "Search transcript & history",
-    );
     push_act(
         &mut rows,
         "export-markdown",
@@ -368,20 +353,12 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
             "Monitor and stop shell tasks",
         );
     }
-    if access.browser_available {
+    if access.assistant_available {
         push_act(
             &mut rows,
-            "toggle-browser",
-            "Browser panel".to_string(),
-            "Live server browser & console",
-        );
-    }
-    if access.pip_available {
-        push_act(
-            &mut rows,
-            "toggle-pip",
-            "PiP assistant".to_string(),
-            "Meta-assistant side panel",
+            "assistant",
+            "Assistant mode".to_string(),
+            "Voice conversation with PiP",
         );
     }
     if access.is_session && access.can_start && !access.released {
@@ -493,11 +470,19 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
             "API keys, OAuth & custom endpoints",
         );
     }
+    if !access.has_session && access.assistant_available {
+        push_act(
+            &mut rows,
+            "assistant",
+            "Assistant mode",
+            "Voice conversation with PiP",
+        );
+    }
     push_act(
         &mut rows,
         "pocket-models",
         "Pocket Models",
-        "Local dictation (Hush) & Pulse Nano",
+        "Local dictation (Hush), Pippen voice & Pulse Nano",
     );
     if access.usage_available {
         push_act(
@@ -1476,6 +1461,40 @@ mod b223c_tests {
             Some(opener_key.as_str()),
             "X-159: Escape must return focus to the opener `{opener_key}`"
         );
+    }
+
+    #[test]
+    fn layout_slots_places_match_tools_and_menu_and_keep_access_checks() {
+        for viewport in [(860.0, 620.0), (1440.0, 900.0)] {
+            let (mut st, _rx) = menu_state("owner", true);
+            st.app.rail_dest = pp_state::RailDestination::Tools;
+            st.app.sidebar_folded = false;
+            st.app.places_layout.order = vec!["core:find".into(), "core:files".into()];
+            st.app.places_layout.hidden.insert("core:changes".into());
+            let mut rt = run(st, viewport);
+            for (find, files, changes) in [
+                ("tool-find", "tool-files", "tool-changes"),
+                (
+                    "smenu-act-find",
+                    "smenu-act-toggle-files",
+                    "smenu-act-toggle-changes",
+                ),
+            ] {
+                assert!(find_el(&rt, find).rect[1] < find_el(&rt, files).rect[1]);
+                assert!(!has_key(&rt, changes));
+            }
+            assert_no_horizontal_overflow(&rt, "sidebar-tools-page", "custom Places");
+            assert_no_horizontal_overflow(&rt, "session-menu-panel", "custom Places");
+            rt.update(|st, _| {
+                st.app.places_layout = Default::default();
+                st.app.user.role = "viewer".into();
+            });
+            rt.frame(2.0);
+            rt.frame(2.5);
+            assert!(!has_key(&rt, "smenu-act-toggle-files"));
+            assert!(!has_key(&rt, "tool-files"));
+            assert!(has_key(&rt, "smenu-act-find"));
+        }
     }
 
     #[test]

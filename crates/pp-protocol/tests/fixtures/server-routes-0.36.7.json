@@ -1,7 +1,7 @@
 {
   "server": "pi-pocket",
-  "version": "0.36.4",
-  "commit": "35adaa182638",
+  "version": "0.36.7",
+  "commit": "0505ffc9d1d8",
   "generator": "scripts/contract/extract-routes.mjs",
   "routes": [
     {

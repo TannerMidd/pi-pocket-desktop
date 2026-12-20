@@ -185,6 +185,68 @@ pub(crate) fn render_tool_row(
     btn.build()
 }
 
+fn place_rows(s: &DesktopState, t: &PocketTokens) -> Vec<El> {
+    let mut rows = Vec::new();
+    for place in crate::ui::layout_slots::places(s) {
+        let toggle = |active| ToolTrailing::Toggle {
+            active,
+            active_label: "On",
+        };
+        let inspector = |tab| toggle(s.app.inspector == tab);
+        let (key, icon, trailing) = match place.action {
+            "toggle-files" => ("tool-files", &icons::FILE, inspector(InspectorTab::Files)),
+            "toggle-changes" => (
+                "tool-changes",
+                &icons::DIFF,
+                inspector(InspectorTab::Changes),
+            ),
+            "toggle-browser" => (
+                "tool-browser",
+                &icons::GLOBE,
+                inspector(InspectorTab::Browser),
+            ),
+            "session-artifacts" => (
+                "tool-session-artifacts",
+                &icons::ARTIFACT,
+                ToolTrailing::None,
+            ),
+            "chat-people" => ("tool-chat", &icons::CHAT, ToolTrailing::None),
+            "find" => (
+                "tool-find",
+                &icons::SEARCH,
+                ToolTrailing::Keycap(icons::mod_chord("F")),
+            ),
+            "launcher" => (
+                "tool-launcher",
+                &icons::COMMAND,
+                ToolTrailing::Keycap(icons::mod_chord("K")),
+            ),
+            "branch-picker" => ("tool-branch", &icons::FORK, ToolTrailing::None),
+            "toggle-pip" => ("tool-pip", &icons::PIP, toggle(s.is_pip_shown())),
+            "toggle-peeks" => ("tool-peeks", &icons::GRID, toggle(s.peeks_enabled)),
+            "design" => (
+                "tool-design",
+                &icons::ARTIFACT,
+                inspector(InspectorTab::Design),
+            ),
+            _ => continue,
+        };
+        if rows.is_empty() {
+            rows.push(render_sidebar_section_label("PLACES", true, t));
+        }
+        rows.push(render_tool_row(
+            key,
+            icon,
+            place.item.label,
+            place.description,
+            trailing,
+            t,
+            move |st| st.run_named_action(place.action),
+        ));
+    }
+    rows
+}
+
 pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
     let resolved_theme = crate::theme_kit::PocketTheme::from_state(s);
     let header = row()
@@ -212,15 +274,6 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
         .py(6.0)
         .gap(1.0)
         .child(render_sidebar_section_label("WORKSPACE", false, t))
-        .child(render_tool_row(
-            "tool-launcher",
-            &icons::COMMAND,
-            "Command Palette",
-            "Jump to sessions, actions & themes",
-            ToolTrailing::Keycap(icons::mod_chord("K")),
-            t,
-            |st: &mut DesktopState| st.open_launcher(""),
-        ))
         .child(render_tool_row(
             "tool-settings",
             &icons::SLIDERS,
@@ -352,47 +405,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             t,
             |st: &mut DesktopState| st.run_named_action("shortcuts"),
         ))
-        .child(render_sidebar_section_label("INSPECTORS", true, t))
-        .child(render_tool_row(
-            "tool-files",
-            &icons::FILE,
-            "Files",
-            "Browse workspace files",
-            ToolTrailing::Toggle {
-                active: s.app.inspector == InspectorTab::Files,
-                active_label: "On",
-            },
-            t,
-            |st: &mut DesktopState| st.run_named_action("toggle-files"),
-        ))
-        .child(render_tool_row(
-            "tool-changes",
-            &icons::DIFF,
-            "Changes & Diff",
-            "Inspect modified files and patches",
-            ToolTrailing::Toggle {
-                active: s.app.inspector == InspectorTab::Changes,
-                active_label: "On",
-            },
-            t,
-            |st: &mut DesktopState| st.run_named_action("toggle-changes"),
-        ))
-        .child(if s.supports_peeks() {
-            render_tool_row(
-                "tool-peeks",
-                &icons::PIP,
-                "Live Peeks",
-                "Monitor background rooms live",
-                ToolTrailing::Toggle {
-                    active: s.app.inspector == InspectorTab::Peeks,
-                    active_label: "On",
-                },
-                t,
-                |st: &mut DesktopState| st.run_named_action("toggle-peeks"),
-            )
-        } else {
-            el()
-        })
+        .children(place_rows(s, t))
         .child(render_sidebar_section_label("LAYOUT", true, t))
         .child(render_tool_row(
             "tool-tabs",

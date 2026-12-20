@@ -831,6 +831,9 @@ pub struct AppState {
     pub ask_pip_quote: bool,
     /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
     pub quote_style: crate::prefs::QuoteStyle,
+    pub topbar_layout: crate::prefs::SlotLayout,
+    pub places_layout: crate::prefs::SlotLayout,
+    pub reply_layout: crate::prefs::SlotLayout,
     /// Custom order of status line slot ids (`LocalPrefs::status_order`, P-116).
     pub status_order: Vec<String>,
     /// Hidden status line slot ids (`LocalPrefs::status_hidden`, P-116).
@@ -878,6 +881,12 @@ pub struct AppState {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    /// Whether Assistant mode (hold-to-talk voice overlay) is enabled on this device (`LocalPrefs::assistant_mode`).
+    pub assistant_mode: bool,
+    /// Whether Assistant mode speaks PiP's replies aloud via Pippen voice (`LocalPrefs::assistant_speak`).
+    pub assistant_speak: bool,
+    /// Custom hold-to-talk shortcut, or `None` for the platform default (`LocalPrefs::assistant_shortcut`).
+    pub assistant_shortcut: Option<crate::prefs::AssistantShortcut>,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -965,7 +974,7 @@ impl Default for AppState {
             column_width: ColumnWidth::Comfortable,
             thinking_mode: ThinkingMode::Folded,
             fold_activity: true,
-            font_size: 14.0,
+            font_size: crate::DEFAULT_TEXT_SIZE,
 
             launcher_open: false,
             launcher_query: String::new(),
@@ -1096,6 +1105,9 @@ impl Default for AppState {
             quote_reply: true,
             ask_pip_quote: true,
             quote_style: crate::prefs::QuoteStyle::default(),
+            topbar_layout: Default::default(),
+            places_layout: Default::default(),
+            reply_layout: Default::default(),
             status_order: Vec::new(),
             status_hidden: std::collections::BTreeSet::new(),
             tiling: true,
@@ -1130,6 +1142,9 @@ impl Default for AppState {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            assistant_mode: true,
+            assistant_speak: false,
+            assistant_shortcut: None,
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1656,6 +1671,11 @@ pub enum AppAction {
     // ── lane: conversation ────────────────────────────────────────────
     //    conversation: add new items at the end of this lane.
     // ── end of conversation lane header ──
+    ConfigurePip {
+        id: ConversationId,
+        model: Option<ModelRef>,
+        thinking_level: Option<String>,
+    },
     Configure {
         id: ConversationId,
         model: Option<ModelRef>,
@@ -2048,6 +2068,16 @@ impl std::fmt::Debug for AppAction {
                 .debug_struct("RemoveWorktree")
                 .field("id", id)
                 .field("force", force)
+                .finish(),
+            Self::ConfigurePip {
+                id,
+                model,
+                thinking_level,
+            } => f
+                .debug_struct("ConfigurePip")
+                .field("id", id)
+                .field("model", model)
+                .field("thinking_level", thinking_level)
                 .finish(),
             Self::Configure {
                 id,

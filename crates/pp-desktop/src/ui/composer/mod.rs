@@ -127,6 +127,12 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         ));
     }
 
+    if s.is_pip_board_open()
+        && !s.is_pip_panel_open()
+        && let Some(strip) = render_pip_quote_strip(s, k, &t)
+    {
+        column = column.child(strip);
+    }
     if let Some(strips) =
         with_dismiss_disabled(sending, || render_quote_strips(s, room_id, sending, k, &t))
     {
@@ -276,6 +282,9 @@ fn render_composer_card(
         "Ask Pi anything…"
     };
 
+    if let Some(controls) = bars::inline_quote_controls(s, sending, k, t) {
+        inner = inner.child(controls);
+    }
     let editor = render_composer_editor(s, room_id, sending, placeholder, suggestions, k);
 
     inner = inner.child(el().w_full().child(editor));
@@ -421,8 +430,11 @@ fn render_composer_editor(
         .min_h(COMPOSER_INPUT_MIN_H)
         .wrap_anywhere();
 
+    let raw = bars::decorate_inline_quotes(raw, s, &k.ext::<PocketTokens>());
     let mut edits = headless::EditActs::new();
     edits.edit(|s: &mut DesktopState| &mut s.composer_edit);
+    edits.selection(|s: &mut DesktopState, _| s.composer_input.marked_quote = None);
+    edits.blur(|s: &mut DesktopState, _| s.composer_input.marked_quote = None);
     edits.paste(
         move |s: &mut DesktopState, content: &ClipboardContent, _tx: &mut Tx| {
             let handled = s.handle_composer_paste(room_id, content);
@@ -447,6 +459,7 @@ fn render_composer_editor(
         if let Some(key) = scroll_key {
             tx.scroll_to_instant(key, 0.0, 0.0);
         }
+        s.protect_inline_quotes(tx.input_cause());
         s.save_current_draft();
         s.autocomplete_idx = 0;
         sync_autocomplete_dismissal(s);
@@ -484,6 +497,18 @@ fn render_composer_editor(
     container.on_key_preview(move |s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
         if s.is_sending(room_id) {
             return false;
+        }
+        if tx.key_repeat()
+            && ev.key == rune::Key::Backspace
+            && s.composer_input.marked_quote.is_some()
+        {
+            return true;
+        }
+        if s.inline_quote_key(ev) {
+            s.autocomplete_idx = 0;
+            sync_autocomplete_dismissal(s);
+            s.note_composer_typing(room_id);
+            return true;
         }
         let handled = handle_composer_key_preview(s, ev, tx);
         s.flush_pending_clipboard(tx);

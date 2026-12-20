@@ -7,13 +7,12 @@ use rune::{
 };
 use rune_kit::{FocusRingMetrics, Kit};
 
-use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
+use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::ui::tab_list::{TabNav, tab_list};
-use crate::worker::BackendCommand;
 
 use super::InspectorFrame;
 
@@ -308,7 +307,7 @@ pub(super) fn render_inspector_header(
         false,
         k,
         |st: &mut DesktopState| {
-            // The common close path ends what the tab subscribed to (PiP, subagents, peeks, browser).
+            // The common close path ends what the tab subscribed to (PiP, subagents, browser).
             let open = st.app.inspector;
             if open != InspectorTab::None {
                 st.open_inspector(open);
@@ -337,6 +336,7 @@ pub(super) fn render_inspector_header(
     let shown: Vec<_> = tab_specs(counts)
         .into_iter()
         .filter(|(tab, ..)| match tab {
+            InspectorTab::Peeks => s.supports_peeks(),
             InspectorTab::Pip => server_feature_available(s, ServerFeature::AssistantMode),
             InspectorTab::Design => server_feature_available(s, ServerFeature::DesignStudio),
             _ => true,
@@ -444,34 +444,15 @@ pub(super) fn open_session_artifact_viewer(
     cid: ConversationId,
     art: &SessionArtifact,
 ) {
-    let ver = art.current.max(1);
-    let ver_str = ver.to_string();
-    let cache_key = format!("{cid}:{}:{ver_str}", art.id);
-    let cached = st.artifact_contents.get(&cache_key).cloned();
-    st.artifact_viewer = Some(ArtifactViewerState {
-        conv_id: cid,
-        artifact_id: art.id.clone(),
-        title: if art.title.trim().is_empty() {
-            art.id.clone()
-        } else {
-            art.title.clone()
-        },
-        artifact_type: art.r#type.clone(),
-        version: ver,
-        versions: art.versions.max(ver),
-        content: cached.clone(),
-        loading: cached.is_none(),
-        share_open: false,
-        share_hours: Some(24),
-        share_follow_newest: true,
-    });
-    st.send_command(BackendCommand::LoadArtifactContent {
-        conv_id: cid,
-        artifact_id: art.id.clone(),
-        version: ver_str,
-    });
-    st.send_command(BackendCommand::LoadShares { conv_id: cid });
-    st.open_overlay(Overlay::ArtifactViewer);
+    crate::ui::overlays_parity::open_artifact_in_viewer(
+        st,
+        cid,
+        art.id.clone(),
+        art.title.clone(),
+        art.r#type.clone(),
+        art.current,
+        art.versions,
+    );
 }
 
 pub(super) fn online_presence_count(room: &RoomState) -> usize {

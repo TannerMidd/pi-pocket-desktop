@@ -150,6 +150,12 @@ impl DesktopState {
                     }
                     _ => None,
                 };
+                let pippen_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "pippen-voice" => {
+                        Some((e.event.clone(), e.data.clone()))
+                    }
+                    _ => None,
+                };
                 let is_disconnected_or_closing =
                     matches!(sev, ServerEvent::Disconnected { .. } | ServerEvent::Closing);
                 let prev_detected_access = if is_hello {
@@ -171,6 +177,7 @@ impl DesktopState {
                     crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
                 let files_event = crate::ui::composer::capture_files_event(&self.app, &sev);
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
+                let pip_unavailable = matches!(sev, ServerEvent::PipUpdated(None));
                 let pip_event = is_hello
                     || matches!(sev, ServerEvent::PipUpdated(_) | ServerEvent::PipView(_));
                 let usage_arrived = matches!(sev, ServerEvent::UsageSnapshotLoaded(_))
@@ -204,6 +211,11 @@ impl DesktopState {
                 }
                 if themes_listed {
                     self.request_theme_stylesheets();
+                }
+                if is_disconnected_or_closing
+                    || (pip_unavailable && self.pip_conversation_id().is_none())
+                {
+                    self.restore_pending_pip();
                 }
                 if pip_event {
                     self.sync_pip_after_server_event(is_hello);
@@ -273,6 +285,8 @@ impl DesktopState {
                         self.send_command(BackendCommand::LoadSandboxStatus);
                     }
                     self.maybe_load_hush_status();
+                    self.maybe_load_pippen_status();
+                    self.sync_assistant_with_server();
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
                         self.maybe_load_trust(cid, false);
@@ -377,9 +391,15 @@ impl DesktopState {
                         self.hush_ui.status_updated(status);
                     }
                     self.handle_hush_ext_event(&ev_name, &data);
+                    self.sync_assistant_with_server();
+                    self.advance_assistant_setup_run();
+                }
+                if let Some((ev_name, data)) = pippen_ext_event {
+                    self.handle_pippen_ext_event(&ev_name, &data);
                 }
                 if is_disconnected_or_closing {
                     self.stop_dictation(true);
+                    self.close_assistant();
                 } else {
                     self.stop_session_dictation_if_leaving();
                 }
@@ -413,7 +433,6 @@ impl DesktopState {
                     self.send_command(BackendCommand::LoadRunningBoard);
                 }
                 crate::ui::composer::handle_files_event(self, files_event);
-                self.sync_peeks_subscription();
             }
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
@@ -1568,9 +1587,25 @@ impl DesktopState {
             BackendEvent::HushStatusLoaded(status) => {
                 self.hush_ui.status_updated((*status).clone());
                 self.on_hush_status_loaded(*status);
+                self.sync_assistant_with_server();
+                self.advance_assistant_setup_run();
             }
             BackendEvent::HushFailed { error } => {
-                self.hush_ui.failed(error);
+                self.hush_ui.failed(error.clone());
+                self.fail_assistant_setup_step("hush", error);
+            }
+            BackendEvent::PippenStatusLoaded(status) => {
+                self.hush_ui.pippen_status_updated((*status).clone());
+                self.on_pippen_status_loaded(*status);
+                self.advance_assistant_setup_run();
+            }
+            BackendEvent::PippenUnavailable => {
+                self.assistant.pippen_status = None;
+                self.hush_ui.pippen_marked_off();
+            }
+            BackendEvent::PippenFailed { error } => {
+                self.hush_ui.pippen_failed(error.clone());
+                self.fail_assistant_setup_step("pippen", error);
             }
             BackendEvent::LocalClassifierLoaded(status) => {
                 let status = *status;
@@ -1590,54 +1625,40 @@ impl DesktopState {
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
             BackendEvent::DesignArtifactsLoaded { conv_id, artifacts } => {
-                self.design.artifacts_loading = false;
-                self.design.artifacts_error = None;
-                self.design
-                    .artifacts_by_room
-                    .insert(conv_id, artifacts.clone());
                 if self.app.active_session == Some(conv_id) {
-                    let selected_valid = self
-                        .design
-                        .selected_artifact
-                        .as_deref()
-                        .is_some_and(|sel| artifacts.iter().any(|a| a.id == sel));
-                    if !selected_valid {
-                        if let Some(first) = artifacts.first() {
-                            let art_id = first.id.clone();
-                            let latest = first.latest_version();
-                            self.design.selected_artifact = Some(art_id.clone());
-                            self.design.selected_version = Some(latest);
+                    self.design.artifacts_loading = false;
+                    self.design.artifacts_error = None;
+                    let selected = match self.design.selected_artifact.as_ref() {
+                        Some(id) => artifacts.iter().find(|a| a.id == *id),
+                        None => artifacts.first(),
+                    };
+                    match (selected, self.design.selected_version) {
+                        (Some(art), None) => {
+                            let version = art.latest_version();
+                            self.design.selected_artifact = Some(art.id.clone());
+                            self.design.selected_version = Some(version);
                             self.send_command(BackendCommand::LoadDesignDetail {
                                 conv_id,
-                                artifact_id: art_id,
+                                artifact_id: art.id.clone(),
                             });
-                            if self.app.inspector == InspectorTab::Design {
-                                self.render_active_design_preview();
+                            self.send_command(BackendCommand::LoadDesignSource {
+                                conv_id,
+                                artifact_id: art.id.clone(),
+                                version,
+                            });
+                        }
+                        (Some(art), Some(v)) if art.versions.iter().any(|m| m.version == v) => {}
+                        _ if self.design.selected_artifact.is_some() => {
+                            // Keep the requested target, but let a successful empty list show starters.
+                            if !artifacts.is_empty() {
+                                self.design.artifacts_error = Some("The selected design or version is unavailable. Refresh or choose another design.".into());
                             }
-                        } else {
-                            self.design.selected_artifact = None;
-                            self.design.selected_version = None;
-                            self.design.preview_key = None;
-                            self.design.preview_loading = false;
+                            self.design.check = None;
                         }
-                    } else if let Some(sel) = self.design.selected_artifact.clone() {
-                        if let Some(art) = artifacts.iter().find(|a| a.id == sel) {
-                            let ver_ok = self
-                                .design
-                                .selected_version
-                                .is_some_and(|v| art.versions.iter().any(|m| m.version == v));
-                            if !ver_ok {
-                                self.design.selected_version = Some(art.latest_version());
-                            }
-                        }
-                        if self.design.preview_key.is_none()
-                            && !self.design.preview_loading
-                            && self.app.inspector == InspectorTab::Design
-                        {
-                            self.render_active_design_preview();
-                        }
+                        _ => {}
                     }
                 }
+                self.design.artifacts_by_room.insert(conv_id, artifacts);
             }
             BackendEvent::DesignArtifactsFailed { conv_id, error } => {
                 if self.app.active_session == Some(conv_id) {
@@ -1659,6 +1680,17 @@ impl DesktopState {
                         .tweaks_draft_by_key
                         .insert(key.clone(), map.clone());
                 }
+                if self.design.check.as_ref().is_some_and(|check| {
+                    check.target.conv_id == conv_id && check.target.artifact_id == artifact_id
+                }) && self.design.detail_by_key.get(&key).is_some_and(|old| {
+                    old.accepted.len() != detail.accepted.len()
+                        || old
+                            .accepted
+                            .keys()
+                            .any(|id| !detail.accepted.contains_key(id))
+                }) {
+                    self.design.check = None;
+                }
                 self.design.detail_by_key.insert(key, detail);
             }
             BackendEvent::DesignDetailFailed {
@@ -1666,55 +1698,17 @@ impl DesktopState {
                 artifact_id: _,
                 error: _,
             } => {}
-            BackendEvent::DesignPreviewReady {
+            BackendEvent::DesignExported {
                 conv_id,
                 artifact_id,
                 version,
-                viewport,
-                key,
-                bytes,
-            } => {
-                self.cache_image_bytes(key.clone(), bytes);
-                self.design.preview_loading_keys.remove(&key);
-                self.design.preview_errors_by_key.remove(&key);
-                if self.app.active_session == Some(conv_id)
-                    && !self.design.compare.active
-                    && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
-                    && self.design.effective_viewport_api_str() == viewport
-                {
-                    if version > 0 {
-                        self.design.selected_version = Some(version);
-                    }
-                    self.design.preview_key = Some(key);
-                    self.design.preview_loading = false;
-                    self.design.preview_error = None;
-                }
-            }
-            BackendEvent::DesignPreviewFailed {
-                conv_id,
-                artifact_id,
-                viewport,
-                key,
-                error,
-            } => {
-                self.design.preview_loading_keys.remove(&key);
-                self.design.preview_errors_by_key.insert(key, error.clone());
-                if self.app.active_session == Some(conv_id)
-                    && !self.design.compare.active
-                    && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
-                    && self.design.effective_viewport_api_str() == viewport
-                {
-                    self.design.preview_loading = false;
-                    self.design.preview_error = Some(error);
-                }
-            }
-            BackendEvent::DesignExported {
-                conv_id,
-                artifact_id: _,
                 export,
             } => {
-                if self.app.active_session == Some(conv_id) {
-                    self.design.last_export = Some(export);
+                if self.app.active_session == Some(conv_id)
+                    && self.design.selected_artifact.as_ref() == Some(&artifact_id)
+                    && self.design.selected_version == version
+                {
+                    self.design.last_export = Some((conv_id, artifact_id, version, export));
                 }
             }
             BackendEvent::DesignVersionRestored {
@@ -1726,7 +1720,7 @@ impl DesktopState {
                     && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
                 {
                     self.design.selected_version = Some(new_version);
-                    self.render_active_design_preview();
+                    self.design.check = None;
                 }
             }
             BackendEvent::DesignSystemLoaded { conv_id, response } => {
@@ -1765,28 +1759,11 @@ impl DesktopState {
                     self.design.system_error = Some(error);
                 }
             }
-            BackendEvent::DesignCheckLoaded {
-                conv_id,
-                artifact_id,
-                response,
-            } => {
-                self.design.check_loading = false;
-                self.design.check_error = None;
-                self.design
-                    .check_by_key
-                    .insert((conv_id, artifact_id), response);
+            BackendEvent::DesignCheckLoaded { request, response } => {
+                self.finish_design_check(request, Ok(response))
             }
-            BackendEvent::DesignCheckFailed {
-                conv_id,
-                artifact_id,
-                error,
-            } => {
-                if self.app.active_session == Some(conv_id)
-                    && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
-                {
-                    self.design.check_loading = false;
-                    self.design.check_error = Some(error);
-                }
+            BackendEvent::DesignCheckFailed { request, error } => {
+                self.finish_design_check(request, Err(error))
             }
             BackendEvent::DesignSystemSaved {
                 conv_id,
@@ -1866,9 +1843,6 @@ impl DesktopState {
                             "Saved design tweaks."
                         },
                     );
-                    if self.design.selected_artifact.as_deref() == Some(artifact_id.as_str()) {
-                        self.refresh_active_design_previews();
-                    }
                 }
             }
             BackendEvent::DesignTweaksSaveFailed {
@@ -1970,27 +1944,66 @@ impl DesktopState {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            BackendEvent::PipOpenFailed => self.restore_pending_pip(),
             BackendEvent::DictationResult {
                 session_id,
                 final_text,
                 partial,
             } => {
-                self.on_dictation_result(session_id, &final_text, &partial);
+                if !self.handle_assistant_dictation_result(session_id, &final_text, &partial) {
+                    self.on_dictation_result(session_id, &final_text, &partial);
+                }
             }
             BackendEvent::DictationError {
                 session_id,
                 message,
             } => {
-                self.on_dictation_error(session_id, message);
+                if !self.handle_assistant_dictation_error(session_id, &message) {
+                    self.on_dictation_error(session_id, message);
+                }
             }
             BackendEvent::DictationEnded { session_id } => {
-                self.on_dictation_ended(session_id);
+                if !self.handle_assistant_dictation_ended(session_id) {
+                    self.on_dictation_ended(session_id);
+                }
             }
             BackendEvent::DictationWaveform {
                 session_id,
                 waveform,
             } => {
+                if self.handle_assistant_dictation_waveform(session_id, waveform) {
+                    return true;
+                }
                 return self.dictation.update_waveform(session_id, waveform);
+            }
+            BackendEvent::AssistantAskFailed {
+                turn_seq,
+                status,
+                error,
+            } => {
+                self.on_assistant_ask_failed(turn_seq, status, error);
+            }
+            BackendEvent::AssistantTurnSnapshot { turn_seq, turn } => {
+                self.on_assistant_turn_snapshot(turn_seq, *turn);
+            }
+            BackendEvent::AssistantTurnStopped { turn_seq, error } => {
+                self.on_assistant_turn_stopped(turn_seq, error);
+            }
+            BackendEvent::AssistantSpeechLevel { turn_seq, level } => {
+                self.on_assistant_speech_level(turn_seq, level);
+            }
+            BackendEvent::AssistantSpeechEnded {
+                turn_seq,
+                utterance_id,
+            } => {
+                self.on_assistant_speech_ended(turn_seq, utterance_id);
+            }
+            BackendEvent::AssistantSpeechFailed {
+                turn_seq,
+                utterance_id,
+                error,
+            } => {
+                self.on_assistant_speech_failed(turn_seq, utterance_id, error);
             }
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.

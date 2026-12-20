@@ -418,7 +418,6 @@ fn open_design_studio_widens_inspector_loads_data_and_handles_slash_and_sse() {
     assert!(st.inspector_pane.width() >= 620.0);
     assert_eq!(st.design.selected_artifact.as_deref(), Some("landing-hero"));
     assert_eq!(st.design.selected_version, Some(2));
-    assert!(st.design.preview_loading);
 
     let mut cmds = Vec::new();
     while let Ok(c) = rx.try_recv() {
@@ -436,29 +435,19 @@ fn open_design_studio_widens_inspector_loads_data_and_handles_slash_and_sse() {
         c,
         BackendCommand::LoadDesignDetail { conv_id: 88, artifact_id } if artifact_id == "landing-hero"
     )));
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        BackendCommand::RenderDesignPreview { conv_id: 88, artifact_id, version: Some(2), viewport, .. }
-            if artifact_id == "landing-hero" && viewport == "desktop"
-    )));
-
-    // Preview ready caches image and clears loading
-    st.apply_backend_event(BackendEvent::DesignPreviewReady {
-        conv_id: 88,
-        artifact_id: "landing-hero".into(),
-        version: 2,
-        viewport: "desktop".into(),
-        key: "design:88:landing-hero:2:desktop".into(),
-        bytes: vec![0x89, 0x50, 0x4E, 0x47],
-    });
-    assert!(!st.design.preview_loading);
-    assert_eq!(
-        st.design.preview_key.as_deref(),
-        Some("design:88:landing-hero:2:desktop")
-    );
+    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::LoadDesignSource { conv_id: 88, artifact_id, version: 2 } if artifact_id == "landing-hero")));
+    st.swap_design_viewport();
+    st.select_design_slide(2);
+    st.open_design_compare(1, 2);
+    st.swap_design_compare();
+    st.close_design_compare();
+    while let Ok(c) = rx.try_recv() {
+        cmds.push(c);
+    }
     assert!(
-        st.decoded_images
-            .contains_key("design:88:landing-hero:2:desktop")
+        !cmds
+            .iter()
+            .any(|c| matches!(c, BackendCommand::ExportDesign { .. }))
     );
 
     // SSE ext event `comments` auto-refreshes detail when Design Studio is open
@@ -1281,6 +1270,68 @@ fn t19_connected() -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendComman
     (st, rx)
 }
 
+fn settle_peeks(st: &mut DesktopState, changes: &[(super::PeekTarget, bool)]) {
+    let mut tx = rune::Tx::default();
+    crate::ui::inspector::peeks::peek_candidate_ids(st);
+    for &(target, shown) in changes {
+        st.update_peek_visibility(target, shown, &mut tx);
+    }
+    st.tick_peeks(0.26, &mut tx);
+}
+
+#[test]
+fn peeks_preference_roundtrips_without_displacing_an_inspector() {
+    let (mut st, _) = t19_connected();
+    assert!(!st.peeks_enabled);
+    st.open_inspector(InspectorTab::People);
+    st.toggle_peeks();
+    assert_eq!(st.app.inspector, InspectorTab::People);
+    let prefs = st.to_local_prefs();
+    assert!(prefs.peeks);
+    let (mut restored, _) = t19_connected();
+    restored.hydrate_from_prefs(prefs);
+    assert!(restored.peeks_enabled);
+    assert_ne!(restored.app.inspector, InspectorTab::Peeks);
+    restored.toggle_peeks();
+    assert!(!restored.to_local_prefs().peeks);
+}
+
+#[test]
+fn peeks_cap_prioritizes_visible_tiles_and_clears_on_scope_change() {
+    use super::PeekTarget::{Team, Tile};
+    let (mut st, mut rx) = t19_connected();
+    st.toggle_peeks();
+    let mut changes = vec![(Team(10, 77), true), (Team(10, 20), true)];
+    for id in 20..=41 {
+        st.app.sessions.push(pp_protocol::SessionListItem {
+            id,
+            busy: true,
+            ..Default::default()
+        });
+        changes.push((Tile(id), true));
+    }
+    settle_peeks(&mut st, &changes);
+    assert_eq!(
+        cg01_peek_cmds(&mut rx),
+        vec![(20u64..40).collect::<Vec<_>>()]
+    );
+    settle_peeks(
+        &mut st,
+        &[(Tile(20), false), (Tile(21), false), (Tile(22), false)],
+    );
+    assert_eq!(
+        cg01_peek_cmds(&mut rx),
+        vec![(23u64..=41).chain([77]).collect::<Vec<_>>()]
+    );
+    st.forget_server_scope();
+    assert!(st.wanted_peek_ids().is_empty());
+    assert!(st.peek_slots.borrow().is_empty());
+    assert!(
+        st.peeks_enabled,
+        "the preference is local, not part of the server scope"
+    );
+}
+
 /// P-032: `server.peeks` gates the Peeks tab and every peek subscription, and a server hello
 /// without it closes an open Peeks tab.
 #[test]
@@ -1318,6 +1369,8 @@ fn p032_peeks_gate_follows_server_fact() {
     st.app.server_meta.peeks = true;
     st.open_inspector(InspectorTab::Peeks);
     assert_eq!(st.app.inspector, InspectorTab::Peeks);
+    assert!(cg01_peek_cmds(&mut rx).is_empty(), "no tile is visible yet");
+    settle_peeks(&mut st, &[(super::PeekTarget::Tile(11), true)]);
     let cmds = t19_drain(&mut rx);
     assert!(
         cmds.iter().any(|c| matches!(
@@ -1415,7 +1468,8 @@ fn t19_tr04_new_hello_subscribes_peeks_again() {
         }
     }
     st.open_inspector(InspectorTab::Peeks);
-    t19_drain(&mut rx);
+    settle_peeks(&mut st, &[(super::PeekTarget::Tile(11), true)]);
+    assert_eq!(cg01_peek_cmds(&mut rx), vec![vec![11]]);
     st.apply_backend_event(t19_hello("conn-2", Vec::new()));
     let cmds = t19_drain(&mut rx);
     let peeks: Vec<&Vec<pp_protocol::ConversationId>> = cmds
@@ -1425,7 +1479,7 @@ fn t19_tr04_new_hello_subscribes_peeks_again() {
             _ => None,
         })
         .collect();
-    assert_eq!(peeks, vec![&vec![11, 12]], "{cmds:?}");
+    assert_eq!(peeks, vec![&vec![11]], "{cmds:?}");
 }
 
 /// TR-04: with no subscription panel open, a new connection subscribes nothing.
@@ -1448,8 +1502,10 @@ fn t19_tr04_new_hello_with_no_panel_subscribes_nothing() {
 #[test]
 fn t19_tr14_closing_peeks_sends_an_empty_list() {
     let (mut st, mut rx) = t19_connected();
+    st.app.sessions[1].busy = true;
     st.open_inspector(InspectorTab::Peeks);
-    t19_drain(&mut rx);
+    settle_peeks(&mut st, &[(super::PeekTarget::Tile(11), true)]);
+    assert_eq!(cg01_peek_cmds(&mut rx), vec![vec![11]]);
     st.open_inspector(InspectorTab::Peeks);
     assert_eq!(st.app.inspector, InspectorTab::None);
     let cmds = t19_drain(&mut rx);
@@ -1461,18 +1517,12 @@ fn t19_tr14_closing_peeks_sends_an_empty_list() {
         "{cmds:?}"
     );
 
-    // Another tab in place of Peeks ends them too.
+    // Another tab leaves the preference on and lets the strip report its own bounds.
     st.open_inspector(InspectorTab::Peeks);
     t19_drain(&mut rx);
     st.open_inspector(InspectorTab::Files);
-    let cmds = t19_drain(&mut rx);
-    assert!(
-        cmds.iter().any(|c| matches!(
-            c,
-            BackendCommand::App(AppAction::SubscribePeeks(ids)) if ids.is_empty()
-        )),
-        "{cmds:?}"
-    );
+    assert!(st.peeks_enabled);
+    assert!(cg01_peek_cmds(&mut rx).is_empty());
 }
 
 /// X-80: a module with no native port shows one notice per launch, with "Open in web app".
@@ -2297,8 +2347,10 @@ fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
             .collect::<Vec<_>>()
     };
 
-    // Opening Peeks subscribes to [1, 2].
+    use super::PeekTarget::Tile;
     st.open_inspector(InspectorTab::Peeks);
+    assert!(peek_cmds(&mut rx).is_empty());
+    settle_peeks(&mut st, &[(Tile(1), true), (Tile(2), true)]);
     assert_eq!(peek_cmds(&mut rx), vec![vec![1, 2]]);
 
     // Same tile ids again -> nothing sent.
@@ -2330,6 +2382,11 @@ fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
         session_item(2),
         session_item(3),
     ])));
+    assert!(
+        peek_cmds(&mut rx).is_empty(),
+        "new candidates must wait for layout"
+    );
+    settle_peeks(&mut st, &[(Tile(3), true)]);
     assert_eq!(
         peek_cmds(&mut rx),
         vec![vec![1, 2, 3]],
@@ -2350,6 +2407,8 @@ fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
 
     // Switching active session from 10 to 1 changes tiles from [1, 2, 3] to [10, 2, 3].
     st.select_session(1);
+    assert!(peek_cmds(&mut rx).is_empty());
+    settle_peeks(&mut st, &[(Tile(1), false), (Tile(10), true)]);
     assert_eq!(
         peek_cmds(&mut rx),
         vec![vec![10, 2, 3]],
@@ -3044,22 +3103,18 @@ fn b223a_p130_p132_offline_refuses_and_keeps_text_and_failure_restores_text() {
     assert!(err_notice.message.contains("Goals are turned off"));
 }
 
-/// X-106: Design Studio opened from Peeks ends the peeks with an empty list, as `open_inspector`.
+/// X-106: Design Studio replaces the inspector but not the Peeks preference.
 #[test]
-fn t57_x106_design_studio_from_peeks_sends_an_empty_peek_list() {
+fn t57_x106_design_studio_from_peeks_preserves_strip_preference() {
     let (mut st, mut rx) = t19_connected();
+    st.app.sessions[1].busy = true;
     st.open_inspector(InspectorTab::Peeks);
-    t19_drain(&mut rx);
+    settle_peeks(&mut st, &[(super::PeekTarget::Tile(11), true)]);
+    assert_eq!(cg01_peek_cmds(&mut rx), vec![vec![11]]);
     st.open_design_studio(None);
     assert_eq!(st.app.inspector, InspectorTab::Design);
-    let cmds = t19_drain(&mut rx);
-    assert!(
-        cmds.iter().any(|c| matches!(
-            c,
-            BackendCommand::App(AppAction::SubscribePeeks(ids)) if ids.is_empty()
-        )),
-        "{cmds:?}"
-    );
+    assert!(st.peeks_enabled);
+    assert!(cg01_peek_cmds(&mut rx).is_empty());
 }
 
 /// X-106: Design Studio opened from the Subagents tab keeps the subscription while the
@@ -3208,6 +3263,30 @@ fn t45_x82_since_survives_restart() {
     // Another server and person start their own clock.
     t45_connect(&mut st, T45_B, "bob", 9_500);
     assert_eq!(st.app.seen_clock.since, Some(9_500));
+}
+
+#[test]
+fn t45_inline_quote_ranges_follow_scoped_drafts_but_not_typed_markdown() {
+    let mut st = t45_window();
+    st.app.server_url = T45_A.into();
+    st.app.user.id = "alice".into();
+    st.app.active_session = Some(7);
+    st.composer_edit.replace_text("> typed\nα");
+    st.append_inline_quote("same");
+    st.composer_edit.set_caret(0);
+    st.insert_composer_text("é ");
+    let mut st = t45_restart(st);
+    st.app.server_url = T45_A.into();
+    st.app.active_session = Some(7);
+    st.app.user.id = "bob".into();
+    st.load_current_draft();
+    assert!(st.composer_edit.text.is_empty());
+    st.app.user.id = "alice".into();
+    st.load_current_draft();
+    assert_eq!(st.composer_edit.text, "é > typed\nα\n> same\n");
+    let mut quotes = super::inline_quotes(&st.composer_edit);
+    assert_eq!(quotes.next(), Some(14..20));
+    assert_eq!(quotes.next(), None);
 }
 
 #[test]
@@ -3820,11 +3899,7 @@ fn b223b_p136_case(raw: &str) {
             );
         }
         "/peek" => {
-            assert_eq!(
-                st.app.inspector,
-                InspectorTab::Peeks,
-                "P-136: /peek must open Peeks inspector"
-            );
+            assert!(st.peeks_enabled, "P-136: /peek must turn Peeks on");
         }
         other => panic!("unexpected case {other}"),
     }
@@ -4679,6 +4754,8 @@ fn cg01_team_bar_subscribes_peeks_with_peeks_closed() {
     assert_eq!(st.wanted_peek_ids(), Vec::<ConversationId>::new());
 
     st.apply_backend_event(cg01_sessions(true));
+    assert!(cg01_peek_cmds(&mut rx).is_empty());
+    settle_peeks(&mut st, &[(super::PeekTarget::Team(10, 11), true)]);
     assert_eq!(
         cg01_peek_cmds(&mut rx),
         vec![vec![11]],
@@ -4689,6 +4766,7 @@ fn cg01_team_bar_subscribes_peeks_with_peeks_closed() {
     assert!(cg01_peek_cmds(&mut rx).is_empty(), "same team: no resend");
 
     st.apply_backend_event(cg01_sessions(false));
+    settle_peeks(&mut st, &[(super::PeekTarget::Team(10, 11), false)]);
     assert_eq!(
         cg01_peek_cmds(&mut rx),
         vec![Vec::<ConversationId>::new()],
@@ -4713,7 +4791,7 @@ fn cg01_subagent_and_peeks_tab_share_one_list() {
         ..Default::default()
     });
     st.app.rooms.insert(10, room);
-    st.sync_peeks_subscription();
+    settle_peeks(&mut st, &[(super::PeekTarget::Team(10, 77), true)]);
     assert_eq!(cg01_peek_cmds(&mut rx), vec![vec![77]]);
 
     for sess in &mut st.app.sessions {
@@ -4722,7 +4800,8 @@ fn cg01_subagent_and_peeks_tab_share_one_list() {
         }
     }
     st.open_inspector(InspectorTab::Peeks);
-    st.sync_peeks_subscription();
+    use super::PeekTarget::Tile;
+    settle_peeks(&mut st, &[(Tile(11), true), (Tile(12), true)]);
     let sent = cg01_peek_cmds(&mut rx);
     assert_eq!(sent.last(), Some(&vec![11, 12, 77]), "{sent:?}");
 }

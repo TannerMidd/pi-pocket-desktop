@@ -27,7 +27,7 @@ use crate::ui::overlays::{OverlayGeometry, push_model_picker, push_shortcuts};
 use self::agy::{push_agy_defaults, push_agy_run_view, push_agy_runs};
 use self::artifacts::push_artifact_viewer;
 pub(crate) use self::artifacts::{
-    artifact_browser_url, normalize_artifact_kind, open_artifact_in_viewer,
+    artifact_browser_url, can_delete_artifact, normalize_artifact_kind, open_artifact_in_viewer,
 };
 use self::ask_someone::push_ask_someone;
 pub(crate) use self::cleanup::CleanupUiState;
@@ -91,7 +91,7 @@ pub fn render_parity_overlay(s: &DesktopState, k: &Kit, geometry: OverlayGeometr
 
     match ov {
         Overlay::ModelPicker => push_model_picker(&mut overlays, s, k, &t, geometry),
-        Overlay::Shortcuts => push_shortcuts(&mut overlays, k, &t),
+        Overlay::Shortcuts => push_shortcuts(&mut overlays, s, k, &t),
         Overlay::Find => push_find(&mut overlays, s, k, &t),
         Overlay::MessageActions { entry_id } => {
             push_message_actions(&mut overlays, s, *entry_id, k, &t);
@@ -101,6 +101,9 @@ pub fn render_parity_overlay(s: &DesktopState, k: &Kit, geometry: OverlayGeometr
         }
         Overlay::ImageLightbox => push_image_lightbox(&mut overlays, s, k, &t),
         Overlay::ArtifactViewer => push_artifact_viewer(&mut overlays, s, k, &t),
+        Overlay::ArtifactConfirm(target) => {
+            artifacts::push_artifact_confirmation(&mut overlays, target, k, &t);
+        }
         Overlay::Invite => push_invite(&mut overlays, s, k, &t),
         Overlay::People => push_people(&mut overlays, s, k, &t),
         Overlay::EditTags => push_edit_tags(&mut overlays, s, k, &t),

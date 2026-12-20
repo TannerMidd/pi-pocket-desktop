@@ -22,6 +22,7 @@ pub use settings_ws::{SettingsSection, SettingsWorkspaceState, is_workspace_moda
 use crate::worker::{BackendCommand, BackendEvent};
 
 mod agy;
+mod assistant;
 mod composer;
 mod design;
 mod design_tools;
@@ -33,6 +34,8 @@ mod invite;
 mod kept_prefs;
 mod launcher;
 mod notices;
+mod peeks;
+pub(crate) use peeks::PeekTarget;
 mod prefs_saver;
 mod sessions;
 mod settings_ws;
@@ -71,16 +74,18 @@ pub use agy::{
     AGY_CUSTOM, AGY_SETTINGS_SLUG, AgyDefaultsState, AgyInvalidField, AgyRunViewerState,
     agy_has_baked_effort, agy_model_groups, merge_agy_steps_response,
 };
+pub use assistant::{AssistantPhase, AssistantState, HoldSource, assistant_enabled, pip_available};
 #[cfg(test)]
 pub(crate) use composer::broken_pastes;
 pub use composer::{
     ComposerInputState, PipQuote, ReplySelection, SendingMessage, SessionAttachments,
 };
 pub(crate) use composer::{
-    mentions_files, restored_attachment_preview_key, restored_image_upload_path,
+    inline_quotes, mentions_files, quoted_line, restored_attachment_preview_key,
+    restored_image_upload_path,
 };
 pub use design::{
-    DesignBackdrop, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
+    DesignBackdrop, DesignCheck, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
     design_mode_name_error, design_token_raw_text,
 };
 #[cfg(test)]
@@ -232,6 +237,20 @@ pub(crate) struct SessionHoldState {
     pub holding: Option<ConversationId>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtifactMutation {
+    Delete { versions: u32, from_list: bool },
+    Revoke { token: String, version: Option<u32> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactConfirmation {
+    pub conv_id: ConversationId,
+    pub artifact_id: String,
+    pub title: String,
+    pub mutation: ArtifactMutation,
+}
+
 /// Desktop overlays extending `pp_state::ActiveModal` for full web parity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
@@ -242,6 +261,7 @@ pub enum Overlay {
     SessionActions { session_id: ConversationId },
     ImageLightbox,
     ArtifactViewer,
+    ArtifactConfirm(ArtifactConfirmation),
     Invite,
     People,
     EditTags,
@@ -395,6 +415,8 @@ pub struct DesktopState {
     pub last_left_session: Option<ConversationId>,
     /// The Peeks tab's tile order, kept while sessions stay selected (web `slots`, P-114).
     pub peek_slots: std::cell::RefCell<Vec<ConversationId>>,
+    pub peeks_enabled: bool,
+    pub(crate) peek_visibility: Box<peeks::PeekVisibility>,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -708,6 +730,8 @@ pub struct DesktopState {
     pub provider_refresh_errors: HashMap<String, String>,
     /// Custom provider add/edit form, model discovery, and remove confirmation (P-169..P-171, X-08).
     pub custom_prov: Box<crate::ui::sheets_settings::CustomProviderFormState>,
+    pub(crate) provider_page: crate::ui::sheets_settings::ProviderPage,
+    pub(crate) subagent_extra_rows: usize,
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
@@ -772,8 +796,7 @@ pub struct DesktopState {
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
-    /// Normalized (sorted, deduped) set of peek tile ids last sent via `SubscribePeeks`
-    /// while the Peeks tab is open (X-107).
+    /// Normalized ids last sent to this connection (X-107).
     pub last_peeks_sent: Option<Vec<ConversationId>>,
     /// Per-conversation soft line wrap switch for the Files inspector viewer (SC-04).
     pub file_viewer_wrap: HashMap<ConversationId, bool>,
@@ -850,6 +873,8 @@ pub struct DesktopState {
     // ── end of pip_voice lane header ──
     /// Native Hush dictation state and status (P-148). Boxed to keep `DesktopState` compact.
     pub dictation: Box<DictationState>,
+    /// Native Voice Assistant mode and Pippen voice state. Boxed to keep `DesktopState` compact.
+    pub assistant: Box<AssistantState>,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -944,6 +969,8 @@ impl DesktopState {
             rail_pins: Vec::new(),
             last_left_session: None,
             peek_slots: std::cell::RefCell::new(Vec::new()),
+            peeks_enabled: false,
+            peek_visibility: Box::default(),
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -1159,6 +1186,8 @@ impl DesktopState {
             provider_refresh_error: None,
             provider_refresh_errors: HashMap::new(),
             custom_prov: Box::default(),
+            provider_page: Default::default(),
+            subagent_extra_rows: 0,
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
@@ -1259,6 +1288,7 @@ impl DesktopState {
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
             dictation: Box::default(),
+            assistant: Box::default(),
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1321,9 +1351,8 @@ impl DesktopState {
         self.app.density = prefs.density;
         self.app.column_width = prefs.column_width;
         self.app.thinking_mode = prefs.thinking_mode;
-        if prefs.font_size.is_finite() && prefs.font_size > 0.0 {
-            self.app.font_size = prefs.font_size.clamp(10.0, 28.0);
-        }
+        self.app.font_size = pp_state::conversation_text_size(prefs.font_size);
+        self.theme_ui.text_size_edit = None;
         self.app.set_pinned_sessions(prefs.pinned_sessions);
         self.ask_drafts = prefs.ask_drafts;
         self.ask_other_drafts = prefs.ask_other_drafts;
@@ -1384,7 +1413,7 @@ impl DesktopState {
         //    composer.input: add new items at the end of this lane.
         // ── end of composer.input lane header ──
         self.composer_input
-            .load_legacy_drafts(self.app.drafts.clone());
+            .load_legacy_drafts(self.app.drafts.clone(), prefs.draft_quotes);
         // ── lane: composer.slash ──────────────────────────────────────────
         //    composer.slash: add new items at the end of this lane.
         // ── end of composer.slash lane header ──
@@ -1437,6 +1466,9 @@ impl DesktopState {
         self.app.quote_reply = prefs.quote_reply;
         self.app.ask_pip_quote = prefs.ask_pip_quote;
         self.app.quote_style = prefs.quote_style;
+        self.app.topbar_layout = prefs.topbar_layout;
+        self.app.places_layout = prefs.places_layout;
+        self.app.reply_layout = prefs.reply_layout;
         self.app.status_order = prefs.status_order;
         self.app.status_hidden = prefs.status_hidden;
         self.show_hidden_folders = prefs.show_hidden_folders;
@@ -1444,6 +1476,7 @@ impl DesktopState {
         self.app.tiling = prefs.tiling;
         self.app.wallpaper = prefs.wallpaper;
         self.app.show_session_tabs = prefs.show_session_tabs;
+        self.peeks_enabled = prefs.peeks;
         self.app.sidebar_folded = prefs.sidebar_folded;
         self.app.fold_activity = prefs.fold_activity;
         self.app.motion = prefs.motion;
@@ -1479,6 +1512,12 @@ impl DesktopState {
         // ── lane: pip_voice ───────────────────────────────────────────────
         //    pip_voice: add new items at the end of this lane.
         // ── end of pip_voice lane header ──
+        self.app.assistant_mode = prefs.assistant_mode;
+        self.app.assistant_speak = prefs.assistant_speak;
+        self.app.assistant_shortcut = prefs
+            .assistant_shortcut
+            .clone()
+            .filter(pp_state::AssistantShortcut::is_valid);
         // ── lane: notify ──────────────────────────────────────────────────
         //    notify: add new items at the end of this lane.
         // ── end of notify lane header ──
@@ -1599,6 +1638,7 @@ impl DesktopState {
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
         favorite_models.sort();
         let viewed_diff_files = self.unscoped_viewed_for_prefs();
+        let (drafts, draft_quotes) = self.drafts_for_prefs();
         let look = if !self.has_safe_live_scope()
             && let Some(server_look) = self
                 .theme_ui
@@ -1617,12 +1657,13 @@ impl DesktopState {
             density: self.app.density,
             column_width: self.app.column_width,
             thinking_mode: self.app.thinking_mode,
-            font_size: self.app.font_size,
+            font_size: pp_state::conversation_text_size(self.app.font_size),
             pinned_sessions,
             favorite_models,
             viewed_diff_files,
             work_cleared_at: self.app.work_cleared_at.clone(),
-            drafts: self.drafts_for_prefs(),
+            drafts,
+            draft_quotes,
             // X-154: the flat list names no conversation and no person, so no scope can
             // recall it (web `person-storage.js` drops such records too); the scoped `history`
             // replaces it.
@@ -1709,6 +1750,9 @@ impl DesktopState {
             quote_reply: self.app.quote_reply,
             ask_pip_quote: self.app.ask_pip_quote,
             quote_style: self.app.quote_style,
+            topbar_layout: self.app.topbar_layout.clone(),
+            places_layout: self.app.places_layout.clone(),
+            reply_layout: self.app.reply_layout.clone(),
             status_order: self.app.status_order.clone(),
             status_hidden: self.app.status_hidden.clone(),
             show_hidden_folders: self.show_hidden_folders,
@@ -1720,6 +1764,7 @@ impl DesktopState {
             tiling: self.app.tiling,
             wallpaper: self.app.wallpaper,
             show_session_tabs: self.app.show_session_tabs,
+            peeks: self.peeks_enabled,
             sidebar_folded: self.app.sidebar_folded,
             fold_activity: self.app.fold_activity,
             motion: self.app.motion,
@@ -1754,6 +1799,9 @@ impl DesktopState {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            assistant_mode: self.app.assistant_mode,
+            assistant_speak: self.app.assistant_speak,
+            assistant_shortcut: self.app.assistant_shortcut.clone(),
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1827,6 +1875,7 @@ impl DesktopState {
         self.app.wallpaper.hash(&mut hasher);
         self.app.motion.hash(&mut hasher);
         self.app.folded_lessons.hash(&mut hasher);
+        self.app.diff_layout.label().hash(&mut hasher);
         if let Some((id, until)) = &self.code_copied
             && self.now_secs < *until
         {
@@ -1921,7 +1970,6 @@ impl DesktopState {
             }
             changed |= self.take_backend_event_changed(ev);
         }
-        self.sync_peeks_subscription();
         self.save_prefs_if_kept_changed();
         changed
     }
@@ -2012,6 +2060,7 @@ impl DesktopState {
         self.forget_server_notices();
         self.composer_edit.replace_text("");
         self.pip_edit.clear();
+        self.pip_float.pending_questions.clear();
         self.pip_quote = None;
         self.pip_float.open = false;
         self.pip_float.drag_origin = None;
@@ -2025,6 +2074,14 @@ impl DesktopState {
         self.view_cache.stale.clear();
         self.stop_dictation(true);
         self.dictation.hush_status = None;
+        self.close_assistant();
+        self.assistant.pippen_status = None;
+        self.hush_ui.pippen_status = None;
+        self.hush_ui.pippen_loading = false;
+        self.hush_ui.pippen_busy = false;
+        self.hush_ui.pippen_error = None;
+        self.hush_ui.pippen_confirm_remove = false;
+        self.hush_ui.assistant_setup = None;
         self.overlay = None;
         self.decoded_images.clear();
         self.image_requests_inflight.clear();
@@ -2090,6 +2147,7 @@ impl DesktopState {
         self.last_peeks_sent = None;
         self.last_left_session = None;
         self.peek_slots.borrow_mut().clear();
+        *self.peek_visibility = Default::default();
         self.file_viewer_wrap.clear();
         self.file_viewer_preview.clear();
         self.queue_interrupt_pending = None;
@@ -2104,6 +2162,7 @@ impl DesktopState {
         if self.app.active_session == next {
             return;
         }
+        self.reset_design_selection();
         let prev_tab = self.app.inspector;
         if !inspector_is_session_panel(prev_tab) {
             return;
@@ -2218,15 +2277,7 @@ impl DesktopState {
                 self.sync_diff_state();
             }
             AppAction::RespondApproval { approval_id, allow } => {
-                for room in self.app.rooms.values_mut() {
-                    room.approvals.retain(|a| a.id != *approval_id);
-                }
-                for sess in &mut self.app.sessions {
-                    if let Some(ask) = sess.approval.take_if(|a| a.id == *approval_id) {
-                        // X-85: more calls behind it keep the session in Needs you (web `answeredNow`).
-                        sess.waiting = ask.count > 1;
-                    }
-                }
+                self.remove_answered_approval(approval_id);
                 self.app.push_notice(
                     "info",
                     if *allow {
@@ -2237,12 +2288,7 @@ impl DesktopState {
                 );
             }
             AppAction::SubscribePeeks(ids) => {
-                self.last_peeks_sent =
-                    if ids.is_empty() && self.app.inspector != pp_state::InspectorTab::Peeks {
-                        None
-                    } else {
-                        Some(normalized_peek_ids(ids))
-                    };
+                self.last_peeks_sent = Some(normalized_peek_ids(ids));
             }
             AppAction::LoadChanges(id) => {
                 if let Some(room) = self.app.rooms.get_mut(id)
@@ -2254,12 +2300,23 @@ impl DesktopState {
             _ => {}
         }
 
-        let is_switch = matches!(&action, AppAction::SwitchSession(_));
+        // Board shares the ordinary picker and slash commands. Classify the target, not
+        // the visible panel: a regular session can be configured underneath floating PiP.
+        let action = match action {
+            AppAction::Configure {
+                id,
+                model,
+                thinking_level,
+                cwd: None,
+            } if self.is_pip_target(id) => AppAction::ConfigurePip {
+                id,
+                model,
+                thinking_level,
+            },
+            other => other,
+        };
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(BackendCommand::App(action));
-        }
-        if is_switch {
-            self.sync_peeks_subscription();
         }
     }
 
@@ -2275,69 +2332,21 @@ impl DesktopState {
                 == Some(true)
     }
 
-    /// The sessions whose peeks the app shows now (`web/peeks.js` `screenIds`): the Peeks tab's
-    /// tiles while it is open, then the working members of the open session's team bar, whose
-    /// rows say what each one does now (`web/team-bar.js` `Bar` watches its rows, CG-01). At
-    /// most 20, the server's limit (`MAX_PEEKS`).
-    pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
-        if !self.supports_peeks() {
-            return Vec::new();
+    fn remove_answered_approval(&mut self, approval_id: &str) {
+        for room in self.app.rooms.values_mut() {
+            room.approvals.retain(|a| a.id != approval_id);
         }
-        let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
-            let candidates = crate::ui::inspector::peek_candidate_ids(self);
-            let mut all = candidates.clone();
-            for id in &candidates {
-                if let Some(peek) = self.app.peeks.get(id) {
-                    all.extend(crate::ui::inspector::peek_agent_ids(peek));
-                }
+        for sess in &mut self.app.sessions {
+            if let Some(ask) = sess.approval.take_if(|a| a.id == approval_id) {
+                // More calls behind this one keep the session in Needs you (X-85).
+                sess.waiting = ask.count > 1;
             }
-            all
-        } else {
-            Vec::new()
-        };
-        if let Some(lead) = self.app.active_session {
-            if let Some(room) = self.app.rooms.get(&lead) {
-                ids.extend(
-                    room.subagents
-                        .iter()
-                        .filter(|sub| sub.busy)
-                        .map(|sub| sub.conversation_id),
-                );
-            }
-            ids.extend(
-                self.app
-                    .sessions
-                    .iter()
-                    .filter(|sess| {
-                        sess.busy
-                            && !sess.is_archived()
-                            && sess.linked_from.as_ref().map(|l| l.id) == Some(lead)
-                    })
-                    .map(|sess| sess.id),
-            );
         }
-        let mut seen = HashSet::new();
-        ids.retain(|id| seen.insert(*id));
-        ids.truncate(20);
-        ids
-    }
-
-    /// Sends `AppAction::SubscribePeeks` when the set of sessions whose peeks show changed since
-    /// the last send (X-107, CG-01); an empty list ends them.
-    pub fn sync_peeks_subscription(&mut self) {
-        if self.app.demo_mode || self.cmd_tx.is_none() {
-            return;
+        for peek in self.app.peeks.values_mut() {
+            peek.approvals.retain(|a| a.id != approval_id);
         }
-        let ids = self.wanted_peek_ids();
-        let key = normalized_peek_ids(&ids);
-        if self.last_peeks_sent.as_ref() == Some(&key) {
-            return;
-        }
-        if self.last_peeks_sent.is_none() && key.is_empty() {
-            self.last_peeks_sent = Some(key);
-            return;
-        }
-        self.dispatch(AppAction::SubscribePeeks(ids));
+        self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
+        self.app.peeks_rev = self.app.peeks_rev.wrapping_add(1);
     }
 
     fn apply_local_fallback(&mut self, action: &AppAction) {
@@ -2412,15 +2421,7 @@ impl DesktopState {
                 self.app.push_notice("info", "Stopped active run");
             }
             AppAction::RespondApproval { approval_id, allow } => {
-                for room in self.app.rooms.values_mut() {
-                    room.approvals.retain(|a| a.id != *approval_id);
-                }
-                for sess in &mut self.app.sessions {
-                    if let Some(ask) = sess.approval.take_if(|a| a.id == *approval_id) {
-                        // X-85: more calls behind it keep the session in Needs you (web `answeredNow`).
-                        sess.waiting = ask.count > 1;
-                    }
-                }
+                self.remove_answered_approval(approval_id);
                 self.app.push_notice(
                     "info",
                     if *allow {
@@ -2444,6 +2445,18 @@ impl DesktopState {
                     room.plan = None;
                 }
                 self.app.push_notice("info", "Plan approved");
+            }
+            AppAction::ConfigurePip {
+                id,
+                model,
+                thinking_level,
+            } => {
+                self.apply_local_fallback(&AppAction::Configure {
+                    id: *id,
+                    model: model.clone(),
+                    thinking_level: thinking_level.clone(),
+                    cwd: None,
+                });
             }
             AppAction::Configure {
                 id,
@@ -2607,6 +2620,9 @@ impl DesktopState {
                 self.app.active_modal = Some(ActiveModal::ModelPicker);
                 if !picker_already_open {
                     crate::ui::overlays::init_model_picker_state(self);
+                } else if let Some(picker) = self.model_picker.as_mut() {
+                    // Ctrl+M expands an open menu without losing the search or staged choice.
+                    picker.quick = None;
                 }
             }
             Overlay::Shortcuts => {
@@ -3050,6 +3066,7 @@ pub(crate) struct PipFloatState {
     pub board_return_active: bool,
     /// Waiting for server `PipUpdated`/`PipView` id so we can open PiP Board once it arrives.
     pub pending_board_open: bool,
+    pending_questions: Vec<(history::PersonScope, String)>,
     /// Request focus on PiP's composer input after floating PiP opens.
     pub focus_wanted: bool,
     /// Request focus return to the workspace composer after floating PiP closes.
@@ -3059,13 +3076,28 @@ pub(crate) struct PipFloatState {
 impl DesktopState {
     /// PiP's conversation id, if known from `pip_status` or `pip_room`.
     pub(crate) fn pip_conversation_id(&self) -> Option<ConversationId> {
-        self.app.pip_status.as_ref().map(|p| p.id).or_else(|| {
-            self.app
-                .pip_room
-                .as_ref()
-                .map(|r| r.header.id)
-                .filter(|&id| id > 0)
-        })
+        self.app
+            .pip_status
+            .as_ref()
+            .map(|p| p.id)
+            .filter(|id| *id > 0)
+            .or_else(|| {
+                self.app
+                    .pip_room
+                    .as_ref()
+                    .map(|r| r.header.id)
+                    .filter(|&id| id > 0)
+            })
+            .or_else(|| {
+                self.app.active_session.filter(|id| {
+                    *id > 0
+                        && self
+                            .app
+                            .rooms
+                            .get(id)
+                            .is_some_and(|room| room.header.pip == Some(true))
+                })
+            })
     }
 
     /// True when PiP's own conversation is open in the main session pane (Board / full view)
@@ -3077,11 +3109,15 @@ impl DesktopState {
         let Some(active) = self.app.active_session else {
             return false;
         };
+        self.is_pip_target(active)
+    }
+
+    pub(crate) fn is_pip_target(&self, id: ConversationId) -> bool {
         self.app
             .rooms
-            .get(&active)
+            .get(&id)
             .is_some_and(|r| r.header.pip == Some(true))
-            || self.pip_conversation_id() == Some(active)
+            || self.pip_conversation_id() == Some(id)
     }
 
     /// True when PiP is visible in any placement: floating window, docked inspector tab, or Board.
@@ -3112,6 +3148,26 @@ impl DesktopState {
         }
         self.workspace_board = None;
         self.select_session(pip_id);
+        if self.app.active_session == Some(pip_id) && !self.pip_edit.text.is_empty() {
+            let existing = &self.composer_edit.text;
+            let merged = if existing.is_empty() {
+                self.pip_edit.text.clone()
+            } else {
+                format!("{existing}\n\n{}", self.pip_edit.text)
+            };
+            self.pip_edit.clear();
+            self.composer_edit.replace_text(&merged);
+            self.save_current_draft();
+        }
+    }
+
+    fn take_board_draft(&mut self, id: ConversationId) {
+        if self.app.active_session != Some(id) && !self.draft_for(id).is_empty() {
+            let words = self.composer_input.expand(id, self.draft_for(id));
+            self.append_pip_words(&words);
+            self.composer_input.clear_pastes(id);
+            self.set_draft_for(id, String::new());
+        }
     }
 
     /// Opens PiP as the floating overlay window over the workspace (`web/pip.js` `"floating"`).
@@ -3127,6 +3183,9 @@ impl DesktopState {
         self.pip_float.return_focus_wanted = false;
         let was_open = self.pip_float.open;
         self.pip_float.open = true;
+        if let Some(id) = self.pip_conversation_id() {
+            self.take_board_draft(id);
+        }
         self.pip_float.focus_wanted = true;
         if !was_open {
             self.dispatch(AppAction::TogglePip(true));
@@ -3168,6 +3227,76 @@ impl DesktopState {
         }
     }
 
+    fn run_pip_command(&mut self, arg: &str) {
+        let shown = self.is_pip_shown();
+        if !shown {
+            self.open_pip();
+        }
+        if arg.is_empty() {
+            return;
+        }
+        let scope = self.current_person_scope();
+        self.pip_float
+            .pending_questions
+            .push((scope, arg.to_owned()));
+        if !self.app.demo_mode && self.cmd_tx.as_ref().is_none_or(|tx| tx.is_closed()) {
+            self.restore_pending_pip();
+        } else if let Some(id) = self.pip_conversation_id() {
+            self.flush_pending_pip(id);
+        } else if self.app.demo_mode {
+            self.restore_pending_pip();
+        } else if shown {
+            self.dispatch(AppAction::TogglePip(true));
+        }
+    }
+
+    fn flush_pending_pip(&mut self, id: ConversationId) {
+        let scope = self.current_person_scope();
+        for (owner, question) in std::mem::take(&mut self.pip_float.pending_questions) {
+            if owner == scope {
+                crate::ui::sheets_tools::send_pip_message(
+                    self,
+                    id,
+                    question,
+                    false,
+                    pp_state::SendMode::Steer,
+                );
+            }
+        }
+    }
+
+    fn restore_pending_pip(&mut self) {
+        let scope = self.current_person_scope();
+        let mut restored = false;
+        for (owner, question) in std::mem::take(&mut self.pip_float.pending_questions) {
+            if owner == scope {
+                if self.is_pip_board_open()
+                    && let Some(id) = self.app.active_session
+                {
+                    self.restore_words(id, true, &question);
+                    self.save_prefs();
+                } else {
+                    self.append_pip_words(&question);
+                }
+                restored = true;
+            }
+        }
+        if restored {
+            self.app
+                .push_notice("error", "PiP is not ready. Your message is in PiP’s box.");
+        }
+    }
+
+    fn append_pip_words(&mut self, words: &str) {
+        let previous = &self.pip_edit.text;
+        let next = if previous.is_empty() {
+            words.to_owned()
+        } else {
+            format!("{previous}\n\n{words}")
+        };
+        self.pip_edit.replace_text(&next);
+    }
+
     /// Opens PiP according to `Appearance → PiP` (`Floating` or `Board`).
     pub(crate) fn open_pip(&mut self) {
         match self.app.pip_mode {
@@ -3178,6 +3307,7 @@ impl DesktopState {
 
     /// Closes PiP from whichever placement it currently occupies (floating, docked, or Board).
     pub(crate) fn close_pip(&mut self) {
+        self.restore_pending_pip();
         self.pip_float.pending_board_open = false;
         self.pip_float.drag_origin = None;
         self.pip_float.focus_wanted = false;
@@ -3212,7 +3342,7 @@ impl DesktopState {
         }
     }
 
-    /// Toggles PiP open or closed according to `Appearance → PiP` (`Alt+A`, rail button, `/pip`).
+    /// Toggles PiP open or closed according to `Appearance → PiP` (`Alt+A`, rail button).
     pub(crate) fn toggle_pip(&mut self) {
         if self.is_pip_shown() {
             self.close_pip();
@@ -3245,7 +3375,11 @@ impl DesktopState {
                 self.open_pip_board(true);
             }
             pp_state::PipMode::Floating if self.is_pip_board_open() => {
+                let board = self.app.active_session;
                 self.close_pip();
+                if let Some(id) = board {
+                    self.take_board_draft(id);
+                }
                 self.open_pip_floating();
             }
             _ => {}
@@ -3256,11 +3390,18 @@ impl DesktopState {
     /// server disabled PiP in Extensions (`web/pip.js:225-282`).
     pub(crate) fn sync_pip_after_server_event(&mut self, is_hello: bool) {
         if is_hello && !self.app.demo_mode && !self.app.server_meta.pip {
+            self.restore_pending_pip();
             if self.pip_float.open || self.is_pip_board_open() || self.pip_float.pending_board_open
             {
                 self.close_pip();
             }
             return;
+        }
+        if let Some(id) = self.pip_conversation_id() {
+            if self.is_pip_panel_open() {
+                self.take_board_draft(id);
+            }
+            self.flush_pending_pip(id);
         }
         if self.pip_float.pending_board_open
             && self.app.pip_mode == pp_state::PipMode::Board

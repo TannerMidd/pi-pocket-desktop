@@ -10,7 +10,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
-use crate::ui::sheets_settings::ProvidersSearch;
+use crate::ui::sheets_settings::ProvidersRoute;
 use crate::ui::sheets_settings::apply_default_model;
 use crate::ui::sheets_settings::widgets::{
     progress_bar, sheet_button, sheet_button_tx, sheet_toggle, sheet_toggle_tx,
@@ -23,8 +23,11 @@ use crate::ui::usage_view::{
 use super::widgets::{format_context_window, push_modal};
 use super::{THINKING_LEVELS, is_owner};
 
+mod quick;
+pub(crate) use quick::QuickAnchor;
+
 // ---------------------------------------------------------------------------
-// Model Picker (centered split decision workbench)
+// Model picker session shared by the quick menu and comparison workbench
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +50,7 @@ pub(crate) enum PickerPane {
 }
 
 pub(crate) struct ModelPickerState {
+    pub(crate) quick: Option<QuickAnchor>,
     pub(crate) scope: PickerScope,
     pub(crate) candidate: Option<ModelKey>,
     pub(crate) level: Option<String>,
@@ -71,6 +75,7 @@ impl ModelPickerState {
         let mut filter = Box::new(TextEdit::default());
         filter.replace_text(&s.model_filter_edit.text);
         Self {
+            quick: None,
             scope,
             candidate,
             level,
@@ -117,14 +122,6 @@ fn providers_filter_edit_mut(st: &mut DesktopState) -> Option<&mut TextEdit> {
     match st.model_picker.as_mut().map(|p| &mut p.pane) {
         Some(PickerPane::Providers { filter }) => Some(filter.as_mut()),
         _ => None,
-    }
-}
-
-pub(crate) fn clear_model_picker_providers_filter(st: &mut DesktopState) {
-    if let Some(p) = st.model_picker.as_mut()
-        && let PickerPane::Providers { filter } = &mut p.pane
-    {
-        filter.clear();
     }
 }
 
@@ -214,7 +211,25 @@ fn star_key(provider: &str, id: &str) -> String {
     )
 }
 
-fn resolved_candidate(s: &DesktopState, stored: Option<&ModelKey>) -> Option<ModelKey> {
+fn resolved_candidate(
+    s: &DesktopState,
+    scope: PickerScope,
+    stored: Option<&ModelKey>,
+) -> Option<ModelKey> {
+    // Enter in the menu must never apply a hidden or removed search result.
+    if let Some(p) = quick::session(s) {
+        if let Some(key) = stored
+            && let Some(m) = find_model(s, key)
+            && scope_includes(s, scope, m)
+            && matches_model_query(m, &p.filter.text)
+        {
+            return Some(key.clone());
+        }
+        return build_catalog(s, scope, &p.filter.text)
+            .entries
+            .into_iter()
+            .next();
+    }
     if let Some(k) = stored
         && model_exists(s, k)
     {
@@ -321,7 +336,7 @@ fn sync_picker_state(st: &mut DesktopState) {
     } else {
         stored_scope
     };
-    let candidate = resolved_candidate(st, stored_cand.as_ref());
+    let candidate = resolved_candidate(st, scope, stored_cand.as_ref());
     let level = effective_level(
         st,
         candidate.as_ref(),
@@ -352,7 +367,7 @@ fn derive_view(s: &DesktopState) -> PickerView {
         } else {
             p.scope
         };
-        let candidate = resolved_candidate(s, p.candidate.as_ref());
+        let candidate = resolved_candidate(s, scope, p.candidate.as_ref());
         let level = effective_level(
             s,
             candidate.as_ref(),
@@ -433,6 +448,12 @@ fn build_catalog(s: &DesktopState, scope: PickerScope, query: &str) -> CatalogLi
     let mut entries = favorites.clone();
     for (_, list) in &groups {
         entries.extend(list.iter().cloned());
+    }
+    if quick::session(s).is_some()
+        && let Some(current) = current_model_key(s)
+        && let Some(index) = entries.iter().position(|key| key == &current)
+    {
+        entries[..=index].rotate_right(1);
     }
     let all_has_matches = scope == PickerScope::Scoped
         && entries.is_empty()
@@ -658,6 +679,9 @@ fn set_scope(st: &mut DesktopState, scope: PickerScope, tx: &mut Tx) {
     }
     if let Some(p) = st.model_picker.as_mut() {
         p.scope = scope;
+        if p.quick.is_some() {
+            p.candidate = None;
+        }
     }
     sync_picker_state(st);
     let candidate = st.model_picker.as_ref().and_then(|p| p.candidate.clone());
@@ -742,6 +766,7 @@ fn show_active(st: &mut DesktopState, tx: &mut Tx) {
 
 fn enter_providers(st: &mut DesktopState, tx: &mut Tx, seed: Option<String>) {
     ensure_picker_state(st);
+    st.provider_page = Default::default();
     let seed_text = seed.unwrap_or_default();
     let mut filter = Box::new(TextEdit::default());
     if !seed_text.is_empty() {
@@ -820,6 +845,10 @@ fn reset_pending_to_active(st: &mut DesktopState, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn handle_model_picker_escape(st: &mut DesktopState, tx: &mut Tx) -> bool {
+    if quick::session(st).is_some() {
+        close_model_picker(st);
+        return true;
+    }
     ensure_picker_state(st);
     let in_providers = st
         .model_picker
@@ -965,7 +994,7 @@ fn current_label_short(s: &DesktopState) -> String {
     })
 }
 
-fn providers_button(s: &DesktopState, in_providers: bool, k: &Kit, t: &PocketTokens) -> El {
+fn providers_button(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let dot = providers_need_attention(s);
     let mut content = row()
         .key("model-picker-providers")
@@ -978,11 +1007,7 @@ fn providers_button(s: &DesktopState, in_providers: bool, k: &Kit, t: &PocketTok
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
-        .help(if in_providers {
-            "Filter and manage providers"
-        } else {
-            "Manage API keys, OAuth sign-in, and custom providers"
-        })
+        .help("Manage API keys, OAuth sign-in, and custom providers")
         .child(icons::svg(&icons::KEY, 13.0, t.muted).a11y_hidden())
         .child(text("Providers").font(k.ty.ui_medium).color(t.text));
     if dot {
@@ -999,10 +1024,6 @@ fn providers_button(s: &DesktopState, in_providers: bool, k: &Kit, t: &PocketTok
         false,
         k,
         move |st: &mut DesktopState, tx: &mut Tx| {
-            if in_providers {
-                tx.focus("model-picker-providers-search", true);
-                return;
-            }
             enter_providers(st, tx, None);
         },
     )
@@ -1053,6 +1074,9 @@ fn catalog_filter_input(s: &DesktopState, view: &PickerView, k: &Kit) -> El {
                 &mut st.model_picker.as_mut().expect("picker state").filter
             })
             .on_change(|st: &mut DesktopState, tx: &mut Tx| {
+                if let Some(p) = st.model_picker.as_mut().filter(|p| p.quick.is_some()) {
+                    p.candidate = None;
+                }
                 sync_picker_state(st);
                 tx.scroll_to_instant("model-picker-scroll", 0.0, 0.0);
             })
@@ -1097,33 +1121,6 @@ fn catalog_filter_input(s: &DesktopState, view: &PickerView, k: &Kit) -> El {
         )
 }
 
-fn providers_filter_input(s: &DesktopState, k: &Kit) -> El {
-    let fallback = TextEdit::default();
-    let edit = providers_filter_edit(s).unwrap_or(&fallback);
-    let input = TextInput::new(edit)
-        .placeholder("Filter providers…")
-        .label("Filter providers")
-        .leading_icon(k.glyph.search)
-        .width(None)
-        .height(40.0)
-        .on_edit(|st: &mut DesktopState| {
-            providers_filter_edit_mut(st).expect("providers pane search filter")
-        })
-        .on_change(|_st: &mut DesktopState, tx: &mut Tx| {
-            tx.scroll_to_instant("model-picker-providers-scroll", 0.0, 0.0);
-        })
-        .build(k);
-    el().key("model-picker-filter-wrap")
-        .grow(1.0)
-        .min_w(0.0)
-        .child(
-            el().key("model-picker-providers-search")
-                .w_full()
-                .min_w(0.0)
-                .child(input),
-        )
-}
-
 fn handle_picker_input_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     ensure_picker_state(st);
     let no_ctrl = !ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd;
@@ -1139,7 +1136,7 @@ fn handle_picker_input_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) ->
     if no_ctrl && matches!(ev.key, Key::Up) {
         return move_candidate(st, -1, tx, false);
     }
-    if no_ctrl && matches!(ev.key, Key::Tab) {
+    if no_ctrl && matches!(ev.key, Key::Tab) && quick::session(st).is_none() {
         return cycle_scope(st, tx, ev.mods.shift);
     }
     if no_ctrl && let Key::Text(s) = &ev.key {
@@ -1155,15 +1152,10 @@ fn handle_picker_input_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) ->
 fn top_bar(
     s: &DesktopState,
     view: &PickerView,
-    in_providers: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let input = if in_providers {
-        providers_filter_input(s, k)
-    } else {
-        catalog_filter_input(s, view, k)
-    };
+    let input = catalog_filter_input(s, view, k);
     let close =
         crate::ui::modal::close_button("model-picker-close", "Close", k, close_model_picker);
     row()
@@ -1177,7 +1169,7 @@ fn top_bar(
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(input)
-        .child(providers_button(s, in_providers, k, t))
+        .child(providers_button(s, k, t))
         .child(refresh_button(k, t))
         .child(close)
 }
@@ -2662,13 +2654,7 @@ fn render_mode_pane(
         )
 }
 
-fn render_providers_pane(
-    s: &DesktopState,
-    view: &PickerView,
-    k: &Kit,
-    t: &PocketTokens,
-    scroll_h: f32,
-) -> El {
+fn render_providers_pane(s: &DesktopState, k: &Kit, t: &PocketTokens, narrow: bool) -> El {
     let back_has_prompt = s.app.auth_flow.as_ref().is_some_and(|f| f.prompt.is_some());
     let back = sheet_button_tx(
         row()
@@ -2683,7 +2669,6 @@ fn render_providers_pane(
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
             .press_fill(k.c.pressed)
-            .help("Back to models")
             .child(icons::svg(&icons::ARROW_LEFT, 14.0, t.muted).a11y_hidden())
             .child(text("Back to models").font(k.ty.ui_medium).color(t.text)),
         "Back to models",
@@ -2696,56 +2681,18 @@ fn render_providers_pane(
     } else {
         back.autofocus()
     };
-    let back_row = row()
-        .key("model-picker-back-row")
-        .w_full()
-        .min_w(0.0)
-        .min_h(44.0)
-        .px(16.0)
-        .py(4.0)
-        .gap(10.0)
-        .items_center()
-        .justify_between()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(back)
-        .child(
-            text("Manage API keys, OAuth sign-in, and custom providers")
-                .font(k.ty.small)
-                .color(t.muted)
-                .fluid()
-                .truncate(),
-        );
-    let query = match &view.pane {
-        PickerPane::Providers { filter } => filter.text.as_str(),
-        PickerPane::Catalog => "",
+    let fallback = TextEdit::default();
+    let route = ProvidersRoute {
+        edit: providers_filter_edit(s).unwrap_or(&fallback),
+        edit_mut: |st| providers_filter_edit_mut(st).expect("providers pane search filter"),
+        back: Some(back),
+        close: crate::ui::modal::close_button("model-picker-close", "Close", k, close_model_picker),
+        compact: narrow,
     };
-    let body = crate::ui::sheets_settings::render_providers_body(
-        s,
-        k,
-        t,
-        ProvidersSearch {
-            query,
-            clear: clear_model_picker_providers_filter,
-        },
-    );
-    let scroll = col()
-        .key("model-picker-providers-scroll")
-        .instant_changes()
-        .w_full()
-        .min_w(0.0)
-        .h(scroll_h)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(body)
-        .pocket_scroll_bar(k);
-    col()
+    crate::ui::sheets_settings::render_providers_body(s, k, t, route)
         .key("model-picker-providers-pane")
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(back_row)
-        .child(scroll)
+        .grow(1.0)
+        .shrink()
 }
 
 fn render_footer(
@@ -2818,6 +2765,10 @@ pub(crate) fn push_model_picker(
     geometry: super::OverlayGeometry,
 ) {
     let view = derive_view(s);
+    if let Some(anchor) = quick::session(s).and_then(|p| p.quick) {
+        overlays.push(quick::menu(s, anchor, &view, k, t));
+        return;
+    }
     let narrow = geometry.window.0 < 960.0 || geometry.window.1 < 700.0;
     let target_h = 740.0_f32.min((geometry.window.1 * 0.86).floor()).max(320.0);
     let top_h = 64.0_f32;
@@ -2826,14 +2777,13 @@ pub(crate) fn push_model_picker(
     let in_providers = matches!(view.pane, PickerPane::Providers { .. });
 
     let card = if in_providers {
-        let scroll_h = (target_h - top_h - 44.0 - footer_h).max(80.0);
         col()
             .key("model-picker-card")
             .w_full()
+            .h(target_h)
             .min_w(0.0)
             .min_h(0.0)
-            .child(top_bar(s, &view, true, k, t))
-            .child(render_providers_pane(s, &view, k, t, scroll_h))
+            .child(render_providers_pane(s, k, t, narrow))
             .child(render_footer(s, &view, true, narrow, k, t))
     } else {
         let catalog = build_catalog(s, view.scope, &view.filter_text);
@@ -2873,7 +2823,7 @@ pub(crate) fn push_model_picker(
                 .w_full()
                 .min_w(0.0)
                 .min_h(0.0)
-                .child(top_bar(s, &view, false, k, t))
+                .child(top_bar(s, &view, k, t))
                 .child(rail)
                 .child(scroll)
                 .child(render_sticky_strip(s, &view, k, t))
@@ -2918,7 +2868,7 @@ pub(crate) fn push_model_picker(
                 .w_full()
                 .min_w(0.0)
                 .min_h(0.0)
-                .child(top_bar(s, &view, false, k, t))
+                .child(top_bar(s, &view, k, t))
                 .child(rail)
                 .child(body)
                 .child(render_footer(s, &view, false, false, k, t))
@@ -2960,6 +2910,8 @@ pub(crate) fn push_model_picker(
 
 #[cfg(test)]
 mod tests {
+    mod quick_menu;
+
     use super::*;
     use pp_protocol::types::{
         AuthEventPayload, DefaultModelSpec, ProviderRow, ServerEvent, UsageHold, UsageModelHold,

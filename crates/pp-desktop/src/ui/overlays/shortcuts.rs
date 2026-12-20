@@ -1,6 +1,8 @@
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
+use crate::app_state::{DesktopState, assistant_enabled};
+use crate::assistant_shortcut::{host_key_platform, shortcut_chords};
 use crate::keys::{SHORTCUT_TABLE, ShortcutGroup, format_shortcut_keys};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -56,7 +58,7 @@ fn render_chords(spec: &str, k: &Kit, t: &PocketTokens) -> El {
     strip
 }
 
-pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, k: &Kit, t: &PocketTokens) {
+pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
     let header = modal_header_with_icon(
         &icons::KEYBOARD,
         "Keyboard Shortcuts",
@@ -101,6 +103,33 @@ pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, k: &Kit, t: &PocketTokens) 
                             .flow(),
                     )
                     .child(render_chords(entry.keys, k, t)),
+            );
+        }
+
+        if group == ShortcutGroup::Panels && assistant_enabled(s) {
+            let platform = host_key_platform();
+            let chords = shortcut_chords(&s.resolved_assistant_shortcut(platform), platform);
+            section = section.child(
+                row()
+                    .key("shortcut-row-assistant-hold")
+                    .w_full()
+                    .min_w(0.0)
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .items_center()
+                    .justify_between()
+                    .radius(t.r_row)
+                    .fill(t.card)
+                    .border(1.0, t.hair)
+                    .child(
+                        text("Hold to talk to PiP (Assistant mode)")
+                            .font(k.ty.ui)
+                            .color(t.body)
+                            .grow(1.0)
+                            .flow(),
+                    )
+                    .child(render_chords(&chords, k, t)),
             );
         }
 

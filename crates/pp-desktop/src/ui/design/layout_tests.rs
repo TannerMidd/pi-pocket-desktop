@@ -371,10 +371,10 @@ fn design_studio_all_tabs_fit_420pt_pane_for_empty_and_seeded_states() {
         );
 
         if tab == DesignTab::Canvas {
-            let render_btn = rect_of(&rt, "design-render-btn");
+            let export_btn = rect_of(&rt, "design-exp-png");
             assert!(
-                render_btn[0] + render_btn[2] <= pane[0] + pane[2] + TOL,
-                "Render button {render_btn:?} leaves pane {pane:?}"
+                export_btn[0] + export_btn[2] <= pane[0] + pane[2] + TOL,
+                "Export button {export_btn:?} leaves pane {pane:?}"
             );
         }
         if tab == DesignTab::Versions {
@@ -402,16 +402,17 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
         let conv_id = base.app.active_session.unwrap_or(101);
         base.design.selected_artifact = Some("hero-a".into());
         base.design.selected_version = Some(1);
-        base.design.last_export = Some(DesignExportResponse {
-            name: format!("hero-a-desktop-{LONG_TOKEN}.png"),
-            path: format!("exports/designs/{LONG_TOKEN}/hero-a.png"),
-            relative: format!("designs/{LONG_TOKEN}/hero-a.png"),
-            size: 48_120,
-        });
-        base.design.preview_error = Some(format!(
-            "Headless renderer timed out while capturing {LONG_TOKEN}"
+        base.design.last_export = Some((
+            conv_id,
+            "hero-a".into(),
+            Some(1),
+            DesignExportResponse {
+                name: format!("hero-a-desktop-{LONG_TOKEN}.png"),
+                path: format!("exports/designs/{LONG_TOKEN}/hero-a.png"),
+                relative: format!("designs/{LONG_TOKEN}/hero-a.png"),
+                size: 48_120,
+            },
         ));
-
         base.design.detail_by_key.insert(
             (conv_id, "hero-a".into()),
             DesignDetailResponse {
@@ -526,10 +527,9 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
             },
         );
 
-        base.design.check_error = Some(format!("Check runner notice: {LONG_TOKEN}"));
-        base.design.check_by_key.insert(
-            (conv_id, "hero-a".into()),
-            DesignCheckResponse {
+        base.design.check = Some(crate::app_state::DesignCheck {
+            target: base.design_check_target(conv_id, "hero-a", 1),
+            result: Some(Ok(DesignCheckResponse {
                 id: "hero-a".into(),
                 version: 1,
                 report: DesignCheckReport {
@@ -577,8 +577,8 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                     },
                     ..Default::default()
                 },
-            },
-        );
+            })),
+        });
 
         for tab in [
             DesignTab::Canvas,
@@ -592,11 +592,9 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
             st.design.selected_artifact = base.design.selected_artifact.clone();
             st.design.selected_version = base.design.selected_version;
             st.design.last_export = base.design.last_export.clone();
-            st.design.preview_error = base.design.preview_error.clone();
             st.design.detail_by_key = base.design.detail_by_key.clone();
             st.design.system_by_room = base.design.system_by_room.clone();
-            st.design.check_error = base.design.check_error.clone();
-            st.design.check_by_key = base.design.check_by_key.clone();
+            st.design.check = base.design.check.clone();
 
             let rt = run_studio_at(st, width, 1600.0);
             assert_fits_pane(
@@ -717,7 +715,6 @@ fn t138_seeded_preview_state() -> (DesktopState, u64, String) {
     let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
     let img = cache.rgba(16, 16, vec![180; 16 * 16 * 4]);
     s.decoded_images.insert(expected_key.clone(), img);
-    s.design.preview_key = Some(expected_key.clone());
     (s, conv_id, expected_key)
 }
 
@@ -809,20 +806,82 @@ fn design_starters_wait_for_a_successful_empty_response() {
 }
 
 #[test]
+fn design_export_save_locally_uses_the_origin_and_relative_path() {
+    use crate::worker::{BackendCommand, BackendEvent};
+    let mut st = seeded_design_state(false);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    st.cmd_tx = Some(tx);
+    st.app.demo_mode = false;
+    let cid = st.app.active_session.unwrap();
+    let exported = |conv_id, version| BackendEvent::DesignExported {
+        conv_id,
+        artifact_id: "landing".into(),
+        version: Some(version),
+        export: DesignExportResponse {
+            path: "/on/server/exports/landing.pdf".into(),
+            relative: "exports/landing.pdf".into(),
+            name: "landing.pdf".into(),
+            size: 112,
+        },
+    };
+    st.apply_backend_event(exported(cid + 1, 3));
+    st.apply_backend_event(exported(cid, 1));
+    assert!(st.design.last_export.is_none());
+    st.apply_backend_event(exported(cid, 3));
+    let mut rt = run_studio_at(st, 640.0, 1400.0);
+    rt.click("design-save-locally");
+    rt.frame(2.0);
+    let (kind, options) = rt.file_dialog().unwrap();
+    assert_eq!(kind, rune::FileDialogKind::Save);
+    assert_eq!(options.file_name.as_deref(), Some("landing.pdf"));
+    let dest = std::path::PathBuf::from("/tmp/local-copy.pdf");
+    rt.resolve_file_dialog(Some(dest.clone())).unwrap();
+    rt.frame(3.0);
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::DownloadSessionFile {conv_id, path, dest: local}) if conv_id == cid && path == "exports/landing.pdf" && local == dest)
+    );
+}
+
+#[test]
+fn design_comparison_includes_old_versions_and_never_offers_render_or_viewer_export() {
+    let mut st = seeded_design_state(false);
+    let cid = st.app.active_session.unwrap();
+    st.app.user.role = "viewer".into();
+    st.design.artifacts_by_room.get_mut(&cid).unwrap()[0].versions = (1..=32)
+        .map(|version| DesignVersionMeta {
+            version,
+            ..Default::default()
+        })
+        .collect();
+    st.open_design_compare(1, 32);
+    let rt = run_studio_at(st, 420.0, 1600.0);
+    for side in ["before", "after"] {
+        let key = format!("design-compare-scroll-{side}");
+        assert!(rect_of(&rt, &key)[3] <= 84.0 + TOL);
+        for v in [1, 32] {
+            let key = format!("design-compare-{side}-v{v}");
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(&key)));
+        }
+    }
+    assert!(!rt.elements().iter().any(|e| matches!(
+        e.key.as_deref(),
+        Some("design-render-btn" | "design-export-bar" | "design-preview-capture")
+    )));
+}
+
+#[test]
 fn design_preview_reserves_the_bezel_and_contrasts_with_the_backdrop() {
     let (mut st, _, key) = t138_seeded_preview_state();
     let image = st.decoded_images.remove(&key).unwrap();
     st.design.backdrop = crate::app_state::DesignBackdrop::Light;
-    st.design.preview_loading = true;
     let mut rt = run_studio_at(st, 320.0, 1000.0);
     let height = rect_of(&rt, "design-device-bezel")[3];
-    let surface = a11y9_find_el(&rt, "design-preview-loading").fill;
+    let surface = a11y9_find_el(&rt, "design-preview-idle").fill;
     let heading = rt.elements().into_iter()
-        .find(|e| e.text.as_deref() == Some("Rendering Chromium preview…"))
+        .find(|e| e.text.as_deref() == Some("Live preview unavailable"))
         .unwrap();
     assert!(crate::theme_kit::contrast_ratio(heading.text_color.unwrap(), surface) >= 4.5);
     rt.update(|s, _| {
-        s.design.preview_loading = false;
         s.decoded_images.insert(key, image);
     });
     rt.frame(2.0);
@@ -1265,12 +1324,17 @@ fn a11y9_check_design_header_close_and_canvas_controls() {
     let mut s = seeded_design_state(false);
     // Non-inspector context renders `design-hdr-close`.
     s.app.inspector = InspectorTab::None;
-    s.design.last_export = Some(DesignExportResponse {
-        path: "/tmp/design-export/landing.png".into(),
-        relative: "landing.png".into(),
-        name: "landing.png".into(),
-        size: 4096,
-    });
+    s.design.last_export = Some((
+        s.app.active_session.unwrap(),
+        "landing".into(),
+        Some(3),
+        DesignExportResponse {
+            path: "/tmp/design-export/landing.png".into(),
+            relative: "landing.png".into(),
+            name: "landing.png".into(),
+            size: 4096,
+        },
+    ));
     let ring = build_kit_cached_for_state(&s).c.border_focus;
     let mut rt = run_studio_at(s, INSPECTOR_W, 900.0);
     assert_fits_pane(&rt, PANE_KEY, "A11Y-9 design header + canvas controls");
@@ -1286,7 +1350,7 @@ fn a11y9_check_design_header_close_and_canvas_controls() {
         ("design-bd-Auto", "Auto"),
         ("design-bd-Light", "Light"),
         ("design-bd-Dark", "Dark"),
-        ("design-render-btn", "Render"),
+        ("design-save-locally", "Save locally"),
         ("design-exp-png", "PNG"),
         ("design-exp-pdf", "PDF"),
         ("design-exp-html", "HTML Zip"),

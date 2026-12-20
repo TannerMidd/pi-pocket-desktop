@@ -5,12 +5,11 @@ use pp_state::{AppAction, folder_color_hex, format_bytes, paths::short_path};
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
-use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
+use crate::app_state::{ArtifactConfirmation, ArtifactMutation, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
-use crate::worker::BackendCommand;
 
 use super::widgets::{badge_pill, danger_icon_button, modal_header, secondary_icon_button};
 
@@ -141,12 +140,9 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
         );
     } else {
         let home = s.app.server_meta.home.as_deref();
-        let can_delete = crate::ui::server_compat::server_feature_available(
-            s,
-            crate::ui::server_compat::ServerFeature::ArtifactDelete,
-        );
         let groups = group_artifacts_by_session(&s.app.artifacts, &s.app.sessions);
         for group in groups {
+            let can_delete = crate::ui::overlays_parity::can_delete_artifact(s, group.session);
             list_inner = list_inner.child(render_session_group(&group, home, can_delete, k, &t));
         }
     }
@@ -245,36 +241,15 @@ fn render_session_group(
 }
 
 fn open_artifact_overview_in_viewer(st: &mut DesktopState, art: &ArtifactOverviewEntry) {
-    let cid = art.session;
-    let ver = art.current.max(1);
-    let ver_str = ver.to_string();
-    let cache_key = format!("{cid}:{}:{ver_str}", art.id);
-    let cached = st.artifact_contents.get(&cache_key).cloned();
-    st.artifact_viewer = Some(ArtifactViewerState {
-        conv_id: cid,
-        artifact_id: art.id.clone(),
-        title: if art.title.trim().is_empty() {
-            art.id.clone()
-        } else {
-            art.title.clone()
-        },
-        artifact_type: art.kind_type.clone(),
-        version: ver,
-        versions: art.versions.max(ver),
-        content: cached.clone(),
-        loading: cached.is_none(),
-        share_open: false,
-        share_hours: Some(24),
-        share_follow_newest: true,
-    });
-    st.send_command(BackendCommand::LoadArtifactContent {
-        conv_id: cid,
-        artifact_id: art.id.clone(),
-        version: ver_str,
-    });
-    st.send_command(BackendCommand::LoadShares { conv_id: cid });
-    st.app.active_modal = None;
-    st.open_overlay(Overlay::ArtifactViewer);
+    crate::ui::overlays_parity::open_artifact_in_viewer(
+        st,
+        art.session,
+        art.id.clone(),
+        art.title.clone(),
+        art.kind_type.clone(),
+        art.current,
+        art.versions,
+    );
 }
 
 fn render_artifact_row(
@@ -351,7 +326,15 @@ fn render_artifact_row(
         },
     );
 
-    let art_id_del = art.id.clone();
+    let target = ArtifactConfirmation {
+        conv_id: sess_id,
+        artifact_id: art.id.clone(),
+        title: title.to_owned(),
+        mutation: ArtifactMutation::Delete {
+            versions: ver_total,
+            from_list: true,
+        },
+    };
     let del_btn = danger_icon_button(
         format!("art-del-{sess_id}-{idx}-{}", art.id),
         &icons::TRASH,
@@ -360,10 +343,7 @@ fn render_artifact_row(
         k,
         t,
         move |st| {
-            st.dispatch(AppAction::DeleteArtifact {
-                id: sess_id,
-                artifact_id: art_id_del.clone(),
-            });
+            st.open_overlay(Overlay::ArtifactConfirm(target.clone()));
         },
     );
 
@@ -898,6 +878,21 @@ mod a11y22_tests {
 
         tab_to(&mut rt, &del_key, &mut clock, ring_color);
         press_key(&mut rt, Key::Enter, &mut clock);
+        settle(&mut rt, &mut clock);
+        assert!(matches!(
+            rt.state.overlay,
+            Some(Overlay::ArtifactConfirm(_))
+        ));
+        while let Ok(cmd) = rx.try_recv() {
+            assert!(!matches!(
+                cmd,
+                BackendCommand::App(AppAction::DeleteArtifact { .. })
+            ));
+        }
+        assert_button_24pt(&rt, "artifact-cancel", "Cancel");
+        assert_button_24pt(&rt, "artifact-confirm", "Delete");
+        tab_to(&mut rt, "artifact-confirm", &mut clock, ring_color);
+        press_key(&mut rt, Key::Enter, &mut clock);
         let mut saw_delete = false;
         while let Ok(cmd) = rx.try_recv() {
             if matches!(
@@ -910,7 +905,7 @@ mod a11y22_tests {
         }
         assert!(
             saw_delete,
-            "X-316: Return on `{del_key}` must dispatch DeleteArtifact"
+            "X-316: Return on the confirmation must dispatch DeleteArtifact"
         );
     }
 

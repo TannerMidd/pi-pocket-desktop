@@ -228,7 +228,7 @@ impl PocketClient {
         if let Some(tw) = tweaks.filter(|v| v.as_object().is_some_and(|o| !o.is_empty())) {
             map.insert("tweaks".to_string(), tw.clone());
         }
-        if let Some(s) = slide.filter(|s| *s >= 1) {
+        if let Some(s) = slide.filter(|s| format == "png" && *s >= 1) {
             map.insert("slide".to_string(), Value::Number(s.into()));
         }
         self.post_json_long(
@@ -278,6 +278,19 @@ impl PocketClient {
         viewport: Option<&str>,
         color_scheme: Option<&str>,
     ) -> Result<DesignCheckResponse, ProtocolError> {
+        self.check_design_in_mode(conv_id, artifact_id, version, viewport, color_scheme, None)
+            .await
+    }
+
+    pub async fn check_design_in_mode(
+        &self,
+        conv_id: ConversationId,
+        artifact_id: &str,
+        version: Option<u32>,
+        viewport: Option<&str>,
+        color_scheme: Option<&str>,
+        mode: Option<&str>,
+    ) -> Result<DesignCheckResponse, ProtocolError> {
         let mut map = serde_json::Map::new();
         map.insert("id".to_string(), Value::String(artifact_id.to_string()));
         if let Some(v) = version {
@@ -288,6 +301,9 @@ impl PocketClient {
         }
         if let Some(scheme) = color_scheme {
             map.insert("colorScheme".to_string(), Value::String(scheme.to_string()));
+        }
+        if let Some(mode) = mode {
+            map.insert("mode".to_string(), Value::String(mode.to_string()));
         }
         self.post_json_long(
             &format!("/api/x/design/c/{conv_id}/system/check"),
@@ -305,6 +321,19 @@ impl PocketClient {
         viewport: Option<&str>,
         color_scheme: Option<&str>,
     ) -> Result<DesignFixResponse, ProtocolError> {
+        self.fix_design_in_mode(conv_id, artifact_id, version, viewport, color_scheme, None)
+            .await
+    }
+
+    pub async fn fix_design_in_mode(
+        &self,
+        conv_id: ConversationId,
+        artifact_id: &str,
+        version: Option<u32>,
+        viewport: Option<&str>,
+        color_scheme: Option<&str>,
+        mode: Option<&str>,
+    ) -> Result<DesignFixResponse, ProtocolError> {
         let mut map = serde_json::Map::new();
         map.insert("id".to_string(), Value::String(artifact_id.to_string()));
         map.insert("key".to_string(), Value::String(Self::new_request_id()));
@@ -316,6 +345,9 @@ impl PocketClient {
         }
         if let Some(scheme) = color_scheme {
             map.insert("colorScheme".to_string(), Value::String(scheme.to_string()));
+        }
+        if let Some(mode) = mode {
+            map.insert("mode".to_string(), Value::String(mode.to_string()));
         }
         self.post_json_long(
             &format!("/api/x/design/c/{conv_id}/system/fix"),

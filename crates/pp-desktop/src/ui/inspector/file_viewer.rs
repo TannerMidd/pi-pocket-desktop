@@ -47,6 +47,56 @@ fn save_to_downloads(st: &mut DesktopState, conv_id: ConversationId, remote_path
     });
 }
 
+pub(crate) fn save_session_file(
+    st: &mut DesktopState,
+    tx: &mut Tx,
+    cid: ConversationId,
+    remote_path: String,
+    name: &str,
+) {
+    let download_name = suggested_download_name(name, &remote_path);
+    // SI-02: with no file chooser, save straight to Downloads.
+    if file_dialogs::chooser_available() == Some(false) {
+        save_to_downloads(st, cid, remote_path, &download_name);
+        return;
+    }
+    let origin = st.app.server_url.clone();
+    let options = FileDialogOptions {
+        title: "Save file".into(),
+        directory: Some(default_downloads_dir()),
+        file_name: Some(download_name.clone()),
+        ..Default::default()
+    };
+    tx.save_file(options, move |st: &mut DesktopState, res, _| {
+        if st.app.server_url != origin {
+            st.app
+                .push_notice("error", "Server changed. Choose the file again.");
+            return;
+        }
+        match res {
+            Ok(Some(dest)) => {
+                st.send_command(BackendCommand::DownloadSessionFile {
+                    conv_id: cid,
+                    path: remote_path,
+                    dest,
+                });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let raw = err.to_string();
+                if file_dialogs::is_no_chooser_error(&raw) {
+                    save_to_downloads(st, cid, remote_path, &download_name);
+                    return;
+                }
+                st.app.push_notice(
+                    "error",
+                    file_dialogs::refusal_notice("Cannot open the save dialog", &raw),
+                );
+            }
+        }
+    });
+}
+
 fn is_markdown_path(path: &str) -> bool {
     let ext = path.rsplit('.').next().unwrap_or("");
     ext.eq_ignore_ascii_case("md")
@@ -686,40 +736,7 @@ pub(super) fn render_file_viewer(
                 k,
                 t,
                 move |st: &mut DesktopState, tx: &mut Tx| {
-                    let remote_path = path_for_dl.clone();
-                    // SI-02: with no file chooser, save straight to Downloads.
-                    if file_dialogs::chooser_available() == Some(false) {
-                        save_to_downloads(st, cid, remote_path, &download_name);
-                        return;
-                    }
-                    let fallback_name = download_name.clone();
-                    let options = FileDialogOptions {
-                        title: "Save file".into(),
-                        directory: Some(default_downloads_dir()),
-                        file_name: Some(download_name.clone()),
-                        ..Default::default()
-                    };
-                    tx.save_file(options, move |st: &mut DesktopState, res, _| match res {
-                        Ok(Some(dest)) => {
-                            st.send_command(BackendCommand::DownloadSessionFile {
-                                conv_id: cid,
-                                path: remote_path,
-                                dest,
-                            });
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            let raw = err.to_string();
-                            if file_dialogs::is_no_chooser_error(&raw) {
-                                save_to_downloads(st, cid, remote_path, &fallback_name);
-                                return;
-                            }
-                            st.app.push_notice(
-                                "error",
-                                file_dialogs::refusal_notice("Cannot open the save dialog", &raw),
-                            );
-                        }
-                    });
+                    save_session_file(st, tx, cid, path_for_dl.clone(), &download_name);
                 },
             ));
         }

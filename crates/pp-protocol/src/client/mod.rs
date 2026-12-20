@@ -49,7 +49,7 @@ pub use tools::MAX_BROWSER_FRAME_BYTES;
 mod boards;
 mod extensions;
 mod x_builtin;
-pub use x_builtin::{MAX_PCM_BODY_BYTES, UPDATE_APPLY_TIMEOUT};
+pub use x_builtin::{MAX_PCM_BODY_BYTES, PippenSpeechStream, UPDATE_APPLY_TIMEOUT};
 mod design;
 mod x_gondolin;
 mod x_relay;
@@ -1088,6 +1088,71 @@ mod tests {
             "GET /api/x/antigravity/runs/1624775/000202/diff?path=src%2Fmain.rs HTTP/1.1\r\n"
         ));
         assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+    }
+
+    #[tokio::test]
+    async fn design_deck_slide_is_exclusive_to_png() {
+        for format in ["png", "pdf", "pptx", "html"] {
+            let (base, server) = spawn_mock_once(r#"{"relative":"exports/deck-v2.png"}"#).await;
+            PocketClient::new(base, "tok")
+                .unwrap()
+                .export_design_with_options(
+                    12,
+                    "deck",
+                    Some(2),
+                    format,
+                    Some("1280x720"),
+                    None,
+                    Some(3),
+                )
+                .await
+                .unwrap();
+            let req = server.await.unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["format"], format);
+            assert_eq!(
+                body.get("slide"),
+                (format == "png").then_some(&serde_json::json!(3))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn design_check_and_fix_send_the_same_mode_and_preset() {
+        for fix in [false, true] {
+            let (base, server) = spawn_mock_once(r#"{"id":"page","version":1}"#).await;
+            let client = PocketClient::new(base, "tok").unwrap();
+            if fix {
+                client
+                    .fix_design_in_mode(
+                        12,
+                        "page",
+                        Some(1),
+                        Some("tablet"),
+                        Some("dark"),
+                        Some("contrast"),
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                client
+                    .check_design_in_mode(
+                        12,
+                        "page",
+                        Some(1),
+                        Some("tablet"),
+                        Some("dark"),
+                        Some("contrast"),
+                    )
+                    .await
+                    .unwrap();
+            }
+            let req = server.await.unwrap();
+            assert!(req.contains(r#""mode":"contrast""#));
+            assert!(req.contains(r#""viewport":"tablet""#));
+            assert!(req.contains(r#""colorScheme":"dark""#));
+        }
     }
 
     #[tokio::test]

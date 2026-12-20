@@ -1233,7 +1233,7 @@ pub(super) fn render_session_row(
     }
 
     // Subtitle row: optional Draft mark, folder basename (+ optional worktree branch when not
-    // released), optional Released / New chat badge; tags live on their own wrapped row so 3 tags
+    // released), optional Released / New chat badge; tags live on their own wrapped row so they
     // never crowd out the folder name.
     let (folder_sub, raw_worktree_branch) = folder_and_branch(sess);
     let worktree_branch = if released { None } else { raw_worktree_branch };
@@ -1347,7 +1347,7 @@ pub(super) fn render_session_row(
             .flex_wrap()
             .items_center();
 
-        for (t_idx, tag) in tags.iter().take(3).enumerate() {
+        for (t_idx, tag) in tags.iter().enumerate() {
             let tag_clone = tag.clone();
             let active_tag = s
                 .app
@@ -2637,11 +2637,11 @@ mod tests {
         );
     }
 
-    /// 3 long tags keep the folder name visible and truncate tags cleanly without horizontal
+    /// 10 tags keep the folder name visible and truncate tags cleanly without horizontal
     /// overflow at narrow (220 pt) and standard (320 pt) sidebar widths, even when active +
     /// multi-select + draft.
     #[test]
-    fn b326a_three_tags_keep_folder_visible_and_truncate_tags_first() {
+    fn b326a_shell_ten_tags_keep_folder_visible_and_truncate_tags_first() {
         let wide_st = {
             let mut st = DesktopState::new_with_demo(None, None, true);
             st.apply_scene("home");
@@ -2692,6 +2692,13 @@ mod tests {
                     "extremely-long-priority-tag-one-without-breaks".into(),
                     "second-super-long-category-tag-name".into(),
                     "third-long-workspace-tag-label".into(),
+                    "review".into(),
+                    "docs".into(),
+                    "design".into(),
+                    "urgent".into(),
+                    "follow-up".into(),
+                    "blocked".into(),
+                    "tenth".into(),
                 ],
             );
             st.set_draft_for(901, "draft note".into());
@@ -2705,7 +2712,7 @@ mod tests {
             assert_no_horizontal_overflow(
                 &rt,
                 "sidebar-panel",
-                &format!("b326a-3tags-sb{sb_w}-multi{multi_active}"),
+                &format!("b326a-10tags-sb{sb_w}-multi{multi_active}"),
             );
 
             let row_rect = rect_of(&rt, "sess-row-quiet-901");
@@ -2723,7 +2730,7 @@ mod tests {
                 );
             }
 
-            for t_idx in 0..3 {
+            for t_idx in 0..10 {
                 let pill_key = format!("sess-tag-quiet-901-{t_idx}");
                 let pill_rect = rect_of(&rt, &pill_key);
                 assert!(
@@ -2797,13 +2804,15 @@ mod tests {
     }
 
     #[test]
-    fn large_sidebar_shortcuts_grow_with_their_text() {
-        let mut st = make_selection_test_state(&[(824, "working")]);
-        st.app.font_size = 28.0;
-        st.alt_held = true;
-        let rt = run(st, (1280.0, 800.0));
-        let keycap = find_el(&rt, "sess-alt-num-working-824");
-        assert!(keycap.rect[3] >= 24.0, "{:?}", keycap.rect);
+    fn conversation_size_keeps_sidebar_shortcuts_fixed() {
+        let keycap = |size| {
+            let mut st = make_selection_test_state(&[(824, "working")]);
+            st.app.font_size = size;
+            st.alt_held = true;
+            let rt = run(st, (1280.0, 800.0));
+            find_el(&rt, "sess-alt-num-working-824").rect
+        };
+        assert_eq!(keycap(10.0), keycap(32.0));
     }
 
     #[test]

@@ -137,6 +137,7 @@ pub(super) fn render_turn_recovery_error(
             t,
             move |st: &mut DesktopState| {
                 st.overlay = None;
+                st.provider_page = Default::default();
                 st.app.active_modal = Some(ActiveModal::Providers);
             },
         ));

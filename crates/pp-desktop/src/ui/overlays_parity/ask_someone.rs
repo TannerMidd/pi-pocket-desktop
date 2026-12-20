@@ -180,30 +180,25 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                                 .fill(t.ok_soft)
                                 .child(text(&ans).font(k.ty.ui).color(t.text).wrap()),
                         )
-                        .child(
-                            row()
-                                .w_full()
-                                .justify_end()
-                                .child(icon_primary_button(&icons::SEND, "Give to Pi", k, t, move |st| {
-                                    let formatted = if title_use.trim().is_empty() {
-                                        format!("Answer received:\n{ans_use}")
-                                    } else {
-                                        format!("Answer to \"{title_use}\":\n{ans_use}")
-                                    };
-                                    let next = if st.composer_edit.text.trim().is_empty() {
-                                        formatted
-                                    } else {
-                                        format!("{}\n\n{formatted}", st.composer_edit.text.trim_end())
-                                    };
-                                    st.composer_edit.replace_text(&next);
-                                    st.set_active_draft(next);
-                                    st.send_command(BackendCommand::MarkAskSomeoneUsed {
-                                        conv_id,
-                                        qid: qid_use.clone(),
-                                    });
-                                    close_parity_overlay(st);
-                                })),
-                        ),
+                        .child(row().w_full().justify_end().child(icon_primary_button(
+                            &icons::SEND,
+                            "Give to Pi",
+                            k,
+                            t,
+                            move |st| {
+                                let formatted = if title_use.trim().is_empty() {
+                                    format!("Answer received:\n{ans_use}")
+                                } else {
+                                    format!("Answer to \"{title_use}\":\n{ans_use}")
+                                };
+                                st.insert_into_composer(formatted);
+                                st.send_command(BackendCommand::MarkAskSomeoneUsed {
+                                    conv_id,
+                                    qid: qid_use.clone(),
+                                });
+                                close_parity_overlay(st);
+                            },
+                        ))),
                 );
             }
             body = body.child(grp);

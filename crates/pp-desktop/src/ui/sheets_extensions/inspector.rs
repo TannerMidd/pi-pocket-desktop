@@ -335,7 +335,7 @@ fn render_module_inspector(
 
     // P-232: "Open …" entry points & slash commands for enabled modules
     if m.enabled
-        && let Some(entry_bar) = render_module_entry_points(m, k, t)
+        && let Some(entry_bar) = render_module_entry_points(s, m, k, t)
     {
         body = body.child(entry_bar);
     }
@@ -446,10 +446,15 @@ fn render_module_inspector(
                     .grow(1.0)
                     .flow(),
             );
-        if port.module == "hush" {
+        if port.module == "hush" || port.module == "pippen-voice" {
+            let btn_label = if port.module == "hush" {
+                "Open Hush"
+            } else {
+                "Open Pocket Models"
+            };
             native_row = native_row.child(primary_button(
                 format!("ext-open-native-{}", m.file),
-                "Open Hush",
+                btn_label,
                 k,
                 t,
                 |st| {
@@ -665,6 +670,7 @@ enum NativeEntryTarget {
     Gallery,
     AgyRuns,
     AskSomeone,
+    ClassifierHub,
     Design,
     NamedModal(&'static str),
     NamedOverlay(&'static str),
@@ -676,7 +682,7 @@ struct NativeEntryPoint {
     target: NativeEntryTarget,
 }
 
-fn native_entry_point(slug: &str) -> Option<NativeEntryPoint> {
+fn native_entry_point(s: &DesktopState, slug: &str) -> Option<NativeEntryPoint> {
     match slug {
         "antigravity" => Some(NativeEntryPoint {
             label: "Antigravity",
@@ -685,6 +691,10 @@ fn native_entry_point(slug: &str) -> Option<NativeEntryPoint> {
         "ask-someone" => Some(NativeEntryPoint {
             label: "Questions for others",
             target: NativeEntryTarget::AskSomeone,
+        }),
+        "classifier-hub" if crate::ui::overlays::is_owner(s) => Some(NativeEntryPoint {
+            label: "Classifier Hub",
+            target: NativeEntryTarget::ClassifierHub,
         }),
         "design" => Some(NativeEntryPoint {
             label: "Design Studio",
@@ -748,6 +758,13 @@ fn activate_native_entry(st: &mut DesktopState, target: NativeEntryTarget) {
                     .push_notice("info", "Open a session to view Questions for others.");
             }
         }
+        NativeEntryTarget::ClassifierHub => {
+            if crate::ui::overlays::is_owner(st) {
+                st.gallery_ui.close_subview();
+                st.app.active_modal = None;
+                crate::ext_ui::classifier_hub::open_classifier_hub(st);
+            }
+        }
         NativeEntryTarget::Design => {
             if st.app.active_session.is_some() {
                 st.gallery_ui.close_subview();
@@ -770,8 +787,13 @@ fn activate_native_entry(st: &mut DesktopState, target: NativeEntryTarget) {
     }
 }
 
-fn render_module_entry_points(m: &ExtensionModuleRow, k: &Kit, t: &PocketTokens) -> Option<El> {
-    let openable = native_entry_point(m.slug());
+fn render_module_entry_points(
+    s: &DesktopState,
+    m: &ExtensionModuleRow,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
+    let openable = native_entry_point(s, m.slug());
     let location = passive_native_location(m.slug());
     let commands: Vec<String> = m
         .web
@@ -1565,6 +1587,28 @@ mod tests {
             drop_ins: None,
         });
         (st, rx)
+    }
+
+    #[test]
+    fn shell_classifier_hub_checks_owner_on_render_and_activation() {
+        let (mut st, mut rx) = swfix4_loaded_state("classifier-hub.ts", false, false, false);
+        let entry = native_entry_point(&st, "classifier-hub").unwrap();
+        assert_eq!(entry.label, "Classifier Hub");
+        for role in ["viewer", "steerer", ""] {
+            st.app.user.role = role.into();
+            assert!(native_entry_point(&st, "classifier-hub").is_none());
+            activate_native_entry(&mut st, entry.target);
+            assert_eq!(st.app.active_modal, Some(pp_state::ActiveModal::Extensions));
+            assert!(!st.classifier_hub.loading);
+        }
+        st.app.user.role = "owner".into();
+        activate_native_entry(&mut st, entry.target);
+        assert_eq!(st.app.active_modal, None);
+        assert_eq!(st.overlay, Some(Overlay::ClassifierHub));
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|cmd| matches!(cmd, BackendCommand::LoadClassifierActivity))
+        );
     }
 
     fn swfix4_settle(rt: &mut Runtime<DesktopState>, clock: &mut f64) {

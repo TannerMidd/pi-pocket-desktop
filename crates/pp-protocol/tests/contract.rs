@@ -24,6 +24,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 #[test]
+fn server_route_fixture_matches_install_pin() {
+    let pin = pp_protocol::compat::TESTED_SERVER_VERSION;
+    assert_eq!(load_server_routes().version, pin);
+    let fixture = fixtures_dir().join(format!("server-routes-{pin}.json"));
+    assert!(fixture.is_file(), "missing {}", fixture.display());
+}
+
+#[test]
 fn desktop_routes_exist_on_the_server() {
     let server = load_server_routes();
     let desktop = scan_workspace();

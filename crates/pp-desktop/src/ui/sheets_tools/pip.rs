@@ -357,11 +357,10 @@ fn render_pip_model_picker(
                 k,
                 t,
                 move |st| {
-                    st.dispatch(AppAction::Configure {
+                    st.dispatch(AppAction::ConfigurePip {
                         id: pip_id,
                         model: None,
                         thinking_level: Some(lvl_dispatch.clone()),
-                        cwd: None,
                     });
                 },
             ));
@@ -524,14 +523,13 @@ fn render_pip_model_picker(
             let a11y = format!("{display_name} ({})", m.provider);
             list_col = list_col.child(sheet_button(row_body, a11y, false, k, move |st| {
                 set_pip_flag(st, KEY_MODEL_OPEN, false);
-                st.dispatch(AppAction::Configure {
+                st.dispatch(AppAction::ConfigurePip {
                     id: pip_id,
                     model: Some(ModelRef {
                         provider: provider_owned.clone(),
                         model_id: model_id_owned.clone(),
                     }),
                     thinking_level: None,
-                    cwd: None,
                 });
             }));
         }
@@ -994,9 +992,7 @@ fn render_pip_panel(
     let t = k.ext::<PocketTokens>();
     let status = s.app.pip_status.as_ref();
     let pip_room = s.app.pip_room.as_deref();
-    let pip_id = status
-        .map(|p| p.id)
-        .or_else(|| pip_room.map(|r| r.header.id).filter(|&id| id > 0));
+    let pip_id = s.pip_conversation_id();
     let pip_busy =
         status.is_some_and(|p| p.busy) || pip_room.is_some_and(RoomState::is_busy);
     let pip_compacting = pip_room.is_some_and(|r| !r.live.compactions.is_empty());
@@ -1056,6 +1052,23 @@ fn render_pip_panel(
         .fill(t.card)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(title_grip);
+
+    if crate::app_state::assistant_enabled(s) {
+        status_bar = status_bar.child(pip_header_icon_btn(
+            "pip-assistant-btn",
+            &icons::MIC,
+            13.0,
+            "Assistant mode",
+            "Open Assistant voice mode",
+            false,
+            false,
+            k,
+            &t,
+            |st| {
+                st.open_assistant();
+            },
+        ));
+    }
 
     if let Some(id) = pip_id {
         if pip_busy {
@@ -1528,18 +1541,7 @@ fn pip_attach_button(pip_id: Option<ConversationId>, k: &Kit, t: &PocketTokens) 
 
 fn submit_pip_prompt(st: &mut DesktopState) {
     let prompt = st.pip_edit.text.trim().to_string();
-    let pip_id = st
-        .app
-        .pip_status
-        .as_ref()
-        .map(|p| p.id)
-        .or_else(|| {
-            st.app
-                .pip_room
-                .as_ref()
-                .map(|r| r.header.id)
-                .filter(|&id| id > 0)
-        });
+    let pip_id = st.pip_conversation_id();
     let has_ready_attachments = pip_id.is_some_and(|id| {
         st.pending_attachments
             .of(id)
@@ -1585,84 +1587,115 @@ fn submit_pip_prompt(st: &mut DesktopState) {
         if st.pending_attachments.of(id).iter().any(|a| a.uploading) {
             return;
         }
-        st.pip_edit.clear();
-        // The quote goes first, with the session it came from (X-289, `web/pip.js` `send`).
-        let (final_text, pip_quote) = match st.take_pip_quote(&prompt) {
-            Some((text, quote)) => (text, Some(quote)),
-            None => (prompt.clone(), None),
-        };
-        if !st.app.demo_mode && st.cmd_tx.is_some() {
-            let pending = std::mem::take(st.pending_attachments.of_mut(id));
-            let (sent, kept): (Vec<_>, Vec<_>) = pending
-                .into_iter()
-                .partition(|p| p.uploaded.is_some());
-            for p in &sent {
-                st.pending_attachments.remove_source_path(p.local_id);
-            }
-            *st.pending_attachments.of_mut(id) = kept;
-            let attachments: Vec<Attachment> = sent
-                .iter()
-                .filter_map(|p| {
-                    p.uploaded.as_ref().map(|u| Attachment {
-                        path: u.path.clone(),
-                        name: if u.name.is_empty() {
-                            p.filename.clone()
-                        } else {
-                            u.name.clone()
-                        },
-                        mime: if u.mime.is_empty() {
-                            p.mime.clone()
-                        } else {
-                            u.mime.clone()
-                        },
-                        size: u.size,
-                    })
-                })
-                .collect();
-            let about = pip_quote.as_ref().and_then(|q| q.session);
-            let attachment_paths = attachments
-                .iter()
-                .map(|a| a.path.as_str())
-                .collect::<Vec<_>>()
-                .join("\u{0}");
-            let fingerprint = format!("pip\u{0}{final_text}\u{0}{about:?}\u{0}{attachment_paths}");
-            let request_id = match st.retry_requests.remove(&id) {
-                Some((kept_fingerprint, kept_id)) if kept_fingerprint == fingerprint => kept_id,
-                _ => pp_protocol::PocketClient::new_request_id(),
-            };
-            st.sending_messages.insert(
-                request_id.clone(),
-                crate::app_state::SendingMessage {
-                    conv_id: id,
-                    text: prompt,
-                    quotes: Vec::new(),
-                    attachments: sent,
-                    fingerprint,
-                    from_pip: true,
-                    pip_quote,
-                },
-            );
-            st.send_command(BackendCommand::SubmitToPip {
-                id,
-                text: final_text,
-                mode: SendMode::Steer,
-                about,
-                request_id,
-                attachments,
-            });
-        } else {
-            st.dispatch(AppAction::Submit {
-                id,
-                text: final_text,
-                mode: SendMode::Steer,
-            });
-        }
+        send_pip_message(st, id, prompt, true, SendMode::Steer);
     } else {
         st.dispatch(AppAction::TogglePip(true));
         st.app.push_notice(
             "info",
             "Starting PiP assistant… try sending again in a moment.",
         );
+    }
+}
+
+/// Slash questions are independent of the panel's unsent draft, passage and uploads.
+pub(crate) fn send_pip_message(
+    st: &mut DesktopState,
+    id: ConversationId,
+    prompt: String,
+    with_draft: bool,
+    mode: SendMode,
+) {
+    if with_draft {
+        st.pip_edit.clear();
+    }
+    // The quote goes first, with the session it came from (X-289, `web/pip.js` `send`).
+    let quote = if with_draft {
+        st.take_pip_quote(&prompt)
+    } else {
+        None
+    };
+    let (final_text, pip_quote) = match quote {
+        Some((text, quote)) => (text, Some(quote)),
+        None => (prompt.clone(), None),
+    };
+    if !st.app.demo_mode && st.cmd_tx.is_some() {
+        let pending = if with_draft {
+            std::mem::take(st.pending_attachments.of_mut(id))
+        } else {
+            Vec::new()
+        };
+        let (sent, kept): (Vec<_>, Vec<_>) =
+            pending.into_iter().partition(|p| p.uploaded.is_some());
+        for p in &sent {
+            st.pending_attachments.remove_source_path(p.local_id);
+        }
+        if with_draft {
+            *st.pending_attachments.of_mut(id) = kept;
+        }
+        let attachments: Vec<Attachment> = sent
+            .iter()
+            .filter_map(|p| {
+                p.uploaded.as_ref().map(|u| Attachment {
+                    path: u.path.clone(),
+                    name: if u.name.is_empty() {
+                        p.filename.clone()
+                    } else {
+                        u.name.clone()
+                    },
+                    mime: if u.mime.is_empty() {
+                        p.mime.clone()
+                    } else {
+                        u.mime.clone()
+                    },
+                    size: u.size,
+                })
+            })
+            .collect();
+        let about = pip_quote.as_ref().and_then(|q| q.session);
+        let attachment_paths = attachments
+            .iter()
+            .map(|a| a.path.as_str())
+            .collect::<Vec<_>>()
+            .join("\u{0}");
+        let fingerprint = format!("pip\u{0}{final_text}\u{0}{about:?}\u{0}{attachment_paths}");
+        let request_id = match st.retry_requests.remove(&id) {
+            Some((kept_fingerprint, kept_id)) if kept_fingerprint == fingerprint => kept_id,
+            _ => pp_protocol::PocketClient::new_request_id(),
+        };
+        st.sending_messages.insert(
+            request_id.clone(),
+            crate::app_state::SendingMessage {
+                conv_id: id,
+                text: prompt,
+                inline_quotes: Vec::new(),
+                quotes: Vec::new(),
+                attachments: sent,
+                fingerprint,
+                from_pip: true,
+                pip_quote,
+            },
+        );
+        let command = BackendCommand::SubmitToPip {
+            id,
+            text: final_text,
+            mode,
+            about,
+            request_id: request_id.clone(),
+            attachments,
+        };
+        if st
+            .cmd_tx
+            .as_ref()
+            .is_none_or(|tx| tx.send(command).is_err())
+        {
+            st.submit_failed(id, &request_id, "PiP is disconnected");
+        }
+    } else {
+        st.dispatch(AppAction::Submit {
+            id,
+            text: final_text,
+            mode,
+        });
     }
 }
 
@@ -1689,7 +1722,10 @@ pub(crate) fn restore_failed_pip_send(
         list.extend(later);
     }
     if !msg.text.is_empty() {
-        if st.pip_edit.text.trim().is_empty() {
+        if st.app.active_session == Some(conv_id) {
+            st.restore_words(conv_id, true, &msg.text);
+            st.save_current_draft();
+        } else if st.pip_edit.text.trim().is_empty() {
             st.pip_edit.replace_text(&msg.text);
         } else {
             let added = format!("{}\n\n", msg.text);
@@ -2336,11 +2372,10 @@ mod tests {
         assert!(
             cmds.iter().any(|c| matches!(
                 c,
-                BackendCommand::App(AppAction::Configure {
+                BackendCommand::App(AppAction::ConfigurePip {
                     id,
                     model: None,
                     thinking_level: Some(lvl),
-                    cwd: None,
                 }) if *id == PIP_ID && lvl == "high"
             )),
             "selecting thinking level must dispatch Configure for PiP, got: {cmds:?}"
@@ -2356,11 +2391,10 @@ mod tests {
         assert!(
             cmds.iter().any(|c| matches!(
                 c,
-                BackendCommand::App(AppAction::Configure {
+                BackendCommand::App(AppAction::ConfigurePip {
                     id,
                     model: Some(m),
                     thinking_level: None,
-                    cwd: None,
                 }) if *id == PIP_ID && m.provider == "openai" && m.model_id == "gpt-5.4"
             )),
             "selecting a model must dispatch Configure for PiP, got: {cmds:?}"
@@ -3297,6 +3331,149 @@ mod tests {
         rt.frame(0.05);
         assert!(!rt.state.pip_float.open);
         assert!(!has_key(&rt, "pip-floating-panel"));
+    }
+
+    #[test]
+    fn alpha9_pip_board_model_and_thinking_do_not_change_regular_defaults() {
+        let (mut st, mut rx) = pip_state();
+        st.execute_slash_command("/think high");
+        assert!(drain(&mut rx).iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::Configure { id: SESSION_ID, .. })
+        )));
+        st.open_pip_board(false);
+        st.app.pip_room = None;
+        st.app.pip_status = None;
+        st.execute_slash_command("/think high");
+        st.execute_slash_command("/model gpt-5.4");
+        let cmds = drain(&mut rx);
+        assert!(cmds.iter().any(|c| matches!(c,
+            BackendCommand::App(AppAction::ConfigurePip { id: PIP_ID, thinking_level: Some(level), .. }) if level == "high")));
+        assert!(cmds.iter().any(|c| matches!(c,
+            BackendCommand::App(AppAction::ConfigurePip { id: PIP_ID, model: Some(m), .. }) if m.model_id == "gpt-5.4")));
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::Configure { .. })))
+        );
+    }
+
+    #[test]
+    fn alpha9_pip_slash_waits_once_and_restores_in_both_placements() {
+        for mode in [pp_state::PipMode::Board, pp_state::PipMode::Floating] {
+            let (mut st, mut rx) = pip_state();
+            st.app.inspector = InspectorTab::None;
+            st.app.pip_mode = mode;
+            st.app.pip_room = None;
+            let status = st.app.pip_status.take().unwrap();
+            st.pip_edit.replace_text("draft");
+            st.composer_edit.replace_text("/pip how now?");
+            st.submit_composer();
+            let cmds = drain(&mut rx);
+            assert!(
+                cmds.iter()
+                    .any(|c| matches!(c, BackendCommand::App(AppAction::TogglePip(true))))
+            );
+            assert!(
+                !cmds
+                    .iter()
+                    .any(|c| matches!(c, BackendCommand::SubmitToPip { .. }))
+            );
+            for _ in 0..2 {
+                st.apply_backend_event(BackendEvent::Server(
+                    pp_protocol::types::ServerEvent::PipUpdated(Some(status.clone())),
+                ));
+            }
+            assert!(st.execute_slash_command("/pip"));
+            assert!(st.is_pip_shown());
+            let sends: Vec<_> = drain(&mut rx)
+                .into_iter()
+                .filter_map(|c| match c {
+                    BackendCommand::SubmitToPip {
+                        id,
+                        text,
+                        request_id,
+                        about,
+                        attachments,
+                        ..
+                    } => {
+                        assert_eq!(id, PIP_ID);
+                        assert_eq!(text, "how now?");
+                        assert!(about.is_none() && attachments.is_empty());
+                        Some(request_id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sends.len(), 1);
+            st.submit_failed(PIP_ID, &sends[0], "offline");
+            let words = if mode == pp_state::PipMode::Board {
+                &st.composer_edit.text
+            } else {
+                &st.pip_edit.text
+            };
+            assert_eq!(words, "how now?\n\ndraft");
+            assert!(st.draft_for(SESSION_ID).is_empty());
+        }
+    }
+
+    #[test]
+    fn alpha9_pip_failed_open_never_sends_on_late_status() {
+        let (mut st, mut rx) = pip_state();
+        st.app.pip_room = None;
+        let status = st.app.pip_status.take();
+        st.pip_edit.replace_text("draft");
+        st.execute_slash_command("/pip question");
+        st.apply_backend_event(BackendEvent::PipOpenFailed);
+        st.apply_backend_event(BackendEvent::Server(
+            pp_protocol::types::ServerEvent::PipUpdated(status),
+        ));
+        assert_eq!(st.pip_edit.text, "draft\n\nquestion");
+        assert!(
+            !drain(&mut rx)
+                .iter()
+                .any(|c| matches!(c, BackendCommand::SubmitToPip { .. }))
+        );
+    }
+
+    #[test]
+    fn alpha9_pip_draft_and_passage_follow_board_and_failure() {
+        let (mut st, mut rx) = pip_state();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: "http://localhost".into(),
+        };
+        st.app.inspector = InspectorTab::None;
+        st.app.pip_mode = pp_state::PipMode::Board;
+        st.pip_edit.replace_text("keep this");
+        st.composer_edit.replace_text("/pip");
+        st.submit_composer();
+        assert_eq!(st.composer_edit.text, "keep this");
+        st.ask_pip_about("passage", Some(SESSION_ID));
+        st.set_pip_mode(pp_state::PipMode::Floating);
+        assert_eq!(st.pip_edit.text, "keep this");
+        assert!(st.composer_edit.text.is_empty());
+        st.set_pip_mode(pp_state::PipMode::Board);
+        st.submit_composer();
+        let request = drain(&mut rx)
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                BackendCommand::SubmitToPip {
+                    id: PIP_ID,
+                    text,
+                    request_id,
+                    about: Some(SESSION_ID),
+                    ..
+                } => {
+                    assert!(text.contains("passage") && text.contains("keep this"));
+                    Some(request_id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        st.set_pip_mode(pp_state::PipMode::Floating);
+        st.submit_failed(PIP_ID, &request, "offline");
+        assert_eq!(st.pip_edit.text, "keep this");
+        assert_eq!(st.pip_quote.as_ref().unwrap().text, "passage");
     }
 
     #[test]

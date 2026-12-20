@@ -539,6 +539,8 @@ enum Slot {
     Changes,
     Browser,
     Design,
+    Artifacts,
+    Agy,
     Files,
     Peeks,
     Subagents,
@@ -548,17 +550,27 @@ enum Slot {
 }
 
 impl Slot {
+    fn layout_id(self) -> &'static str {
+        match self {
+            Slot::Changes => "core:changes",
+            Slot::Browser => "core:browser",
+            Slot::Design => "ext:design:design",
+            Slot::Agy => "ext:antigravity:runs",
+            Slot::Artifacts => "core:artifacts",
+            Slot::Files => "core:files",
+            Slot::Peeks => "core:peeks",
+            Slot::Subagents => "core:subagents",
+            Slot::Tags => "ext:session-tags:edit",
+            Slot::Find => "desktop:find",
+            Slot::People => "core:people",
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
-            Slot::Changes => "changes",
-            Slot::Browser => "browser",
-            Slot::Design => "design",
-            Slot::Files => "files",
-            Slot::Peeks => "peeks",
-            Slot::Subagents => "subagents",
             Slot::Tags => "tags",
-            Slot::Find => "find",
-            Slot::People => "people",
+            Slot::Agy => "agy",
+            _ => self.layout_id().rsplit(':').next().unwrap_or_default(),
         }
     }
 }
@@ -590,6 +602,8 @@ const STEPS: &[Step] = &[
     Step::Hide(Slot::Files),
     Step::Hide(Slot::Browser),
     Step::Hide(Slot::Design),
+    Step::Hide(Slot::Artifacts),
+    Step::Hide(Slot::Agy),
     Step::Changes(ChangesLook::Icon),
     Step::Hide(Slot::People),
     Step::Hide(Slot::Subagents),
@@ -688,8 +702,10 @@ fn press_slot(s: &mut DesktopState, slot: Slot, room_id: ConversationId) {
         Slot::Changes => s.open_inspector(InspectorTab::Changes),
         Slot::Browser => s.open_inspector(InspectorTab::Browser),
         Slot::Design => s.run_named_action("design"),
+        Slot::Artifacts => s.run_named_action("session-artifacts"),
+        Slot::Agy => crate::ui::overlays::run_parity_or_named_action(s, "agy-runs"),
         Slot::Files => s.open_inspector(InspectorTab::Files),
-        Slot::Peeks => s.open_inspector(InspectorTab::Peeks),
+        Slot::Peeks => s.toggle_peeks(),
         Slot::People => s.open_inspector(InspectorTab::People),
         Slot::Find => s.open_find(""),
         Slot::Tags => {
@@ -1066,9 +1082,8 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     .truncate()
                     .fluid(),
             );
-        sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
+        sub_line = sub_line.child(crate::ui::overlays::QuickAnchor::Subagent(room_id).trigger(
             row()
-                .key(format!("topbar-subagent-model-{room_id}"))
                 .shrink()
                 .min_w(44.0)
                 .max_w(160.0)
@@ -1076,14 +1091,10 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .items_center()
                 .radius(t.r_pill)
                 .hover_group()
-                .help(format!("Change subagent model ({})", icons::mod_chord("M")))
+                .help(format!("Change subagent model (Compare: {})", icons::mod_chord("M")))
                 .child(model_chip),
             format!("{model_label}: change the subagent model"),
-            false,
             k,
-            |s: &mut DesktopState| {
-                s.open_overlay(Overlay::ModelPicker);
-            },
         ));
     } else {
         if !folder_name.is_empty() {
@@ -1367,6 +1378,46 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         });
     }
 
+    if !room.agy_runs.is_empty()
+        && s.app.user.role.eq_ignore_ascii_case("owner")
+        && matches!(room.header.kind.as_str(), "" | "session")
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::Antigravity,
+        )
+    {
+        let running = room
+            .agy_runs
+            .iter()
+            .filter(|run| super::status_line::is_agy_run_active(run))
+            .count();
+        let count = (running > 0).then(|| running.to_string());
+        buttons.push((
+            Slot::Agy,
+            IconButton {
+                key: format!("topbar-agy-{room_id}"),
+                glyph: &icons::PULSE,
+                name: "Antigravity runs".into(),
+                tooltip: "View Antigravity runs".into(),
+                active: false,
+                badge: count.clone().map(|text| Badge {
+                    text,
+                    fg: t.brand_fill_ink,
+                    bg: t.brand_fill,
+                    border: t.brand_fill,
+                }),
+                dot: None,
+            },
+        ));
+        more_rows.push(MoreRow {
+            slot: Slot::Agy,
+            glyph: &icons::PULSE,
+            name: "Antigravity runs".into(),
+            note: count,
+            active: false,
+        });
+    }
+
     // 3. Files
     let files_active = s.app.inspector == InspectorTab::Files;
     buttons.push((
@@ -1391,7 +1442,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
     // 4. Peeks: only when the server sends them (`server.peeks`, web `PeeksButton`).
     if s.supports_peeks() {
-        let peeks_active = s.app.inspector == InspectorTab::Peeks;
+        let peeks_active = s.peeks_enabled;
         buttons.push((
             Slot::Peeks,
             IconButton {
@@ -1499,6 +1550,32 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         active: find_active,
     });
 
+    let count = (!room.artifacts.is_empty()).then(|| room.artifacts.len().to_string());
+    buttons.push((
+        Slot::Artifacts,
+        IconButton {
+            key: format!("topbar-artifacts-{room_id}"),
+            glyph: &icons::ARTIFACT,
+            name: "Artifacts".into(),
+            tooltip: "View artifacts".into(),
+            active: false,
+            badge: count.clone().map(|text| Badge {
+                text,
+                fg: t.muted,
+                bg: t.well,
+                border: t.hair,
+            }),
+            dot: None,
+        },
+    ));
+    more_rows.push(MoreRow {
+        slot: Slot::Artifacts,
+        glyph: &icons::ARTIFACT,
+        name: "Artifacts".into(),
+        note: count,
+        active: false,
+    });
+
     // 8. People / Chat (subtle count pill; coral highlight only when unread)
     let online_count = if !room.presence.is_empty() {
         room.presence.len()
@@ -1564,15 +1641,19 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         active: people_active,
     });
 
-    // Display order: the subagents pill sits after Peeks.
-    let mut items: Vec<(Slot, f32)> = buttons.iter().map(|(slot, b)| (*slot, b.width())).collect();
-    if let Some(w) = subagents_w {
-        let at = items
-            .iter()
-            .position(|(slot, _)| *slot == Slot::Peeks)
-            .map_or(items.len(), |p| p + 1);
-        items.insert(at, (Slot::Subagents, w));
-    }
+    // Resolve preferences before measuring. Hidden actions must never reappear in More.
+    let items: Vec<_> = super::layout_slots::Group::Topbar
+        .visible(s)
+        .filter_map(|item| {
+            if item.id == Slot::Subagents.layout_id() {
+                return subagents_w.map(|w| (Slot::Subagents, w));
+            }
+            buttons
+                .iter()
+                .find(|(slot, _)| slot.layout_id() == item.id)
+                .map(|(slot, button)| (*slot, button.width()))
+        })
+        .collect();
 
     let pip_board = s.is_pip_board_open();
     let menu_w = 16.0
@@ -1647,10 +1728,11 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     if !fit.hidden.is_empty() {
         let more_key = format!("topbar-more-{room_id}");
         let more_key_click = more_key.clone();
-        let hidden_rows: Vec<MoreRow> = more_rows
+        let mut hidden_rows: Vec<MoreRow> = more_rows
             .into_iter()
             .filter(|r| fit.hidden.contains(&r.slot))
             .collect();
+        hidden_rows.sort_by_key(|row| fit.hidden.iter().position(|slot| *slot == row.slot));
         let attention = hidden_rows.iter().any(|r| {
             (r.slot == Slot::People && chat_unread)
                 || (r.slot == Slot::Subagents && waiting_subagents > 0)
@@ -2423,7 +2505,7 @@ mod tests {
         assert!(has(&rt, "topbar-peeks-101"));
         rt.click("topbar-peeks-101");
         rt.frame(1.0);
-        assert_eq!(rt.state.app.inspector, InspectorTab::Peeks);
+        assert!(rt.state.peeks_enabled);
     }
 
     #[test]
@@ -2443,6 +2525,34 @@ mod tests {
             assert!(has(&rt, key), "{key} must show at 1600 pt");
         }
         assert!(!has(&rt, "topbar-more-101"));
+    }
+
+    #[test]
+    fn layout_slots_topbar_custom_order_and_visibility_reach_more() {
+        for width in [1600.0, 360.0] {
+            let mut st = busy_state();
+            st.app.topbar_layout.order =
+                ["desktop:find", "core:menu", "core:files", "desktop:find"]
+                    .map(str::to_string)
+                    .to_vec();
+            st.app.topbar_layout.hidden = ["core:browser".into(), "core:menu".into()].into();
+            let mut rt = bar_runtime(st, width);
+            assert!(has(&rt, "topbar-menu-101"));
+            assert!(!has(&rt, "topbar-browser-101"));
+            assert_no_horizontal_overflow(&rt, "topbar-101", "custom top bar");
+            if width > 1000.0 {
+                assert!(has(&rt, "topbar-artifacts-101"));
+                assert!(rect_of(&rt, "topbar-find-101")[0] < rect_of(&rt, "topbar-files-101")[0]);
+            } else {
+                rt.click("topbar-more-101");
+                rt.frame(2.0);
+                rt.frame(2.5);
+                assert!(!has(&rt, "topbar-more-item-browser-101"));
+                let find = rect_of(&rt, "topbar-more-item-find-101");
+                let files = rect_of(&rt, "topbar-more-item-files-101");
+                assert!(find[1] < files[1]);
+            }
+        }
     }
 
     #[test]

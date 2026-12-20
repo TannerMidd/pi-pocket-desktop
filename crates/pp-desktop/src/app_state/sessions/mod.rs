@@ -143,11 +143,6 @@ impl DesktopState {
                 self.send_command(BackendCommand::StartBrowserFrames { conv_id: id });
             }
             if self.app.inspector == InspectorTab::Design && prev_session != Some(id) {
-                self.design.selected_artifact = None;
-                self.design.selected_version = None;
-                self.design.preview_key = None;
-                self.design.preview_loading = false;
-                self.design.preview_error = None;
                 self.design.artifacts_loading = true;
                 self.design.system_loading = true;
                 self.send_command(BackendCommand::LoadDesignArtifacts { conv_id: id });
@@ -337,6 +332,12 @@ impl DesktopState {
         }
         self.app.toggle_inspector(tab);
         let now = self.app.inspector;
+        if tab == InspectorTab::Peeks {
+            self.peeks_enabled = now == InspectorTab::Peeks;
+            if !self.peeks_enabled {
+                self.sync_peeks_subscription();
+            }
+        }
         self.leave_inspector_tab(was, now);
         let panel_now = matches!(
             now,
@@ -394,19 +395,16 @@ impl DesktopState {
                 }
             }
             InspectorTab::People => self.sync_notes_editor(),
-            InspectorTab::Peeks => {
-                let ids = self.peek_candidate_ids();
-                self.dispatch(AppAction::SubscribePeeks(ids));
-            }
+            InspectorTab::Peeks => {}
             InspectorTab::Design => {
-                self.open_design_studio(self.design.selected_artifact.clone());
+                self.open_design_studio(None);
             }
             InspectorTab::None => {}
         }
     }
 
     /// Ends what the inspector tab `was` keeps live when the inspector shows `now` instead:
-    /// browser frames, the subagents subscription (unless the board still shows), PiP, and peeks.
+    /// browser frames, the subagents subscription (unless the board still shows), and PiP.
     /// Every way that changes the tab uses it (X-106).
     pub(crate) fn leave_inspector_tab(&mut self, was: InspectorTab, now: InspectorTab) {
         if was == now {
@@ -421,16 +419,8 @@ impl DesktopState {
                 self.send_command(BackendCommand::SubscribeSubagents { on: false });
             }
             InspectorTab::Pip => self.dispatch(AppAction::TogglePip(false)),
-            // An empty list ends the peeks of this connection (TR-14, `web/peeks.js`).
-            InspectorTab::Peeks => self.dispatch(AppAction::SubscribePeeks(Vec::new())),
             _ => {}
         }
-    }
-
-    /// The sessions that the Peeks tab shows: up to 12 sessions that are not archived, other
-    /// than the open one.
-    fn peek_candidate_ids(&self) -> Vec<ConversationId> {
-        crate::ui::inspector::peek_candidate_ids(self)
     }
 
     /// Subscribes the new connection again for the panels that are open (TR-04).
@@ -448,12 +438,7 @@ impl DesktopState {
         {
             self.send_command(BackendCommand::SubscribeSubagents { on: true });
         }
-        if self.app.inspector == InspectorTab::Peeks {
-            let ids = self.peek_candidate_ids();
-            if !ids.is_empty() {
-                self.dispatch(AppAction::SubscribePeeks(ids));
-            }
-        }
+        self.sync_peeks_subscription();
     }
 
     /// Shows the active room's notes, or the room's unsaved draft when one exists

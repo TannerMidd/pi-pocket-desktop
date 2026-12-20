@@ -324,7 +324,16 @@ pub struct DesignCheckSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct DesignCheckViewport {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct DesignCheckReport {
+    #[serde(default)]
+    pub viewport: Option<DesignCheckViewport>,
     #[serde(default)]
     pub order: Vec<String>,
     #[serde(default)]

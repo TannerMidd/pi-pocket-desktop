@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pp_protocol::types::{
     AgentConfigView, ClientBlock, ClientEntry, ConversationId, NewSchedule, ScheduleItem,
 };
-use pp_state::{AppAction, InspectorTab};
+use pp_state::AppAction;
 
 use crate::worker::BackendCommand;
 use crate::worker::cmd_schedules::device_iana_zone;
@@ -303,7 +303,7 @@ impl DesktopState {
                 true
             }
             "peek" => {
-                self.open_inspector(InspectorTab::Peeks);
+                self.toggle_peeks();
                 true
             }
             "archive" => {

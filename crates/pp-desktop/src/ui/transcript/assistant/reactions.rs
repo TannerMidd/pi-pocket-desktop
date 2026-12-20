@@ -29,15 +29,12 @@ pub(super) fn reaction_choices(server_reactions: &[String]) -> Vec<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn append_reaction_controls(
+pub(super) fn append_reaction_pills(
     mut bar: El,
-    s: &DesktopState,
     room: &RoomState,
     conv_id: ConversationId,
     entry_id: u64,
     my_uid: &str,
-    rx_picker_key: &str,
-    rx_picker_open: bool,
     pane_key: &str,
     k: &Kit,
     t: &PocketTokens,
@@ -89,6 +86,21 @@ pub(super) fn append_reaction_controls(
         }
     }
 
+    bar
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn append_reaction_controls(
+    mut bar: El,
+    s: &DesktopState,
+    conv_id: ConversationId,
+    entry_id: u64,
+    rx_picker_key: &str,
+    rx_picker_open: bool,
+    pane_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     // Reaction picker toggle
     let rx_toggle_key = rx_picker_key.to_string();
     bar = bar.child(
@@ -114,6 +126,9 @@ pub(super) fn append_reaction_controls(
         let defaults = reaction_choices(&s.app.server_meta.reactions);
         let mut picker_row = row()
             .key(format!("{pane_key}-act-{entry_id}-rxbar"))
+            .flex_wrap()
+            .shrink()
+            .min_w(0.0)
             .items_center()
             .gap(2.0)
             .px(4.0)

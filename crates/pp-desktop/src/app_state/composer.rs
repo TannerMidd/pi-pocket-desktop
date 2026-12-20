@@ -1,7 +1,7 @@
 //! Composer: submit, drafts, uploads, and insert.
 
 use std::collections::HashMap;
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, Range};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,6 +14,9 @@ use crate::worker::{BackendCommand, infer_mime_from_path};
 
 use super::history::{PersonScope, PromptHistoryStore, SessionScope};
 use super::{DesktopState, PendingAttachment};
+
+mod inline;
+pub(crate) use inline::{inline_quotes, quoted_line};
 
 /// A pasted text longer than this many lines becomes a placeholder (`web/composer-drafts.js:11`).
 pub const PASTE_LINES: usize = 20;
@@ -163,98 +166,99 @@ struct TypingSent {
     at_secs: f64,
 }
 
-/// Per-server, per-person, per-conversation composer drafts (P-140) with one-time legacy
-/// migration from unscoped `LocalPrefs::drafts`.
+type DraftTexts = HashMap<ConversationId, String>;
+type DraftQuotes = HashMap<ConversationId, Vec<Range<usize>>>;
+
+#[derive(Debug, Default)]
+struct Draft {
+    text: String,
+    quotes: Vec<Range<usize>>,
+}
+
+impl Draft {
+    fn from_prefs(
+        texts: DraftTexts,
+        mut quotes: DraftQuotes,
+    ) -> impl Iterator<Item = (ConversationId, Self)> {
+        texts.into_iter().filter_map(move |(id, text)| {
+            if text.is_empty() {
+                return None;
+            }
+            let mut ranges = quotes.remove(&id).unwrap_or_default();
+            let mut last = 0;
+            ranges.retain(|r| {
+                if r.start < last || !inline::whole_block(&text, r) {
+                    return false;
+                }
+                last = r.end;
+                true
+            });
+            Some((
+                id,
+                Self {
+                    text,
+                    quotes: ranges,
+                },
+            ))
+        })
+    }
+
+    fn export(&self, id: ConversationId, (texts, quotes): &mut (DraftTexts, DraftQuotes)) {
+        texts.insert(id, self.text.clone());
+        if !self.quotes.is_empty() {
+            quotes.insert(id, self.quotes.clone());
+        }
+    }
+}
+
+/// Per-server, per-person, per-conversation drafts with one-time legacy migration.
 #[derive(Debug, Default)]
 pub struct ScopedDrafts {
-    entries: HashMap<SessionScope, String>,
-    legacy_pending: HashMap<ConversationId, String>,
-    legacy_migrated: bool,
+    entries: HashMap<SessionScope, Draft>,
+    legacy_pending: HashMap<ConversationId, Draft>,
 }
 
 impl ScopedDrafts {
-    /// Loads legacy unscoped drafts (`LocalPrefs::drafts`) so the first active `(server_origin,
-    /// person_id)` scope can claim them once.
-    pub fn load_legacy(&mut self, drafts: HashMap<ConversationId, String>) {
-        self.legacy_pending = drafts
-            .into_iter()
-            .filter(|(_, text)| !text.is_empty())
-            .collect();
-        self.legacy_migrated = self.legacy_pending.is_empty();
-    }
-
-    /// Migrates any pending legacy unscoped drafts once into `person`'s scope. Returns `true` if
-    /// drafts were moved.
-    pub fn migrate_legacy_once(&mut self, person: &PersonScope) -> bool {
-        if self.legacy_migrated {
-            return false;
-        }
-        self.legacy_migrated = true;
+    fn migrate_legacy_once(&mut self, person: &PersonScope) -> bool {
         if self.legacy_pending.is_empty() {
             return false;
         }
-        let pending = std::mem::take(&mut self.legacy_pending);
-        for (conv_id, text) in pending {
-            if !text.is_empty() {
-                self.entries.entry(person.session(conv_id)).or_insert(text);
-            }
+        for (id, draft) in self.legacy_pending.drain() {
+            self.entries.entry(person.session(id)).or_insert(draft);
         }
         true
     }
 
-    /// Returns the draft stored for `scope`, or `""` if none.
-    pub fn get(&self, scope: &SessionScope) -> &str {
-        self.entries.get(scope).map(String::as_str).unwrap_or("")
+    fn get(&self, scope: &SessionScope) -> &str {
+        self.entries.get(scope).map_or("", |draft| &draft.text)
     }
 
-    /// Sets or removes the draft for `scope`.
-    pub fn set(&mut self, scope: SessionScope, text: String) {
+    fn set(&mut self, scope: SessionScope, text: String, quotes: Vec<Range<usize>>) {
         if text.is_empty() {
             self.entries.remove(&scope);
         } else {
-            self.entries.insert(scope, text);
+            self.entries.insert(scope, Draft { text, quotes });
         }
     }
 
-    /// All drafts belonging to `person`, keyed by conversation id (for `LocalPrefs::drafts`).
-    pub fn for_person(&self, person: &PersonScope) -> HashMap<ConversationId, String> {
-        self.entries
-            .iter()
-            .filter(|(scope, _)| {
-                scope.server_origin == person.server_origin && scope.person_id == person.person_id
-            })
-            .map(|(scope, text)| (scope.conversation_id, text.clone()))
-            .collect()
-    }
-
-    /// Every scope's drafts, for the prefs file (X-154).
-    pub fn export(&self) -> HashMap<PersonScope, HashMap<ConversationId, String>> {
-        let mut out: HashMap<PersonScope, HashMap<ConversationId, String>> = HashMap::new();
-        for (scope, text) in &self.entries {
-            out.entry(scope.person_scope())
-                .or_default()
-                .insert(scope.conversation_id, text.clone());
+    pub(super) fn export(&self) -> HashMap<PersonScope, (DraftTexts, DraftQuotes)> {
+        let mut out = HashMap::new();
+        for (scope, draft) in &self.entries {
+            draft.export(
+                scope.conversation_id,
+                out.entry(scope.person_scope()).or_default(),
+            );
         }
         out
     }
 
-    /// Loads `person`'s drafts from the prefs file. A draft typed since the start wins.
-    pub fn import(&mut self, person: &PersonScope, drafts: HashMap<ConversationId, String>) {
-        for (conv_id, text) in drafts {
-            if !text.is_empty() {
-                self.entries.entry(person.session(conv_id)).or_insert(text);
-            }
+    pub(super) fn import(&mut self, person: &PersonScope, texts: DraftTexts, quotes: DraftQuotes) {
+        for (id, draft) in Draft::from_prefs(texts, quotes) {
+            self.entries.entry(person.session(id)).or_insert(draft);
         }
-    }
-
-    /// Returns unmigrated legacy drafts if migration has not run yet.
-    pub fn unmigrated_legacy(&self) -> Option<&HashMap<ConversationId, String>> {
-        (!self.legacy_migrated && !self.legacy_pending.is_empty()).then_some(&self.legacy_pending)
     }
 }
 
-/// Per-session composer input state: long-paste placeholder map (P-126), typing throttle (P-049),
-/// scoped drafts (P-140), and scoped prompt history (P-139).
 #[derive(Debug, Default)]
 pub struct ComposerInputState {
     pastes: HashMap<ConversationId, HashMap<u64, String>>,
@@ -262,12 +266,12 @@ pub struct ComposerInputState {
     next_pasted_image_seq: u64,
     drafts: ScopedDrafts,
     history: PromptHistoryStore,
+    pub(crate) marked_quote: Option<usize>,
 }
 
 impl ComposerInputState {
-    /// Loads unscoped legacy drafts from `LocalPrefs` for one-time migration.
-    pub(crate) fn load_legacy_drafts(&mut self, drafts: HashMap<ConversationId, String>) {
-        self.drafts.load_legacy(drafts);
+    pub(super) fn load_legacy_drafts(&mut self, texts: DraftTexts, quotes: DraftQuotes) {
+        self.drafts.legacy_pending = Draft::from_prefs(texts, quotes).collect();
     }
 
     pub(crate) fn drafts(&self) -> &ScopedDrafts {
@@ -429,8 +433,9 @@ impl<'a> IntoIterator for &'a SessionAttachments {
 #[derive(Debug, Clone)]
 pub struct SendingMessage {
     pub conv_id: ConversationId,
-    /// The words the person typed, without the quotes.
+    /// Text for failure restore. Inline replies retain their original spacing and placeholders.
     pub text: String,
+    pub inline_quotes: Vec<Range<usize>>,
     pub quotes: Vec<(u64, String)>,
     pub attachments: Vec<PendingAttachment>,
     /// What went (words with quote, and file paths): the same message sent again keeps its
@@ -477,10 +482,18 @@ pub(crate) fn restored_attachment_preview_key(conv_id: ConversationId, path: &st
 /// `true` when `edit` names a file with `@` (a file pill, or `@path/with.ext`), as the
 /// "Send @files along" strip of the composer.
 pub(crate) fn mentions_files(edit: &TextEdit) -> bool {
-    if edit.pills().any(|(_, id)| id.starts_with("file:")) {
+    if edit.pills().any(|(range, id)| {
+        id.starts_with("file:")
+            && !quoted_line(edit.text[..range.start].rsplit('\n').next().unwrap_or(""))
+    }) {
         return true;
     }
-    edit.text.split_whitespace().any(|token| {
+    let mut tokens = edit
+        .text
+        .lines()
+        .filter(|line| !quoted_line(line))
+        .flat_map(str::split_whitespace);
+    tokens.any(|token| {
         let cleaned = token.trim_matches(|c: char| {
             matches!(
                 c,
@@ -727,13 +740,16 @@ impl DesktopState {
         let text = content.text();
         if is_long_paste(text) {
             let (_, label) = self.composer_input.store_paste(conv_id, text.to_string());
-            self.composer_edit.paste(&label);
-            self.save_current_draft();
-            self.autocomplete_idx = 0;
-            self.note_composer_typing(conv_id);
-            return true;
+            if !inline::write_at_quote(&mut self.composer_edit, &label) {
+                self.composer_edit.paste(&label);
+            }
+        } else if text.is_empty() || !inline::write_at_quote(&mut self.composer_edit, text) {
+            return false;
         }
-        false
+        self.save_current_draft();
+        self.autocomplete_idx = 0;
+        self.note_composer_typing(conv_id);
+        true
     }
 
     /// Sends a throttled typing indicator (`POST /api/c/:id/typing`, P-049): at most once every
@@ -822,7 +838,13 @@ impl DesktopState {
                     && (prev.contains("[Pasted text #") != next.contains("[Pasted text #")
                         || prev.split_whitespace().count() != next.split_whitespace().count()))
         };
-        self.composer_input.drafts.set(scope, text.clone());
+        let quotes = if self.app.active_session == Some(conv_id) && self.composer_edit.text == text
+        {
+            inline_quotes(&self.composer_edit).collect()
+        } else {
+            Vec::new()
+        };
+        self.composer_input.drafts.set(scope, text.clone(), quotes);
         if text.is_empty() {
             self.app.drafts.remove(&conv_id);
         } else {
@@ -851,19 +873,23 @@ impl DesktopState {
     /// Draft map to write into the unscoped `LocalPrefs::drafts`: the drafts typed before a
     /// `hello` named the person, or the legacy drafts that no `hello` claimed yet. The drafts of a
     /// known person go to `LocalPrefs::scopes` (X-154).
-    pub(crate) fn drafts_for_prefs(&self) -> HashMap<ConversationId, String> {
+    pub(super) fn drafts_for_prefs(&self) -> (DraftTexts, DraftQuotes) {
         let person = self.current_person_scope();
+        let drafts = &self.composer_input.drafts;
+        let mut out = (HashMap::new(), HashMap::new());
         if person.person_id.is_empty() {
-            let scoped = self.composer_input.drafts.for_person(&person);
-            if !scoped.is_empty() {
-                return scoped;
+            for (scope, draft) in &drafts.entries {
+                if scope.person_scope() == person {
+                    draft.export(scope.conversation_id, &mut out);
+                }
             }
         }
-        self.composer_input
-            .drafts
-            .unmigrated_legacy()
-            .cloned()
-            .unwrap_or_default()
+        if out.0.is_empty() {
+            for (&id, draft) in &drafts.legacy_pending {
+                draft.export(id, &mut out);
+            }
+        }
+        out
     }
 
     /// Places a generated prompt or feedback message into the session composer for review before sending.
@@ -871,18 +897,15 @@ impl DesktopState {
         if self.app.active_session.is_some_and(|id| self.is_sending(id)) {
             return;
         }
-        let existing = self.composer_edit.text.trim();
-        let next = if existing.is_empty() {
-            msg
-        } else {
-            format!("{existing}\n\n{msg}")
-        };
-        self.composer_edit.replace_text(&next);
-        self.set_active_draft(next);
-        self.save_prefs();
+        let at = self.composer_edit.text.trim_end().len();
+        let end = self.composer_edit.text.len();
+        self.composer_edit.set_selection(at, end);
+        let added = if at == 0 { msg } else { format!("\n\n{msg}") };
+        self.insert_composer_text(&added);
     }
 
     pub fn save_current_draft(&mut self) {
+        self.composer_input.marked_quote = None;
         self.set_active_draft(self.composer_edit.text.clone());
         self.save_prefs();
     }
@@ -899,7 +922,13 @@ impl DesktopState {
         self.migrate_legacy_drafts_once();
         self.reset_history_browsing();
         let draft = self.active_draft().to_string();
+        self.composer_input.marked_quote = None;
         self.composer_edit.replace_text(&draft);
+        if let Some(scope) = self.active_session_scope()
+            && let Some(saved) = self.composer_input.drafts.entries.get(&scope)
+        {
+            inline::set_quotes(&mut self.composer_edit, &saved.quotes);
+        }
         self.app.set_active_draft(draft);
         self.pending_attachments.show(self.app.active_session);
         if let Some(id) = self.app.active_session {
@@ -964,6 +993,7 @@ impl DesktopState {
             SendingMessage {
                 conv_id: id,
                 text: raw,
+                inline_quotes: Vec::new(),
                 quotes: Vec::new(),
                 attachments: Vec::new(),
                 fingerprint,
@@ -986,17 +1016,34 @@ impl DesktopState {
             return;
         }
         self.pending_attachments.show(Some(id));
-        let raw = self.composer_edit.text.trim().to_string();
+        let raw = self.composer_edit.text.trim();
         let has_uploaded_attachments = self
             .pending_attachments
             .of(id)
             .iter()
             .any(|a| a.uploaded.is_some());
-        if raw.is_empty() && !has_uploaded_attachments {
+        let pip_board = self.is_pip_board_open() && !self.is_pip_panel_open();
+        let pip_quote = pip_board && self.pip_quote.is_some();
+        if raw.is_empty() && !has_uploaded_attachments && !pip_quote {
             return;
         }
-        let expanded = self.composer_input.expand(id, &raw);
-        if self.app.quoted_entry_of(id).is_some() && expanded.starts_with(['/', '!']) {
+        let ranges: Vec<_> = inline_quotes(&self.composer_edit).collect();
+        let expanded = if ranges.is_empty() {
+            self.composer_input.expand(id, raw)
+        } else {
+            inline::message_text(&self.composer_edit.text, &ranges, |words| {
+                self.composer_input.expand(id, words)
+            })
+        };
+        let pip_command = expanded
+            .split_whitespace()
+            .next()
+            .is_some_and(|cmd| cmd.eq_ignore_ascii_case("/pip"));
+        if (!ranges.is_empty()
+            || self.app.quoted_entry_of(id).is_some()
+            || (pip_quote && !pip_command))
+            && expanded.trim_start().starts_with(['/', '!'])
+        {
             self.app.push_notice("info", "A quote cannot go with a command. Remove the quotes to run it.");
             return;
         }
@@ -1041,7 +1088,8 @@ impl DesktopState {
         // Built-in client slash commands & server extension commands.
         if expanded.starts_with('/') {
             self.slash_keep_text = false;
-            if self.execute_slash_command(&expanded) {
+            // /pip can switch to Board immediately. Clear the source before loading its draft.
+            if pip_command || self.execute_slash_command(&expanded) {
                 if std::mem::take(&mut self.slash_keep_text) {
                     return;
                 }
@@ -1053,6 +1101,9 @@ impl DesktopState {
                 self.note_typing(id, None);
                 self.set_active_draft(String::new());
                 self.save_prefs();
+                if pip_command {
+                    self.execute_slash_command(&expanded);
+                }
                 return;
             }
         }
@@ -1090,8 +1141,15 @@ impl DesktopState {
             self.remember_sent_prompt(id, &expanded);
         }
         self.reset_history_browsing();
+        let restore = if ranges.is_empty() || !live {
+            self.composer_input.clear_pastes(id);
+            expanded
+        } else {
+            // Paste labels remain scoped to this locked composer until acceptance.
+            self.composer_edit.text.clone()
+        };
+        self.composer_input.marked_quote = None;
         self.composer_edit.clear();
-        self.composer_input.clear_pastes(id);
         self.note_typing(id, None);
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;
@@ -1099,6 +1157,11 @@ impl DesktopState {
         self.set_active_draft(String::new());
         self.save_prefs();
 
+        // Keep the session renderer’s file-mention and structured quote path when needed.
+        if pip_board && (pip_quote || (!inline_files && quotes.is_empty())) {
+            crate::ui::sheets_tools::send_pip_message(self, id, final_text, true, effective_mode);
+            return;
+        }
         if !live {
             // Demo mode: the local fallback echoes the message.
             self.dispatch(AppAction::Submit {
@@ -1153,7 +1216,8 @@ impl DesktopState {
             request_id.clone(),
             SendingMessage {
                 conv_id: id,
-                text: expanded,
+                text: restore,
+                inline_quotes: ranges,
                 quotes,
                 attachments: sent,
                 fingerprint,
@@ -1173,10 +1237,11 @@ impl DesktopState {
 
     /// The server accepted the message `request_id`: forget its sending record.
     pub fn submit_accepted(&mut self, conv_id: ConversationId, request_id: &str) {
-        let from_pip = self
-            .sending_messages
-            .remove(request_id)
-            .is_some_and(|m| m.from_pip);
+        let sent = self.sending_messages.remove(request_id);
+        if sent.as_ref().is_some_and(|m| !m.inline_quotes.is_empty()) {
+            self.composer_input.clear_pastes(conv_id);
+        }
+        let from_pip = sent.is_some_and(|m| m.from_pip);
         if self
             .retry_requests
             .get(&conv_id)
@@ -1210,19 +1275,28 @@ impl DesktopState {
 
         let on_screen = self.app.active_session == Some(conv_id);
         let mut words = msg.text;
+        let mut ranges = msg.inline_quotes;
         if !msg.quotes.is_empty() {
             if self.app.quoted_entry_of(conv_id).is_none() {
                 for quote in msg.quotes {
                     self.app.push_quoted_entry(conv_id, quote);
                 }
             } else {
-                words = with_quotes(&msg.quotes, &words);
+                let prefix = with_quotes(&msg.quotes, "");
+                let shift = prefix.len() + 2;
+                for r in &mut ranges {
+                    *r = r.start + shift..r.end + shift;
+                }
+                words = format!("{prefix}\n\n{words}");
             }
         }
 
         // A send of files only has no words to give back: its chips are back.
         if !words.is_empty() {
-            self.restore_words(conv_id, on_screen, &words);
+            self.restore_draft(conv_id, on_screen, &words, ranges);
+            if !on_screen && self.is_pip_panel_open() && self.is_pip_target(conv_id) {
+                self.take_board_draft(conv_id);
+            }
         }
         self.save_prefs();
 
@@ -1260,27 +1334,53 @@ impl DesktopState {
     }
 
     /// Puts `words` back in the composer of `conv_id`, above anything typed since.
-    fn restore_words(&mut self, conv_id: ConversationId, on_screen: bool, words: &str) {
+    pub(crate) fn restore_words(&mut self, conv_id: ConversationId, on_screen: bool, words: &str) {
+        self.restore_draft(conv_id, on_screen, words, Vec::new());
+    }
+
+    fn restore_draft(
+        &mut self,
+        conv_id: ConversationId,
+        on_screen: bool,
+        words: &str,
+        mut ranges: Vec<Range<usize>>,
+    ) {
         if !on_screen {
-            let existing = self.draft_for(conv_id);
-            let draft = if !existing.trim().is_empty() {
-                format!("{words}\n\n{existing}")
-            } else {
-                words.to_string()
-            };
-            self.set_draft_for(conv_id, draft);
+            let scope = self.current_session_scope(conv_id);
+            let mut text = words.to_string();
+            if let Some(existing) = self.composer_input.drafts.entries.get(&scope)
+                && !existing.text.trim().is_empty()
+            {
+                text.push_str("\n\n");
+                let shift = text.len();
+                ranges.extend(
+                    existing
+                        .quotes
+                        .iter()
+                        .map(|r| r.start + shift..r.end + shift),
+                );
+                text.push_str(&existing.text);
+            }
+            self.set_draft_for(conv_id, text);
+            if let Some(draft) = self.composer_input.drafts.entries.get_mut(&scope) {
+                draft.quotes = ranges;
+            }
             return;
         }
         if self.composer_edit.text.trim().is_empty() {
             self.composer_edit.replace_text(words);
+            inline::set_quotes(&mut self.composer_edit, &ranges);
         } else {
-            // Insert above, so the caret, the selection, and the file pills of the new text stay.
-            let added = format!("{words}\n\n");
-            let (anchor, focus) = (self.composer_edit.anchor, self.composer_edit.focus);
-            self.composer_edit.set_selection(0, 0);
-            self.composer_edit.insert(&added);
-            self.composer_edit
-                .set_selection(anchor + added.len(), focus + added.len());
+            // Preserve any later text, file pills, selection and inline quotes.
+            self.composer_edit.undo_group(|edit| {
+                let added = format!("{words}\n\n");
+                let (anchor, focus) = (edit.anchor, edit.focus);
+                edit.set_caret(0);
+                edit.insert(&added);
+                ranges.extend(inline_quotes(edit));
+                inline::set_quotes(edit, &ranges);
+                edit.set_selection(anchor + added.len(), focus + added.len());
+            });
         }
         self.set_active_draft(self.composer_edit.text.clone());
     }

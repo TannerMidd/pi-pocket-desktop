@@ -232,7 +232,10 @@ impl DesktopState {
 
     /// The window gained or lost focus (`App::on_focus`).
     pub fn set_window_focused(&mut self, focused: bool) {
-        self.window_focused = focused;
+        if self.window_focused != focused {
+            self.window_focused = focused;
+            self.peeks_focus_changed();
+        }
         if !focused {
             self.on_window_blur_dictation();
         }

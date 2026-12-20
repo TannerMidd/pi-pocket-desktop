@@ -3,7 +3,7 @@
 use pp_protocol::{NoticeEvent, ServerEvent};
 use pp_state::{
     ActiveModal, AppAction, InspectorTab, LauncherItemKind, PeopleTab, ThemeLook, ThinkingMode,
-    palette_at, palette_by_id, query_launcher,
+    palette_by_id, query_launcher,
 };
 
 use crate::worker::{BackendCommand, BackendEvent};
@@ -331,14 +331,11 @@ impl DesktopState {
                 self.close_launcher(false);
                 self.select_session(id);
             }
-            LauncherItemKind::Theme(palette_idx) => {
-                let id = palette_at(palette_idx).id.to_string();
-                self.select_theme_id(id);
-                self.close_launcher(false);
-            }
-            LauncherItemKind::Look(look) => {
-                self.close_launcher(false);
-                self.choose_look(look);
+            LauncherItemKind::Theme(_)
+            | LauncherItemKind::DynamicPalette(_)
+            | LauncherItemKind::Look(_)
+            | LauncherItemKind::ServerLook(_) => {
+                self.commit_launcher_theme(&item.kind);
             }
             LauncherItemKind::Action(action_id) => {
                 self.close_launcher(false);
@@ -352,6 +349,15 @@ impl DesktopState {
                     worktree: false,
                 });
             }
+        }
+    }
+
+    pub(crate) fn commit_launcher_theme(&mut self, kind: &LauncherItemKind) {
+        self.close_launcher(false);
+        if let Some(id) = kind.palette_id() {
+            self.select_theme_id(id);
+        } else if let Some(id) = kind.look_id() {
+            self.choose_server_look(id);
         }
     }
 
@@ -481,6 +487,7 @@ impl DesktopState {
                 self.dispatch(AppAction::LoadProviders);
             }
             "shortcuts" => self.app.active_modal = Some(ActiveModal::Shortcuts),
+            "assistant" => self.open_assistant(),
             "context-info" => self.app.active_modal = Some(ActiveModal::ContextInfo),
             "toggle-sidebar" => {
                 self.app.sidebar_folded = !self.app.sidebar_folded;
@@ -496,7 +503,7 @@ impl DesktopState {
                     self.open_inspector(InspectorTab::People);
                 }
             }
-            "toggle-peeks" => self.open_inspector(InspectorTab::Peeks),
+            "toggle-peeks" => self.toggle_peeks(),
             "toggle-subagents" => self.open_inspector(InspectorTab::Subagents),
             "toggle-running" => self.open_inspector(InspectorTab::Running),
             "toggle-thinking" => {
@@ -675,6 +682,7 @@ impl DesktopState {
                 self.dispatch(AppAction::LoadGallery { refresh: false });
             }
             "providers" => {
+                self.provider_page = Default::default();
                 self.app.active_modal = Some(ActiveModal::Providers);
                 self.dispatch(AppAction::LoadProviders);
             }
@@ -755,6 +763,7 @@ impl DesktopState {
                     self.app.active_modal = Some(ActiveModal::ResetHandoff);
                 }
             }
+            "launcher" => self.open_launcher(""),
             "session-menu" => {
                 self.app.active_modal = Some(ActiveModal::SessionMenu);
             }

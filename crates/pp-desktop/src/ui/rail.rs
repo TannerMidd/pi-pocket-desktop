@@ -566,7 +566,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             "core:running" => s.workspace_board == Some(WorkspaceBoard::Running),
             "core:subagents" => s.workspace_board == Some(WorkspaceBoard::Subagents),
             "core:pip" => s.is_pip_shown(),
-            "core:peeks" => s.app.inspector == InspectorTab::Peeks,
+            "core:peeks" => s.peeks_enabled,
             "core:extensions" => s.app.active_modal == Some(pp_state::ActiveModal::Extensions),
             "core:all-artifacts" => s.app.active_modal == Some(pp_state::ActiveModal::Artifacts),
             _ => false,
@@ -586,7 +586,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 "core:running" => st.run_named_action("running-board"),
                 "core:subagents" => st.run_named_action("subagents-board"),
                 "core:pip" => st.run_named_action("toggle-pip"),
-                "core:peeks" => st.open_inspector(InspectorTab::Peeks),
+                "core:peeks" => st.toggle_peeks(),
                 "core:extensions" => st.run_named_action("extensions"),
                 "core:all-artifacts" => st.run_named_action("artifacts"),
                 _ => {}
@@ -1246,7 +1246,6 @@ mod tests {
 
 #[cfg(test)]
 mod p040_tests {
-    use pp_state::InspectorTab;
     use rune::{Env, Runtime};
 
     use super::*;
@@ -1312,7 +1311,7 @@ mod p040_tests {
         rt.frame(0.3);
         rt.click("rail-pin-core:peeks");
         rt.frame(0.4);
-        assert_eq!(rt.state.app.inspector, InspectorTab::Peeks);
+        assert!(rt.state.peeks_enabled);
     }
 
     #[test]

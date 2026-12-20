@@ -47,65 +47,6 @@ pub(super) async fn handle(
                 });
             }
         },
-        BackendCommand::RenderDesignPreview {
-            conv_id,
-            artifact_id,
-            version,
-            viewport,
-            tweaks,
-            slide,
-            cache_key,
-        } => {
-            let exported = client
-                .export_design_with_options(
-                    conv_id,
-                    &artifact_id,
-                    version,
-                    "png",
-                    Some(&viewport),
-                    tweaks.as_ref(),
-                    slide,
-                )
-                .await;
-            let ver = version.unwrap_or(0);
-            let key = if cache_key.is_empty() {
-                format!("design:{conv_id}:{artifact_id}:{ver}:{viewport}")
-            } else {
-                cache_key
-            };
-            match exported {
-                Ok(res) => match client.download_session_file(conv_id, &res.relative).await {
-                    Ok(bytes) => {
-                        emit(BackendEvent::DesignPreviewReady {
-                            conv_id,
-                            artifact_id,
-                            version: ver,
-                            viewport,
-                            key,
-                            bytes,
-                        });
-                    }
-                    Err(err) => {
-                        emit(BackendEvent::DesignPreviewFailed {
-                            conv_id,
-                            artifact_id,
-                            viewport,
-                            key,
-                            error: user_facing_error(&err),
-                        });
-                    }
-                },
-                Err(err) => {
-                    emit(BackendEvent::DesignPreviewFailed {
-                        conv_id,
-                        artifact_id,
-                        viewport,
-                        key,
-                        error: user_facing_error(&err),
-                    });
-                }
-            }
-        }
         BackendCommand::ExportDesign {
             conv_id,
             artifact_id,
@@ -132,11 +73,31 @@ pub(super) async fn handle(
                 message: format!("Exported {} to {}", export.name, export.path),
                 server_origin: super::server_origin_of(client.base_url()),
             }));
+            // Only an explicit PNG export can populate the static snapshot cache.
+            let snapshot = (format == "png").then(|| {
+                (
+                    crate::app_state::design_preview_cache_key(
+                        conv_id,
+                        &artifact_id,
+                        version.unwrap_or_default(),
+                        viewport.as_deref().unwrap_or("desktop"),
+                        slide,
+                        tweaks.as_ref(),
+                    ),
+                    export.relative.clone(),
+                )
+            });
             emit(BackendEvent::DesignExported {
                 conv_id,
                 artifact_id,
+                version,
                 export,
             });
+            if let Some((key, path)) = snapshot
+                && let Ok(bytes) = client.download_session_file(conv_id, &path).await
+            {
+                emit(BackendEvent::ImageBytesReady { key, bytes });
+            }
         }
         BackendCommand::RestoreDesignVersion {
             conv_id,
@@ -262,37 +223,23 @@ pub(super) async fn handle(
                 }
             }
         }
-        BackendCommand::RunDesignCheck {
-            conv_id,
-            artifact_id,
-            version,
-            viewport,
-            color_scheme,
-        } => {
+        BackendCommand::RunDesignCheck { target, request } => {
             match client
-                .check_design(
-                    conv_id,
-                    &artifact_id,
-                    version,
-                    Some(&viewport),
-                    color_scheme.as_deref(),
+                .check_design_in_mode(
+                    target.conv_id,
+                    &target.artifact_id,
+                    Some(target.version),
+                    Some(&target.viewport),
+                    Some(&target.color_scheme),
+                    target.mode.as_deref(),
                 )
                 .await
             {
-                Ok(response) => {
-                    emit(BackendEvent::DesignCheckLoaded {
-                        conv_id,
-                        artifact_id,
-                        response,
-                    });
-                }
-                Err(err) => {
-                    emit(BackendEvent::DesignCheckFailed {
-                        conv_id,
-                        artifact_id,
-                        error: user_facing_error(&err),
-                    });
-                }
+                Ok(response) => emit(BackendEvent::DesignCheckLoaded { request, response }),
+                Err(err) => emit(BackendEvent::DesignCheckFailed {
+                    request,
+                    error: user_facing_error(&err),
+                }),
             }
         }
         BackendCommand::FixDesignExact {
@@ -301,14 +248,16 @@ pub(super) async fn handle(
             version,
             viewport,
             color_scheme,
+            mode,
         } => {
             let made = client
-                .fix_design(
+                .fix_design_in_mode(
                     conv_id,
                     &artifact_id,
                     version,
                     Some(&viewport),
                     color_scheme.as_deref(),
+                    mode.as_deref(),
                 )
                 .await?;
             emit_srv(ServerEvent::Notice(NoticeEvent {

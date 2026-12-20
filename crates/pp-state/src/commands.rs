@@ -310,7 +310,27 @@ pub enum LauncherItemKind {
     NewSessionInFolder(String),
     Session(ConversationId),
     Theme(usize),
+    DynamicPalette(String),
     Look(ThemeLook),
+    ServerLook(String),
+}
+
+impl LauncherItemKind {
+    pub fn palette_id(&self) -> Option<&str> {
+        match self {
+            Self::Theme(idx) => PALETTES.get(*idx).map(|p| p.id),
+            Self::DynamicPalette(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn look_id(&self) -> Option<&str> {
+        match self {
+            Self::Look(look) => Some(look.id()),
+            Self::ServerLook(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// A single selectable row inside the `Mod+K` Command Palette / Launcher.
@@ -1290,6 +1310,16 @@ fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
     Some(score.max(1))
 }
 
+fn tag_score(state: &AppState, id: ConversationId, query: &str) -> Option<i32> {
+    state
+        .session_tags
+        .get(&id)?
+        .iter()
+        .filter_map(|tag| fuzzy_score(tag, query))
+        .max()
+        .map(|score| score - 70)
+}
+
 fn session_to_item(state: &AppState, id: ConversationId) -> Option<LauncherItem> {
     let session = state.session_by_id(id)?;
     let status = if session.approval.is_some() {
@@ -1352,6 +1382,101 @@ fn palette_to_item(state: &AppState, idx: usize) -> LauncherItem {
     }
 }
 
+fn builtin_looks(state: &AppState) -> impl Iterator<Item = LauncherItem> + '_ {
+    ThemeLook::ALL.iter().copied().filter_map(|look| {
+        let theme = state
+            .server_themes
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|theme| theme.id == look.id());
+        if look == ThemeLook::Lantern && theme.is_some_and(|t| !t.usable) {
+            return None;
+        }
+        let mut item = look_to_item(state, look);
+        if let Some(theme) = theme.filter(|t| t.usable) {
+            item.title = format!("{} Look", theme.display_name());
+        }
+        Some(item)
+    })
+}
+
+fn score_themes(state: &AppState, query: &str, scoped: bool, items: &mut Vec<(i32, LauncherItem)>) {
+    let mut add = |item: LauncherItem| {
+        let look = item.kind.look_id();
+        let Some(id) = look.or_else(|| item.kind.palette_id()) else {
+            return;
+        };
+        let bonus = match (scoped, look.is_some()) {
+            (true, true) => 50,
+            (false, false) => -10,
+            _ => 0,
+        };
+        if let Some(score) = fuzzy_score(&item.title, query)
+            .into_iter()
+            .chain(fuzzy_score(id, query))
+            .chain(fuzzy_score(&format!("theme {} {id}", item.title), query))
+            .max()
+        {
+            items.push((score + bonus, item));
+        }
+    };
+    let themes = state.server_themes.as_deref().unwrap_or_default();
+    for item in builtin_looks(state) {
+        add(item);
+    }
+    for theme in themes {
+        if theme.usable && !theme.css.is_empty() && ThemeLook::from_id(&theme.id).is_none() {
+            add(LauncherItem {
+                id: format!("look:{}", theme.id),
+                title: format!("{} Look", theme.display_name()),
+                subtitle: theme
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| theme.id.clone()),
+                badge: String::new(),
+                kind: LauncherItemKind::ServerLook(theme.id.clone()),
+            });
+        }
+    }
+    if let Some(desktop) = &state.desktop_theme {
+        add(LauncherItem {
+            id: "theme:desktop".into(),
+            title: format!("Desktop · {}", desktop.name),
+            subtitle: "Follows your Omarchy theme".into(),
+            badge: String::new(),
+            kind: LauncherItemKind::DynamicPalette("desktop".into()),
+        });
+    }
+    for idx in 0..PALETTES.len() {
+        add(palette_to_item(state, idx));
+    }
+    for theme in themes {
+        for id in theme.palette_ids() {
+            if id == "desktop" || crate::themes::palette_by_id(&id).is_some() {
+                continue;
+            }
+            let name = theme.display_name();
+            let title = match crate::themes::split_palette_id(&id).and_then(|(_, h)| h.suffix()) {
+                Some(half) => format!("{name} · {half}"),
+                None => name.to_string(),
+            };
+            add(LauncherItem {
+                id: format!("theme:{id}"),
+                title,
+                subtitle: if theme.is_pair() && id == theme.id {
+                    "Auto"
+                } else {
+                    "Colors"
+                }
+                .into(),
+                badge: String::new(),
+                kind: LauncherItemKind::DynamicPalette(id),
+            });
+        }
+    }
+}
+
 /// Queries the Command Palette (`Mod+K`) launcher with prefix filtering:
 /// - `>` searches desktop actions
 /// - `@` searches sessions
@@ -1391,10 +1516,16 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
                     .and_then(|m| fuzzy_score(m, q))
                     .map(|sc| sc - 90);
                 let id_score = fuzzy_score(&format!("#{}", s.id), q).map(|sc| sc - 40);
-                let best = [title_score, cwd_score, model_score, id_score]
-                    .into_iter()
-                    .flatten()
-                    .max()?;
+                let best = [
+                    title_score,
+                    cwd_score,
+                    model_score,
+                    id_score,
+                    tag_score(state, s.id, q),
+                ]
+                .into_iter()
+                .flatten()
+                .max()?;
                 Some((best, s.updated_at, session_to_item(state, s.id)?))
             })
             .collect();
@@ -1405,26 +1536,7 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
     if let Some(rest) = trimmed.strip_prefix('#') {
         let q = rest.trim();
         let mut items: Vec<(i32, LauncherItem)> = Vec::new();
-        for &look in ThemeLook::ALL {
-            let item = look_to_item(state, look);
-            if let Some(score) = fuzzy_score(&item.title, q)
-                .into_iter()
-                .chain(fuzzy_score(look.id(), q))
-                .max()
-            {
-                items.push((score + 50, item));
-            }
-        }
-        for (idx, p) in PALETTES.iter().enumerate() {
-            let item = palette_to_item(state, idx);
-            if let Some(score) = fuzzy_score(p.name, q)
-                .into_iter()
-                .chain(fuzzy_score(p.id, q))
-                .max()
-            {
-                items.push((score, item));
-            }
-        }
+        score_themes(state, q, true, &mut items);
         if !q.is_empty() {
             items.sort_by_key(|a| std::cmp::Reverse(a.0));
         }
@@ -1442,9 +1554,7 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
         for entry in launcher_action_entries(state).into_iter().take(10) {
             out.push(entry.item);
         }
-        for &look in ThemeLook::ALL {
-            out.push(look_to_item(state, look));
-        }
+        out.extend(builtin_looks(state));
         for idx in 0..PALETTES.len().min(4) {
             out.push(palette_to_item(state, idx));
         }
@@ -1464,6 +1574,7 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
         let best = fuzzy_score(s.display_title(), trimmed)
             .into_iter()
             .chain(fuzzy_score(s.folder_basename(), trimmed).map(|sc| sc - 50))
+            .chain(tag_score(state, s.id, trimmed))
             .chain(
                 s.model
                     .as_deref()
@@ -1478,26 +1589,7 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
         }
     }
 
-    for &look in ThemeLook::ALL {
-        let item = look_to_item(state, look);
-        let best = fuzzy_score(&item.title, trimmed)
-            .into_iter()
-            .chain(fuzzy_score(look.id(), trimmed))
-            .max();
-        if let Some(score) = best {
-            scored.push((score, item));
-        }
-    }
-
-    for (idx, p) in PALETTES.iter().enumerate() {
-        let best = fuzzy_score(p.name, trimmed)
-            .into_iter()
-            .chain(fuzzy_score(p.id, trimmed))
-            .max();
-        if let Some(score) = best {
-            scored.push((score - 10, palette_to_item(state, idx)));
-        }
-    }
+    score_themes(state, trimmed, false, &mut scored);
 
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     scored.into_iter().map(|(_, item)| item).collect()
@@ -1623,6 +1715,78 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn shell_launcher_searches_tenth_tag_in_both_scopes() {
+        let mut st = full_session_state();
+        let id = st.sessions[0].id;
+        st.session_tags
+            .insert(id, (1..=10).map(|i| format!("Milestone-{i}")).collect());
+        for query in ["milestone-10", "@milestone-10"] {
+            assert!(
+                query_launcher(&st, query)
+                    .iter()
+                    .any(|i| i.kind == LauncherItemKind::Session(id))
+            );
+        }
+    }
+
+    #[test]
+    fn shell_launcher_searches_dynamic_theme_names_and_ids_in_both_scopes() {
+        use crate::themes::ServerTheme;
+        let mut st = full_session_state();
+        st.desktop_theme = Some(pp_protocol::types::DesktopTheme {
+            name: "Sunbeam".into(),
+            ..Default::default()
+        });
+        let pair = ServerTheme {
+            id: "fjord".into(),
+            name: "Glacier".into(),
+            usable: true,
+            css: vec!["theme.css".into()],
+            colors: Some(Default::default()),
+            colors_light: Some(Default::default()),
+            ..Default::default()
+        };
+        st.server_themes = Some(vec![
+            ServerTheme {
+                id: "unusable".into(),
+                usable: false,
+                ..pair.clone()
+            },
+            ServerTheme {
+                id: "colors-only".into(),
+                css: vec![],
+                ..pair.clone()
+            },
+            pair,
+        ]);
+        for prefix in ["#", ""] {
+            let search = |q: &str| {
+                query_launcher(&st, &format!("{prefix}{q}"))
+                    .into_iter()
+                    .map(|item| item.id)
+                    .collect::<Vec<_>>()
+            };
+            let glacier = search("Glacier");
+            for id in [
+                "look:fjord",
+                "theme:fjord",
+                "theme:fjord@dark",
+                "theme:fjord@light",
+                "theme:colors-only",
+            ] {
+                assert!(glacier.iter().any(|key| key == id), "missing {id}");
+            }
+            assert!(
+                !glacier
+                    .iter()
+                    .any(|id| id.contains("unusable") || id == "look:colors-only")
+            );
+            assert_eq!(search("fjord@light")[0], "theme:fjord@light");
+            assert!(search("Sunbeam").iter().any(|id| id == "theme:desktop"));
+        }
     }
 
     #[test]

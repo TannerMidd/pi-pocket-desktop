@@ -73,6 +73,8 @@ struct ConfigureBody<'a> {
     thinking_level: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cwd: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pip_panel: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -244,15 +246,44 @@ impl PocketClient {
         thinking_level: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<(), ProtocolError> {
+        self.configure_body(
+            id,
+            ConfigureBody {
+                model,
+                thinking_level,
+                cwd,
+                pip_panel: None,
+            },
+        )
+        .await
+    }
+
+    /// Configure the owner's PiP without changing the default for new conversations.
+    pub async fn configure_pip(
+        &self,
+        id: ConversationId,
+        model: Option<&ModelRef>,
+        thinking_level: Option<&str>,
+    ) -> Result<(), ProtocolError> {
+        self.configure_body(
+            id,
+            ConfigureBody {
+                model,
+                thinking_level,
+                cwd: None,
+                pip_panel: Some(true),
+            },
+        )
+        .await
+    }
+
+    async fn configure_body(
+        &self,
+        id: ConversationId,
+        body: ConfigureBody<'_>,
+    ) -> Result<(), ProtocolError> {
         let _: Value = self
-            .post_json(
-                &format!("/api/c/{id}/configure"),
-                &ConfigureBody {
-                    model,
-                    thinking_level,
-                    cwd,
-                },
-            )
+            .post_json(&format!("/api/c/{id}/configure"), &body)
             .await?;
         Ok(())
     }
@@ -1006,6 +1037,36 @@ mod tests {
     use super::*;
     use crate::client::test_support::mock;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn alpha9_pip_configure_is_explicit_only_for_pip() {
+        let model = ModelRef {
+            provider: "p".into(),
+            model_id: "m".into(),
+        };
+        for (model, level, mut expected) in [
+            (
+                Some(&model),
+                None,
+                json!({"model":{"provider":"p","modelId":"m"}}),
+            ),
+            (None, Some("high"), json!({"thinkingLevel":"high"})),
+        ] {
+            let (client, server) = mock("{}").await;
+            client.configure(3, model, level, None).await.unwrap();
+            server
+                .await
+                .unwrap()
+                .assert_call("POST", "/api/c/3/configure", Some(expected.clone()));
+            let (client, server) = mock("{}").await;
+            client.configure_pip(7, model, level).await.unwrap();
+            expected["pipPanel"] = json!(true);
+            server
+                .await
+                .unwrap()
+                .assert_call("POST", "/api/c/7/configure", Some(expected));
+        }
+    }
 
     #[tokio::test]
     async fn shell_sends_request_id_and_stop_route() {

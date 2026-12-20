@@ -1,22 +1,17 @@
-use rune::{El, Icon, col, el, row, text};
+use rune::{El, col, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::ui::status_line::{
     ArrangedSlot, Slot, arranged_slots, has_custom_status_layout, move_status_slot,
     reset_status_slots, set_status_slot_shown,
 };
 
-/// Lucide `chevron-up` vector glyph matching `icons::CHEVRON_DOWN`.
-static CHEVRON_UP: Icon = Icon {
-    name: "chevron-up",
-    view: 24.0,
-    body: r#"<path d="M18 15l-6-6-6 6" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+use super::layout_items::{CHEVRON_UP, move_arrow_button, slot_switch};
 
 /// Renders the "Status line items" section in Appearance (`web/sheets/appearance.js:566`, P-116).
 ///
@@ -199,7 +194,7 @@ fn render_slot_row(
                 st.save_prefs();
             },
         );
-        let switch = status_switch(
+        let switch = slot_switch(
             format!("appearance-status-toggle-{slug}"),
             format!("{label} in the status line"),
             shown,
@@ -222,64 +217,4 @@ fn render_slot_row(
     }
 
     line
-}
-
-fn move_arrow_button(
-    key: String,
-    label: String,
-    icon: &'static Icon,
-    disabled: bool,
-    k: &Kit,
-    t: &PocketTokens,
-    on_press: impl Fn(&mut DesktopState) + 'static,
-) -> El {
-    let mut body = row()
-        .key(key)
-        .size(36.0, 36.0)
-        .center()
-        .radius(t.r_control)
-        .fill(t.well)
-        .border(1.0, t.hair)
-        .help(label.clone())
-        .child(icons::svg(icon, 13.5, t.muted).a11y_hidden());
-    if !disabled {
-        body = body.hover_fill(k.c.hover);
-    }
-    sheet_button(body, label, disabled, k, on_press)
-}
-
-fn status_switch(
-    key: String,
-    label: String,
-    on: bool,
-    k: &Kit,
-    t: &PocketTokens,
-    on_toggle: impl Fn(&mut DesktopState) + 'static,
-) -> El {
-    let track = row()
-        .w(36.0)
-        .h(20.0)
-        .px(2.0)
-        .items_center()
-        .justify_start()
-        .radius(t.r_pill)
-        .fill(if on { t.brand_fill } else { t.well })
-        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(if on { el().grow(1.0) } else { el() })
-        .child(
-            el().size(14.0, 14.0)
-                .radius(t.r_pill)
-                .fill(if on { t.brand_fill_ink } else { t.muted }),
-        );
-
-    let hit = row()
-        .key(key)
-        .size(44.0, 40.0)
-        .center()
-        .radius(t.r_pill)
-        .hover_fill(k.c.hover)
-        .help(label.clone())
-        .child(track.a11y_hidden());
-
-    sheet_toggle(hit, label, None, on, k, on_toggle)
 }

@@ -29,6 +29,7 @@ fn clamp_duplicate_name(raw: &str) -> String {
 /// The state of the server themes section of Appearance.
 #[derive(Debug, Default)]
 pub(crate) struct ThemeUiState {
+    pub(crate) text_size_edit: Option<TextEdit>,
     /// The server theme whose tools show (P-051).
     pub(crate) open: Option<String>,
     /// The server theme whose Remove waits for a second press.

@@ -268,6 +268,9 @@ pub struct ScopedPrefs {
     pub history: Vec<KeptPrompt>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub drafts: HashMap<ConversationId, String>,
+    /// Protected Reply blocks, in UTF-8 byte offsets into the corresponding draft.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub draft_quotes: HashMap<ConversationId, Vec<std::ops::Range<usize>>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub attachments: HashMap<ConversationId, Vec<KeptAttachment>>,
     /// Viewed marks `"{cid}:{path}"`.
@@ -370,8 +373,32 @@ fn default_theme_id() -> String {
     "pocket-dark".to_string()
 }
 
+pub const DEFAULT_TEXT_SIZE: f32 = 15.0;
+pub const MIN_TEXT_SIZE: f32 = 10.0;
+pub const MAX_TEXT_SIZE: f32 = 32.0;
+pub const TEXT_SIZE_STEP: f32 = 0.5;
+
 fn default_font_size() -> f32 {
-    14.0
+    DEFAULT_TEXT_SIZE
+}
+
+/// The web `textSizeOf` rule applies to saved, typed and stepped sizes alike.
+pub fn conversation_text_size(size: f32) -> f32 {
+    if size.is_finite() {
+        (size.clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE) / TEXT_SIZE_STEP).round() * TEXT_SIZE_STEP
+    } else {
+        DEFAULT_TEXT_SIZE
+    }
+}
+
+fn deserialize_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let size = value
+        .as_f64()
+        .map(|n| n as f32)
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .unwrap_or(DEFAULT_TEXT_SIZE);
+    Ok(conversation_text_size(size))
 }
 
 fn default_true() -> bool {
@@ -759,6 +786,61 @@ impl Default for NotifyPrefs {
     }
 }
 
+/// Local order and visibility overrides. Absent items keep their registered position.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(default)]
+pub struct SlotLayout {
+    pub order: Vec<String>,
+    pub hidden: BTreeSet<String>,
+}
+
+impl SlotLayout {
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty() && self.hidden.is_empty()
+    }
+}
+
+fn trim_slot_ids(order: &mut Vec<String>, hidden: &mut BTreeSet<String>) {
+    let mut seen = BTreeSet::new();
+    *order = order
+        .iter()
+        .map(|raw| raw.trim())
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .take(MAX_STATUS_SLOTS)
+        .map(str::to_owned)
+        .collect();
+    *hidden = hidden
+        .iter()
+        .map(|raw| raw.trim())
+        .filter(|id| !id.is_empty())
+        .take(MAX_STATUS_SLOTS)
+        .map(str::to_owned)
+        .collect();
+}
+
+/// Custom hold-to-talk shortcut for Assistant mode (`web/assistant-shortcut.js`, `LocalPrefs::assistant_shortcut`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantShortcut {
+    /// Physical key code name in DOM `KeyboardEvent.code` form (`"Space"`, `"KeyV"`, `"F2"`, etc.).
+    pub code: String,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub meta: bool,
+}
+
+impl AssistantShortcut {
+    /// `true` when the shortcut has a non-empty key code and at least one modifier key.
+    pub fn is_valid(&self) -> bool {
+        !self.code.trim().is_empty() && (self.ctrl || self.alt || self.shift || self.meta)
+    }
+}
+
 /// Persistent local desktop preferences saved to `~/.config/pi-pocket-rune/prefs.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -773,7 +855,10 @@ pub struct LocalPrefs {
     pub column_width: ColumnWidth,
     #[serde(default)]
     pub thinking_mode: ThinkingMode,
-    #[serde(default = "default_font_size")]
+    #[serde(
+        default = "default_font_size",
+        deserialize_with = "deserialize_font_size"
+    )]
     pub font_size: f32,
     #[serde(default)]
     pub pinned_sessions: Vec<ConversationId>,
@@ -785,6 +870,8 @@ pub struct LocalPrefs {
     pub work_cleared_at: HashMap<ConversationId, u64>,
     #[serde(default)]
     pub drafts: HashMap<ConversationId, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub draft_quotes: HashMap<ConversationId, Vec<std::ops::Range<usize>>>,
     #[serde(default)]
     pub sent_history: Vec<String>,
     #[serde(default)]
@@ -904,6 +991,12 @@ pub struct LocalPrefs {
     /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
     #[serde(default, deserialize_with = "deserialize_quote_style")]
     pub quote_style: QuoteStyle,
+    #[serde(default, skip_serializing_if = "SlotLayout::is_empty")]
+    pub topbar_layout: SlotLayout,
+    #[serde(default, skip_serializing_if = "SlotLayout::is_empty")]
+    pub places_layout: SlotLayout,
+    #[serde(default, skip_serializing_if = "SlotLayout::is_empty")]
+    pub reply_layout: SlotLayout,
     /// Custom order of status line slot ids (`web/slots.js` `layout.status.order`, P-116).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status_order: Vec<String>,
@@ -919,6 +1012,9 @@ pub struct LocalPrefs {
     /// Show the numbered session tabs strip above the chat (`web/theme.js` `sessionTabs`, P-054).
     #[serde(default)]
     pub show_session_tabs: bool,
+    /// Show other sessions beside the chat, independent of the selected inspector.
+    #[serde(default)]
+    pub peeks: bool,
     /// Fold the session sidebar down to the places rail (`web/theme.js` `sidebar`, P-054).
     #[serde(default)]
     pub sidebar_folded: bool,
@@ -979,6 +1075,15 @@ pub struct LocalPrefs {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    /// Whether Assistant mode (hold-to-talk PiP voice overlay) is enabled on this device (`web/theme.js` `assistantMode`).
+    #[serde(default = "default_true")]
+    pub assistant_mode: bool,
+    /// Whether PiP speaks replies aloud via Pippen voice in Assistant mode (`web/theme.js` `assistantSpeak`).
+    #[serde(default)]
+    pub assistant_speak: bool,
+    /// Custom hold-to-talk shortcut for Assistant mode, or `None` for the platform default (`web/theme.js` `assistantShortcut`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_shortcut: Option<AssistantShortcut>,
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
@@ -1004,6 +1109,7 @@ impl Default for LocalPrefs {
             viewed_diff_files: HashMap::new(),
             work_cleared_at: HashMap::new(),
             drafts: HashMap::new(),
+            draft_quotes: HashMap::new(),
             sent_history: Vec::new(),
             tag_filter: Vec::new(),
             sidebar_width: None,
@@ -1092,11 +1198,15 @@ impl Default for LocalPrefs {
             quote_reply: true,
             ask_pip_quote: true,
             quote_style: QuoteStyle::default(),
+            topbar_layout: Default::default(),
+            places_layout: Default::default(),
+            reply_layout: Default::default(),
             status_order: Vec::new(),
             status_hidden: BTreeSet::new(),
             tiling: true,
             wallpaper: false,
             show_session_tabs: false,
+            peeks: false,
             sidebar_folded: false,
             fold_activity: true,
             motion: MotionPref::default(),
@@ -1131,6 +1241,9 @@ impl Default for LocalPrefs {
             // ── lane: pip_voice ───────────────────────────────────────────────
             //    pip_voice: add new items at the end of this lane.
             // ── end of pip_voice lane header ──
+            assistant_mode: true,
+            assistant_speak: false,
+            assistant_shortcut: None,
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
@@ -1295,8 +1408,7 @@ impl LocalPrefs {
         prefs.trim_scopes();
         prefs.trim_dismissed_extension_notices();
         prefs.trim_presentation_mode();
-        prefs.trim_status_slots();
-        prefs.trim_composer_slots();
+        prefs.trim_layout_slots();
         prefs.trim_pip_geometry();
         prefs
     }
@@ -1330,8 +1442,7 @@ impl LocalPrefs {
         normalized.trim_scopes();
         normalized.trim_dismissed_extension_notices();
         normalized.trim_presentation_mode();
-        normalized.trim_status_slots();
-        normalized.trim_composer_slots();
+        normalized.trim_layout_slots();
         let bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
@@ -1470,54 +1581,16 @@ impl LocalPrefs {
         self.presentation_mode.trim();
     }
 
-    /// Trims, deduplicates, and caps `status_order` and `status_hidden` while preserving
-    /// first-seen order and unknown future/extension slot ids (P-116).
-    fn trim_status_slots(&mut self) {
-        let mut deduped = Vec::with_capacity(self.status_order.len());
-        for raw in &self.status_order {
-            let id = raw.trim();
-            if !id.is_empty() && !deduped.iter().any(|existing: &String| existing == id) {
-                deduped.push(id.to_string());
-                if deduped.len() >= MAX_STATUS_SLOTS {
-                    break;
-                }
-            }
+    fn trim_layout_slots(&mut self) {
+        trim_slot_ids(&mut self.status_order, &mut self.status_hidden);
+        trim_slot_ids(&mut self.composer_order, &mut self.composer_hidden);
+        for layout in [
+            &mut self.topbar_layout,
+            &mut self.places_layout,
+            &mut self.reply_layout,
+        ] {
+            trim_slot_ids(&mut layout.order, &mut layout.hidden);
         }
-        self.status_order = deduped;
-
-        self.status_hidden = self
-            .status_hidden
-            .iter()
-            .map(|raw| raw.trim())
-            .filter(|id| !id.is_empty())
-            .take(MAX_STATUS_SLOTS)
-            .map(str::to_string)
-            .collect();
-    }
-
-    /// Trims, deduplicates, and caps `composer_order` and `composer_hidden` while preserving
-    /// first-seen order and unknown future/extension slot ids (P-147).
-    fn trim_composer_slots(&mut self) {
-        let mut deduped = Vec::with_capacity(self.composer_order.len());
-        for raw in &self.composer_order {
-            let id = raw.trim();
-            if !id.is_empty() && !deduped.iter().any(|existing: &String| existing == id) {
-                deduped.push(id.to_string());
-                if deduped.len() >= MAX_STATUS_SLOTS {
-                    break;
-                }
-            }
-        }
-        self.composer_order = deduped;
-
-        self.composer_hidden = self
-            .composer_hidden
-            .iter()
-            .map(|raw| raw.trim())
-            .filter(|id| !id.is_empty())
-            .take(MAX_STATUS_SLOTS)
-            .map(str::to_string)
-            .collect();
     }
 
     /// Sanitizes remembered floating PiP dimensions and drag offset on load.
@@ -1582,7 +1655,7 @@ mod tests {
         let defaults = LocalPrefs::load_from(&path);
         assert_eq!(defaults, LocalPrefs::default());
         assert_eq!(defaults.theme_id, "pocket-dark");
-        assert_eq!(defaults.font_size, 14.0);
+        assert_eq!(defaults.font_size, 15.0);
 
         let mut prefs = LocalPrefs {
             look: ThemeLook::Lantern.id().to_string(),
@@ -1628,6 +1701,31 @@ mod tests {
         assert_eq!(LocalPrefs::load_from(&path), LocalPrefs::default());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conversation_size_restores_half_pixels_without_losing_other_prefs() {
+        for (raw, expected) in [
+            ("10", 10.0),
+            ("15.5", 15.5),
+            ("32", 32.0),
+            ("0", 10.0),
+            ("44", 32.0),
+            ("15.24", 15.0),
+            ("15.25", 15.5),
+            (r#""19.5""#, 19.5),
+            (r#""bad""#, 15.0),
+            ("null", 15.0),
+        ] {
+            let json = format!(r#"{{"fontSize":{raw},"favoriteModels":["saved"]}}"#);
+            let prefs: LocalPrefs = serde_json::from_str(&json).unwrap();
+            assert_eq!(prefs.font_size, expected, "{json}");
+            assert_eq!(prefs.favorite_models, ["saved"]);
+            let copy: LocalPrefs =
+                serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+            assert_eq!(copy.font_size, expected);
+        }
+        assert_eq!(conversation_text_size(f32::NAN), DEFAULT_TEXT_SIZE);
     }
 
     #[test]
@@ -2307,6 +2405,40 @@ mod tests {
     }
 
     #[test]
+    fn layout_slots_load_old_prefs_trim_and_reset_independently() {
+        let dir = std::env::temp_dir().join(format!("pp-slots-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        fs::write(&path, r#"{"statusHidden":["core:cache"]}"#).unwrap();
+        let mut prefs = LocalPrefs::load_from(&path);
+        assert!(prefs.topbar_layout.is_empty());
+        assert!(prefs.places_layout.is_empty());
+        assert!(prefs.reply_layout.is_empty());
+        prefs.topbar_layout.order = [" core:files ", "core:files", "", "ext:future:item"]
+            .map(str::to_string)
+            .to_vec();
+        prefs.places_layout.hidden.insert(" core:files ".into());
+        prefs.reply_layout.order = vec!["core:copy".into(), "core:react".into()];
+        prefs.reply_layout.hidden.insert("core:pin".into());
+        prefs.save_to(&path).unwrap();
+        let mut loaded = LocalPrefs::load_from(&path);
+        assert_eq!(
+            loaded.topbar_layout.order,
+            ["core:files", "ext:future:item"]
+        );
+        assert!(loaded.places_layout.hidden.contains("core:files"));
+        assert_eq!(loaded.reply_layout, prefs.reply_layout);
+        loaded.places_layout = Default::default();
+        loaded.save_to(&path).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(raw.get("placesLayout").is_none());
+        assert_eq!(raw["topbarLayout"]["order"][0], "core:files");
+        assert_eq!(raw["replyLayout"]["hidden"][0], "core:pin");
+        assert_eq!(raw["statusHidden"][0], "core:cache");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn p147_prefs_composer_slots_roundtrip_and_trim() {
         let dir = std::env::temp_dir().join(format!("pp-prefs-p147-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
@@ -2367,6 +2499,7 @@ mod tests {
         assert!(from_old.tiling);
         assert!(!from_old.wallpaper);
         assert!(!from_old.show_session_tabs);
+        assert!(!from_old.peeks);
         assert!(!from_old.sidebar_folded);
         assert!(from_old.fold_activity);
         assert_eq!(from_old.motion, MotionPref::Auto);
@@ -2379,6 +2512,7 @@ mod tests {
             tiling: false,
             wallpaper: true,
             show_session_tabs: true,
+            peeks: true,
             sidebar_folded: true,
             fold_activity: false,
             motion: MotionPref::Reduced,
@@ -2392,6 +2526,7 @@ mod tests {
         assert!(!loaded.tiling);
         assert!(loaded.wallpaper);
         assert!(loaded.show_session_tabs);
+        assert!(loaded.peeks);
         assert!(loaded.sidebar_folded);
         assert!(!loaded.fold_activity);
         assert_eq!(loaded.motion, MotionPref::Reduced);
@@ -2458,6 +2593,38 @@ mod tests {
         let sanitized = LocalPrefs::load_from(&path);
         assert_eq!(sanitized.pip_floating_size, None);
         assert_eq!(sanitized.code_ligatures, CodeLigaturesPref::On);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assistant_voice_prefs_roundtrip_and_defaults() {
+        let dir = std::env::temp_dir().join(format!("pp-state-voice-prefs-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("prefs.json");
+
+        let defaults = LocalPrefs::default();
+        assert!(defaults.assistant_mode);
+        assert!(!defaults.assistant_speak);
+        assert!(defaults.assistant_shortcut.is_none());
+
+        let custom = LocalPrefs {
+            assistant_mode: false,
+            assistant_speak: true,
+            assistant_shortcut: Some(AssistantShortcut {
+                code: "KeyZ".into(),
+                ctrl: true,
+                alt: true,
+                shift: false,
+                meta: false,
+            }),
+            ..LocalPrefs::default()
+        };
+        custom.save_to(&path).expect("save voice prefs");
+        let loaded = LocalPrefs::load_from(&path);
+        assert!(!loaded.assistant_mode);
+        assert!(loaded.assistant_speak);
+        assert_eq!(loaded.assistant_shortcut, custom.assistant_shortcut);
 
         let _ = fs::remove_dir_all(&dir);
     }

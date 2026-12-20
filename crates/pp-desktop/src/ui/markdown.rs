@@ -35,6 +35,8 @@
 //! - `[src: e#N, e#M (clipped)]` citations become `e#N` links (P-107) when
 //!   [`MdCtx::citations`] is on [`web/transcript-entries.js` `linkCompactionCitations`].
 
+mod diff;
+
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -209,6 +211,7 @@ pub struct MdCtx {
     /// the kit default.
     style: Option<Rc<MarkdownStyle>>,
     look: CodeLook,
+    diff_layout: pp_state::DiffLayout,
     code_state: CodeBarState,
 }
 
@@ -259,6 +262,7 @@ impl MdCtx {
                 focus_ring_width: fr.width,
                 focus_ring_offset: fr.offset,
             },
+            diff_layout: pp_state::DiffLayout::default(),
             code_state: CodeBarState::default(),
         }
     }
@@ -1262,9 +1266,20 @@ impl BoxedMd {
     fn code_frame(self, look: CodeLook, code_state: CodeBarState) -> Self {
         #[cfg(test)]
         record_probe_sp();
-        Self(Box::new(
-            (*self.0).code_frame(move |card, c| code_frame(look, &code_state, card, c)),
-        ))
+        Self(Box::new((*self.0).code_frame(move |card, c| {
+            code_frame(look, &code_state, card, c)
+        })))
+    }
+
+    #[inline(never)]
+    fn diff_frame(self, ctx: &MdCtx, width: f32, k: &Kit) -> Self {
+        let k = k.clone();
+        let state = ctx.code_state.clone();
+        let font = ctx.look.code_font;
+        let split = width >= 520.0 && ctx.diff_layout.is_split(width);
+        Self(Box::new((*self.0).diff_frame(move |card, frame| {
+            diff::render(card, frame, &state, split, font, &k)
+        })))
     }
 
     #[inline(never)]
@@ -1397,6 +1412,7 @@ pub fn md_ctx(s: &DesktopState, conv: Option<ConversationId>, k: &Kit) -> MdCtx 
         .math(diagrams_on(s))
         .handler_key(conv)
         .on_open_session(|st, id, _| open_session_link(st, id));
+    ctx.diff_layout = s.app.diff_layout;
     ctx.code_state.copied_block = s
         .code_copied
         .as_ref()
@@ -1421,7 +1437,10 @@ pub fn md_ctx(s: &DesktopState, conv: Option<ConversationId>, k: &Kit) -> MdCtx 
 /// Opens the session that a `/s/<id>` link names, when this server has it.
 fn open_session_link(st: &mut DesktopState, id: &str) {
     match id.parse::<ConversationId>() {
-        Ok(id) if st.app.session_by_id(id).is_some() => st.select_session(id),
+        Ok(id) if st.app.session_by_id(id).is_some() => {
+            st.close_assistant();
+            st.select_session(id);
+        }
         _ => st
             .app
             .push_notice("error", format!("Session {id} is not on this server.")),
@@ -1436,7 +1455,17 @@ pub fn reply_md<'a>(
     conv: Option<ConversationId>,
     k: &Kit,
 ) -> PocketMd<'a> {
-    PocketMd::new(src, md_ctx(s, conv, k))
+    let mut ctx = md_ctx(s, conv, k);
+    if conv.is_some() {
+        let body = crate::theme_kit::conversation_font(s, k);
+        ctx.look.code_font = crate::theme_kit::conversation_code_font(body, k);
+        let style = MarkdownStyle::from_kit(&k.with_text_scale(body.size / 14.0))
+            .body_font(body)
+            .code_block_font(ctx.look.code_font)
+            .inline_code_font(crate::theme_kit::CODE_SCALE, 400.0);
+        ctx.style = Some(Rc::new(style));
+    }
+    PocketMd::new(src, ctx)
 }
 
 /// [`reply_md`] where no state is at hand: web links, the code bar and column-wide diagrams;
@@ -1506,7 +1535,11 @@ impl<'a> PocketMd<'a> {
         }
         let has_diagram = may_have_diagram(self.src);
         let has_table = may_have_table(self.src);
-        let width = (has_diagram || has_table)
+        let has_diff = !self.streaming.unwrap_or(false)
+            && (self.src.contains("@@ ")
+                || self.src.contains("Binary files ")
+                || self.src.contains("GIT binary patch"));
+        let width = (has_diagram || has_table || has_diff)
             .then(|| self.key.as_deref().and_then(column_width))
             .flatten();
         ctx = ctx.apply_layout_style(
@@ -1516,6 +1549,9 @@ impl<'a> PocketMd<'a> {
             has_table,
         );
         let mut md = pocket_markdown_boxed(self.src, &ctx);
+        if has_diff {
+            md = md.diff_frame(&ctx, width.unwrap_or_default(), k);
+        }
         if let Some(key) = self.key {
             md = md.key(key);
         }
@@ -2583,6 +2619,95 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.5);
+    }
+
+    #[test]
+    fn conversation_size_applies_to_both_speakers_not_chrome() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        for width in [420.0, 1440.0] {
+            let mut st = reply_state("A short answer");
+            st.app.sidebar_folded = true;
+            let room = st.app.rooms.get_mut(&101).unwrap();
+            room.entries.insert(2, t100_user_entry(2, "A question"));
+            room.order.insert(0, 2);
+            let mut rt = run_app(st, (width, 860.0));
+            for (i, size) in [10.0, 15.5, 32.0].into_iter().enumerate() {
+                rt.update(|s, _| s.app.font_size = size);
+                rt.frame(2.0 + i as f64);
+                rt.frame(2.5 + i as f64);
+                let k = build_kit_cached_for_state(&rt.state);
+                assert_eq!(k.ty.body.size, 14.0);
+                assert_eq!(k.ty.ui.size, 13.0);
+                for label in ["A short answer", "A question"] {
+                    let e = rt
+                        .elements()
+                        .into_iter()
+                        .find(|e| !e.exiting && e.text.as_deref() == Some(label))
+                        .unwrap_or_else(|| panic!("missing {label} at {width}/{size}"));
+                    assert_eq!(e.text_style.unwrap().size, size, "{label} at {width}");
+                }
+                assert_no_horizontal_overflow(&rt, "primary-md-", "scaled answer");
+                assert_no_horizontal_overflow(&rt, "primary-user-", "scaled question");
+                let prefs = rt.state.to_local_prefs();
+                let mut restored = DesktopState::new_with_demo(None, None, true);
+                restored.hydrate_from_prefs(prefs);
+                assert_eq!(restored.app.font_size, size);
+            }
+        }
+    }
+
+    #[test]
+    fn diff_fence_numbers_hunks_and_keeps_copy_and_source() {
+        const PATCH: &str = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-before\n+after\n@@ -12 +12 @@ more\n-left\n+right";
+        for (width, lang) in [(440.0, "patch"), (1620.0, "diff")] {
+            let mut st = reply_state(&format!("```{lang}\n{PATCH}\n```"));
+            st.app.sidebar_folded = true;
+            st.app.column_width = pp_state::ColumnWidth::Full;
+            let inspector_files = st.diff_state.files().to_vec();
+            let mut rt = run_app(st, (width, 900.0));
+            let board = rune::clipboard::memory();
+            rt.use_clipboard(&board);
+            let shown = |rt: &Runtime<DesktopState>, label: &str| {
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(label))
+            };
+            for label in [
+                "src/lib.rs",
+                "@@ -1 +1 @@",
+                "@@ -12 +12 @@ more",
+                "12",
+                "after",
+            ] {
+                assert!(shown(&rt, label), "missing {label:?} at {width}");
+            }
+            crate::text_flow::check::assert_no_horizontal_overflow(
+                &rt,
+                "diff-fence-",
+                "reply diff",
+            );
+            press_element_by_label(&mut rt, "Copy patch");
+            assert_eq!(board.text().as_deref().map(String::as_str), Some(PATCH));
+            press_element_by_label(&mut rt, "Code for this diff");
+            assert!(!shown(&rt, "src/lib.rs"));
+            press_element_by_label(&mut rt, "Diff comparison");
+            assert!(shown(&rt, "src/lib.rs"));
+            assert_eq!(rt.state.diff_state.files(), inspector_files);
+        }
+    }
+
+    #[test]
+    fn diff_fence_fragments_and_incomplete_hunks_stay_colored_source() {
+        for raw in ["-before\n+after", "@@ -1,2 +1,2 @@\n-before\n+after"] {
+            let st = reply_state(&format!("```diff\n{raw}\n```"));
+            let rt = run_app(st, (940.0, 620.0));
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref().is_some_and(|s| s.contains("after")))
+            );
+            assert!(rt.find("diff-source").is_none());
+        }
     }
 
     #[test]

@@ -386,7 +386,7 @@ fn render_server_palette_card(
 /// The launcher's swatch of a palette (`.launcher-item .swatch`, `web/launcher.js:1368-1377`,
 /// `style.css:18263-18272`): a 28 pt square of four tiles, `--o-bg` and `--o-accent` over
 /// `--o-green` and `--o-red`.
-pub(crate) fn launcher_swatch(p: &PaletteDef, t: &PocketTokens) -> El {
+pub(crate) fn launcher_swatch(p: &crate::theme_kit::PocketPaletteSpec, t: &PocketTokens) -> El {
     let tile = |rgb: u32| el().grow(1.0).flex_basis(0.0).h_full().fill(color_u32(rgb));
     col()
         .size(28.0, 28.0)

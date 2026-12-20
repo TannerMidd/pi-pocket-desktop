@@ -9,7 +9,7 @@ NODE_SHA256_LINUX_ARM64="47740c479c839dec174bfffccda8207540211c4d33031759fa16847
 
 # The Pi Pocket server release this app is tested with. It must equal TESTED_SERVER_VERSION in
 # crates/pp-protocol/src/compat.rs (a unit test checks it). Never install pi-pocket at "latest".
-PI_POCKET_SERVER_VERSION="0.36.4"
+PI_POCKET_SERVER_VERSION="0.36.7"
 PI_POCKET_SERVER_SPEC="pi-pocket@$PI_POCKET_SERVER_VERSION"
 
 BUNDLE_DIR=""

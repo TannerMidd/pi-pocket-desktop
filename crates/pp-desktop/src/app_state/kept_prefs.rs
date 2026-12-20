@@ -77,12 +77,15 @@ impl DesktopState {
             self.composer_input
                 .history_mut()
                 .import(person.clone(), kept.history.clone());
-            self.composer_input
-                .drafts_mut()
-                .import(&person, kept.drafts.clone());
+            self.composer_input.drafts_mut().import(
+                &person,
+                kept.drafts.clone(),
+                kept.draft_quotes.clone(),
+            );
             let rest = ScopedPrefs {
                 history: Vec::new(),
                 drafts: HashMap::new(),
+                draft_quotes: HashMap::new(),
                 ..kept.clone()
             };
             if !rest.is_empty() {
@@ -305,14 +308,14 @@ impl DesktopState {
                 })
                 .history = history;
         }
-        for (person, drafts) in self.composer_input.drafts().export() {
-            all.entry(person.clone())
-                .or_insert_with(|| ScopedPrefs {
-                    origin: person.server_origin.clone(),
-                    person: person.person_id.clone(),
-                    ..ScopedPrefs::default()
-                })
-                .drafts = drafts;
+        for (person, (drafts, quotes)) in self.composer_input.drafts().export() {
+            let kept = all.entry(person.clone()).or_insert_with(|| ScopedPrefs {
+                origin: person.server_origin.clone(),
+                person: person.person_id.clone(),
+                ..ScopedPrefs::default()
+            });
+            kept.drafts = drafts;
+            kept.draft_quotes = quotes;
         }
         let live = self.kept.live.clone();
         let mut out: Vec<ScopedPrefs> = all

@@ -966,18 +966,17 @@ fn render_model_chip(
     };
     let chip_help = if has_thinking {
         format!(
-            "Model and thinking: {full_label}, {thinking_lower}{unavailable_help} ({})",
+            "Model and thinking: {full_label}, {thinking_lower}{unavailable_help} (Compare: {})",
             icons::mod_chord("M")
         )
     } else {
         format!(
-            "Model and thinking: {full_label}{unavailable_help} ({})",
+            "Model and thinking: {full_label}{unavailable_help} (Compare: {})",
             icons::mod_chord("M")
         )
     };
 
     let mut chip = row()
-        .key("composer-model-chip")
         .help(chip_help)
         .items_center()
         .h(ICON_BTN_SIZE)
@@ -1006,18 +1005,7 @@ fn render_model_chip(
         chip = chip.child(icons::svg(&icons::CHEVRON_DOWN, 12.0, t.muted).a11y_hidden());
     }
 
-    // X-199: the model chip is a keyboard button (Tab stop, focus ring, Return and Space)
-    // so closing ModelPicker returns focus to it instead of falling back to the composer.
-    crate::ui::sheets_settings::widgets::sheet_button(
-        chip,
-        chip_label,
-        false,
-        k,
-        |s: &mut DesktopState| {
-            s.model_filter_edit.clear();
-            s.open_overlay(Overlay::ModelPicker);
-        },
-    )
+    crate::ui::overlays::QuickAnchor::Composer.trigger(chip, chip_label, k)
 }
 
 #[cfg(test)]

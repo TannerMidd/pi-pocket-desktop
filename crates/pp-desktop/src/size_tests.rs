@@ -161,6 +161,8 @@ fn t72_x168_measure_state_sizes() {
             rail_pins,
             last_left_session,
             peek_slots,
+            peeks_enabled,
+            peek_visibility,
             surface_pending,
             surface_pending_until,
             surface_busy,
