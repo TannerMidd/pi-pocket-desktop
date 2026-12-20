@@ -1421,6 +1421,15 @@ fn render_pip_panel(
         root = root.child(strip);
     }
 
+    if s.is_dictating_pip() {
+        root = root.child(
+            crate::ui::waveform::render(s, k)
+                .key("pip-dictation-hint")
+                .px(10.0)
+                .pb(6.0),
+        );
+    }
+
     root.child(composer)
 }
 
@@ -1976,6 +1985,53 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn pip_waveform_follows_only_the_listening_composer() {
+        use crate::app_state::DictationTarget;
+        use crate::text_flow::check::rect_of;
+
+        for floating in [false, true] {
+            let (mut st, _rx) = pip_state();
+            let mut status = pp_protocol::types::HushStatus::default();
+            status.model.state = "ready".into();
+            st.on_hush_status_loaded(status);
+            if floating {
+                st.app.inspector = InspectorTab::None;
+                st.open_pip_floating();
+            }
+            let mut rt = run(st, VIEW);
+            let check = |rt: &Runtime<DesktopState>, session: bool, pip: bool| {
+                assert!(has_key(rt, "composer-card") && has_key(rt, "pip-composer"));
+                assert_eq!(has_key(rt, "composer-dictation-hint"), session);
+                assert_eq!(has_key(rt, "pip-dictation-hint"), pip);
+                let count = rt
+                    .elements()
+                    .iter()
+                    .filter(|e| !e.exiting && e.key.as_deref() == Some("dictation-waveform"))
+                    .count();
+                assert_eq!(count, usize::from(session || pip));
+            };
+            check(&rt, false, false);
+            rt.update(|s, _| assert!(s.start_dictation(DictationTarget::Session(SESSION_ID))));
+            settle(&mut rt, 2.0);
+            check(&rt, true, false);
+
+            rt.try_click("pip-mic-btn").unwrap();
+            settle(&mut rt, 2.5);
+            assert!(rt.state.is_dictating_pip());
+            check(&rt, false, true);
+            let hint = rect_of(&rt, "pip-dictation-hint");
+            let composer = rect_of(&rt, "pip-composer");
+            assert!((hint[1] + hint[3] - composer[1]).abs() < 1.0);
+            assert_no_horizontal_overflow(&rt, "pip-dictation-hint", "PiP listening");
+
+            rt.try_click("pip-mic-btn").unwrap();
+            settle(&mut rt, 3.0);
+            assert!(!rt.state.dictation.is_listening());
+            check(&rt, false, false);
+        }
     }
 
     #[test]
