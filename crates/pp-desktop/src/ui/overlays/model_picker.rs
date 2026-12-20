@@ -762,28 +762,59 @@ fn leave_providers(st: &mut DesktopState, tx: &mut Tx) {
     tx.focus("model-picker-filter", true);
 }
 
-fn reset_pending_to_active(st: &mut DesktopState) -> bool {
+fn pending_diff(s: &DesktopState, candidate: Option<&ModelKey>, level: Option<&str>) -> bool {
+    let active_candidate = current_model_key(s).filter(|k| model_exists(s, k));
+    if candidate != active_candidate.as_ref() {
+        return true;
+    }
+    let active_level = active_candidate
+        .as_ref()
+        .and_then(|k| initial_level_for(s, k));
+    match (level, active_level.as_deref()) {
+        (Some(a), Some(b)) => !a.eq_ignore_ascii_case(b),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+fn reset_pending_to_active(st: &mut DesktopState, tx: &mut Tx) -> bool {
     ensure_picker_state(st);
     sync_picker_state(st);
+    let (stored_candidate, stored_level) = {
+        let p = st.model_picker.as_ref().expect("picker state");
+        (p.candidate.clone(), p.level.clone())
+    };
+    if !pending_diff(st, stored_candidate.as_ref(), stored_level.as_deref()) {
+        return false;
+    }
     let active_candidate = current_model_key(st).filter(|k| model_exists(st, k));
     let active_level = active_candidate
         .as_ref()
         .and_then(|k| initial_level_for(st, k));
-    let differs = {
-        let p = st.model_picker.as_ref().expect("picker state");
-        let level_differs = match (p.level.as_deref(), active_level.as_deref()) {
-            (Some(a), Some(b)) => !a.eq_ignore_ascii_case(b),
-            (None, None) => false,
-            _ => true,
-        };
-        p.candidate != active_candidate || level_differs
-    };
-    if !differs {
-        return false;
-    }
     if let Some(p) = st.model_picker.as_mut() {
-        p.candidate = active_candidate;
+        p.candidate = active_candidate.clone();
         p.level = active_level;
+    }
+    match active_candidate {
+        Some(active) => {
+            let (scope, query) = {
+                let p = st.model_picker.as_ref().expect("picker state");
+                (p.scope, p.filter.text.clone())
+            };
+            let visible = build_catalog(st, scope, &query)
+                .entries
+                .iter()
+                .any(|k| k == &active);
+            if !visible && let Some(p) = st.model_picker.as_mut() {
+                p.filter.clear();
+                p.scope = PickerScope::All;
+            }
+            tx.scroll_into_view(row_key(&active));
+            tx.focus(row_key(&active), true);
+        }
+        None => {
+            tx.focus("model-picker-filter", true);
+        }
     }
     true
 }
@@ -798,7 +829,7 @@ pub(crate) fn handle_model_picker_escape(st: &mut DesktopState, tx: &mut Tx) -> 
         leave_providers(st, tx);
         return true;
     }
-    reset_pending_to_active(st)
+    reset_pending_to_active(st, tx)
 }
 
 fn apply_default_from_candidate(st: &mut DesktopState) {
@@ -2141,9 +2172,11 @@ fn render_row(
         })
         .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
             let no_mods = !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd;
-            if no_mods
-                && (matches!(ev.key, Key::Enter) || matches!(&ev.key, Key::Text(s) if s == " "))
-            {
+            if no_mods && matches!(ev.key, Key::Enter) {
+                use_candidate(st);
+                return true;
+            }
+            if no_mods && matches!(&ev.key, Key::Text(s) if s == " ") {
                 inspect_candidate(st, key_for_key.clone());
                 return true;
             }
@@ -2717,6 +2750,7 @@ fn render_providers_pane(
 
 fn render_footer(
     s: &DesktopState,
+    view: &PickerView,
     in_providers: bool,
     narrow: bool,
     k: &Kit,
@@ -2726,14 +2760,29 @@ fn render_footer(
     if in_providers {
         hints = hints.child(key_hint("Esc", "back to models", k, t));
     } else {
+        let has_session = s.app.active_session.is_some();
+        let has_model = view.candidate.as_ref().is_some_and(|c| model_exists(s, c));
+        let pending = pending_diff(s, view.candidate.as_ref(), view.level.as_deref());
+        let has_levels = view.candidate.as_ref().is_some_and(|c| {
+            let current = current_model_key(s);
+            candidate_levels(s, c, current.as_ref()).is_some_and(|levels| !levels.is_empty())
+        });
         if !narrow {
             hints = hints.child(key_hint("↑↓", "inspect", k, t));
         }
-        hints = hints.child(key_hint("↵", "use model", k, t));
-        if !narrow {
+        if has_session && has_model {
+            let enter = if pending { "use model" } else { "close" };
+            hints = hints.child(key_hint("↵", enter, k, t));
+        }
+        if !narrow && has_levels {
             hints = hints.child(key_hint("[ ]", "thinking", k, t));
         }
-        hints = hints.child(key_hint("Esc", "close", k, t));
+        hints = hints.child(key_hint(
+            "Esc",
+            if pending { "reset" } else { "close" },
+            k,
+            t,
+        ));
     }
     let current_text = match current_display(s) {
         Some(v) => format!("Current: {v}"),
@@ -2785,7 +2834,7 @@ pub(crate) fn push_model_picker(
             .min_h(0.0)
             .child(top_bar(s, &view, true, k, t))
             .child(render_providers_pane(s, &view, k, t, scroll_h))
-            .child(render_footer(s, true, narrow, k, t))
+            .child(render_footer(s, &view, true, narrow, k, t))
     } else {
         let catalog = build_catalog(s, view.scope, &view.filter_text);
         let rail = scope_rail(&view, &catalog, k, t);
@@ -2828,7 +2877,7 @@ pub(crate) fn push_model_picker(
                 .child(rail)
                 .child(scroll)
                 .child(render_sticky_strip(s, &view, k, t))
-                .child(render_footer(s, false, true, k, t))
+                .child(render_footer(s, &view, false, true, k, t))
         } else {
             let body_h = (target_h - top_h - rail_h - footer_h).max(120.0);
             let default_shown =
@@ -2872,7 +2921,7 @@ pub(crate) fn push_model_picker(
                 .child(top_bar(s, &view, false, k, t))
                 .child(rail)
                 .child(body)
-                .child(render_footer(s, false, false, k, t))
+                .child(render_footer(s, &view, false, false, k, t))
         }
     };
 
@@ -3078,6 +3127,13 @@ mod tests {
         matches!(
             s.model_picker.as_deref().map(|p| &p.pane),
             Some(PickerPane::Providers { .. })
+        )
+    }
+
+    fn picker_pane_is_catalog(s: &DesktopState) -> bool {
+        matches!(
+            s.model_picker.as_deref().map(|p| &p.pane),
+            Some(PickerPane::Catalog)
         )
     }
 
@@ -3681,6 +3737,204 @@ mod tests {
     }
 
     #[test]
+    fn escape_reset_aligns_focus_footer_and_next_enter() {
+        let models = vec![
+            model(
+                "faux",
+                "m1",
+                "Assistant",
+                true,
+                &["off", "medium", "high"],
+                Some(true),
+                None,
+            ),
+            model(
+                "faux",
+                "m2",
+                "Beta",
+                true,
+                &["off", "medium", "high"],
+                Some(true),
+                None,
+            ),
+        ];
+        let (st, mut rx) = fixture("owner", models, Some(("faux", "m1")), "medium", None);
+        let mut rt = run(st, (1920.0, 1080.0));
+        let mut clock = 5.0;
+        // Stable active candidate: Esc closes, Enter closes with no change promised.
+        let stable = texts_under_key(&rt, "model-picker-footer");
+        assert!(stable.iter().any(|t| t == "close"), "{stable:?}");
+        assert!(!stable.iter().any(|t| t == "reset"), "{stable:?}");
+        assert!(!stable.iter().any(|t| t == "use model"), "{stable:?}");
+
+        // Click another row: pending comparison shows reset/use hints and row focus.
+        rt.click("model-row-faux-m2");
+        settle(&mut rt, 6.0);
+        assert_eq!(focus_key(&rt).as_deref(), Some("model-row-faux-m2"));
+        let pending = texts_under_key(&rt, "model-picker-footer");
+        assert!(pending.iter().any(|t| t == "reset"), "{pending:?}");
+        assert!(pending.iter().any(|t| t == "use model"), "{pending:?}");
+        assert!(!pending.iter().any(|t| t == "close"), "{pending:?}");
+
+        // Providers keeps its own Esc hint and Back stage, preserving the pending comparison.
+        rt.click("model-picker-providers");
+        settle(&mut rt, 7.0);
+        let _ = drain(&mut rx); // LoadProviders
+        let providers = texts_under_key(&rt, "model-picker-footer");
+        assert!(
+            providers.iter().any(|t| t == "back to models"),
+            "{providers:?}"
+        );
+        assert!(!providers.iter().any(|t| t == "reset"), "{providers:?}");
+        press(&mut rt, Key::Escape, Mods::NONE, &mut clock);
+        assert!(picker_pane_is_catalog(&rt.state));
+        assert_eq!(
+            rt.state
+                .model_picker
+                .as_ref()
+                .unwrap()
+                .candidate
+                .as_ref()
+                .map(|k| k.id.as_str()),
+            Some("m2")
+        );
+        let back = texts_under_key(&rt, "model-picker-footer");
+        assert!(back.iter().any(|t| t == "reset"), "{back:?}");
+
+        // First catalog Esc resets to active and moves focus to its row.
+        press(&mut rt, Key::Escape, Mods::NONE, &mut clock);
+        assert_eq!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker));
+        let p = rt.state.model_picker.as_ref().unwrap();
+        assert_eq!(p.candidate.as_ref().map(|k| k.id.as_str()), Some("m1"));
+        assert_eq!(p.level.as_deref(), Some("medium"));
+        assert_eq!(focus_key(&rt).as_deref(), Some("model-row-faux-m1"));
+        let after_reset = texts_under_key(&rt, "model-picker-footer");
+        assert!(!after_reset.iter().any(|t| t == "reset"), "{after_reset:?}");
+        assert!(
+            !after_reset.iter().any(|t| t == "use model"),
+            "{after_reset:?}"
+        );
+        assert!(after_reset.iter().any(|t| t == "close"), "{after_reset:?}");
+
+        // Enter now acts on the displayed active candidate: closes unchanged, no Configure.
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(rt.state.app.active_modal, None);
+        assert!(
+            drain(&mut rx).is_empty(),
+            "Enter after reset must not reapply the old row"
+        );
+    }
+
+    #[test]
+    fn escape_reset_without_active_focuses_filter_and_disables_enter_hint() {
+        let models = vec![model(
+            "faux",
+            "m1",
+            "Alpha",
+            true,
+            &["off", "high"],
+            Some(true),
+            None,
+        )];
+        let (st, mut rx) = fixture("owner", models, None, "off", None);
+        let mut rt = run(st, (1920.0, 1080.0));
+        let mut clock = 5.0;
+        press(&mut rt, Key::Down, Mods::NONE, &mut clock);
+        rt.click("model-row-faux-m1");
+        settle(&mut rt, 6.0);
+        assert_eq!(
+            rt.state
+                .model_picker
+                .as_ref()
+                .unwrap()
+                .candidate
+                .as_ref()
+                .map(|k| k.id.as_str()),
+            Some("m1")
+        );
+        assert_eq!(focus_key(&rt).as_deref(), Some("model-row-faux-m1"));
+        let pending = texts_under_key(&rt, "model-picker-footer");
+        assert!(pending.iter().any(|t| t == "reset"), "{pending:?}");
+        assert!(pending.iter().any(|t| t == "use model"), "{pending:?}");
+
+        press(&mut rt, Key::Escape, Mods::NONE, &mut clock);
+        assert_eq!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker));
+        let p = rt.state.model_picker.as_ref().unwrap();
+        assert!(p.candidate.is_none());
+        assert!(focus_within(&rt, "model-picker-filter"));
+        let footer = texts_under_key(&rt, "model-picker-footer");
+        assert!(footer.iter().any(|t| t == "close"), "{footer:?}");
+        assert!(!footer.iter().any(|t| t == "reset"), "{footer:?}");
+        assert!(!footer.iter().any(|t| t == "use model"), "{footer:?}");
+
+        // Enter in the filter with no displayed candidate does nothing.
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker));
+        assert!(drain(&mut rx).is_empty());
+        // Second Esc closes.
+        press(&mut rt, Key::Escape, Mods::NONE, &mut clock);
+        assert_eq!(rt.state.app.active_modal, None);
+    }
+
+    #[test]
+    fn row_enter_uses_candidate_space_only_inspects() {
+        let models = vec![
+            model(
+                "faux",
+                "m1",
+                "Alpha",
+                true,
+                &["off", "medium"],
+                Some(true),
+                None,
+            ),
+            model(
+                "faux",
+                "m2",
+                "Beta",
+                true,
+                &["off", "medium"],
+                Some(true),
+                None,
+            ),
+        ];
+        let (st, mut rx) = fixture("owner", models, Some(("faux", "m1")), "medium", None);
+        let cid = st.app.active_session.unwrap();
+        let mut rt = run(st, (1920.0, 1080.0));
+        let mut clock = 5.0;
+        rt.click("model-row-faux-m2");
+        settle(&mut rt, 6.0);
+        assert_eq!(focus_key(&rt).as_deref(), Some("model-row-faux-m2"));
+        press(&mut rt, Key::Text(" ".into()), Mods::NONE, &mut clock);
+        assert_eq!(
+            rt.state
+                .model_picker
+                .as_ref()
+                .unwrap()
+                .candidate
+                .as_ref()
+                .map(|k| k.id.as_str()),
+            Some("m2")
+        );
+        assert!(drain(&mut rx).is_empty(), "Space only inspects");
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::Configure {
+                    id,
+                    model: Some(ModelRef { provider, model_id }),
+                    thinking_level: None,
+                    cwd: None,
+                }) if *id == cid && provider == "faux" && model_id == "m2"
+            )),
+            "Enter on a focused row uses it: {cmds:?}"
+        );
+        assert_eq!(rt.state.app.active_modal, None);
+    }
+
+    #[test]
     fn escape_stages_reset_and_close_without_dispatch() {
         let (st, mut rx) = fixture(
             "owner",
@@ -3748,6 +4002,11 @@ mod tests {
         let keep_el = find_by_key(&rt, "model-picker-keep").expect("keep");
         assert!(use_el.disabled, "Use disabled without session");
         assert!(keep_el.disabled, "Keep disabled without session");
+        let footer = texts_under_key(&rt, "model-picker-footer");
+        assert!(
+            !footer.iter().any(|t| t == "use model"),
+            "disabled Use has no Enter use hint: {footer:?}"
+        );
         assert!(
             texts_under_key(&rt, "model-picker-use")
                 .iter()
