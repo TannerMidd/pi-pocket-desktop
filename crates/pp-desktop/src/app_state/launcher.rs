@@ -454,7 +454,10 @@ impl DesktopState {
             "connect" => {
                 self.open_connect_modal();
             }
-            "model-picker" | "switch-model" => self.app.active_modal = Some(ActiveModal::ModelPicker),
+            "model-picker" | "switch-model" => {
+                self.model_picker = None;
+                self.open_overlay(Overlay::ModelPicker);
+            }
             "default-model" => {
                 self.sync_auto_compact_edit();
                 self.open_settings_default_model();

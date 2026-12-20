@@ -220,6 +220,13 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
 pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> Vec<El> {
     let t = k.ext::<PocketTokens>();
     let mut overlays = Vec::new();
+    let picker_active = s.app.active_modal == Some(ActiveModal::ModelPicker)
+        || s.overlay == Some(Overlay::ModelPicker);
+    if !picker_active
+        && let Some(p) = s.model_picker.as_deref()
+    {
+        p.stale.set(true);
+    }
 
     if let Some(modal) = s.app.active_modal {
         match modal {

@@ -10,6 +10,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
+use crate::ui::sheets_settings::ProvidersSearch;
 use crate::ui::sheets_settings::apply_default_model;
 use crate::ui::sheets_settings::widgets::{
     progress_bar, sheet_button, sheet_button_tx, sheet_toggle, sheet_toggle_tx,
@@ -39,13 +40,10 @@ pub(crate) enum PickerScope {
     Starred,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PickerPane {
     Catalog,
-    Providers {
-        #[allow(dead_code)]
-        filter: String,
-    },
+    Providers { filter: Box<TextEdit> },
 }
 
 pub(crate) struct ModelPickerState {
@@ -55,6 +53,9 @@ pub(crate) struct ModelPickerState {
     pub(crate) pane: PickerPane,
     pub(crate) filter: Box<TextEdit>,
     pub(crate) details_open: bool,
+    /// Set while a frame renders another surface, so a later direct modal assignment
+    /// does not reuse this picker session.
+    pub(crate) stale: std::cell::Cell<bool>,
 }
 
 impl ModelPickerState {
@@ -76,6 +77,7 @@ impl ModelPickerState {
             pane: PickerPane::Catalog,
             filter,
             details_open: false,
+            stale: std::cell::Cell::new(false),
         }
     }
 }
@@ -96,8 +98,33 @@ fn close_model_picker(st: &mut DesktopState) {
 }
 
 fn ensure_picker_state(st: &mut DesktopState) {
+    if st.model_picker.as_ref().is_some_and(|p| p.stale.get()) {
+        st.model_picker = None;
+    }
     if st.model_picker.is_none() {
         init_model_picker_state(st);
+    }
+}
+
+fn providers_filter_edit(s: &DesktopState) -> Option<&TextEdit> {
+    match s.model_picker.as_deref().map(|p| &p.pane) {
+        Some(PickerPane::Providers { filter }) => Some(filter.as_ref()),
+        _ => None,
+    }
+}
+
+fn providers_filter_edit_mut(st: &mut DesktopState) -> Option<&mut TextEdit> {
+    match st.model_picker.as_mut().map(|p| &mut p.pane) {
+        Some(PickerPane::Providers { filter }) => Some(filter.as_mut()),
+        _ => None,
+    }
+}
+
+pub(crate) fn clear_model_picker_providers_filter(st: &mut DesktopState) {
+    if let Some(p) = st.model_picker.as_mut()
+        && let PickerPane::Providers { filter } = &mut p.pane
+    {
+        filter.clear();
     }
 }
 
@@ -157,8 +184,34 @@ fn find_model<'a>(s: &'a DesktopState, key: &ModelKey) -> Option<&'a ModelSummar
         .find(|m| m.provider == key.provider && m.id == key.id)
 }
 
+/// Escapes the key separator so provider/id pairs cannot collide in element keys
+/// (`openai-codex` + `gpt-5` vs `openai` + `codex-gpt-5`).
+fn key_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '-' => out.push_str("%2D"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn row_key(key: &ModelKey) -> String {
-    format!("model-row-{}-{}", key.provider, key.id)
+    format!(
+        "model-row-{}-{}",
+        key_component(&key.provider),
+        key_component(&key.id)
+    )
+}
+
+fn star_key(provider: &str, id: &str) -> String {
+    format!(
+        "model-star-{}-{}",
+        key_component(provider),
+        key_component(id)
+    )
 }
 
 fn resolved_candidate(s: &DesktopState, stored: Option<&ModelKey>) -> Option<ModelKey> {
@@ -292,7 +345,7 @@ struct PickerView {
 }
 
 fn derive_view(s: &DesktopState) -> PickerView {
-    if let Some(p) = s.model_picker.as_deref() {
+    if let Some(p) = s.model_picker.as_deref().filter(|p| !p.stale.get()) {
         let has_scoped = s.app.models.iter().any(|m| m.scoped == Some(true));
         let scope = if p.scope == PickerScope::Scoped && !has_scoped {
             PickerScope::All
@@ -690,9 +743,12 @@ fn show_active(st: &mut DesktopState, tx: &mut Tx) {
 fn enter_providers(st: &mut DesktopState, tx: &mut Tx, seed: Option<String>) {
     ensure_picker_state(st);
     let seed_text = seed.unwrap_or_default();
-    st.providers_search_edit.replace_text(&seed_text);
+    let mut filter = Box::new(TextEdit::default());
+    if !seed_text.is_empty() {
+        filter.replace_text(&seed_text);
+    }
     if let Some(p) = st.model_picker.as_mut() {
-        p.pane = PickerPane::Providers { filter: seed_text };
+        p.pane = PickerPane::Providers { filter };
     }
     st.dispatch(AppAction::LoadProviders);
     tx.focus_when_shown("model-picker-back", true);
@@ -945,7 +1001,7 @@ fn refresh_button(k: &Kit, t: &PocketTokens) -> El {
 }
 
 fn catalog_filter_input(s: &DesktopState, view: &PickerView, k: &Kit) -> El {
-    let has_state = s.model_picker.is_some();
+    let has_state = s.model_picker.as_ref().is_some_and(|p| !p.stale.get());
     let active_descendant = {
         let list = build_catalog(s, view.scope, &view.filter_text);
         view.candidate
@@ -1011,13 +1067,17 @@ fn catalog_filter_input(s: &DesktopState, view: &PickerView, k: &Kit) -> El {
 }
 
 fn providers_filter_input(s: &DesktopState, k: &Kit) -> El {
-    let input = TextInput::new(&s.providers_search_edit)
+    let fallback = TextEdit::default();
+    let edit = providers_filter_edit(s).unwrap_or(&fallback);
+    let input = TextInput::new(edit)
         .placeholder("Filter providers…")
         .label("Filter providers")
         .leading_icon(k.glyph.search)
         .width(None)
         .height(40.0)
-        .on_edit(|st: &mut DesktopState| &mut st.providers_search_edit)
+        .on_edit(|st: &mut DesktopState| {
+            providers_filter_edit_mut(st).expect("providers pane search filter")
+        })
         .on_change(|_st: &mut DesktopState, tx: &mut Tx| {
             tx.scroll_to_instant("model-picker-providers-scroll", 0.0, 0.0);
         })
@@ -1389,7 +1449,13 @@ fn initial_level_from_levels_from_view(view: &PickerView, levels: &[String]) -> 
     None
 }
 
-fn render_capabilities(m: &ModelSummary, k: &Kit, t: &PocketTokens) -> El {
+fn render_capabilities(
+    s: &DesktopState,
+    candidate: &ModelKey,
+    m: &ModelSummary,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let context = if m.context_window > 0 {
         format!("{} tokens", format_context_window(m.context_window))
     } else {
@@ -1400,14 +1466,10 @@ fn render_capabilities(m: &ModelSummary, k: &Kit, t: &PocketTokens) -> El {
     } else {
         "Text only"
     };
-    let reasoning = if m.reasoning {
-        if m.levels.is_empty() {
-            "Supported".to_string()
-        } else {
-            format!("{} levels", m.levels.len())
-        }
-    } else {
-        "Not supported".to_string()
+    let current = current_model_key(s);
+    let reasoning = match candidate_levels(s, candidate, current.as_ref()) {
+        Some(levels) if !levels.is_empty() => format!("{} levels", levels.len()),
+        _ => "Not supported".to_string(),
     };
     let scope = match m.scoped {
         Some(true) => "Enabled in scope",
@@ -1904,7 +1966,7 @@ fn render_row(
     let key_for_key = key.clone();
     let key_for_focus = key.clone();
     let key_for_hover = key.clone();
-    let star_key = format!("model-star-{}-{}", key.provider, key.id);
+    let star_el_key = star_key(&key.provider, &key.id);
     let fav_id = format!("{}/{}", key.provider, key.id);
     let needs_sign_in = m.sign_in == Some(true);
 
@@ -1985,7 +2047,7 @@ fn render_row(
 
     let star_btn = sheet_toggle(
         row()
-            .key(star_key)
+            .key(star_el_key)
             .size(36.0, 36.0)
             .center()
             .radius(t.r_row)
@@ -2300,7 +2362,7 @@ fn catalog_scroll_content(
                     .color(t.muted)
                     .truncate(),
             )
-            .child(render_capabilities(m, k, t));
+            .child(render_capabilities(s, candidate, m, k, t));
         if let Some(headroom) = render_headroom(s, candidate, k, t, true) {
             details = details.child(headroom);
         }
@@ -2526,7 +2588,7 @@ fn render_mode_pane(
     if let Some(candidate) = view.candidate.as_ref()
         && let Some(m) = find_model(s, candidate)
     {
-        content = content.child(render_capabilities(m, k, t));
+        content = content.child(render_capabilities(s, candidate, m, k, t));
         if m.sign_in == Some(true) {
             content = content.child(render_sign_in_notice(s, candidate, m, k, t));
         }
@@ -2567,7 +2629,13 @@ fn render_mode_pane(
         )
 }
 
-fn render_providers_pane(s: &DesktopState, k: &Kit, t: &PocketTokens, scroll_h: f32) -> El {
+fn render_providers_pane(
+    s: &DesktopState,
+    view: &PickerView,
+    k: &Kit,
+    t: &PocketTokens,
+    scroll_h: f32,
+) -> El {
     let back_has_prompt = s.app.auth_flow.as_ref().is_some_and(|f| f.prompt.is_some());
     let back = sheet_button_tx(
         row()
@@ -2614,7 +2682,19 @@ fn render_providers_pane(s: &DesktopState, k: &Kit, t: &PocketTokens, scroll_h: 
                 .fluid()
                 .truncate(),
         );
-    let body = crate::ui::sheets_settings::render_providers_body(s, k, t);
+    let query = match &view.pane {
+        PickerPane::Providers { filter } => filter.text.as_str(),
+        PickerPane::Catalog => "",
+    };
+    let body = crate::ui::sheets_settings::render_providers_body(
+        s,
+        k,
+        t,
+        ProvidersSearch {
+            query,
+            clear: clear_model_picker_providers_filter,
+        },
+    );
     let scroll = col()
         .key("model-picker-providers-scroll")
         .instant_changes()
@@ -2704,7 +2784,7 @@ pub(crate) fn push_model_picker(
             .min_w(0.0)
             .min_h(0.0)
             .child(top_bar(s, &view, true, k, t))
-            .child(render_providers_pane(s, k, t, scroll_h))
+            .child(render_providers_pane(s, &view, k, t, scroll_h))
             .child(render_footer(s, true, narrow, k, t))
     } else {
         let catalog = build_catalog(s, view.scope, &view.filter_text);
@@ -2809,9 +2889,13 @@ pub(crate) fn push_model_picker(
     } else {
         card
     };
-    let card = card.on_key(|st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
-        handle_picker_container_key(st, ev, tx)
-    });
+    let card = if in_providers {
+        card
+    } else {
+        card.on_key(|st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+            handle_picker_container_key(st, ev, tx)
+        })
+    };
 
     push_modal(
         overlays,
@@ -2981,6 +3065,20 @@ mod tests {
             .into_iter()
             .find(|e| e.focused && !e.exiting)
             .and_then(|e| e.key)
+    }
+
+    fn picker_providers_query(s: &DesktopState) -> String {
+        match s.model_picker.as_deref().map(|p| &p.pane) {
+            Some(PickerPane::Providers { filter }) => filter.text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn picker_pane_is_providers(s: &DesktopState) -> bool {
+        matches!(
+            s.model_picker.as_deref().map(|p| &p.pane),
+            Some(PickerPane::Providers { .. })
+        )
     }
 
     fn owner_models() -> Vec<ModelSummary> {
@@ -3900,7 +3998,8 @@ mod tests {
         settle(&mut rt, 6.0);
         rt.click("model-picker-sign-in");
         settle(&mut rt, 7.0);
-        assert_eq!(rt.state.providers_search_edit.text, "xai");
+        assert_eq!(picker_providers_query(&rt.state), "xai");
+        assert!(rt.state.providers_search_edit.text.is_empty());
         assert!(find_by_key(&rt, "model-picker-back").is_some());
         assert!(focus_within(&rt, "model-picker-back"), "Back autofocus");
         assert!(find_by_key(&rt, "prov-row-xai").is_some());
@@ -3958,7 +4057,8 @@ mod tests {
         // Header Providers re-enters with a cleared provider filter; Back returns with filter focus.
         rt.click("model-picker-providers");
         settle(&mut rt, 9.0);
-        assert_eq!(rt.state.providers_search_edit.text, "");
+        assert_eq!(picker_providers_query(&rt.state), "");
+        assert!(rt.state.providers_search_edit.text.is_empty());
         assert!(find_by_key(&rt, "prov-row-anthropic").is_some());
         let _ = drain(&mut rx);
         rt.click("model-picker-back");
@@ -4622,6 +4722,484 @@ mod tests {
             })
             .collect();
         assert!(issues.is_empty(), "narrow a11y issues: {issues:#?}");
+    }
+
+    #[test]
+    fn providers_inline_search_is_independent_from_standalone_providers_search() {
+        let models = vec![
+            model(
+                "anthropic",
+                "claude",
+                "Claude",
+                true,
+                &["off", "high"],
+                Some(true),
+                None,
+            ),
+            model(
+                "xai",
+                "grok",
+                "Grok 4",
+                true,
+                &["off", "high"],
+                Some(true),
+                Some(true),
+            ),
+        ];
+        let (mut st, mut rx) =
+            fixture("owner", models, Some(("anthropic", "claude")), "high", None);
+        st.app.providers = vec![
+            provider("anthropic", "Anthropic", true, None),
+            provider("xai", "xAI", false, Some("API key expired or missing")),
+        ];
+        st.providers_search_edit.replace_text("keep-me");
+        let mut rt = run(st, (1920.0, 1080.0));
+        let mut clock = 5.0;
+        // Sign-in seeds only the picker's inline filter.
+        press(&mut rt, Key::Down, Mods::NONE, &mut clock); // Grok 4
+        rt.click("model-picker-sign-in");
+        settle(&mut rt, 6.0);
+        assert_eq!(picker_providers_query(&rt.state), "xai");
+        assert_eq!(rt.state.providers_search_edit.text, "keep-me");
+        assert!(find_by_key(&rt, "prov-row-xai").is_some());
+        assert!(find_by_key(&rt, "prov-row-anthropic").is_none());
+        let _ = drain(&mut rx);
+
+        // Typing in the inline search edits the picker filter, not the standalone field.
+        rt.update(|st, _| {
+            if let Some(PickerPane::Providers { filter }) =
+                st.model_picker.as_mut().map(|p| &mut p.pane)
+            {
+                filter.clear();
+            }
+        });
+        settle(&mut rt, 6.5);
+        rt.update(|_, tx| tx.focus("model-picker-providers-search", true));
+        settle(&mut rt, 7.0);
+        for ch in "anth".chars() {
+            press(&mut rt, Key::Text(ch.to_string()), Mods::NONE, &mut clock);
+        }
+        settle(&mut rt, 8.0);
+        assert_eq!(picker_providers_query(&rt.state), "anth");
+        assert_eq!(rt.state.providers_search_edit.text, "keep-me");
+        // The inline query filters the body; the standalone query never applies.
+        assert!(find_by_key(&rt, "prov-row-anthropic").is_some());
+        assert!(find_by_key(&rt, "prov-row-xai").is_none());
+
+        // Inline empty-state clear clears only the picker filter.
+        rt.update(|st, _| {
+            if let Some(PickerPane::Providers { filter }) =
+                st.model_picker.as_mut().map(|p| &mut p.pane)
+            {
+                filter.replace_text("no-such-provider");
+            }
+        });
+        settle(&mut rt, 9.0);
+        assert!(find_by_key(&rt, "providers-search-empty-clear").is_some());
+        rt.click("providers-search-empty-clear");
+        settle(&mut rt, 10.0);
+        assert_eq!(picker_providers_query(&rt.state), "");
+        assert_eq!(rt.state.providers_search_edit.text, "keep-me");
+        let _ = drain(&mut rx);
+
+        // Back/Esc leaves the standalone Providers search unchanged.
+        rt.click("model-picker-back");
+        settle(&mut rt, 11.0);
+        assert!(find_by_key(&rt, "model-picker-list").is_some());
+        assert_eq!(rt.state.providers_search_edit.text, "keep-me");
+        // Re-entering from the header starts from an empty inline filter and still leaves the
+        // standalone search alone.
+        rt.click("model-picker-providers");
+        settle(&mut rt, 12.0);
+        assert_eq!(picker_providers_query(&rt.state), "");
+        assert_eq!(rt.state.providers_search_edit.text, "keep-me");
+        assert!(find_by_key(&rt, "prov-row-anthropic").is_some());
+        assert!(find_by_key(&rt, "prov-row-xai").is_some());
+        press(&mut rt, Key::Escape, Mods::NONE, &mut clock);
+        assert!(find_by_key(&rt, "model-picker-list").is_some());
+        assert_eq!(rt.state.providers_search_edit.text, "keep-me");
+    }
+
+    #[test]
+    fn providers_pane_keeps_native_keys_and_preserves_catalog_state_on_back() {
+        let models = vec![
+            model(
+                "qrs",
+                "m1",
+                "Alpha",
+                true,
+                &["off", "medium", "high"],
+                Some(true),
+                None,
+            ),
+            model(
+                "qrs",
+                "m2",
+                "Beta",
+                true,
+                &["off", "medium", "high"],
+                Some(true),
+                None,
+            ),
+            model(
+                "qrs",
+                "m3",
+                "Zed",
+                true,
+                &["off", "medium", "high"],
+                Some(true),
+                None,
+            ),
+        ];
+        let (mut st, mut rx) = fixture("owner", models, Some(("qrs", "m1")), "off", None);
+        st.app.providers = vec![provider("qrs", "QRS", true, None)];
+        let mut rt = run(st, (1920.0, 1080.0));
+        let mut clock = 5.0;
+        // Dirty catalog state, then enter Providers.
+        press(&mut rt, Key::Tab, Mods::NONE, &mut clock); // All
+        press(&mut rt, Key::Down, Mods::NONE, &mut clock); // m2
+        press(&mut rt, Key::Text("]".into()), Mods::NONE, &mut clock); // medium
+        rt.update(|st, _| {
+            st.model_picker.as_mut().unwrap().filter.replace_text("a");
+        });
+        settle(&mut rt, 6.0);
+        rt.click("model-picker-providers");
+        settle(&mut rt, 7.0);
+        let _ = drain(&mut rx); // LoadProviders on entry
+        assert!(picker_pane_is_providers(&rt.state));
+        assert!(focus_within(&rt, "model-picker-back"));
+        let before = {
+            let p = rt.state.model_picker.as_ref().unwrap();
+            (
+                p.scope,
+                p.candidate.clone(),
+                p.level.clone(),
+                p.filter.text.clone(),
+            )
+        };
+        assert_eq!(before.0, PickerScope::All);
+        assert_eq!(before.1.as_ref().map(|k| k.id.as_str()), Some("m2"));
+        assert_eq!(before.2.as_deref(), Some("medium"));
+        assert_eq!(before.3, "a");
+        // Catalog key handler is not attached to the Providers pane.
+        for (key, mods) in [
+            (Key::Down, Mods::NONE),
+            (Key::Up, Mods::NONE),
+            (
+                Key::Text("n".into()),
+                Mods {
+                    ctrl: true,
+                    ..Mods::NONE
+                },
+            ),
+            (
+                Key::Text("p".into()),
+                Mods {
+                    ctrl: true,
+                    ..Mods::NONE
+                },
+            ),
+            (Key::Text("]".into()), Mods::NONE),
+            (Key::Text("[".into()), Mods::NONE),
+        ] {
+            press(&mut rt, key, mods, &mut clock);
+            let p = rt.state.model_picker.as_ref().unwrap();
+            assert_eq!(p.scope, before.0);
+            assert_eq!(p.candidate, before.1);
+            assert_eq!(p.level, before.2);
+            assert_eq!(p.filter.text, before.3);
+            assert!(picker_pane_is_providers(&rt.state));
+            assert!(focus_within(&rt, "model-picker-back"));
+        }
+        rt.click("model-picker-back");
+        settle(&mut rt, 8.0);
+        assert!(find_by_key(&rt, "model-picker-list").is_some());
+        let p = rt.state.model_picker.as_ref().unwrap();
+        assert_eq!(p.scope, before.0);
+        assert_eq!(p.candidate, before.1);
+        assert_eq!(p.level, before.2);
+        assert_eq!(p.filter.text, before.3);
+        assert!(drain(&mut rx).is_empty(), "provider keys do not dispatch");
+    }
+
+    #[test]
+    fn stale_state_resets_on_named_slash_and_direct_reopen() {
+        let models = vec![
+            model(
+                "qrs",
+                "m1",
+                "Alpha",
+                true,
+                &["off", "medium", "high"],
+                Some(true),
+                None,
+            ),
+            model(
+                "qrs",
+                "m2",
+                "Beta",
+                true,
+                &["off", "medium", "high"],
+                Some(true),
+                None,
+            ),
+            model(
+                "qrs",
+                "m3",
+                "Zed",
+                true,
+                &["off", "medium", "high"],
+                Some(true),
+                None,
+            ),
+        ];
+        // Named action opening starts fresh.
+        let (st, _rx) = fixture("owner", models.clone(), Some(("qrs", "m1")), "off", None);
+        let mut rt = run(st, (1920.0, 1080.0));
+        let mut clock = 5.0;
+        press(&mut rt, Key::Tab, Mods::NONE, &mut clock); // All
+        press(&mut rt, Key::Down, Mods::NONE, &mut clock); // m2
+        press(&mut rt, Key::Tab, Mods::NONE, &mut clock); // Starred
+        rt.update(|st, _| {
+            let p = st.model_picker.as_mut().unwrap();
+            p.filter.replace_text("Beta");
+            p.details_open = true;
+        });
+        settle(&mut rt, 6.0);
+        // Another modal takes over, then closes.
+        rt.update(|st, _| {
+            st.app.active_modal = Some(ActiveModal::Settings);
+        });
+        settle(&mut rt, 7.0);
+        rt.update(|st, _| {
+            st.app.active_modal = None;
+        });
+        settle(&mut rt, 8.0);
+        rt.update(|st, _| {
+            st.model_filter_edit.replace_text("a");
+            st.run_named_action("model-picker");
+        });
+        settle(&mut rt, 9.0);
+        let p = rt.state.model_picker.as_ref().expect("fresh state");
+        assert_eq!(p.scope, PickerScope::Scoped);
+        assert_eq!(p.candidate.as_ref().map(|k| k.id.as_str()), Some("m1"));
+        assert_eq!(p.level.as_deref(), Some("off"));
+        assert_eq!(p.filter.text, "a");
+        assert!(!p.details_open);
+        assert!(!picker_pane_is_providers(&rt.state));
+        assert!(find_by_key(&rt, "model-row-qrs-m1").is_some());
+        assert!(find_by_key(&rt, "model-row-qrs-m2").is_some());
+        assert!(find_by_key(&rt, "model-row-qrs-m3").is_none());
+        drop(rt);
+
+        // Slash `/model <arg>` opens fresh with the argument filter, not stale state.
+        let (st, mut rx) = fixture("owner", models.clone(), Some(("qrs", "m1")), "off", None);
+        let mut rt = run(st, (1920.0, 1080.0));
+        rt.update(|st, _| {
+            let p = st.model_picker.as_mut().unwrap();
+            p.scope = PickerScope::Starred;
+            p.filter.replace_text("Beta");
+            p.details_open = true;
+            p.pane = PickerPane::Providers {
+                filter: Box::new(TextEdit::default()),
+            };
+        });
+        settle(&mut rt, 5.0);
+        rt.update(|st, _| {
+            st.app.active_modal = Some(ActiveModal::Settings);
+        });
+        settle(&mut rt, 6.0);
+        rt.update(|st, _| {
+            st.app.active_modal = None;
+        });
+        settle(&mut rt, 7.0);
+        rt.update(|st, _| {
+            st.composer_edit.replace_text("/model a");
+            st.submit_composer();
+        });
+        settle(&mut rt, 8.0);
+        assert_eq!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker));
+        let p = rt.state.model_picker.as_ref().expect("slash state");
+        assert_eq!(p.scope, PickerScope::Scoped);
+        assert_eq!(p.candidate.as_ref().map(|k| k.id.as_str()), Some("m1"));
+        assert_eq!(p.filter.text, "a");
+        assert!(!p.details_open);
+        assert!(!picker_pane_is_providers(&rt.state));
+        assert!(find_by_key(&rt, "model-row-qrs-m1").is_some());
+        assert!(find_by_key(&rt, "model-row-qrs-m2").is_some());
+        assert!(find_by_key(&rt, "model-row-qrs-m3").is_none());
+        let cmds = drain(&mut rx);
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::Configure { .. }))),
+            "ambiguous /model opens the picker without Configure: {cmds:?}"
+        );
+        drop(rt);
+
+        // Direct `active_modal = ModelPicker` after another modal rendered drops stale state.
+        let (st, _rx) = fixture("owner", models, Some(("qrs", "m1")), "off", None);
+        let mut rt = run(st, (1920.0, 1080.0));
+        rt.update(|st, _| {
+            let p = st.model_picker.as_mut().unwrap();
+            p.scope = PickerScope::Starred;
+            p.candidate = Some(ModelKey {
+                provider: "qrs".into(),
+                id: "m2".into(),
+            });
+            p.filter.replace_text("Beta");
+            p.details_open = true;
+        });
+        settle(&mut rt, 5.0);
+        rt.update(|st, _| {
+            st.app.active_modal = Some(ActiveModal::Settings);
+        });
+        settle(&mut rt, 6.0);
+        rt.update(|st, _| {
+            st.app.active_modal = Some(ActiveModal::ModelPicker);
+        });
+        settle(&mut rt, 7.0);
+        assert_eq!(
+            texts_under_key(&rt, "model-picker-candidate-name"),
+            vec!["Alpha".to_string()],
+            "stale candidate is not shown"
+        );
+        assert!(
+            find_by_key(&rt, "model-row-qrs-m3").is_some(),
+            "stale filter is not applied"
+        );
+        let mut clock = 5.0;
+        press(&mut rt, Key::Down, Mods::NONE, &mut clock);
+        let p = rt.state.model_picker.as_ref().expect("reset state");
+        assert_eq!(p.scope, PickerScope::Scoped);
+        assert_eq!(p.filter.text, "");
+        assert!(!p.details_open);
+        assert_eq!(p.candidate.as_ref().map(|k| k.id.as_str()), Some("m2"));
+    }
+
+    #[test]
+    fn capabilities_report_offered_level_counts_never_supported() {
+        let models = vec![
+            model("qrs", "m1", "Alpha", true, &[], Some(true), None),
+            model("qrs", "m2", "Beta", true, &[], Some(true), None),
+            model("qrs", "m3", "Plain", false, &[], Some(true), None),
+        ];
+        let (mut st, _rx) = fixture("owner", models, Some(("qrs", "m1")), "off", None);
+        let cid = st.app.active_session.unwrap();
+        st.app.rooms.get_mut(&cid).unwrap().agent.levels =
+            Some(vec!["low".to_string(), "high".to_string()]);
+        let mut rt = run(st, (1920.0, 1080.0));
+        let mut clock = 5.0;
+        // Current reasoning model with no declared levels offers the room's 2 levels.
+        let cap = texts_under_key(&rt, "model-picker-cap-reasoning");
+        assert!(
+            cap.iter().any(|t| t == "2 levels"),
+            "current room levels count: {cap:?}"
+        );
+        assert!(!cap.iter().any(|t| t == "Supported"), "{cap:?}");
+        // Non-current reasoning model with empty levels offers generic levels (6).
+        press(&mut rt, Key::Down, Mods::NONE, &mut clock);
+        let cap = texts_under_key(&rt, "model-picker-cap-reasoning");
+        assert!(
+            cap.iter().any(|t| t == "6 levels"),
+            "generic levels count: {cap:?}"
+        );
+        assert!(!cap.iter().any(|t| t == "Supported"), "{cap:?}");
+        // Non-reasoning model reports Not supported.
+        press(&mut rt, Key::Down, Mods::NONE, &mut clock);
+        let cap = texts_under_key(&rt, "model-picker-cap-reasoning");
+        assert!(cap.iter().any(|t| t == "Not supported"), "{cap:?}");
+    }
+
+    #[test]
+    fn row_and_star_keys_are_collision_safe() {
+        let models = vec![
+            model(
+                "openai-codex",
+                "gpt-5",
+                "Codex Model",
+                true,
+                &["off", "high"],
+                Some(true),
+                None,
+            ),
+            model(
+                "openai",
+                "codex-gpt-5",
+                "OpenAI Model",
+                true,
+                &["off", "high"],
+                Some(true),
+                None,
+            ),
+        ];
+        let a = ModelKey {
+            provider: "openai-codex".into(),
+            id: "gpt-5".into(),
+        };
+        let b = ModelKey {
+            provider: "openai".into(),
+            id: "codex-gpt-5".into(),
+        };
+        assert_ne!(row_key(&a), row_key(&b));
+        assert_ne!(star_key(&a.provider, &a.id), star_key(&b.provider, &b.id));
+        let (st, _rx) = fixture(
+            "owner",
+            models,
+            Some(("openai-codex", "gpt-5")),
+            "off",
+            None,
+        );
+        let mut rt = run(st, (1920.0, 1080.0));
+        assert!(find_by_key(&rt, &row_key(&a)).is_some());
+        assert!(find_by_key(&rt, &row_key(&b)).is_some());
+        assert!(find_by_key(&rt, &star_key(&a.provider, &a.id)).is_some());
+        assert!(find_by_key(&rt, &star_key(&b.provider, &b.id)).is_some());
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "dupes: {:?}",
+            rt.duplicate_keys()
+        );
+        assert_no_horizontal_overflow(&rt, "model-picker-panel", "colliding keys");
+        rt.click(&row_key(&b));
+        settle(&mut rt, 5.0);
+        assert_eq!(
+            texts_under_key(&rt, "model-picker-candidate-id"),
+            vec!["openai / codex-gpt-5".to_string()]
+        );
+        assert_eq!(focus_key(&rt).as_deref(), Some(row_key(&b).as_str()));
+        let mut clock = 5.0;
+        press(&mut rt, Key::Down, Mods::NONE, &mut clock);
+        assert_eq!(
+            texts_under_key(&rt, "model-picker-candidate-id"),
+            vec!["openai-codex / gpt-5".to_string()]
+        );
+        assert_eq!(focus_key(&rt).as_deref(), Some(row_key(&a).as_str()));
+        rt.click(&row_key(&a));
+        settle(&mut rt, 6.0);
+        assert_eq!(
+            texts_under_key(&rt, "model-picker-candidate-id"),
+            vec!["openai-codex / gpt-5".to_string()]
+        );
+        assert_eq!(focus_key(&rt).as_deref(), Some(row_key(&a).as_str()));
+        rt.click(&star_key(&b.provider, &b.id));
+        settle(&mut rt, 7.0);
+        assert!(
+            rt.state
+                .app
+                .favorite_models
+                .iter()
+                .any(|f| f == "openai/codex-gpt-5"),
+            "only the second row's favorite toggles: {:?}",
+            rt.state.app.favorite_models
+        );
+        assert!(
+            !rt.state
+                .app
+                .favorite_models
+                .iter()
+                .any(|f| f == "openai-codex/gpt-5")
+        );
     }
 
     #[test]

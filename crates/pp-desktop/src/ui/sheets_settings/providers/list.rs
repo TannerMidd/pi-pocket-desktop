@@ -9,6 +9,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
 use super::super::auth_flow::render_auth_flow_card;
+use super::ProvidersSearch;
 use super::super::widgets::{
     badge_pill, badge_pill_icon, compact_btn, compact_icon_btn, danger_compact_icon_btn,
     section_card,
@@ -53,9 +54,11 @@ pub(super) fn append_builtin_providers_section(
     s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
+    search: ProvidersSearch<'_>,
 ) -> El {
-    let raw_query = s.providers_search_edit.text.trim();
+    let raw_query = search.query.trim();
     let needle = raw_query.to_lowercase();
+    let clear_search = search.clear;
     let owner = is_owner_role(s);
 
     let mut providers_col = col()
@@ -148,8 +151,8 @@ pub(super) fn append_builtin_providers_section(
                         "Clear search",
                         k,
                         t,
-                        |st: &mut DesktopState| {
-                            st.providers_search_edit.clear();
+                        move |st: &mut DesktopState| {
+                            clear_search(st);
                         },
                     )),
             );

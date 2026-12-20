@@ -34,6 +34,28 @@ use super::widgets::{
 // 3. Providers & Authentication Modal
 // ---------------------------------------------------------------------------
 
+/// Search source for the shared provider body. The standalone sheet reads and clears
+/// `s.providers_search_edit`; the model picker's inline route uses its own state so the
+/// standalone search stays untouched.
+#[derive(Clone, Copy)]
+pub(crate) struct ProvidersSearch<'a> {
+    pub(crate) query: &'a str,
+    pub(crate) clear: fn(&mut DesktopState),
+}
+
+fn clear_standalone_providers_search(st: &mut DesktopState) {
+    st.providers_search_edit.clear();
+}
+
+impl ProvidersSearch<'_> {
+    pub(crate) fn standalone(s: &DesktopState) -> ProvidersSearch<'_> {
+        ProvidersSearch {
+            query: &s.providers_search_edit.text,
+            clear: clear_standalone_providers_search,
+        }
+    }
+}
+
 pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let configured_count = s.app.providers.iter().filter(|p| p.configured).count();
@@ -122,7 +144,7 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
         ));
     }
 
-    let scroll_inner = render_providers_body(s, k, &t);
+    let scroll_inner = render_providers_body(s, k, &t, ProvidersSearch::standalone(s));
 
     let mut scroll_body = col()
         .key("providers-modal-scroll")
@@ -188,7 +210,12 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
 /// The provider list body shared by the standalone Providers sheet and the in-place Providers
 /// route of the model picker. Keeps the real search, grouping, owner gating, auth flow card,
 /// subagent picks, and custom provider management.
-pub(crate) fn render_providers_body(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+pub(crate) fn render_providers_body(
+    s: &DesktopState,
+    k: &Kit,
+    t: &PocketTokens,
+    search: ProvidersSearch<'_>,
+) -> El {
     let mut scroll_inner = col()
         .key("providers-scroll-inner")
         .w_full()
@@ -197,14 +224,15 @@ pub(crate) fn render_providers_body(s: &DesktopState, k: &Kit, t: &PocketTokens)
         .py(24.0)
         .gap(20.0);
 
+    let needle = search.query.trim().to_lowercase();
+
     // Refresh models status strip (`web/model-refresh.js:72-87`, X-117).
-    if let Some(status) = render_refresh_status(s, k, t) {
+    if let Some(status) = render_refresh_status(s, k, t, &needle) {
         scroll_inner = scroll_inner.child(status);
     }
 
     // A sign-in whose provider row is not currently shown (unknown or hidden by search) opens above
     // the list (`web/sheets/providers.js:570-571`).
-    let needle = s.providers_search_edit.text.trim().to_lowercase();
     if let Some(flow) = s.app.auth_flow.as_ref().filter(|f| {
         !s.app
             .providers
@@ -214,7 +242,7 @@ pub(crate) fn render_providers_body(s: &DesktopState, k: &Kit, t: &PocketTokens)
         scroll_inner = scroll_inner.child(render_auth_flow_card(flow, s, k, t));
     }
 
-    scroll_inner = append_builtin_providers_section(scroll_inner, s, k, t);
+    scroll_inner = append_builtin_providers_section(scroll_inner, s, k, t, search);
 
     if is_owner_role(s) {
         scroll_inner = append_subagent_models_section(scroll_inner, s, k, t);
@@ -241,7 +269,12 @@ fn format_refresh_summary(result: &ModelRefreshResult) -> String {
     }
 }
 
-fn render_refresh_status(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<El> {
+fn render_refresh_status(
+    s: &DesktopState,
+    k: &Kit,
+    t: &PocketTokens,
+    needle: &str,
+) -> Option<El> {
     if !s.provider_refresh_loading
         && s.provider_refresh_error.is_none()
         && s.provider_refresh_result.is_none()
@@ -291,14 +324,13 @@ fn render_refresh_status(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<
 
         // Per-provider errors whose provider matches a visible row render directly under that row
         // (`providers/list.rs`). Render any unmatched errors here so no refresh error is lost.
-        let needle = s.providers_search_edit.text.trim().to_lowercase();
         for (idx, err) in res.errors.iter().enumerate() {
             let key = err.provider.trim().to_ascii_lowercase();
             let shown_on_row = s
                 .app
                 .providers
                 .iter()
-                .any(|p| provider_matches_query(p, &needle) && provider_matches_error_key(p, &key));
+                .any(|p| provider_matches_query(p, needle) && provider_matches_error_key(p, &key));
             if !shown_on_row {
                 body = body.child(
                     text(format!("{}: {}", err.provider, err.message))
