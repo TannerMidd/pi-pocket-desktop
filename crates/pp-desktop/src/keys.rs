@@ -771,7 +771,12 @@ fn dispatch_capture_entry(
             s.open_overlay(Overlay::HistorySearch);
             true
         }
-        ShortcutId::NewSession if is_cmd(ev, 'n', platform) && !s.app.launcher_open => {
+        ShortcutId::NewSession
+            if is_cmd(ev, 'n', platform)
+                && !s.app.launcher_open
+                && s.app.active_modal != Some(ActiveModal::ModelPicker)
+                && s.overlay != Some(Overlay::ModelPicker) =>
+        {
             s.run_named_action("new-session");
             true
         }
@@ -898,6 +903,20 @@ fn dispatch_bubble_entry(
         ShortcutId::CloseOpen if matches!(ev.key, Key::Escape) => {
             if s.app.launcher_open {
                 s.close_launcher(false);
+                return true;
+            }
+            let picker_on_top = match s.overlay {
+                Some(Overlay::ModelPicker) => true,
+                None => s.app.active_modal == Some(ActiveModal::ModelPicker),
+                _ => false,
+            };
+            if picker_on_top {
+                if crate::ui::overlays::handle_model_picker_escape(s, tx) {
+                    return true;
+                }
+                crate::ui::overlays::clear_model_picker_state(s);
+                s.app.active_modal = None;
+                s.overlay = None;
                 return true;
             }
             if let Some(ov) = s.overlay.take() {

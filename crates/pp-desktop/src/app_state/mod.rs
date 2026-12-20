@@ -803,6 +803,8 @@ pub struct DesktopState {
     pub(crate) theme_ui: Box<crate::ui::overlays::appearance::ThemeUiState>,
     /// Unified Settings workspace transient state (category, filter, inline default picker).
     pub(crate) settings_ws: Box<SettingsWorkspaceState>,
+    /// Transient model picker session state (scope, candidate, staged level, in-place pane).
+    pub(crate) model_picker: Option<Box<crate::ui::overlays::ModelPickerState>>,
     /// Kept-room update snapshots and hold state for Appearance's "Wait for updates" (P-055).
     pub(crate) session_hold: Box<SessionHoldState>,
     /// Floating PiP window & Board mode runtime + persisted geometry state (`web/pip.js`).
@@ -1219,6 +1221,7 @@ impl DesktopState {
             // ── end of appearance lane header ──
             theme_ui: Box::default(),
             settings_ws: Box::default(),
+            model_picker: None,
             session_hold: Box::default(),
             pip_float: Box::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
@@ -2066,6 +2069,7 @@ impl DesktopState {
         self.ext_setting_edits.clear();
         self.ext_setting_drafts.clear();
         self.ext_confirm_toggle = None;
+        self.model_picker = None;
         self.surface_pending.clear();
         self.surface_pending_until.clear();
         self.surface_busy.clear();
@@ -2588,10 +2592,18 @@ impl DesktopState {
             self.agy_stop_armed = false;
             self.send_command(BackendCommand::StopAgyPolling);
         }
+        let picker_already_open =
+            self.app.active_modal == Some(ActiveModal::ModelPicker) && self.model_picker.is_some();
+        if ov != Overlay::ModelPicker || !picker_already_open {
+            self.model_picker = None;
+        }
         match ov {
             Overlay::ModelPicker => {
                 self.overlay = None;
                 self.app.active_modal = Some(ActiveModal::ModelPicker);
+                if !picker_already_open {
+                    crate::ui::overlays::init_model_picker_state(self);
+                }
             }
             Overlay::Shortcuts => {
                 self.overlay = None;
@@ -2715,6 +2727,7 @@ impl DesktopState {
     pub fn apply_scene(&mut self, scene: &str) {
         self.workspace_board = None;
         self.overlay = None;
+        self.model_picker = None;
         self.surface_pending.clear();
         self.surface_pending_until.clear();
         self.surface_busy.clear();
