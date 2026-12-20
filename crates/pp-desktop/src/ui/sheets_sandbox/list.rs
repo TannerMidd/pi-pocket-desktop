@@ -12,6 +12,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::modal;
 use crate::ui::sheets_settings::widgets::{
     badge_pill, compact_btn, compact_icon_btn, compact_icon_btn_disabled, danger_compact_icon_btn,
     modal_header, segment_item, segmented_container, sheet_button, sheet_toggle, toggle_row,
@@ -1060,12 +1061,7 @@ pub fn render_sandbox_modal(s: &DesktopState, k: &Kit) -> El {
         &t,
     );
 
-    let mut body_inner = col()
-        .key("sandbox-body-inner")
-        .w_full()
-        .min_w(0.0)
-        .padding(14.0)
-        .gap(12.0);
+    let mut body_inner = modal::body("sandbox-body-inner");
 
     match s.sandbox_ui.data.as_ref() {
         None => {
@@ -1178,24 +1174,7 @@ pub fn render_sandbox_modal(s: &DesktopState, k: &Kit) -> El {
         }
     }
 
-    col()
-        .key("sandbox-modal-card")
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(header)
-        .child(
-            col()
-                .key("sandbox-scroll")
-                .w_full()
-                .min_w(0.0)
-                .h(540.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body_inner)
-                .pocket_scroll_bar(k),
-        )
+    modal::sheet("sandbox", header, body_inner, None, k)
 }
 
 #[cfg(test)]

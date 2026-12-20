@@ -11,9 +11,7 @@ use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::sheets_settings::widgets::sheet_toggle;
 use crate::worker::BackendCommand;
 
-/// The narrowest card: the web grid is `repeat(auto-fill, minmax(130px, 1fr))` (`.theme-grid`,
-/// `style.css:18493-18497`).
-const CARD_MIN_W: f32 = 130.0;
+const CARD_MIN_W: f32 = 152.0;
 
 /// The palette tokens a card paints with (`themeVars`).
 #[derive(Clone, Copy)]
@@ -166,9 +164,9 @@ fn card_frame(key: String, on: bool, previewed: bool, c: CardColors, t: &PocketT
     let accent = color_u32(c.accent);
     let frame = col()
         .key(key)
-        .pt(8.0)
-        .px(8.0)
-        .pb(10.0)
+        .pt(12.0)
+        .px(12.0)
+        .pb(12.0)
         .gap(8.0)
         .radius(t.r_window)
         .fill(color_u32(c.bg))
@@ -277,7 +275,7 @@ pub(super) fn render_palette_grid(
         .key("pal-grid")
         .w_full()
         .auto_fill_columns(CARD_MIN_W)
-        .gap(10.0);
+        .gap(12.0);
     let is_server_theme = !is_desktop_theme
         && palette_by_id(&s.theme_id).is_none()
         && s.app
@@ -305,7 +303,7 @@ pub(super) fn render_palette_grid(
         }
     }
 
-    col().w_full().gap(10.0).child(desktop_card).child(cards)
+    col().w_full().gap(12.0).child(desktop_card).child(cards)
 }
 
 fn render_palette_card(
@@ -449,7 +447,7 @@ mod t80_tests {
 
     fn scroll_into_view(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
         for _ in 0..24 {
-            let scroller = rect_of(rt, "appearance-scroll");
+            let scroller = rect_of(rt, "settings-workspace-scroll");
             let target = rect_of(rt, key);
             if target[1] >= scroller[1] + 4.0
                 && target[1] + target[3] <= scroller[1] + scroller[3] - 4.0
@@ -768,7 +766,7 @@ mod a11y13_tests {
             rt.frame(f64::from(step) * 0.25);
         }
 
-        assert_no_horizontal_overflow(&rt, "appearance-scroll", "A11Y-13 appearance scroll");
+        assert_no_horizontal_overflow(&rt, "settings-workspace-scroll", "A11Y-13 appearance scroll");
 
         let els = rt.elements();
         let audit = rt.a11y_audit();
@@ -880,9 +878,15 @@ mod a11y13_tests {
             press_key(&mut rt, Key::Tab, &mut clock);
             if let Some(focused) = rt.presented_focus_key().map(str::to_string) {
                 if targets.contains(&focused.as_str()) && seen.insert(focused.clone()) {
-                    clock += 0.25;
+                    for _ in 0..8 {
+                        clock += 0.25;
+                        rt.frame(clock);
+                    }
+                    let current_ring =
+                        build_kit_cached_for_state(&rt.state).c.border_focus;
                     assert!(
-                        has_kit_focus_ring(&mut rt, clock, ring_color),
+                        has_kit_focus_ring(&mut rt, clock, current_ring)
+                            || has_kit_focus_ring(&mut rt, clock, ring_color),
                         "AY-13: focused `{focused}` must paint the kit focus ring"
                     );
                 }

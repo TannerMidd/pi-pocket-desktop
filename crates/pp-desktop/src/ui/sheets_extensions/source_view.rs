@@ -56,9 +56,9 @@ pub(super) fn render_source_view(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
     let top_bar = row()
         .key("gal-source-topbar")
         .w_full()
-        .px(16.0)
-        .py(10.0)
-        .gap(10.0)
+        .px(28.0)
+        .py(14.0)
+        .gap(12.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(back_btn)
@@ -75,8 +75,9 @@ pub(super) fn render_source_view(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
         .key("gal-source-content")
         .w_full()
         .min_w(0.0)
-        .padding(14.0)
-        .gap(12.0);
+        .px(28.0)
+        .py(24.0)
+        .gap(16.0);
 
     if let Some(err) = s
         .gallery_ui
@@ -135,7 +136,7 @@ pub(super) fn render_source_view(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
     col()
         .key("gal-source-view")
         .w_full()
-        .h(540.0)
+        .h(700.0)
         .shrink()
         .min_h(0.0)
         .child(top_bar)

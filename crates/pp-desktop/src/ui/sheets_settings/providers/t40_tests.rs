@@ -428,3 +428,56 @@ fn t40_x78_x117_needs_sign_in_comes_first_and_narrow_long_error_fits() {
         "T-40 narrow 800x600 with long refresh error",
     );
 }
+
+#[test]
+fn desktop_dialog_providers_roomy_layout_footer_and_viewports() {
+    for viewport in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+        let st = three_provider_state();
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+
+        let panel = rect_of(&rt, "providers-panel");
+        let scroll = rect_of(&rt, "providers-modal-scroll");
+        let footer = rect_of(&rt, "providers-footer");
+        let done = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("providers-done"))
+            .expect("providers-done button");
+
+        if viewport.0 >= 1440.0 {
+            assert!(
+                panel[2] >= 780.0,
+                "Providers panel should be roomy (>= 780 pt) at {viewport:?}, got {:.1}",
+                panel[2]
+            );
+        }
+        assert!(
+            panel[2] <= viewport.0 - 24.0 && panel[3] <= viewport.1 - 24.0,
+            "Providers panel must stay clamped inside {viewport:?}, got {panel:?}"
+        );
+        assert!(
+            scroll[1] + scroll[3] <= footer[1] + 1.5
+                && footer[1] + footer[3] <= panel[1] + panel[3] + 1.5,
+            "Providers scroll body must stay above fixed footer at {viewport:?}"
+        );
+        assert!(
+            done.target[3] >= 36.0 && done.rect[0] > footer[0] + footer[2] * 0.5,
+            "Providers Done button must be >= 36 pt tall and right-aligned"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "providers-panel",
+            &format!("Providers desktop layout {viewport:?}"),
+        );
+
+        rt.click("providers-done");
+        rt.frame(1.5);
+        assert!(
+            rt.state.app.active_modal.is_none(),
+            "Providers Done button must close modal at {viewport:?}"
+        );
+    }
+}

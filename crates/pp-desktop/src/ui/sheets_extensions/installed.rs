@@ -23,11 +23,11 @@ pub(super) fn render_installed_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) 
         return col()
             .key("ext-installed-loading")
             .w_full()
-            .h(540.0)
+            .h(700.0)
             .shrink()
             .min_h(0.0)
             .center()
-            .gap(10.0)
+            .gap(12.0)
             .child(
                 text("Loading installed extensions…")
                     .font(k.ty.ui_medium)
@@ -50,7 +50,7 @@ pub(super) fn render_installed_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) 
     row()
         .key("ext-installed-split")
         .w_full()
-        .h(540.0)
+        .h(700.0)
         .shrink()
         .min_h(0.0)
         .child(left_col)
@@ -78,10 +78,10 @@ fn render_module_list_pane(
         let active = s.ext_state_filter == code;
         let body = row()
             .key(format!("ext-state-filter-{code}"))
-            .min_w(24.0)
-            .min_h(24.0)
-            .px(9.0)
-            .py(4.0)
+            .min_w(32.0)
+            .min_h(32.0)
+            .px(12.0)
+            .py(5.0)
             .items_center()
             .justify_center()
             .radius(t.r_pill)
@@ -108,9 +108,9 @@ fn render_module_list_pane(
     let filter_bar = col()
         .key("ext-list-filters")
         .w_full()
-        .px(12.0)
-        .py(10.0)
-        .gap(8.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(10.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(search_input)
         .child(
@@ -166,7 +166,7 @@ fn render_module_list_pane(
     let selected_file = resolve_selected_file(s, ext);
     let server_ui = &s.app.server_meta.ui;
 
-    let mut list_inner = col().w_full().min_w(0.0).padding(10.0).gap(12.0);
+    let mut list_inner = col().w_full().min_w(0.0).padding(14.0).gap(16.0);
     if let Some(notice) = crate::ext_ui::unseen_unsupported_notice(s) {
         let show_open_web = crate::ui::server_compat::server_feature_available(
             s,
@@ -460,10 +460,10 @@ fn render_module_row(
     let body = row()
         .key(format!("ext-row-{}", m.file))
         .w_full()
-        .min_h(24.0)
-        .px(9.0)
-        .py(7.0)
-        .gap(8.0)
+        .min_h(44.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(10.0)
         .items_center()
         .radius(t.r_row)
         .fill(if selected {

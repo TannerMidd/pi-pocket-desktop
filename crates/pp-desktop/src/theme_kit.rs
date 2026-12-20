@@ -1848,10 +1848,14 @@ mod tests {
             rt.frame(f64::from(step) * 0.5);
         }
         let ui_thread = std::thread::current().id();
-        // Cards in the first rows of the grid, so the press lands without a scroll.
         let cards = ["catppuccin-mocha", "everforest", "catppuccin-mocha", "gruvbox"];
         for (n, card) in cards.into_iter().enumerate() {
-            rt.click(&format!("pal-card-{card}"));
+            let key = format!("pal-card-{card}");
+            rt.update(|_, tx| {
+                tx.scroll_center_in_instant("settings-workspace-scroll", &key);
+            });
+            rt.frame(1.5 + n as f64 * 0.1);
+            rt.click(&key);
             assert_eq!(rt.state.theme_id, card);
             assert!(
                 writes.lock().unwrap().is_empty(),

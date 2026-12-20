@@ -1,13 +1,15 @@
 use pp_state::AppAction;
-use rune::{El, col, row, text};
+use rune::{El, col};
 use rune_kit::Kit;
 use serde_json::json;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
 
-use super::super::widgets::{section_card, segment_item, segmented_container};
+use super::super::widgets::{
+    segment_item, segmented_container, settings_group_heading, settings_hairline_card,
+    settings_segment_row,
+};
 
 // --- Section 3: Rate-Limit Wait ---
 
@@ -38,31 +40,32 @@ pub(super) fn render_rate_limit(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
         ));
     }
 
-    let limit_body = row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(10.0)
-        .flex_wrap()
-        .child(
-            col()
-                .min_w(0.0)
-                .gap(1.0)
-                .child(text("Max Wait Window").font(k.ty.ui_medium).color(t.text))
-                .child(
-                    text("Wait automatically when a provider hits rate limits.")
-                        .font(k.ty.small)
-                        .color(t.muted),
-                ),
-        )
-        .child(limit_seg);
-
-    section_card(
-        &icons::CLOCK,
-        "Rate-Limit Wait",
-        "Pause and retry runs automatically instead of failing immediately on quota windows.",
-        limit_body,
+    let limit_row = settings_segment_row(
+        "settings-limit-wait-row",
+        "Max Wait Window",
+        Some("Wait automatically when a provider hits rate limits."),
+        true,
+        limit_seg,
         k,
         t,
-    )
+    );
+
+    col()
+        .key("settings-ratelimit-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(settings_group_heading(
+            "settings-ratelimit-heading",
+            "RATE-LIMIT WAIT",
+            Some("Pause and retry on quota windows"),
+            None,
+            k,
+            t,
+        ))
+        .child(settings_hairline_card(
+            "settings-ratelimit-card",
+            vec![limit_row],
+            t,
+        ))
 }

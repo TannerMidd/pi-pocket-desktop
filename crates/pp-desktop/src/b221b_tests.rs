@@ -136,6 +136,7 @@ fn messages(st: &DesktopState) -> Vec<&str> {
 #[test]
 fn b221b_l018_old_completion_is_not_a_live_notice() {
     let (mut st, fake, _rx) = on_server();
+    st.app.notify_prefs.in_app_completions = true;
 
     // A run that ended an hour before this window connected (a server restart says it again).
     st.take_backend_event(done(3, "Old work"));
@@ -158,7 +159,8 @@ fn b221b_l018_old_completion_is_not_a_live_notice() {
 
 #[test]
 fn b221b_l018_old_news_shows_nowhere_on_screen() {
-    let (st, _fake, _rx) = on_server();
+    let (mut st, _fake, _rx) = on_server();
+    st.app.notify_prefs.in_app_completions = true;
     let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.1);
     rt.update(|s, _tx| s.take_backend_event(done(3, "Old work")));
@@ -192,6 +194,7 @@ fn b221b_p047_run_end_posts_one_notification() {
     assert_eq!(shown[0].title, "Pi finished · Deploy");
     assert_eq!(shown[0].conversation_id, Some(5));
     assert!(!shown[0].urgent, "a run that finished well is quiet");
+    assert!(st.app.notices.is_empty());
 
     // The person opens the session: it is seen, and its notification goes.
     st.select_session(5);
@@ -199,10 +202,67 @@ fn b221b_p047_run_end_posts_one_notification() {
     assert!(fake.shown().is_empty(), "{:?}", fake.shown());
     assert_eq!(fake.withdrawn(), ["done-5"]);
 
-    // While the window has focus, the notice in the app is enough.
+    // While the window has focus, only an opted-in pop-up appears.
+    st.app.notify_prefs.in_app_completions = true;
     st.take_backend_event(done(5, "Deploy"));
     assert!(fake.shown().is_empty());
     assert!(!st.app.notices.is_empty());
+}
+
+#[test]
+fn completion_popups_filter_only_informational_embedder_events() {
+    let (mut st, fake, _rx) = on_server();
+    let session = session_path(5);
+    let event = |title: &str, tag: &str, urgency: &str, url: &str| {
+        let wire = json!({
+            "title": title, "tag": tag, "urgency": urgency, "url": url, "body": "Report."
+        });
+        server(pp_protocol::sse::parse_sse_event("embedder-notify", &wire.to_string()).unwrap())
+    };
+    for (title, url) in [
+        ("Pi finished · Deploy", session.as_str()),
+        ("Completed · Worker · Tests", session.as_str()),
+        ("Outcome unclear · Deploy", session.as_str()),
+        ("Completed · PiP", "/?pip=1"),
+    ] {
+        st.take_backend_event(event(title, "done-5", "normal", url));
+        assert!(st.app.notices.is_empty(), "{title}");
+        assert_eq!(fake.shown()[0].title, title);
+    }
+
+    st.app.notify_prefs.enabled = false;
+    for (title, tag, urgency) in [
+        ("Needs input · Deploy", "done-5", "normal"),
+        ("Blocked · Completed · Tests", "done-5", "normal"),
+        ("Pi stopped with an error · Deploy", "done-5", "high"),
+        ("Completed · Deploy", "done-5", "high"),
+        ("Outcome unclear · Deploy", "done-5", "critical"),
+        ("Completed · Deploy", "done-5", "unknown"),
+        ("New outcome · Deploy", "done-5", "normal"),
+        ("Completed · Deploy", "done-other", "normal"),
+        ("Completed · Deploy", "done-6", "normal"),
+        ("Completed · Deploy", "chat-5", "normal"),
+        ("Pi asks you · Deploy", "approval-1", "high"),
+        ("Pi needs you · Deploy", "surface-5-2", "high"),
+        ("Alice mentioned you · Deploy", "chat-5", "normal"),
+    ] {
+        st.take_backend_event(event(title, tag, urgency, &session));
+        assert_eq!(messages(&st), [format!("{title}: Report.")]);
+        st.app.clear_notices();
+    }
+    st.take_backend_event(event("PiP", "done-5", "normal", "/?pip=1"));
+    assert_eq!(messages(&st), ["PiP: Report."]);
+    st.app.clear_notices();
+
+    st.app.notify_prefs.in_app_completions = true;
+    st.take_backend_event(event(
+        "Outcome unclear · Deploy",
+        "done-5",
+        "normal",
+        &session,
+    ));
+    assert_eq!(messages(&st), ["Outcome unclear · Deploy: Report."]);
+    assert_eq!(fake.posted().len(), 4);
 }
 
 #[test]
@@ -232,6 +292,10 @@ fn b221b_x31_approval_notification_answers_from_its_buttons() {
     );
 
     st.take_backend_event(approval(5, "ap1", true));
+    assert_eq!(
+        messages(&st),
+        ["Pi needs approval · Deploy: bash: npm run deploy"]
+    );
     let posted = fake.posted();
     assert_eq!(posted.len(), 1);
     let buttons = posted[0].approval.clone().expect("approval buttons");

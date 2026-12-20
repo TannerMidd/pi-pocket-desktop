@@ -529,7 +529,7 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
         &mut rows,
         "notifications",
         "Notifications",
-        "OS notification alerts on this device",
+        "In-app completion pop-ups & OS alerts",
     );
     if access.relay_available {
         rows.push(MenuRowSpec::Relay {
@@ -645,8 +645,8 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         .gap(4.0)
         .child(
             el().px(8.0)
-                .pb(4.0)
-                .child(text("THIS SESSION").font(k.ty.small_medium).color(t.muted)),
+                .pb(6.0)
+                .child(text("THIS SESSION").font(k.ty.ui_medium).color(t.muted)),
         );
     for (col_idx, spec) in left_specs.iter().enumerate() {
         let nav = make_nav(col_idx, true, col_idx);
@@ -660,15 +660,15 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         .gap(4.0)
         .child(
             el().px(8.0)
-                .pb(4.0)
-                .child(text("APP & SERVER").font(k.ty.small_medium).color(t.muted)),
+                .pb(6.0)
+                .child(text("APP & SERVER").font(k.ty.ui_medium).color(t.muted)),
         );
     for (col_idx, spec) in right_specs.iter().enumerate() {
         let nav = make_nav(left_keys.len() + col_idx, false, col_idx);
         right_col = right_col.child(render_menu_row(spec, nav, k, t));
     }
 
-    let mut scroll_inner = col().w_full().padding(14.0).gap(12.0);
+    let mut scroll_inner = col().w_full().padding(24.0).gap(16.0);
 
     // Exported Markdown ready-to-copy banner
     if let Some(md) = s.exported_markdown_preview.as_ref() {
@@ -677,15 +677,15 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         let byte_len = md.len();
         let copy_body = row()
             .key("exported-md-copy")
-            .min_h(26.0)
-            .px(10.0)
+            .min_h(38.0)
+            .px(14.0)
             .py(6.0)
             .items_center()
             .radius(t.r_control)
             .fill(t.brand_fill)
             .child(
                 text("Copy Markdown")
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.brand_fill_ink),
             );
         let copy_btn = sheet_button_tx(
@@ -706,7 +706,7 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
             row()
                 .key("exported-md-banner")
                 .w_full()
-                .padding(10.0)
+                .padding(16.0)
                 .gap(8.0)
                 .items_center()
                 .radius(t.r_card)
@@ -719,7 +719,7 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
                         .gap(1.0)
                         .child(
                             text("Exported Markdown Ready")
-                                .font(k.ty.small_medium)
+                                .font(k.ty.ui_medium)
                                 .color(t.ok)
                                 .truncate(),
                         )
@@ -739,14 +739,14 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         row()
             .key("menu-columns")
             .w_full()
-            .gap(12.0)
+            .gap(16.0)
             .items_start()
             .child(right_col)
     } else {
         row()
             .key("menu-columns")
             .w_full()
-            .gap(12.0)
+            .gap(16.0)
             .items_start()
             .child(left_col)
             .child(el().w(1.0).h_full().fill(t.hair))
@@ -760,7 +760,7 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         col()
             .key("session-menu-scroll")
             .w_full()
-            .h(490.0)
+            .h(700.0)
             .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -791,8 +791,8 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
     push_modal(
         overlays,
         "session-menu",
-        720.0,
-        620.0,
+        920.0,
+        800.0,
         false,
         t,
         card,
@@ -871,26 +871,22 @@ fn menu_row_content(label: &str, desc: &str, trailing: El, k: &Kit, t: &PocketTo
     row()
         .w_full()
         .min_w(0.0)
-        .px(10.0)
+        .px(12.0)
         .py(7.0)
         .gap(8.0)
         .items_center()
         .radius(t.r_row)
         .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    text(label)
-                        .font(k.ty.ui_medium)
-                        .color(t.text)
-                        .truncate(),
-                )
+                .gap(2.0)
+                .child(text(label).font(k.ty.body_medium).color(t.text).truncate())
                 .child(
                     text(desc)
-                        .font(k.ty.small)
+                        .font(k.ty.ui)
                         .color(t.muted)
                         .truncate()
                         .a11y_hidden(),
@@ -1221,6 +1217,7 @@ mod b223c_tests {
 
         for row_el in &rows {
             let key = row_el.key.as_deref().unwrap_or("<none>");
+            assert!(row_el.rect[3] >= 44.0, "menu row {key} is too short");
             assert_eq!(
                 row_el.role, "button",
                 "X-159: menu row `{key}` must have role=\"button\", got {:?}",
@@ -1268,6 +1265,12 @@ mod b223c_tests {
         let (st_narrow, _rx_narrow) = menu_state("owner", true);
         let rt_narrow = run(st_narrow, (760.0, 620.0));
         assert_no_horizontal_overflow(&rt_narrow, "session-menu-panel", "session menu (760x620)");
+        let panel = find_el(&rt_narrow, "session-menu-panel").rect;
+        let left = find_el(&rt_narrow, "menu-col-session").rect;
+        let right = find_el(&rt_narrow, "menu-col-app").rect;
+        assert!(left[0] - panel[0] >= 24.0);
+        assert!(right[0] - left[0] - left[2] >= 16.0);
+        assert!(panel[0] + panel[2] - right[0] - right[2] >= 24.0);
 
         let (mut st_home, _rx_home) = menu_state("owner", true);
         st_home.app.active_session = None;

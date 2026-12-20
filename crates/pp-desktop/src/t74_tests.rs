@@ -227,7 +227,7 @@ fn t74_sh02_swi_server_settings_from_menu() {
     menu_then_sheet(
         "smenu-act-settings",
         ActiveModal::Settings,
-        Some("settings-studio-close"),
+        Some("settings-workspace-back"),
         "Server Settings, Menu, Close",
     );
 }

@@ -59,8 +59,8 @@ pub(super) fn push_agy_defaults(
     push_modal(
         overlays,
         "agy-defaults",
-        700.0,
-        660.0,
+        860.0,
+        820.0,
         false,
         t,
         card,
@@ -91,7 +91,7 @@ pub(super) fn push_agy_runs(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
     let running: Vec<&AgyRunSummary> = runs.iter().filter(|r| is_agy_running(r)).collect();
     let finished: Vec<&AgyRunSummary> = runs.iter().filter(|r| !is_agy_running(r)).collect();
 
-    let mut list_inner = col().w_full().padding(14.0).gap(12.0);
+    let mut list_inner = super::sections();
     if cid.is_none() {
         list_inner = list_inner.child(empty_state_box(
             "No active session",
@@ -124,9 +124,9 @@ pub(super) fn push_agy_runs(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         ));
     } else if let Some(conv_id) = cid {
         if !running.is_empty() {
-            let mut grp = col().w_full().gap(6.0).child(
+            let mut grp = col().w_full().gap(12.0).child(
                 text(format!("RUNNING ({})", running.len()))
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.ok),
             );
             for run in running {
@@ -135,9 +135,9 @@ pub(super) fn push_agy_runs(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             list_inner = list_inner.child(grp);
         }
         if !finished.is_empty() {
-            let mut grp = col().w_full().gap(6.0).child(
+            let mut grp = col().w_full().gap(12.0).child(
                 text(format!("FINISHED ({})", finished.len()))
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.faint),
             );
             for run in finished {
@@ -147,22 +147,18 @@ pub(super) fn push_agy_runs(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         }
     }
 
-    let card = col().w_full().child(header).child(
-        col()
-            .key("agy-runs-scroll")
-            .w_full()
-            .h(420.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(list_inner)
-            .pocket_scroll_bar(k),
-    );
+    let card = col().w_full().child(header).child(super::scroll_body(
+        "agy-runs-scroll",
+        620.0,
+        list_inner,
+        k,
+    ));
 
     push_modal(
         overlays,
         "agy-runs",
-        640.0,
-        560.0,
+        800.0,
+        740.0,
         false,
         t,
         card,
@@ -244,7 +240,7 @@ fn render_agy_run_card(
     let mut card = col()
         .key(format!("agy-run-{}", run.id))
         .w_full()
-        .padding(11.0)
+        .padding(16.0)
         .gap(6.0)
         .radius(t.r_card)
         .fill(t.card)
@@ -259,7 +255,7 @@ fn render_agy_run_card(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(1.0)
+                        .gap(3.0)
                         .child(text(title).font(k.ty.ui_medium).color(t.text).truncate())
                         .child(
                             text(meta_parts.join(" · "))
@@ -276,7 +272,7 @@ fn render_agy_run_card(
             col()
                 .w_full()
                 .min_w(0.0)
-                .padding(8.0)
+                .padding(12.0)
                 .radius(t.r_row)
                 .fill(t.err_soft)
                 .child(text(err).font(k.ty.small).color(t.err).wrap()),
@@ -422,7 +418,8 @@ fn agy_tui_toolbar_btn(
     };
     let mut btn = row()
         .key(key)
-        .px(9.0)
+        .min_h(38.0)
+        .px(12.0)
         .py(4.5)
         .gap(5.0)
         .items_center()
@@ -516,7 +513,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         .child(text("◆").font(TextStyle::new(13.0, 700.0).lh(16.0)).color(t.brand))
         .child(
             text(title_str)
-                .font(TextStyle::new(13.0, 620.0).lh(17.0).mono())
+                .font(k.ty.body_medium.mono())
                 .color(t.text)
                 .truncate(),
         );
@@ -538,8 +535,8 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
 
     let banner = row()
         .w_full()
-        .px(14.0)
-        .py(10.0)
+        .px(28.0)
+        .py(16.0)
         .gap(10.0)
         .items_center()
         .fill(t.well)
@@ -559,8 +556,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         ))
         .child(crate::ui::modal::close_button("agy-view-close", "Close", k, close_parity_overlay));
 
-    // ── Scrollable Virtual TUI Feed (`h(460.0)`, dark surface `t.desk`) ─────
-    let mut feed = col().w_full().min_w(0.0).padding(14.0).gap(8.0);
+    let mut feed = col().w_full().min_w(0.0).padding(24.0).gap(12.0);
 
     if raw_mode {
         let rid_raw_load = run_id.clone();
@@ -893,7 +889,8 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
     let terminal_screen = col()
         .key("agy-steps-scroll")
         .w_full()
-        .h(460.0)
+        .h(600.0)
+        .shrink()
         .min_h(0.0)
         .fill(t.desk)
         .scroll(ScrollSpec::default())
@@ -919,6 +916,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         let steer_input = TextInput::new(edit_ref)
             .placeholder("Send a steering update to Antigravity…")
             .width(None)
+            .height(40.0)
             .on_edit(move |st: &mut DesktopState| {
                 st.surface_text_edits
                     .entry(sk_edit.clone())
@@ -938,8 +936,8 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
 
         row()
             .w_full()
-            .px(14.0)
-            .py(8.0)
+            .px(28.0)
+            .py(12.0)
             .gap(8.0)
             .items_center()
             .fill(t.well)
@@ -961,8 +959,8 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         };
         row()
             .w_full()
-            .px(14.0)
-            .py(7.0)
+            .px(28.0)
+            .py(12.0)
             .gap(8.0)
             .items_center()
             .fill(t.well)
@@ -1185,8 +1183,8 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
 
     let status_toolbar = row()
         .w_full()
-        .px(14.0)
-        .py(8.0)
+        .px(28.0)
+        .py(12.0)
         .gap(10.0)
         .items_center()
         .fill(t.card)
@@ -1205,8 +1203,8 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
     push_modal(
         overlays,
         "agy-run-view",
-        880.0,
-        680.0,
+        920.0,
+        820.0,
         false,
         t,
         card,

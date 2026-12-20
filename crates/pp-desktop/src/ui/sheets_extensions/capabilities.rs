@@ -62,9 +62,9 @@ pub(super) fn render_capabilities_card(m: &ExtensionModuleRow, k: &Kit, t: &Pock
         .key(format!("ext-caps-{}", m.file))
         .w_full()
         .min_w(0.0)
-        .padding(13.0)
-        .gap(10.0)
-        .radius(10.0)
+        .padding(18.0)
+        .gap(12.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(

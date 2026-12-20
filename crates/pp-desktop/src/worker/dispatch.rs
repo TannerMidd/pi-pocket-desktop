@@ -231,6 +231,29 @@ async fn handle_command(
                 }
             }
         }
+        BackendCommand::LoadCodexUsage {
+            connection,
+            request_id,
+            fresh,
+        } => {
+            // Do not log or forward errors from this multi-account report.
+            let result = if conn_id.as_deref() != Some(&connection) {
+                Err("The connection changed. Try again.")
+            } else {
+                match client.codex_usage(fresh).await {
+                    Ok(Some(usage)) => Ok(usage),
+                    Ok(None) => {
+                        Err("No ChatGPT report. Check the Codex CLI sign-in on the server.")
+                    }
+                    Err(pp_protocol::ProtocolError::Api {
+                        status: 401 | 403 | 404,
+                        ..
+                    }) => Err("Subscription usage is unavailable for this account or server."),
+                    Err(_) => Err("Could not load ChatGPT limits. Try again."),
+                }
+            };
+            emit(BackendEvent::CodexUsageLoaded { request_id, result });
+        }
         // ── lane: tools.memory_schedules ──────────────────────────────────
         //    tools.memory_schedules: add new items at the end of this lane.
         // ── end of tools.memory_schedules lane header ──

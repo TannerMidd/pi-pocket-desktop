@@ -1,13 +1,15 @@
 use pp_state::AppAction;
-use rune::{El, col, row, text};
+use rune::{El, col};
 use rune_kit::Kit;
 use serde_json::{Value, json};
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
 
-use super::super::widgets::{section_card, segment_item, segmented_container, toggle_row};
+use super::super::widgets::{
+    segment_item, segmented_container, settings_group_heading, settings_hairline_card,
+    settings_segment_row, settings_toggle_row,
+};
 
 // --- Section 4: Git Worktrees ---
 
@@ -41,69 +43,71 @@ pub(super) fn render_worktrees(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         ));
     }
 
-    let wt_body = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .child(toggle_row(
-            "settings-wt-enabled",
-            "Enable Git Worktrees",
-            "Allow new sessions and forks to run in isolated git worktrees.",
-            wt_enabled,
-            k,
-            t,
-            |st: &mut DesktopState| {
-                let next = !st.app.server_meta.worktrees_enabled;
-                st.app.server_meta.worktrees_enabled = next;
-                st.dispatch(AppAction::UpdateServerSetting {
-                    key: "worktreesEnabled".to_string(),
-                    value: Value::Bool(next),
-                });
-            },
-        ))
-        .child(toggle_row(
-            "settings-wt-cleanup",
-            "Cleanup on Complete",
-            "Automatically clean up worktrees after a session finishes.",
-            wt_cleanup,
-            k,
-            t,
-            |st: &mut DesktopState| {
-                let next = !st.app.server_meta.worktree_cleanup_on_complete;
-                st.app.server_meta.worktree_cleanup_on_complete = next;
-                st.dispatch(AppAction::UpdateServerSetting {
-                    key: "worktreeCleanupOnComplete".to_string(),
-                    value: Value::Bool(next),
-                });
-            },
-        ))
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(10.0)
-                .flex_wrap()
-                .child(
-                    col()
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(text("Cleanup Delay").font(k.ty.ui_medium).color(t.text))
-                        .child(
-                            text("Time to retain completed worktrees before pruning.")
-                                .font(k.ty.small)
-                                .color(t.muted),
-                        ),
-                )
-                .child(delay_seg),
-        );
-
-    section_card(
-        &icons::BRANCH,
-        "Git Worktrees",
-        "Manage isolated git worktree creation and automatic cleanup.",
-        wt_body,
+    let mut enabled_row = settings_toggle_row(
+        "settings-wt-enabled",
+        "Enable Git Worktrees",
+        "Allow new sessions and forks to run in isolated git worktrees.",
+        wt_enabled,
+        false,
         k,
         t,
-    )
+        |st: &mut DesktopState| {
+            let next = !st.app.server_meta.worktrees_enabled;
+            st.app.server_meta.worktrees_enabled = next;
+            st.dispatch(AppAction::UpdateServerSetting {
+                key: "worktreesEnabled".to_string(),
+                value: Value::Bool(next),
+            });
+        },
+    );
+    if s.settings_ws.pending_focus.as_deref() == Some("settings-wt-enabled") {
+        enabled_row = enabled_row.autofocus();
+    }
+
+    let cleanup_row = settings_toggle_row(
+        "settings-wt-cleanup",
+        "Cleanup on Complete",
+        "Automatically clean up worktrees after a session finishes.",
+        wt_cleanup,
+        false,
+        k,
+        t,
+        |st: &mut DesktopState| {
+            let next = !st.app.server_meta.worktree_cleanup_on_complete;
+            st.app.server_meta.worktree_cleanup_on_complete = next;
+            st.dispatch(AppAction::UpdateServerSetting {
+                key: "worktreeCleanupOnComplete".to_string(),
+                value: Value::Bool(next),
+            });
+        },
+    );
+
+    let delay_row = settings_segment_row(
+        "settings-wt-delay-row",
+        "Cleanup Delay",
+        Some("Time to retain completed worktrees before pruning."),
+        true,
+        delay_seg,
+        k,
+        t,
+    );
+
+    col()
+        .key("settings-worktrees-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(settings_group_heading(
+            "settings-worktrees-heading",
+            "GIT WORKTREES",
+            Some("Isolated worktree creation & cleanup"),
+            None,
+            k,
+            t,
+        ))
+        .child(settings_hairline_card(
+            "settings-worktrees-card",
+            vec![enabled_row, cleanup_row, delay_row],
+            t,
+        ))
 }

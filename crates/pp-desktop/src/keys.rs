@@ -771,7 +771,12 @@ fn dispatch_capture_entry(
             s.open_overlay(Overlay::HistorySearch);
             true
         }
-        ShortcutId::NewSession if is_cmd(ev, 'n', platform) && !s.app.launcher_open => {
+        ShortcutId::NewSession
+            if is_cmd(ev, 'n', platform)
+                && !s.app.launcher_open
+                && s.app.active_modal != Some(ActiveModal::ModelPicker)
+                && s.overlay != Some(Overlay::ModelPicker) =>
+        {
             s.run_named_action("new-session");
             true
         }
@@ -900,6 +905,20 @@ fn dispatch_bubble_entry(
                 s.close_launcher(false);
                 return true;
             }
+            let picker_on_top = match s.overlay {
+                Some(Overlay::ModelPicker) => true,
+                None => s.app.active_modal == Some(ActiveModal::ModelPicker),
+                _ => false,
+            };
+            if picker_on_top {
+                if crate::ui::overlays::handle_model_picker_escape(s, tx) {
+                    return true;
+                }
+                crate::ui::overlays::clear_model_picker_state(s);
+                s.app.active_modal = None;
+                s.overlay = None;
+                return true;
+            }
             if let Some(ov) = s.overlay.take() {
                 if matches!(ov, Overlay::AgyRunView) {
                     s.agy_stop_armed = false;
@@ -907,7 +926,13 @@ fn dispatch_bubble_entry(
                 }
                 return true;
             }
-            if s.app.active_modal.is_some() {
+            if let Some(modal) = s.app.active_modal {
+                if crate::app_state::is_workspace_modal(modal) {
+                    if crate::ui::sheets_settings::handle_settings_workspace_escape(s, tx) {
+                        return true;
+                    }
+                    crate::ui::sheets_settings::reset_settings_workspace_state(s);
+                }
                 s.app.active_modal = None;
                 s.app.preview_palette_id = None;
                 return true;
@@ -1026,6 +1051,16 @@ pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
 
+    if crate::ui::sheets_settings::handle_settings_workspace_key(s, ev, tx) {
+        return true;
+    }
+
+    // Launcher navigation fallback (when search input isn't focused, X-17). It runs before
+    // bubble shortcuts so Esc keeps launcher semantics (Branches -> Main, scoped -> All, close).
+    if s.app.launcher_open && crate::ui::overlays::handle_launcher_key(s, ev, tx) {
+        return true;
+    }
+
     // Dispatch table-driven bubble shortcuts (Alt chords, Escape / Esc Esc, Changes keys, Home 1..5, `?`).
     for entry in SHORTCUT_TABLE {
         if matches!(
@@ -1035,11 +1070,6 @@ pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         {
             return true;
         }
-    }
-
-    // Launcher navigation fallback (when search input isn't focused, X-17)
-    if s.app.launcher_open && crate::ui::overlays::handle_launcher_key(s, ev, tx) {
-        return true;
     }
 
     // Find arrow navigation fallback (when search input isn't focused)

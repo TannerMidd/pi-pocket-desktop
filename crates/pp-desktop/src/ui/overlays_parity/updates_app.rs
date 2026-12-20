@@ -37,9 +37,10 @@ fn button(
     };
     let mut content = row()
         .key(key)
-        .px(11.0)
+        .min_h(38.0)
+        .px(14.0)
         .py(6.0)
-        .gap(5.5)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(fill)
@@ -49,9 +50,10 @@ fn button(
         content = content.border(1.0, t.hair_strong);
     }
     if let Some(icon) = icon {
-        content = content.child(icons::svg(icon, 13.0, if primary { ink } else { t.muted }));
+        content = content
+            .child(icons::svg(icon, 13.0, if primary { ink } else { t.muted }).a11y_hidden());
     }
-    let content = content.child(text(label).font(k.ty.small_medium).color(ink).truncate());
+    let content = content.child(text(label).font(k.ty.ui_medium).color(ink).truncate());
     headless::Button::new(focus_ring(content.cursor(Cursor::Pointer).hit(), k))
         .label(label)
         .press_on_return(true)
@@ -114,8 +116,8 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
         .key("app-update")
         .w_full()
         .min_w(0.0)
-        .padding(12.0)
-        .gap(8.0)
+        .padding(16.0)
+        .gap(12.0)
         .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair);
@@ -190,7 +192,7 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
                     .min_w(0.0)
                     .gap(8.0)
                     .items_center()
-                    .padding(8.0)
+                    .padding(12.0)
                     .radius(t.r_control)
                     .fill(t.well)
                     .child(
@@ -221,7 +223,7 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
         .key("app-update-actions")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(10.0)
         .items_center()
         .wrap();
     if u.confirm_busy {
@@ -309,18 +311,20 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
             .key("app-update-auto")
             .w_full()
             .min_w(0.0)
-            .gap(8.0)
+            .min_h(40.0)
+            .py(6.0)
+            .gap(10.0)
             .items_center()
             .child(checkbox_box(enabled, k, t))
             .child(
                 col().grow(1.0).fluid().child(
                     text("Check GitHub for a new version at start and every 6 hours")
-                        .font(k.ty.small)
+                        .font(k.ty.ui)
                         .color(t.text)
                         .flow(),
                 ),
             ),
-        "Check for new versions automatically",
+        "Check GitHub for a new version at start and every 6 hours",
         None,
         enabled,
         k,

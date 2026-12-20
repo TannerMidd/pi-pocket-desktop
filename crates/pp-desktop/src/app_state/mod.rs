@@ -17,6 +17,8 @@ use rune_kit::diff::DiffState;
 use rune_kit::shell::PaneState;
 
 use crate::theme_kit::{PocketPaletteSpec, PocketTheme, palette_spec_from_def};
+pub(crate) use launcher::{LauncherRoute, LauncherScope, LauncherShellState};
+pub use settings_ws::{SettingsSection, SettingsWorkspaceState, is_workspace_modal, section_for_modal};
 use crate::worker::{BackendCommand, BackendEvent};
 
 mod agy;
@@ -33,6 +35,7 @@ mod launcher;
 mod notices;
 mod prefs_saver;
 mod sessions;
+mod settings_ws;
 mod slash;
 #[cfg(test)]
 mod tests;
@@ -799,6 +802,12 @@ pub struct DesktopState {
     // ── end of appearance lane header ──
     /// The server themes section of Appearance (P-051, X-35), on the heap.
     pub(crate) theme_ui: Box<crate::ui::overlays::appearance::ThemeUiState>,
+    /// Unified Settings workspace transient state (category, filter, inline default picker).
+    pub(crate) settings_ws: Box<SettingsWorkspaceState>,
+    /// Transient model picker session state (scope, candidate, staged level, in-place pane).
+    pub(crate) model_picker: Option<Box<crate::ui::overlays::ModelPickerState>>,
+    /// Command launcher transient state (scope, in-place branch route, saved state).
+    pub(crate) launcher_shell: Option<Box<LauncherShellState>>,
     /// Kept-room update snapshots and hold state for Appearance's "Wait for updates" (P-055).
     pub(crate) session_hold: Box<SessionHoldState>,
     /// Floating PiP window & Board mode runtime + persisted geometry state (`web/pip.js`).
@@ -1214,6 +1223,9 @@ impl DesktopState {
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
             theme_ui: Box::default(),
+            settings_ws: Box::default(),
+            model_picker: None,
+            launcher_shell: None,
             session_hold: Box::default(),
             pip_float: Box::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
@@ -2061,6 +2073,7 @@ impl DesktopState {
         self.ext_setting_edits.clear();
         self.ext_setting_drafts.clear();
         self.ext_confirm_toggle = None;
+        self.model_picker = None;
         self.surface_pending.clear();
         self.surface_pending_until.clear();
         self.surface_busy.clear();
@@ -2157,6 +2170,7 @@ impl DesktopState {
                     // server answers; the Connect dialog shows the start and its Cancel.
                     self.app.connect_keeps_current = true;
                     self.local_start_try = true;
+                    self.reset_settings_workspace_if_open();
                     self.app.active_modal = Some(ActiveModal::Connect);
                 } else {
                     self.app.connect_keeps_current = false;
@@ -2235,11 +2249,6 @@ impl DesktopState {
                     && room.changes_error.take().is_some()
                 {
                     self.bump_changes_ui();
-                }
-            }
-            AppAction::ViewFile { id, .. } => {
-                if let Some(room) = self.app.rooms.get_mut(id) {
-                    room.selected_file_line = None;
                 }
             }
             _ => {}
@@ -2563,6 +2572,7 @@ impl DesktopState {
                 room.agent.cwd = cwd.clone();
                 self.app.sessions.insert(0, item);
                 self.app.rooms.insert(next_id, room);
+                self.reset_settings_workspace_if_open();
                 self.app.active_modal = None;
                 self.select_session(next_id);
             }
@@ -2573,27 +2583,31 @@ impl DesktopState {
                 self.app
                     .push_notice("warning", "Network worker inactive in demo mode");
             }
-            AppAction::ViewFile { id, .. } => {
-                if let Some(room) = self.app.rooms.get_mut(id) {
-                    room.selected_file_line = None;
-                }
-            }
             _ => {}
         }
     }
 
     /// Opens a rich desktop overlay (mapping `ModelPicker`/`Shortcuts` cleanly onto existing modals).
     pub fn open_overlay(&mut self, ov: Overlay) {
+        self.reset_settings_workspace_if_open();
         let was_agy = matches!(self.overlay, Some(Overlay::AgyRunView));
         let now_agy = matches!(ov, Overlay::AgyRunView);
         if was_agy && !now_agy {
             self.agy_stop_armed = false;
             self.send_command(BackendCommand::StopAgyPolling);
         }
+        let picker_already_open =
+            self.app.active_modal == Some(ActiveModal::ModelPicker) && self.model_picker.is_some();
+        if ov != Overlay::ModelPicker || !picker_already_open {
+            self.model_picker = None;
+        }
         match ov {
             Overlay::ModelPicker => {
                 self.overlay = None;
                 self.app.active_modal = Some(ActiveModal::ModelPicker);
+                if !picker_already_open {
+                    crate::ui::overlays::init_model_picker_state(self);
+                }
             }
             Overlay::Shortcuts => {
                 self.overlay = None;
@@ -2717,6 +2731,7 @@ impl DesktopState {
     pub fn apply_scene(&mut self, scene: &str) {
         self.workspace_board = None;
         self.overlay = None;
+        self.model_picker = None;
         self.surface_pending.clear();
         self.surface_pending_until.clear();
         self.surface_busy.clear();
@@ -3125,6 +3140,7 @@ impl DesktopState {
             self.close_launcher(false);
         }
         if !keep_modal {
+            self.reset_settings_workspace_if_open();
             self.app.active_modal = None;
             self.overlay = None;
         }

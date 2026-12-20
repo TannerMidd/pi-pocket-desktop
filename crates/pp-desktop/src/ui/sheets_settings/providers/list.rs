@@ -9,6 +9,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
 use super::super::auth_flow::render_auth_flow_card;
+use super::ProvidersSearch;
 use super::super::widgets::{
     badge_pill, badge_pill_icon, compact_btn, compact_icon_btn, danger_compact_icon_btn,
     section_card,
@@ -53,16 +54,18 @@ pub(super) fn append_builtin_providers_section(
     s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
+    search: ProvidersSearch<'_>,
 ) -> El {
-    let raw_query = s.providers_search_edit.text.trim();
+    let raw_query = search.query.trim();
     let needle = raw_query.to_lowercase();
+    let clear_search = search.clear;
     let owner = is_owner_role(s);
 
     let mut providers_col = col()
         .key("providers-builtin-list")
         .w_full()
         .min_w(0.0)
-        .gap(12.0);
+        .gap(16.0);
     if s.app.providers.is_empty() {
         providers_col = providers_col.child(
             col()
@@ -148,8 +151,8 @@ pub(super) fn append_builtin_providers_section(
                         "Clear search",
                         k,
                         t,
-                        |st: &mut DesktopState| {
-                            st.providers_search_edit.clear();
+                        move |st: &mut DesktopState| {
+                            clear_search(st);
                         },
                     )),
             );
@@ -206,7 +209,7 @@ pub(super) fn append_builtin_providers_section(
                     .key(format!("providers-group-{slug}"))
                     .w_full()
                     .min_w(0.0)
-                    .gap(8.0)
+                    .gap(10.0)
                     .child(head);
 
                 for p in rows {
@@ -367,11 +370,12 @@ fn render_provider_row(p: &ProviderRow, owner: bool, k: &Kit, t: &PocketTokens) 
         .key(format!("prov-row-{}", p.id))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(9.0)
-        .gap(10.0)
+        .min_h(52.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(12.0)
         .items_center()
-        .radius(t.r_row)
+        .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair)
         .child(left_col);
@@ -379,7 +383,7 @@ fn render_provider_row(p: &ProviderRow, owner: bool, k: &Kit, t: &PocketTokens) 
     if owner {
         let mut actions = row()
             .key(format!("prov-actions-{}", p.id))
-            .gap(6.0)
+            .gap(8.0)
             .items_center();
         if p.api_key || p.oauth.is_none() {
             let pid = p.id.clone();

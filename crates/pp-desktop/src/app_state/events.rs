@@ -14,8 +14,7 @@ impl DesktopState {
     }
 
     /// Applies a single [`BackendEvent`] and returns whether any value read by a view changed
-    /// (X-277). Only `BackgroundOutputPolled`, `ServerEvent::Presence`, and `ServerEvent::Notify`
-    /// filter no-op updates; every other event keeps returning `true`.
+    /// (X-277). Returns `true` unless a handler explicitly filters a no-op update.
     pub(super) fn apply_backend_event_changed(&mut self, ev: BackendEvent) -> bool {
         match ev {
             BackendEvent::Server(ServerEvent::Presence(pres_ev)) => {
@@ -30,7 +29,6 @@ impl DesktopState {
                 return visible_change;
             }
             BackendEvent::Server(ServerEvent::Notify(notify)) => {
-                // L-018, P-047: one rule for the OS notification and the notice in the app.
                 if !self.on_embedder_notify(&notify) {
                     return false;
                 }
@@ -45,8 +43,42 @@ impl DesktopState {
                 );
                 return before != after;
             }
+            BackendEvent::Server(
+                sev @ ServerEvent::FileViewed {
+                    conversation_id,
+                    request_id,
+                    ..
+                },
+            ) => {
+                if self
+                    .app
+                    .rooms
+                    .get(&conversation_id)
+                    .and_then(|r| r.file_view_request)
+                    != Some(request_id)
+                {
+                    return false;
+                }
+                apply_server_event(&mut self.app, sev);
+                if let Some(view) = self.app.rooms[&conversation_id].selected_file_view.as_ref()
+                    && !view.display.is_empty()
+                    && !view.display.starts_with(['/', '~'])
+                {
+                    let path = view.display.clone();
+                    self.reveal_file_in_tree(conversation_id, &path);
+                }
+                self.bump_file_viewer_ui();
+            }
             BackendEvent::Server(sev) => {
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
+                let check_codex_access = matches!(
+                    sev,
+                    ServerEvent::Hello(_)
+                        | ServerEvent::ExtensionsLoaded(_)
+                        | ServerEvent::Reconnecting { .. }
+                        | ServerEvent::Disconnected { .. }
+                        | ServerEvent::Closing
+                );
                 let is_users = matches!(sev, ServerEvent::Users(_));
                 let history_loaded = match &sev {
                     ServerEvent::HistoryLoaded {
@@ -149,6 +181,11 @@ impl DesktopState {
                 );
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                if check_codex_access {
+                    self.recheck_codex_usage(
+                        is_hello && self.app.connection_id != prev_connection_id,
+                    );
+                }
                 if auth_succeeded {
                     self.usage_spend_ui.clear_cooldown();
                 }
@@ -987,6 +1024,9 @@ impl DesktopState {
             BackendEvent::SpendBudgetFailed { error } => {
                 self.usage_spend_ui.on_save_failed(error);
             }
+            BackendEvent::CodexUsageLoaded { request_id, result } => {
+                self.on_codex_usage(request_id, result);
+            }
             BackendEvent::UsageLoaded => {
                 self.on_usage_loaded();
             }
@@ -1308,6 +1348,7 @@ impl DesktopState {
             }
             BackendEvent::ThemeEditOpened { conv_id, draft } => {
                 self.set_draft_for(conv_id, draft);
+                self.reset_settings_workspace_if_open();
                 self.app.active_modal = None;
             }
             BackendEvent::ThemeNotice { message } => {
@@ -1344,6 +1385,7 @@ impl DesktopState {
             BackendEvent::GalleryReviewStarted { conv_id: _ } => {
                 self.gallery_ui.review_busy = None;
                 self.gallery_ui.close_subview();
+                self.reset_settings_workspace_if_open();
                 self.app.active_modal = None;
                 self.app
                     .push_notice("info", "Reviewing in plan mode (read-only).");
@@ -1356,6 +1398,7 @@ impl DesktopState {
                 self.gallery_ui.review_busy = None;
                 if conv_id.is_some() {
                     self.gallery_ui.close_subview();
+                    self.reset_settings_workspace_if_open();
                     self.app.active_modal = None;
                 }
                 self.app.push_notice("error", error);
@@ -1942,6 +1985,12 @@ impl DesktopState {
             }
             BackendEvent::DictationEnded { session_id } => {
                 self.on_dictation_ended(session_id);
+            }
+            BackendEvent::DictationWaveform {
+                session_id,
+                waveform,
+            } => {
+                return self.dictation.update_waveform(session_id, waveform);
             }
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.

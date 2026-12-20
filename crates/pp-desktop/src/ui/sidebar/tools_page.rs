@@ -315,9 +315,9 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             &icons::PULSE,
             "Notifications",
             if s.app.notify_prefs.enabled {
-                "OS alerts on this device"
+                "In-app pop-ups & OS alerts"
             } else {
-                "Off on this device"
+                "In-app pop-ups · OS alerts off"
             },
             ToolTrailing::None,
             t,

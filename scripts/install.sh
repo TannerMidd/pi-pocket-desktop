@@ -3,13 +3,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-NODE_VERSION="26.13.1"
-NODE_SHA256_LINUX_X64="5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"
-NODE_SHA256_LINUX_ARM64="89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd"
+NODE_VERSION="26.15.1"
+NODE_SHA256_LINUX_X64="382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
+NODE_SHA256_LINUX_ARM64="47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
 
 # The Pi Pocket server release this app is tested with. It must equal TESTED_SERVER_VERSION in
 # crates/pp-protocol/src/compat.rs (a unit test checks it). Never install pi-pocket at "latest".
-PI_POCKET_SERVER_VERSION="0.36.1"
+PI_POCKET_SERVER_VERSION="0.36.4"
 PI_POCKET_SERVER_SPEC="pi-pocket@$PI_POCKET_SERVER_VERSION"
 
 BUNDLE_DIR=""

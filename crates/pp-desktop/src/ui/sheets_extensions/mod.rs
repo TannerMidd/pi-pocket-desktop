@@ -19,8 +19,8 @@ use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::{icons, motion};
 
 pub use self::agy_defaults::render_agy_defaults_sheet;
 use self::discover::render_discover_tab;
@@ -91,9 +91,10 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
             let name = format!("{label} {badge}");
             let body = row()
                 .key(format!("ext-tab-{idx}"))
-                .px(10.0)
-                .py(6.0)
-                .gap(6.0)
+                .min_h(36.0)
+                .px(13.0)
+                .py(7.0)
+                .gap(7.0)
                 .items_center()
                 .radius(t.r_control)
                 .fill(if active {
@@ -110,7 +111,7 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                     },
                 )
                 .hover_fill(if active { t.brand_soft } else { k.c.hover })
-                .child(text(label).font(k.ty.small_medium).color(if active {
+                .child(text(label).font(k.ty.ui_medium).color(if active {
                     t.brand
                 } else {
                     t.text
@@ -179,12 +180,14 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let close_btn = sheet_button(
         row()
             .key("ext-modal-close")
-            .size(28.0, 28.0)
+            .size(36.0, 36.0)
             .center()
-            .radius(7.0)
+            .radius(t.r_control)
+            .motion(motion::control())
             .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed)
             .help("Close")
-            .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden()),
+            .child(icons::svg(&icons::CLOSE, 16.0, t.muted).a11y_hidden()),
         "Close Extensions & Gallery",
         false,
         k,
@@ -197,19 +200,19 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     );
 
     let icon_badge = el()
-        .size(28.0, 28.0)
+        .size(32.0, 32.0)
         .center()
-        .radius(8.0)
+        .radius(t.r_control)
         .fill(t.brand_soft)
         .border(1.0, t.brand.alpha(0.28))
-        .child(icons::svg(&icons::SPARKLE, 14.0, t.brand));
+        .child(icons::svg(&icons::SPARKLE, 16.0, t.brand));
 
     row()
         .key("ext-modal-header")
         .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(10.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(icon_badge)
@@ -655,6 +658,45 @@ mod a11y12_tests {
                 !stops.is_empty(),
                 "AY-12: {label} modal must have at least one Tab stop"
             );
+        }
+    }
+
+    #[test]
+    fn desktop_dialog_extensions_header_targets_and_overflow_across_viewports() {
+        for viewport in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+            for tab in [0_u8, 1, 2] {
+                let (mut st, _rx) = owner_chat_state();
+                st.app.active_modal = Some(ActiveModal::Extensions);
+                st.ext_tab = tab;
+                let mut rt =
+                    Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+                let mut clock = 0.0;
+                settle(&mut rt, &mut clock);
+
+                let close = find_live(&rt, "ext-modal-close");
+                assert!(
+                    close.rect[2] >= 36.0 && close.rect[3] >= 36.0,
+                    "Extensions close button must be >= 36x36 pt, got {:?}",
+                    close.rect
+                );
+                let refresh = find_live(&rt, "ext-modal-refresh");
+                assert!(
+                    refresh.target[3] >= 36.0,
+                    "Extensions Refresh button must be >= 36 pt tall, got {:?}",
+                    refresh.target
+                );
+                let active_tab = find_live(&rt, &format!("ext-tab-{tab}"));
+                assert!(
+                    active_tab.target[3] >= 36.0,
+                    "Extensions tab button must be >= 36 pt tall, got {:?}",
+                    active_tab.target
+                );
+                assert_no_horizontal_overflow(
+                    &rt,
+                    "extensions-modal-card",
+                    &format!("Extensions tab {tab} at {viewport:?}"),
+                );
+            }
         }
     }
 }

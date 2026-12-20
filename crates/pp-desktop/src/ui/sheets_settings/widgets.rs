@@ -14,6 +14,15 @@ pub(crate) fn kit_focus_ring(el: El, k: &Kit) -> El {
     k.focus_ring(el, fr.width, fr.offset)
 }
 
+/// Kit focus ring drawn flush inside the control edge, for rows that fill a clipped card.
+pub(crate) fn kit_focus_ring_inset(el: El, k: &Kit) -> El {
+    let fr = k
+        .metrics
+        .focus_ring
+        .unwrap_or_else(|| FocusRingMetrics::kit(k));
+    k.focus_ring(el, fr.width, -fr.width)
+}
+
 /// Wraps a sheet button visual `El` with button semantics (`role="button"`, accessible name,
 /// keyboard focus with the kit focus ring, Return and Space activation, and disabled handling)
 /// without changing its rest-state appearance.
@@ -23,6 +32,29 @@ pub(crate) fn sheet_button(
     disabled: bool,
     k: &Kit,
     on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    if disabled {
+        headless::Button::new(k.disabled_dim(content, true))
+            .label(label)
+            .disabled(true)
+            .build()
+    } else {
+        let content = kit_focus_ring(content.cursor(Cursor::Pointer).hit(), k);
+        headless::Button::new(content)
+            .label(label)
+            .press_on_return(true)
+            .on_press(on_press)
+            .build()
+    }
+}
+
+/// Like [`sheet_button`], with a `Tx` so the action can move focus or scroll.
+pub(crate) fn sheet_button_tx(
+    content: El,
+    label: impl Into<String>,
+    disabled: bool,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState, &mut rune::Tx) + 'static,
 ) -> El {
     if disabled {
         headless::Button::new(k.disabled_dim(content, true))
@@ -72,12 +104,34 @@ pub(crate) fn sheet_toggle_tx(
     toggle.build()
 }
 
+/// Toggle with an inset focus ring, for flush rows inside a clipped settings card.
+pub(crate) fn sheet_toggle_inset(
+    content: El,
+    label: impl Into<String>,
+    description: Option<&str>,
+    active: bool,
+    k: &Kit,
+    on_toggle: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let content =
+        kit_focus_ring_inset(content.motion(motion::control()).cursor(Cursor::Pointer).hit(), k);
+    let mut toggle = headless::Toggle::new(active, content)
+        .label(label)
+        .press_on_return(true)
+        .on_toggle(on_toggle);
+    if let Some(desc) = description {
+        toggle = toggle.description(desc);
+    }
+    toggle.build()
+}
+
 
 // ---------------------------------------------------------------------------
 // Shared Modal Shell & UI Primitives
 // ---------------------------------------------------------------------------
 
 pub(crate) fn close_modal(st: &mut DesktopState) {
+    st.reset_settings_workspace_if_open();
     st.app.active_modal = None;
     st.app.preview_palette_id = None;
 }
@@ -110,8 +164,9 @@ pub(crate) fn section_card(
     col()
         .w_full()
         .min_w(0.0)
-        .padding(13.0)
-        .gap(10.0)
+        .px(13.0)
+        .py(18.0)
+        .gap(16.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, t.hair_strong)
@@ -126,30 +181,48 @@ pub(crate) fn section_card(
                         .gap(7.0)
                         .items_center()
                         .child(
-                            el().size(22.0, 22.0)
+                            el().size(28.0, 28.0)
                                 .center()
                                 .radius(6.0)
                                 .fill(t.brand_soft)
                                 .child(icons::svg(icon, 13.5, t.brand)),
                         )
-                        .child(text(title).font(k.ty.ui_medium).color(t.text)),
+                        .child(
+                            text(title)
+                                .font(k.ty.body_medium)
+                                .color(t.text)
+                                .min_w(0.0)
+                                .shrink()
+                                .wrap(),
+                        ),
                 )
-                .child(text(subtitle).font(k.ty.small).color(t.muted).wrap()),
+                .child(text(subtitle).font(k.ty.ui).color(t.muted).wrap()),
         )
         .child(body)
 }
 
-pub(crate) fn metric_tile(label: &str, value: &str, value_color: Color, k: &Kit, t: &PocketTokens) -> El {
+pub(crate) fn metric_tile(
+    label: &str,
+    value: &str,
+    value_color: Color,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     col()
         .grow(1.0)
         .min_w(0.0)
-        .padding(10.0)
-        .gap(3.0)
+        .padding(16.0)
+        .gap(6.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(text(label).font(k.ty.small).color(t.muted).truncate())
-        .child(text(value).font(k.ty.ui_medium).color(value_color).truncate())
+        .child(
+            text(value)
+                .font(k.ty.body_medium)
+                .color(value_color)
+                .truncate(),
+        )
 }
 
 pub(crate) fn progress_bar(frac: f32, height: f32, color: Color, t: &PocketTokens) -> El {
@@ -186,8 +259,11 @@ pub(crate) fn segment_item(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
+        .items_center()
+        .press_fill(k.c.pressed)
         .radius(t.r_row)
         .fill(if active {
             t.brand_soft
@@ -221,18 +297,14 @@ pub(crate) fn choice_pill(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
+        .items_center()
+        .press_fill(k.c.pressed)
         .radius(t.r_pill)
         .fill(if active { t.brand_soft } else { t.well })
-        .border(
-            1.0,
-            if active {
-                t.brand.alpha(0.45)
-            } else {
-                t.hair
-            },
-        )
+        .border(1.0, if active { t.brand.alpha(0.45) } else { t.hair })
         .hover_fill(if active { t.brand_soft } else { k.c.hover })
         .child(
             text(label)
@@ -269,8 +341,9 @@ pub(crate) fn toggle_row(
     let body = row()
         .key(key.into())
         .w_full()
-        .px(11.0)
-        .py(9.0)
+        .px(14.0)
+        .py(12.0)
+        .press_fill(k.c.pressed)
         .gap(12.0)
         .items_center()
         .radius(8.0)
@@ -281,8 +354,8 @@ pub(crate) fn toggle_row(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
-                .child(text(title).font(k.ty.ui_medium).color(t.text))
+                .gap(4.0)
+                .child(text(title).font(k.ty.ui_medium).color(t.text).wrap())
                 .child(
                     text(desc)
                         .font(k.ty.small)
@@ -293,6 +366,172 @@ pub(crate) fn toggle_row(
         )
         .child(track);
     sheet_toggle(body, title, Some(desc), on, k, on_toggle)
+}
+
+/// Group heading used by Settings workspace panes: small uppercase label, optional note, and
+/// optional trailing status element.
+pub(crate) fn settings_group_heading(
+    key: impl Into<String>,
+    title: &str,
+    note: Option<&str>,
+    trailing: Option<El>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let mut row_el = row()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(
+            text(title)
+                .font(k.ty.ui_medium)
+                .color(t.muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
+    if let Some(note) = note {
+        row_el = row_el.child(
+            text(note)
+                .font(k.ty.small)
+                .color(t.muted)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        );
+    }
+    if let Some(trailing) = trailing {
+        row_el = row_el.child(trailing);
+    }
+    row_el
+}
+
+/// Flush hairline card that holds settings rows separated by hairlines.
+pub(crate) fn settings_hairline_card(
+    key: impl Into<String>,
+    children: Vec<El>,
+    t: &PocketTokens,
+) -> El {
+    col()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .gap(0.0)
+        .radius(t.r_card)
+        .fill(t.card)
+        .border(1.0, t.hair)
+        .clip_rounded(t.r_card)
+        .children(children)
+}
+
+/// Flush toggle row for Settings workspace panes (same toggle semantics as [`toggle_row`],
+/// without the padded accent card). The returned element accepts `.autofocus()` for deep links.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settings_toggle_row(
+    key: impl Into<String>,
+    title: &str,
+    desc: &str,
+    on: bool,
+    last: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_toggle: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let track = row()
+        .w(36.0)
+        .h(20.0)
+        .px(2.0)
+        .items_center()
+        .justify_start()
+        .radius(t.r_pill)
+        .fill(if on { t.brand_fill } else { t.well })
+        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
+        .child(
+            motion::switch_thumb(el(), on)
+                .radius(t.r_pill)
+                .fill(if on { t.brand_fill_ink } else { t.muted }),
+        );
+    let state_label = text(if on { "On" } else { "Off" })
+        .font(k.ty.small_medium)
+        .color(t.muted);
+    let mut body = row()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .min_h(56.0)
+        .px(16.0)
+        .py(8.0)
+        .gap(12.0)
+        .items_center()
+        .fill(Color::TRANSPARENT)
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(text(title).font(k.ty.ui_medium).color(t.text).flow())
+                .child(
+                    text(desc)
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow()
+                        .a11y_hidden(),
+                ),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .items_center()
+                .a11y_hidden()
+                .child(state_label)
+                .child(track),
+        );
+    if !last {
+        body = body.border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+    }
+    sheet_toggle_inset(body, title, Some(desc), on, k, on_toggle)
+}
+
+/// A segmented settings row inside a flush hairline list.
+pub(crate) fn settings_segment_row(
+    key: impl Into<String>,
+    title: &str,
+    desc: Option<&str>,
+    last: bool,
+    label: El,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let mut label_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(text(title).font(k.ty.ui_medium).color(t.text).flow());
+    if let Some(detail) = desc {
+        label_col = label_col.child(text(detail).font(k.ty.small).color(t.muted).flow());
+    }
+    let mut row_el = row()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .min_h(56.0)
+        .px(16.0)
+        .py(8.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(label_col)
+        .child(label);
+    if !last {
+        row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+    }
+    row_el
 }
 
 pub(crate) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> El {
@@ -334,17 +573,16 @@ pub(crate) fn primary_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(12.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
         .motion(motion::control())
         .hover_fill(t.brand_fill_hover)
         .press_fill(t.brand_fill_pressed)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -359,10 +597,9 @@ pub(crate) fn primary_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(12.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .gap(6.0)
         .items_center()
         .radius(t.r_control)
@@ -371,7 +608,7 @@ pub(crate) fn primary_icon_btn(
         .hover_fill(t.brand_fill_hover)
         .press_fill(t.brand_fill_pressed)
         .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -384,10 +621,9 @@ pub(crate) fn secondary_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(11.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
@@ -395,7 +631,7 @@ pub(crate) fn secondary_btn(
         .motion(motion::control())
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -410,10 +646,9 @@ pub(crate) fn secondary_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(11.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .gap(6.0)
         .items_center()
         .radius(t.r_control)
@@ -423,7 +658,7 @@ pub(crate) fn secondary_icon_btn(
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
         .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -438,10 +673,9 @@ pub(crate) fn danger_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(11.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .gap(6.0)
         .items_center()
         .radius(t.r_control)
@@ -451,7 +685,7 @@ pub(crate) fn danger_icon_btn(
         .press_fill(t.err.alpha(0.32))
         .motion(motion::control())
         .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.err));
+        .child(text(label).font(k.ty.ui_medium).color(t.err));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -464,8 +698,9 @@ pub(crate) fn compact_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
@@ -502,8 +737,9 @@ pub(crate) fn compact_icon_btn_disabled(
 ) -> El {
     let mut body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
         .gap(5.0)
         .items_center()
         .radius(t.r_control)
@@ -528,8 +764,9 @@ pub(crate) fn danger_compact_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
         .gap(5.0)
         .items_center()
         .radius(t.r_control)
@@ -1073,8 +1310,8 @@ mod t46_tests {
         assert_eq!(find_el(&rt, "w-secondary").fill, t_ref.card);
         assert_eq!(find_el(&rt, "w-danger-icon").fill, t_ref.err_soft);
         assert_eq!(find_el(&rt, "w-compact-icon").fill, t_ref.card);
-        assert_eq!(find_el(&rt, "hdr-close").rect[2], 28.0);
-        assert_eq!(find_el(&rt, "hdr-close").rect[3], 28.0);
+        assert_eq!(find_el(&rt, "hdr-close").rect[2], 36.0);
+        assert_eq!(find_el(&rt, "hdr-close").rect[3], 36.0);
         assert_eq!(find_el(&rt, "hdr-close").help.as_deref(), Some("Close"));
         assert!(
             !has_kit_focus_ring(&mut rt, 0.75, focus_ring_color),

@@ -18,12 +18,14 @@ use crate::ui::icons;
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays_parity;
-use self::appearance::push_appearance;
 use self::branch_picker::push_branch_picker;
 use self::connect::push_connect;
 use self::launcher::push_launcher;
 pub(crate) use self::launcher::handle_launcher_key;
-pub(crate) use self::model_picker::push_model_picker;
+pub(crate) use self::model_picker::{
+    ModelPickerState, clear_model_picker_state, handle_model_picker_escape,
+    init_model_picker_state, push_model_picker,
+};
 use self::new_session::push_new_session;
 use self::session_menu::push_session_menu;
 pub(crate) use self::shortcuts::push_shortcuts;
@@ -47,6 +49,14 @@ pub(crate) fn localize_shortcut(raw: &str) -> String {
 
 pub(crate) const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
 pub(crate) const KEY_NEW_FOLDER: &str = "__overlay__:new_folder";
+
+/// Measured window geometry passed from the root view to overlays, so wide workspace surfaces
+/// and the later model-picker and launcher workers can size against the real window.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OverlayGeometry {
+    pub(crate) window: (f32, f32),
+    pub(crate) top_inset: f32,
+}
 
 /// Owner-only rule matching `pp_state::commands` (T-99): only the `"owner"` role qualifies.
 pub(crate) fn is_owner(s: &DesktopState) -> bool {
@@ -178,7 +188,7 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
     ParityActionSpec {
         id: "notifications",
         title: "Notifications",
-        subtitle: "OS alerts for approvals, finished runs, mentions & chat",
+        subtitle: "In-app completion pop-ups and OS alerts",
         badge: "Alerts",
         owner_only: false,
     },
@@ -207,15 +217,21 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
 
 /// Returns all active floating overlays (modals, rich parity overlays, and the `Mod+K`
 /// command palette) to mount above the workspace via `rune_kit::root(body, overlays)`.
-pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
+pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> Vec<El> {
     let t = k.ext::<PocketTokens>();
     let mut overlays = Vec::new();
+    let picker_active = s.app.active_modal == Some(ActiveModal::ModelPicker)
+        || s.overlay == Some(Overlay::ModelPicker);
+    if !picker_active
+        && let Some(p) = s.model_picker.as_deref()
+    {
+        p.stale.set(true);
+    }
 
     if let Some(modal) = s.app.active_modal {
         match modal {
-            ActiveModal::ModelPicker => push_model_picker(&mut overlays, s, k, &t),
+            ActiveModal::ModelPicker => push_model_picker(&mut overlays, s, k, &t, geometry),
             ActiveModal::NewSession => push_new_session(&mut overlays, s, k, &t),
-            ActiveModal::Appearance => push_appearance(&mut overlays, s, k, &t),
             ActiveModal::Connect => push_connect(&mut overlays, s, k, &t),
             ActiveModal::BranchPicker => push_branch_picker(&mut overlays, s, k, &t),
             ActiveModal::Shortcuts => push_shortcuts(&mut overlays, k, &t),
@@ -224,8 +240,10 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                     s, k,
                 ));
             }
-            ActiveModal::Settings => {
-                overlays.push(crate::ui::sheets_settings::render_settings_modal(s, k));
+            ActiveModal::Settings | ActiveModal::Appearance | ActiveModal::Notifications => {
+                overlays.push(crate::ui::sheets_settings::render_settings_workspace(
+                    s, k, geometry, modal,
+                ));
             }
             ActiveModal::Providers => {
                 overlays.push(crate::ui::sheets_settings::render_providers_modal(s, k));
@@ -238,8 +256,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "extensions",
-                    960.0,
-                    660.0,
+                    920.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -251,8 +269,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "memory",
-                    640.0,
-                    620.0,
+                    840.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -264,8 +282,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "schedules",
-                    640.0,
-                    600.0,
+                    880.0,
+                    800.0,
                     false,
                     &t,
                     card,
@@ -277,8 +295,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "background",
-                    720.0,
-                    620.0,
+                    880.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -290,8 +308,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "artifacts",
-                    720.0,
-                    620.0,
+                    880.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -303,21 +321,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "hooks",
-                    680.0,
-                    620.0,
-                    false,
-                    &t,
-                    card,
-                    close_active_modal,
-                );
-            }
-            ActiveModal::Notifications => {
-                let card = crate::ui::sheets_tools::render_notifications_modal(s, k);
-                push_modal(
-                    &mut overlays,
-                    "notifications",
-                    540.0,
-                    620.0,
+                    840.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -329,8 +334,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "relay",
-                    680.0,
-                    620.0,
+                    840.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -342,8 +347,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "sandbox",
-                    740.0,
-                    660.0,
+                    920.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -355,8 +360,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "hush",
-                    640.0,
-                    640.0,
+                    880.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -368,8 +373,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "pi-sessions",
-                    660.0,
-                    620.0,
+                    840.0,
+                    780.0,
                     false,
                     &t,
                     card,
@@ -383,8 +388,8 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                 push_modal(
                     &mut overlays,
                     "session-text",
-                    600.0,
-                    520.0,
+                    680.0,
+                    680.0,
                     false,
                     &t,
                     card,
@@ -396,11 +401,11 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
     }
 
     if s.overlay.is_some() {
-        overlays.extend(overlays_parity::render_parity_overlay(s, k));
+        overlays.extend(overlays_parity::render_parity_overlay(s, k, geometry));
     }
 
     if s.app.launcher_open {
-        push_launcher(&mut overlays, s, k, &t);
+        push_launcher(&mut overlays, s, k, &t, geometry);
     }
 
     overlays
@@ -825,15 +830,15 @@ mod scroll_tests {
                     "Extensions/Updates/Diff",
                 );
             }
-            // Settings & Auto-Compact
+            // Settings (unified workspace, long Appearance pane)
             {
                 let mut st = make_rich_state();
-                st.app.active_modal = Some(ActiveModal::Settings);
+                st.open_settings_section(crate::app_state::SettingsSection::Appearance);
                 verify_scrolls(
                     st,
                     viewport,
-                    "settings-studio-panel",
-                    "settings-modal-scroll",
+                    "settings-workspace-panel",
+                    "settings-workspace-scroll",
                     "Settings",
                 );
             }
@@ -861,15 +866,15 @@ mod scroll_tests {
                     "UsageSpend",
                 );
             }
-            // Appearance & Themes
+            // Appearance & Reading (unified workspace)
             {
                 let mut st = make_rich_state();
                 st.app.active_modal = Some(ActiveModal::Appearance);
                 verify_scrolls(
                     st,
                     viewport,
-                    "appearance-panel",
-                    "appearance-scroll",
+                    "settings-workspace-panel",
+                    "settings-workspace-scroll",
                     "Appearance",
                 );
             }

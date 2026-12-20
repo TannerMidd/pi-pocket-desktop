@@ -10,7 +10,7 @@ on:
     inputs:
       tag:
         description: "The tag that the dry run checks (notes file, version, pre-release)"
-        default: "v0.1.0-alpha.7"
+        default: "v0.1.0-alpha.8"
         type: string
 
 permissions:
@@ -20,7 +20,7 @@ env:
   CARGO_TERM_COLOR: always
   # Windows: link the C runtime statically, so the app needs no Visual C++ Redistributable.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
-  NODE_VERSION: "26.13.1"
+  NODE_VERSION: "26.15.1"
   # Cargo fetches git dependencies (Rune) with the git program, not its built-in libgit2. Git stops a
   # transfer that moves less than 1000 bytes per second for 60 seconds. Dry run 1 hung for 91
   # minutes in the libgit2 fetch of Rune on the Linux runner, with no output.
@@ -83,7 +83,7 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libdbus-1-dev libasound2-dev xz-utils \
             patchelf libatomic1 file
 
-      - name: Build self-contained Linux bundle (binary + Node v26.13.1 + Pi Pocket server)
+      - name: Build self-contained Linux bundle (binary + Node v26.15.1 + Pi Pocket server)
         run: ./scripts/bundle.sh --npm --out dist/pi-pocket-desktop-linux-x86_64.tar.gz
 
       - name: Check the Linux bundle (glibc 2.35 at most, no missing library, licences)
@@ -170,7 +170,7 @@ jobs:
         include:
           - arch: arm64
             os: macos-15
-            node_sha: aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735
+            node_sha: 61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -215,7 +215,7 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release -p pp-desktop --bin pi-pocket-desktop
 
-      - name: Bundle macOS package (binary + pinned Node v26.13.1 + Pi Pocket server)
+      - name: Bundle macOS package (binary + pinned Node v26.15.1 + Pi Pocket server)
         env:
           ARCH: ${{ matrix.arch }}
           NODE_SHA: ${{ matrix.node_sha }}
@@ -309,7 +309,7 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release -p pp-desktop --bin pi-pocket-desktop
 
-      - name: Bundle Windows package (binary + pinned Node v26.13.1 + Pi Pocket server)
+      - name: Bundle Windows package (binary + pinned Node v26.15.1 + Pi Pocket server)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -325,7 +325,7 @@ jobs:
           Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($env:NODE_VERSION)/$nodeZip" -OutFile $nodeZip `
             -MaximumRetryCount 5 -RetryIntervalSec 10
           $actual = (Get-FileHash -Algorithm SHA256 $nodeZip).Hash.ToLower()
-          $expected = "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"
+          $expected = "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e"
           if ($actual -ne $expected) { throw "Node SHA-256 mismatch: $actual != $expected" }
 
           Expand-Archive -Path $nodeZip -DestinationPath "dist\node-tmp" -Force

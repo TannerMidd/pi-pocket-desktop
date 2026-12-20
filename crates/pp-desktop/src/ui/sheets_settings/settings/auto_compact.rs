@@ -5,12 +5,12 @@ use serde_json::json;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 
 use super::super::auto_compact::render_active_model_auto_compact_box;
 use super::super::widgets::{
-    badge_pill, compact_btn, section_card, segment_item, segmented_container,
+    badge_pill, compact_btn, segment_item, segmented_container, settings_group_heading,
+    settings_hairline_card, settings_segment_row,
 };
 
 // --- Section 1: Auto-Compact ---
@@ -28,10 +28,10 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
         .and_then(|r| r.agent.model.as_ref())
         .map(|m| format!("{}/{}", m.provider, m.model_id));
 
-    let mut ac_body = col().w_full().min_w(0.0).gap(10.0);
+    let mut children: Vec<El> = Vec::new();
 
     if show_model_ac {
-        ac_body = ac_body.child(render_active_model_auto_compact_box(
+        children.push(render_active_model_auto_compact_box(
             "settings-ac",
             active_model_key.as_deref(),
             s,
@@ -48,16 +48,27 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
             .collect();
         overrides.sort_by_key(|(a, _)| *a);
 
-        let mut overrides_col = col().w_full().min_w(0.0).gap(6.0).child(
-            text("Configured Model Overrides")
-                .font(k.ty.small_medium)
-                .color(t.muted),
-        );
+        let mut overrides_col = col()
+            .key("settings-ac-overrides")
+            .w_full()
+            .min_w(0.0)
+            .px(16.0)
+            .py(12.0)
+            .gap(8.0)
+            .border_sides(
+                [1.0, 0.0, if show_pip_ac { 1.0 } else { 0.0 }, 0.0],
+                t.hair,
+            )
+            .child(
+                text("Configured Model Overrides")
+                    .font(k.ty.ui_medium)
+                    .color(t.text),
+            );
         if overrides.is_empty() {
             overrides_col = overrides_col.child(
                 col().w_full().min_w(0.0).child(
                     text("No custom per-model auto-compact overrides configured.")
-                        .font(k.ty.small)
+                        .font(k.ty.caption())
                         .color(t.faint)
                         .wrap(),
                 ),
@@ -69,11 +80,12 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
                     row()
                         .key(format!("settings-ac-ov-{model_id}"))
                         .w_full()
-                        .px(10.0)
-                        .py(6.0)
-                        .gap(8.0)
+                        .min_h(44.0)
+                        .px(12.0)
+                        .py(8.0)
+                        .gap(10.0)
                         .items_center()
-                        .radius(t.r_row)
+                        .radius(t.r_control)
                         .fill(t.well)
                         .border(1.0, t.hair)
                         .child(
@@ -107,7 +119,7 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
                 );
             }
         }
-        ac_body = ac_body.child(overrides_col);
+        children.push(overrides_col);
     }
 
     // PiP Auto-Compact segmented control
@@ -137,34 +149,35 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
                 },
             ));
         }
-        ac_body = ac_body.child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(10.0)
-                .flex_wrap()
-                .child(
-                    col()
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(text("PiP Auto-Compact").font(k.ty.ui_medium).color(t.text))
-                        .child(
-                            text("Context threshold for the PiP assistant.")
-                                .font(k.ty.small)
-                                .color(t.muted),
-                        ),
-                )
-                .child(pip_seg),
-        );
+        children.push(settings_segment_row(
+            "settings-pip-ac-row",
+            "PiP Auto-Compact",
+            Some("Context threshold for the PiP assistant."),
+            true,
+            pip_seg,
+            k,
+            t,
+        ));
     }
 
-    Some(section_card(
-        &icons::COMPACT,
-        "Auto-Compact",
-        "Keep long sessions responsive by compacting before the full context window.",
-        ac_body,
-        k,
-        t,
-    ))
+    Some(
+        col()
+            .key("settings-ac-section")
+            .w_full()
+            .min_w(0.0)
+            .gap(10.0)
+            .child(settings_group_heading(
+                "settings-ac-heading",
+                "AUTO-COMPACT",
+                Some("Compacts before the full context window"),
+                None,
+                k,
+                t,
+            ))
+            .child(settings_hairline_card(
+                "settings-ac-card",
+                children,
+                t,
+            )),
+    )
 }

@@ -47,15 +47,15 @@ pub(super) fn render_composer_items_section(s: &DesktopState, k: &Kit, t: &Pocke
         .child(
             text("MESSAGE BOX BUTTONS")
                 .key("appearance-composer-heading")
-                .font(k.ty.small_medium)
-                .color(t.faint),
+                .font(k.ty.ui_medium)
+                .color(t.muted),
         );
 
     if changed {
         let reset_body = row()
             .key("appearance-composer-reset")
             .min_w(24.0)
-            .min_h(26.0)
+            .min_h(38.0)
             .px(10.0)
             .py(4.0)
             .items_center()
@@ -64,7 +64,7 @@ pub(super) fn render_composer_items_section(s: &DesktopState, k: &Kit, t: &Pocke
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
-            .child(text("Reset").font(k.ty.small_medium).color(t.text));
+            .child(text("Reset").font(k.ty.ui_medium).color(t.text));
         header = header.child(sheet_button(
             reset_body,
             "Reset message box buttons",
@@ -77,7 +77,7 @@ pub(super) fn render_composer_items_section(s: &DesktopState, k: &Kit, t: &Pocke
         ));
     }
 
-    let mut list = col().w_full().min_w(0.0).gap(6.0);
+    let mut list = col().w_full().min_w(0.0).gap(12.0);
     for entry in &entries {
         let movable_pos = movable.iter().position(|id| id == &entry.item.id);
         list = list.child(render_composer_row(entry, movable_pos, movable.len(), k, t));
@@ -87,8 +87,8 @@ pub(super) fn render_composer_items_section(s: &DesktopState, k: &Kit, t: &Pocke
         .key("appearance-composer-section")
         .w_full()
         .min_w(0.0)
-        .gap(10.0)
-        .pt(4.0)
+        .gap(12.0)
+        .pt(16.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
         .child(header)
         .child(list)
@@ -115,23 +115,23 @@ fn render_composer_row(
             .map(|ext| format!("From {}", ext.module))
     };
 
-    let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(4.0).child(
         text(label.clone())
-            .font(k.ty.ui_medium)
+            .font(k.ty.body_medium)
             .color(t.text)
             .flow(),
     );
     if let Some(note) = note {
-        text_col = text_col.child(text(note).font(k.ty.small).color(t.muted).flow());
+        text_col = text_col.child(text(note).font(k.ty.ui).color(t.muted).flow());
     }
 
     let mut line = row()
         .key(format!("appearance-composer-row-{slug}"))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(7.0)
-        .gap(10.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(12.0)
         .items_center()
         .radius(t.r_card)
         .fill(t.card)
@@ -209,7 +209,7 @@ fn move_arrow_button(
 ) -> El {
     let mut body = row()
         .key(key)
-        .size(26.0, 26.0)
+        .size(36.0, 36.0)
         .center()
         .radius(t.r_control)
         .fill(t.well)
@@ -248,7 +248,7 @@ fn composer_switch(
 
     let hit = row()
         .key(key)
-        .size(40.0, 26.0)
+        .size(44.0, 40.0)
         .center()
         .radius(t.r_pill)
         .hover_fill(k.c.hover)

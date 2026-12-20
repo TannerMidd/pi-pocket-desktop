@@ -531,6 +531,9 @@ pub struct RoomState {
     // ── end of panels.files_browser lane header ──
     /// Optional 1-based line number to scroll to and mark in the file viewer (X-58).
     pub selected_file_line: Option<u32>,
+    /// Reads run in parallel. Only the latest request can replace this preview.
+    pub file_view_request: Option<u64>,
+    pub file_view_error: Option<String>,
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──
@@ -878,7 +881,7 @@ pub struct AppState {
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
-    /// Per-device OS notification settings (`LocalPrefs::notify`, P-165).
+    /// Per-device notification settings (`LocalPrefs::notify`).
     pub notify_prefs: crate::prefs::NotifyPrefs,
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
@@ -1899,6 +1902,7 @@ pub enum AppAction {
     ViewFile {
         id: ConversationId,
         path: String,
+        request_id: u64,
     },
     LoadBrowser(ConversationId),
     BrowserAction {
@@ -2337,7 +2341,7 @@ impl std::fmt::Debug for AppAction {
                 .field("is_new", is_new)
                 .finish(),
             Self::LoadFiles(id) => f.debug_tuple("LoadFiles").field(id).finish(),
-            Self::ViewFile { id, path } => f
+            Self::ViewFile { id, path, .. } => f
                 .debug_struct("ViewFile")
                 .field("id", id)
                 .field("path", path)

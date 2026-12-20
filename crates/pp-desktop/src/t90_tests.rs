@@ -161,13 +161,7 @@ impl Rig {
 struct DefaultModelPickerReset;
 impl DefaultModelPickerReset {
     fn new() -> Self {
-        crate::ui::sheets_settings::set_default_model_picker_open(false);
         Self
-    }
-}
-impl Drop for DefaultModelPickerReset {
-    fn drop(&mut self) {
-        crate::ui::sheets_settings::set_default_model_picker_open(false);
     }
 }
 
@@ -415,14 +409,14 @@ fn default_model_picker_from_settings_without_workspace_focus() {
 
     // Open Settings with nothing focused (like a non-focusable opener / shortcut with no focus).
     rig.rt.update(|s, _| {
-        s.app.active_modal = Some(ActiveModal::Settings);
+        s.open_settings_section(crate::app_state::SettingsSection::Models);
     });
     rig.frames(4);
     assert_eq!(rig.rt.state.app.active_modal, Some(ActiveModal::Settings));
 
-    // Open the Default Model picker from inside Settings via its Choose… button, then close it.
+    // Open the inline Default Model picker from inside Settings via its Choose… button.
     for _ in 0..16 {
-        let body = crate::text_flow::check::rect_of(&rig.rt, "settings-modal-scroll");
+        let body = crate::text_flow::check::rect_of(&rig.rt, "settings-workspace-scroll");
         let target = crate::text_flow::check::rect_of(&rig.rt, "settings-default-model-picker");
         if target[1] >= body[1] && target[1] + target[3] <= body[1] + body[3] {
             break;
@@ -432,18 +426,22 @@ fn default_model_picker_from_settings_without_workspace_focus() {
     }
     rig.click("settings-default-model-picker");
     assert!(
-        rig.live("settings-default-model-modal-panel").is_some(),
-        "X-202: default-model picker must open"
+        rig.live("settings-default-model-drawer").is_some(),
+        "X-202: default-model picker must open inline"
+    );
+    assert!(
+        rig.live("settings-default-model-modal-panel").is_none(),
+        "X-202: default-model picker must not open a nested modal"
     );
     rig.key(Key::Escape);
     assert!(
-        rig.live("settings-default-model-modal-panel").is_none(),
-        "X-202: Escape must close the default-model picker"
+        rig.live("settings-default-model-drawer").is_none(),
+        "X-202: Escape must close the inline default-model picker"
     );
     assert_eq!(
         rig.rt.state.app.active_modal,
         Some(ActiveModal::Settings),
-        "X-202: Server Settings must stay open under the closed picker"
+        "X-202: Settings workspace must stay open under the closed picker"
     );
     assert_eq!(
         rig.focus().as_deref(),
@@ -454,7 +452,7 @@ fn default_model_picker_from_settings_without_workspace_focus() {
     // Closing Settings itself must still return focus to the composer (workspace_had_focus must
     // not have been corrupted when the inner picker closed).
     rig.key(Key::Escape);
-    assert!(rig.no_dialog(), "X-202: second Escape closes Server Settings");
+    assert!(rig.no_dialog(), "X-202: second Escape closes Settings");
     assert!(
         rig.rt.state.composer_edit.focused,
         "X-202: closing Settings after the picker must return focus to composer; focus = {:?}",
@@ -476,13 +474,17 @@ fn default_model_picker_opened_directly_without_focus_returns_to_composer() {
     });
     rig.frames(4);
     assert!(
-        rig.live("settings-default-model-modal-panel").is_some(),
-        "X-202: default-model action opens the picker"
+        rig.live("settings-workspace-panel").is_some(),
+        "X-202: default-model action opens the Settings workspace"
+    );
+    assert!(
+        rig.live("settings-default-model-drawer").is_some(),
+        "X-202: default-model action opens the inline picker"
     );
 
-    // Close both layers (e.g. closing Settings while picker is open).
+    // Close the workspace directly.
     rig.rt.update(|s, _| {
-        crate::ui::sheets_settings::set_default_model_picker_open(false);
+        s.reset_settings_workspace_after_close();
         s.app.active_modal = None;
     });
     rig.frames(6);
@@ -506,16 +508,16 @@ fn default_model_picker_opened_directly_two_escapes_returns_to_composer() {
     });
     rig.frames(4);
     assert!(
-        rig.live("settings-default-model-modal-panel").is_some(),
-        "X-202: default-model action opens the picker"
+        rig.live("settings-default-model-drawer").is_some(),
+        "X-202: default-model action opens the inline picker"
     );
 
-    // First Escape closes the inner picker while Server Settings stays open.
+    // First Escape closes the inline picker while the Settings workspace stays open.
     rig.key(Key::Escape);
-    assert!(rig.live("settings-default-model-modal-panel").is_none());
+    assert!(rig.live("settings-default-model-drawer").is_none());
     assert_eq!(rig.rt.state.app.active_modal, Some(ActiveModal::Settings));
 
-    // Second Escape closes Server Settings and returns focus to the composer.
+    // Second Escape closes Settings and returns focus to the composer.
     rig.key(Key::Escape);
     assert!(rig.no_dialog());
     assert!(

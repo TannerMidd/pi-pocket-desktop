@@ -4,10 +4,13 @@ use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::icons;
+use crate::ui::{icons, motion};
 
-use super::widgets::{modal_shell, modal_header, metric_tile, progress_bar, badge_pill, primary_icon_btn, secondary_btn, secondary_icon_btn, format_tokens};
 use super::auto_compact::render_active_model_auto_compact_box;
+use super::widgets::{
+    badge_pill, close_modal, format_tokens, metric_tile, modal_header, modal_shell,
+    primary_icon_btn, progress_bar, secondary_btn, secondary_icon_btn, sheet_button,
+};
 
 // ---------------------------------------------------------------------------
 // 1. Enhanced Context & Auto-Compact Modal
@@ -68,9 +71,9 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
         let usage_box = col()
             .w_full()
             .min_w(0.0)
-            .padding(13.0)
-            .gap(8.0)
-            .radius(10.0)
+            .padding(18.0)
+            .gap(12.0)
+            .radius(t.r_card)
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .child(
@@ -78,11 +81,11 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(8.0)
-                    .child(text("Context Window").font(k.ty.small_medium).color(t.muted))
+                    .gap(10.0)
+                    .child(text("Context Window").font(k.ty.ui_medium).color(t.text))
                     .child(summary_right),
             )
-            .child(progress_bar(frac, 8.0, bar_color, &t));
+            .child(progress_bar(frac, 10.0, bar_color, &t));
 
         let cache_str = room
             .stats
@@ -108,7 +111,7 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
 
         let metrics = row()
             .w_full()
-            .gap(8.0)
+            .gap(12.0)
             .child(metric_tile("Cache Hit Rate", &cache_str, t.ok, k, &t))
             .child(metric_tile("Spend", &spend_str, t.text, k, &t))
             .child(metric_tile("Throughput", &speed_str, t.link, k, &t));
@@ -135,7 +138,7 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
 
         let primary_actions = row()
             .w_full()
-            .gap(8.0)
+            .gap(10.0)
             .flex_wrap()
             .items_center()
             .child(primary_icon_btn(
@@ -171,7 +174,7 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
 
         let secondary_actions = row()
             .w_full()
-            .gap(8.0)
+            .gap(10.0)
             .flex_wrap()
             .items_center()
             .justify_between()
@@ -201,8 +204,9 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
         col()
             .w_full()
             .min_w(0.0)
-            .padding(16.0)
-            .gap(12.0)
+            .px(28.0)
+            .py(24.0)
+            .gap(18.0)
             .child(usage_box)
             .child(metrics)
             .children(auto_compact_card)
@@ -212,13 +216,14 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
         col()
             .w_full()
             .min_w(0.0)
-            .padding(24.0)
-            .gap(12.0)
+            .px(28.0)
+            .py(32.0)
+            .gap(16.0)
             .items_center()
             .child(
                 col().w_full().min_w(0.0).items_center().child(
                     text("Open a session to inspect context window usage, spend, and per-model auto-compact thresholds.")
-                        .font(k.ty.small)
+                        .font(k.ty.ui)
                         .color(t.muted)
                         .wrap(),
                 ),
@@ -239,19 +244,52 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
     let scroll_body = col()
         .key("ctx-enhanced-scroll")
         .w_full()
-        .max_h(560.0)
+        .min_w(0.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body)
         .pocket_scroll_bar(k);
 
+    let done_btn = sheet_button(
+        row()
+            .key("ctx-enhanced-done")
+            .min_h(38.0)
+            .px(16.0)
+            .py(8.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .motion(motion::control())
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed)
+            .child(text("Done").font(k.ty.ui_medium).color(t.text)),
+        "Done",
+        false,
+        k,
+        close_modal,
+    );
+
+    let footer = row()
+        .key("ctx-enhanced-footer")
+        .w_full()
+        .min_w(0.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
+        .items_center()
+        .justify_end()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(done_btn);
+
     let card = col()
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
         .child(header)
-        .child(scroll_body);
-    modal_shell("ctx-enhanced", 580.0, 640.0, &t, card)
+        .child(scroll_body)
+        .child(footer);
+    modal_shell("ctx-enhanced", 680.0, 760.0, &t, card)
 }
 

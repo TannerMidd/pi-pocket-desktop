@@ -336,6 +336,8 @@ fn render_pip_model_picker(
         .key("pip-model-picker")
         .w_full()
         .min_w(0.0)
+        .shrink()
+        .min_h(0.0)
         .px(10.0)
         .py(8.0)
         .gap(8.0)
@@ -540,6 +542,8 @@ fn render_pip_model_picker(
         .w_full()
         .min_w(0.0)
         .max_h(190.0)
+        .shrink()
+        .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list_col)
         .pocket_scroll_bar(k);
@@ -1188,7 +1192,12 @@ fn render_pip_panel(
     let model_disabled = pip_busy || pip_compacting;
 
     // Conversation feed from `s.app.pip_room` (bounded scroll)
-    let mut feed_inner = col().w_full().min_w(0.0).padding(10.0).gap(10.0);
+    let inset = if float_layout.is_some_and(|layout| layout.width >= 400.0) {
+        24.0
+    } else {
+        10.0
+    };
+    let mut feed_inner = col().w_full().min_w(0.0).padding(inset).gap(14.0);
     if let Some(room) = pip_room {
         if entries.is_empty() && room.live_blocks.is_empty() {
             feed_inner = feed_inner.child(
@@ -1251,6 +1260,7 @@ fn render_pip_panel(
         .w_full()
         .min_w(0.0)
         .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
         .child(feed_inner)
@@ -1283,6 +1293,7 @@ fn render_pip_panel(
     let mut pip_input_builder = TextInput::new(&s.pip_edit)
         .placeholder(pip_placeholder)
         .width(None)
+        .height(40.0)
         .on_edit(|st: &mut DesktopState| &mut st.pip_edit)
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
             submit_pip_prompt(st);
@@ -1306,7 +1317,8 @@ fn render_pip_panel(
         .key("pip-composer")
         .w_full()
         .min_w(0.0)
-        .padding(10.0)
+        .px(inset)
+        .py(12.0)
         .gap(8.0)
         .items_center()
         .fill(t.card)
@@ -1419,6 +1431,15 @@ fn render_pip_panel(
 
     if let Some(strip) = crate::ui::composer::render_pip_quote_strip(s, k, &t) {
         root = root.child(strip);
+    }
+
+    if s.is_dictating_pip() {
+        root = root.child(
+            crate::ui::waveform::render(s, k)
+                .key("pip-dictation-hint")
+                .px(10.0)
+                .pb(6.0),
+        );
     }
 
     root.child(composer)
@@ -1979,6 +2000,53 @@ mod tests {
     }
 
     #[test]
+    fn pip_waveform_follows_only_the_listening_composer() {
+        use crate::app_state::DictationTarget;
+        use crate::text_flow::check::rect_of;
+
+        for floating in [false, true] {
+            let (mut st, _rx) = pip_state();
+            let mut status = pp_protocol::types::HushStatus::default();
+            status.model.state = "ready".into();
+            st.on_hush_status_loaded(status);
+            if floating {
+                st.app.inspector = InspectorTab::None;
+                st.open_pip_floating();
+            }
+            let mut rt = run(st, VIEW);
+            let check = |rt: &Runtime<DesktopState>, session: bool, pip: bool| {
+                assert!(has_key(rt, "composer-card") && has_key(rt, "pip-composer"));
+                assert_eq!(has_key(rt, "composer-dictation-hint"), session);
+                assert_eq!(has_key(rt, "pip-dictation-hint"), pip);
+                let count = rt
+                    .elements()
+                    .iter()
+                    .filter(|e| !e.exiting && e.key.as_deref() == Some("dictation-waveform"))
+                    .count();
+                assert_eq!(count, usize::from(session || pip));
+            };
+            check(&rt, false, false);
+            rt.update(|s, _| assert!(s.start_dictation(DictationTarget::Session(SESSION_ID))));
+            settle(&mut rt, 2.0);
+            check(&rt, true, false);
+
+            rt.try_click("pip-mic-btn").unwrap();
+            settle(&mut rt, 2.5);
+            assert!(rt.state.is_dictating_pip());
+            check(&rt, false, true);
+            let hint = rect_of(&rt, "pip-dictation-hint");
+            let composer = rect_of(&rt, "pip-composer");
+            assert!((hint[1] + hint[3] - composer[1]).abs() < 1.0);
+            assert_no_horizontal_overflow(&rt, "pip-dictation-hint", "PiP listening");
+
+            rt.try_click("pip-mic-btn").unwrap();
+            settle(&mut rt, 3.0);
+            assert!(!rt.state.dictation.is_listening());
+            check(&rt, false, false);
+        }
+    }
+
+    #[test]
     fn pip_follows_streaming_text_only_while_pinned() {
         const FEED: &str = "pip-feed-scroll";
         for floating in [false, true] {
@@ -2197,7 +2265,7 @@ mod tests {
         assert!(
             cmds.iter().any(|c| matches!(
                 c,
-                BackendCommand::App(AppAction::ViewFile { id, path })
+                BackendCommand::App(AppAction::ViewFile { id, path, .. })
                     if *id == PIP_ID && path == "src/app.ts"
             )),
             "clicking file link in PiP reply must dispatch ViewFile for PiP, got: {cmds:?}"

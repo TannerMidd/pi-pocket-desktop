@@ -351,6 +351,11 @@ pub enum BackendCommand {
         person: String,
         budget: Option<f64>,
     },
+    LoadCodexUsage {
+        connection: String,
+        request_id: uuid::Uuid,
+        fresh: bool,
+    },
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
@@ -1116,6 +1121,7 @@ impl BackendCommand {
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
             Self::SetPersonBudget { .. } => false,
+            Self::LoadCodexUsage { .. } => true,
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
@@ -1609,6 +1615,10 @@ pub enum BackendEvent {
     UsageRefreshFailed {
         error: String,
     },
+    CodexUsageLoaded {
+        request_id: uuid::Uuid,
+        result: Result<pp_protocol::types::CodexUsage, &'static str>,
+    },
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
@@ -2049,6 +2059,10 @@ pub enum BackendEvent {
     /// The dictation session closed and released its microphone (P-148).
     DictationEnded {
         session_id: u64,
+    },
+    DictationWaveform {
+        session_id: u64,
+        waveform: crate::dictation::Waveform,
     },
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.

@@ -1,17 +1,14 @@
 use std::collections::BTreeMap;
 
 use pp_protocol::types::ConversationId;
-use rune::{
-    Cursor, El, ScrollSpec, TextEdit, Tx, col,
-    el, row, text,
-};
+use rune::{Cursor, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
@@ -88,6 +85,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
     let input = TextInput::new(edit_ref)
         .placeholder("Type a new tag name…")
         .width(None)
+        .height(40.0)
         .autofocus()
         .on_edit(move |st: &mut DesktopState| {
             st.surface_text_edits
@@ -105,7 +103,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
         .build(k)
         .key("edit-tags-input");
 
-    let mut body = col().w_full().padding(16.0).gap(14.0).child(
+    let mut body = super::sections().child(
         row()
             .w_full()
             .gap(8.0)
@@ -135,7 +133,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
             let rm_label = format!("Take off {tag}");
             let rm_visual = el()
                 .key(format!("rm-tag-{tag}"))
-                .size(24.0, 24.0)
+                .size(36.0, 36.0)
                 .center()
                 .radius(t.r_pill)
                 .hover_group()
@@ -179,7 +177,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.45))
                     .child(icons::svg(&icons::TAG, 11.0, t.brand).a11y_hidden())
-                    .child(text(tag).font(k.ty.small_medium).color(t.brand).truncate())
+                    .child(text(tag).font(k.ty.ui_medium).color(t.brand).truncate())
                     .child(rm_btn),
             );
         }
@@ -188,7 +186,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
         col()
             .w_full()
             .gap(6.0)
-            .child(text("CURRENT TAGS").font(k.ty.small_medium).color(t.faint))
+            .child(text("CURRENT TAGS").font(k.ty.ui_medium).color(t.muted))
             .child(cur_row),
     );
 
@@ -206,7 +204,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
                 .key(format!("vocab-tag-{tag}"))
                 .fluid()
                 .min_w(24.0)
-                .min_h(24.0)
+                .min_h(38.0)
                 .px(9.0)
                 .py(4.0)
                 .gap(4.5)
@@ -216,7 +214,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
                 .border(1.0, t.hair)
                 .hover_fill(k.c.hover)
                 .child(icons::svg(&icons::PLUS, 11.0, t.muted).a11y_hidden())
-                .child(text(tag).font(k.ty.small_medium).color(t.text).truncate());
+                .child(text(tag).font(k.ty.ui_medium).color(t.text).truncate());
             let vocab_btn = headless::Button::new(kit_focus_ring(
                 vocab_visual.cursor(Cursor::Pointer).hit(),
                 k,
@@ -244,42 +242,32 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
                 .gap(6.0)
                 .child(
                     text("EXISTING TAGS (CLICK TO ADD)")
-                        .font(k.ty.small_medium)
-                        .color(t.faint),
+                        .font(k.ty.ui_medium)
+                        .color(t.muted),
                 )
                 .child(vocab_row),
         );
     }
 
-    let footer = row()
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .justify_end()
-        .fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-        .child(icon_primary_button(&icons::CHECK, "Done", k, t, close_parity_overlay));
+    let footer = super::action_footer(t).child(icon_primary_button(
+        &icons::CHECK,
+        "Done",
+        k,
+        t,
+        close_parity_overlay,
+    ));
 
     let card = col()
         .w_full()
         .child(header)
-        .child(
-            col()
-                .key("edit-tags-scroll")
-                .w_full()
-                .h(340.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body)
-                .pocket_scroll_bar(k),
-        )
+        .child(super::scroll_body("edit-tags-scroll", 430.0, body, k))
         .child(footer);
 
     push_modal(
         overlays,
         "edit-tags",
-        520.0,
-        520.0,
+        640.0,
+        640.0,
         false,
         t,
         card,
@@ -329,7 +317,7 @@ pub(super) fn push_filter_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         k,
     );
 
-    let mut list_inner = col().w_full().padding(14.0).gap(6.0);
+    let mut list_inner = super::sections();
     if counts.is_empty() {
         list_inner = list_inner.child(empty_state_box(
             "No session tags yet",
@@ -341,50 +329,51 @@ pub(super) fn push_filter_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         for (tag, count) in counts {
             let active = s.app.tag_filter.contains(&tag);
             let tag_toggle = tag.clone();
-            list_inner = list_inner.child(
+            let count_desc = if count == 1 {
+                "1 session".to_string()
+            } else {
+                format!("{count} sessions")
+            };
+            list_inner = list_inner.child(sheet_toggle(
                 row()
                     .key(format!("filter-tag-{tag}"))
                     .w_full()
-                    .px(10.0)
-                    .py(8.0)
+                    .min_h(44.0)
+                    .px(16.0)
+                    .py(12.0)
                     .gap(10.0)
                     .items_center()
                     .radius(t.r_row)
                     .fill(if active { t.brand_soft } else { t.card })
                     .border(1.0, if active { t.brand.alpha(0.45) } else { t.hair })
                     .hover_fill(if active { t.brand_soft } else { k.c.hover })
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        if let Some(pos) = st.app.tag_filter.iter().position(|x| x == &tag_toggle) {
-                            st.app.tag_filter.remove(pos);
-                        } else {
-                            st.app.tag_filter.push(tag_toggle.clone());
-                        }
-                        st.save_prefs();
-                    })
                     .child(checkbox_box(active, k, t))
                     .child(
                         text(&tag)
-                            .font(k.ty.ui_medium)
+                            .font(k.ty.body_medium)
                             .color(if active { t.brand } else { t.text })
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate(),
                     )
-                    .child(badge_pill(&count.to_string(), t.muted, t.well, k, t)),
-            );
+                    .child(badge_pill(&count.to_string(), t.muted, t.well, k, t).a11y_hidden()),
+                tag.clone(),
+                Some(&count_desc),
+                active,
+                k,
+                move |st: &mut DesktopState| {
+                    if let Some(pos) = st.app.tag_filter.iter().position(|x| x == &tag_toggle) {
+                        st.app.tag_filter.remove(pos);
+                    } else {
+                        st.app.tag_filter.push(tag_toggle.clone());
+                    }
+                    st.save_prefs();
+                },
+            ));
         }
     }
 
-    let footer = row()
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .justify_between()
-        .items_center()
-        .fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+    let footer = super::action_footer(t)
         .child(icon_secondary_button(&icons::CLOSE, "Clear all", k, t, |st| {
             st.app.tag_filter.clear();
             st.save_prefs();
@@ -394,23 +383,19 @@ pub(super) fn push_filter_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     let card = col()
         .w_full()
         .child(header)
-        .child(
-            col()
-                .key("filter-tags-scroll")
-                .w_full()
-                .h(340.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(list_inner)
-                .pocket_scroll_bar(k),
-        )
+        .child(super::scroll_body(
+            "filter-tags-scroll",
+            450.0,
+            list_inner,
+            k,
+        ))
         .child(footer);
 
     push_modal(
         overlays,
         "filter-tags",
-        480.0,
-        520.0,
+        640.0,
+        640.0,
         false,
         t,
         card,

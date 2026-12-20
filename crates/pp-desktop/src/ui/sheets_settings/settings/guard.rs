@@ -1,6 +1,6 @@
 use pp_protocol::types::GuardDisplayState;
 use pp_state::AppAction;
-use rune::{El, col, row, text};
+use rune::{El, col};
 use rune_kit::Kit;
 use serde_json::Value;
 
@@ -8,7 +8,10 @@ use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
-use super::super::widgets::{badge_pill_icon, section_card, segment_item, segmented_container};
+use super::super::widgets::{
+    badge_pill_icon, segment_item, segmented_container, settings_group_heading,
+    settings_hairline_card, settings_segment_row,
+};
 
 // --- Section 2: Lancet Guard & Approvals ---
 
@@ -68,38 +71,32 @@ pub(super) fn render_guard(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         ),
     };
 
-    let guard_body = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(10.0)
-                .flex_wrap()
-                .child(
-                    col()
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(text("Approval Rule").font(k.ty.ui_medium).color(t.text))
-                        .child(
-                            text("Who may approve gated tool requests.")
-                                .font(k.ty.small)
-                                .color(t.muted),
-                        ),
-                )
-                .child(approval_seg),
-        )
-        .child(row().w_full().items_center().gap(8.0).child(guard_badge));
-
-    section_card(
-        &icons::SHIELD,
-        "Lancet Guard & Approvals",
-        "Control approval sign-off rules for protected actions.",
-        guard_body,
+    let approval_row = settings_segment_row(
+        "settings-approval-rule-row",
+        "Approval Rule",
+        Some("Who may approve gated tool requests."),
+        true,
+        approval_seg,
         k,
         t,
-    )
+    );
+
+    col()
+        .key("settings-guard-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(settings_group_heading(
+            "settings-guard-heading",
+            "LANCET GUARD & APPROVALS",
+            None,
+            Some(guard_badge),
+            k,
+            t,
+        ))
+        .child(settings_hairline_card(
+            "settings-guard-card",
+            vec![approval_row],
+            t,
+        ))
 }

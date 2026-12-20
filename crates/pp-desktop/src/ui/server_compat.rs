@@ -891,12 +891,19 @@ mod tests {
     #[inline(never)]
     fn settings_controls_at(version: &str) -> (bool, bool, bool) {
         let mut s = connected_owner_with_room(version);
-        s.app.active_modal = Some(pp_state::ActiveModal::Settings);
+        s.open_settings_section(crate::app_state::SettingsSection::Models);
+        let rt = run_frames(s);
+        let auto_compact = has_key(&rt, "settings-ac-save");
+        let classifier = has_key(&rt, "settings-clf-none");
+        drop(rt);
+
+        let mut s = connected_owner_with_room(version);
+        s.open_settings_section(crate::app_state::SettingsSection::Runtime);
         let rt = run_frames(s);
         (
             has_key(&rt, "settings-wt-enabled"),
-            has_key(&rt, "settings-ac-save"),
-            has_key(&rt, "settings-clf-none"),
+            auto_compact,
+            classifier,
         )
     }
 

@@ -7,8 +7,7 @@
 //! [`NotifyCenter`], which keeps track of what it posted so the app can take it back.
 //!
 //! `main.rs` installs the system's notifier and hears focus; `app_state/notices.rs` runs every
-//! `embedder-notify` event through [`NotifyCenter`] before the reducer makes its notice, so the
-//! notice in the app and the OS notification follow one rule ([`notify_verdict`], L-018).
+//! `embedder-notify` event through [`NotifyCenter`] before applying the in-app completion switch.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -54,7 +53,7 @@ pub enum NotifyKind {
     /// "Pi needs you": a card waits for a person (`surface-<conversation>-<card>`). The server
     /// sends it under the person's "Approvals" setting.
     Card,
-    /// "Pi finished" or "Pi stopped with an error" (`done-<conversation>`).
+    /// A run ended, including failures and classified outcomes (`done-<conversation>`).
     Done,
     /// "<name> mentioned you" in a session chat (`chat-<conversation>`).
     Mention,
@@ -300,6 +299,31 @@ fn conversation_from_tag(kind: NotifyKind, tag: &str) -> Option<ConversationId> 
     rest.parse().ok()
 }
 
+/// `alerts.ts` sends no outcome field. Only the first label in `label · session title`
+/// identifies a routine completion. Failures, blockers and input requests also use `done-`.
+pub(crate) fn is_informational_completion(event: &EmbedderNotifyEvent) -> bool {
+    if event.urgency != "normal" || event.approval.is_some() {
+        return false;
+    }
+    let Some(cid) = conversation_from_tag(NotifyKind::Done, &event.tag) else {
+        return false;
+    };
+    let Some((label, title)) = event.title.split_once(" · ") else {
+        return false;
+    };
+    if title.trim().is_empty() {
+        return false;
+    }
+    match ClickTarget::from_url(&event.url) {
+        ClickTarget::Session { id, chat: false } if id == cid => {
+            matches!(label, "Pi finished" | "Completed" | "Outcome unclear")
+        }
+        // PiP sends only its title when the classifier did not supply a label.
+        ClickTarget::Pip => matches!(label, "Completed" | "Outcome unclear"),
+        _ => false,
+    }
+}
+
 /// Why an event posts or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -317,8 +341,7 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// Whether the event is news: it shows as a notice in the app. Only an archived session, an
-    /// event from before the connect, or an empty one does not (L-018).
+    /// Whether the event is eligible for an in-app notice before the completion switch.
     pub fn is_news(self) -> bool {
         !matches!(self, Self::Archived | Self::Stale | Self::Empty)
     }

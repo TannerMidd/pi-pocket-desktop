@@ -1,47 +1,49 @@
-use std::cell::Cell;
-use std::rc::Rc;
-
 use pp_protocol::types::{DefaultModelSpec, ModelSummary};
 use pp_state::AppAction;
-use rune::{Color, El, ScrollSpec, col, row, text};
+use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use serde_json::{Value, json};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::{icons, modal};
+use crate::ui::icons;
 
 use super::super::widgets::{
-    badge_pill, choice_pill, compact_icon_btn, danger_icon_btn, format_tokens, primary_btn,
-    secondary_icon_btn, section_card, sheet_toggle,
+    badge_pill, choice_pill, compact_icon_btn, danger_icon_btn, format_tokens, sheet_toggle_inset,
 };
 
 const DEFAULT_THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
 
-thread_local! {
-    /// Whether the Server Settings "Default model" picker ("for default" mode) is open.
-    static DEFAULT_MODEL_PICKER_OPEN: Cell<bool> = const { Cell::new(false) };
-    static DEFAULT_MODEL_PICKER_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+pub(crate) fn apply_default_model(
+    st: &mut DesktopState,
+    provider: String,
+    model_id: String,
+    thinking_level: String,
+) {
+    st.app.server_meta.default_model = Some(DefaultModelSpec {
+        provider: provider.clone(),
+        model_id: model_id.clone(),
+        thinking_level: Some(thinking_level.clone()),
+    });
+    st.dispatch(AppAction::UpdateServerSetting {
+        key: "defaultModel".to_string(),
+        value: json!({
+            "provider": provider,
+            "modelId": model_id,
+            "thinkingLevel": thinking_level,
+        }),
+    });
 }
 
-pub(super) fn is_default_model_picker_open() -> bool {
-    DEFAULT_MODEL_PICKER_GEN.with(rune::memo::track_generation);
-    DEFAULT_MODEL_PICKER_OPEN.get()
+fn clear_default_model(st: &mut DesktopState) {
+    st.app.server_meta.default_model = None;
+    st.dispatch(AppAction::UpdateServerSetting {
+        key: "defaultModel".to_string(),
+        value: Value::Null,
+    });
 }
 
-pub(crate) fn set_default_model_picker_open(open: bool) {
-    if DEFAULT_MODEL_PICKER_OPEN.replace(open) != open {
-        DEFAULT_MODEL_PICKER_GEN.with(|g| g.set(g.get().wrapping_add(1)));
-    }
-}
-
-fn close_default_model_picker(st: &mut DesktopState) {
-    set_default_model_picker_open(false);
-    st.model_filter_edit.clear();
-}
-
-/// Formats `server.defaultModel` to match `web/sheets/model.js:33-49` and `web/sheets/menu.js:864-865`.
 fn default_model_label(chosen: Option<&DefaultModelSpec>, models: &[ModelSummary]) -> String {
     let Some(spec) = chosen else {
         return "project, last picked, then Pi global".to_string();
@@ -101,101 +103,6 @@ fn pick_thinking_level_for_model(model: &ModelSummary, preferred: Option<&str>) 
         .unwrap_or_else(|| "off".to_string())
 }
 
-pub(crate) fn apply_default_model(
-    st: &mut DesktopState,
-    provider: String,
-    model_id: String,
-    thinking_level: String,
-) {
-    st.app.server_meta.default_model = Some(DefaultModelSpec {
-        provider: provider.clone(),
-        model_id: model_id.clone(),
-        thinking_level: Some(thinking_level.clone()),
-    });
-    st.dispatch(AppAction::UpdateServerSetting {
-        key: "defaultModel".to_string(),
-        value: json!({
-            "provider": provider,
-            "modelId": model_id,
-            "thinkingLevel": thinking_level,
-        }),
-    });
-}
-
-fn clear_default_model(st: &mut DesktopState) {
-    st.app.server_meta.default_model = None;
-    st.dispatch(AppAction::UpdateServerSetting {
-        key: "defaultModel".to_string(),
-        value: Value::Null,
-    });
-}
-
-// --- Section 5: Default Model ---
-
-pub(super) fn render_default_model(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
-    let has_default_model = s.app.server_meta.default_model.is_some();
-    let default_model_desc =
-        default_model_label(s.app.server_meta.default_model.as_ref(), &s.app.models);
-
-    let mut dm_actions = row().gap(8.0).items_center().child(secondary_icon_btn(
-        "settings-default-model-picker",
-        &icons::CPU,
-        13.0,
-        "Choose…",
-        k,
-        t,
-        |st: &mut DesktopState| {
-            st.model_filter_edit.clear();
-            set_default_model_picker_open(true);
-        },
-    ));
-    if has_default_model {
-        dm_actions = dm_actions.child(danger_icon_btn(
-            "settings-default-model-clear",
-            &icons::TRASH,
-            13.0,
-            "Clear default",
-            k,
-            t,
-            clear_default_model,
-        ));
-    }
-
-    let dm_body = row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(10.0)
-        .flex_wrap()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text("Current Default").font(k.ty.small_medium).color(t.muted))
-                .child(
-                    text(default_model_desc)
-                        .font(if has_default_model {
-                            k.ty.ui_medium
-                        } else {
-                            k.ty.small
-                        })
-                        .color(if has_default_model { t.text } else { t.muted })
-                        .truncate(),
-                ),
-        )
-        .child(dm_actions);
-
-    section_card(
-        &icons::CPU,
-        "Default Model",
-        "Model assigned to newly created sessions.",
-        dm_body,
-        k,
-        t,
-    )
-}
-
 fn matches_model_query(model: &ModelSummary, query: &str) -> bool {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -208,7 +115,147 @@ fn matches_model_query(model: &ModelSummary, query: &str) -> bool {
         .all(|word| haystack.contains(word))
 }
 
-pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+// --- Section 5: Default Model (inline disclosure inside the Settings workspace) ---
+
+fn close_default_model_picker(st: &mut DesktopState, tx: &mut rune::Tx) {
+    st.settings_ws.default_model_open = false;
+    st.settings_ws.default_model_filter.clear();
+    tx.focus("settings-default-model-picker", true);
+    tx.scroll_into_view_in("settings-workspace-scroll", "settings-default-model-picker");
+}
+
+fn toggle_default_model_picker(st: &mut DesktopState, tx: &mut rune::Tx) {
+    if st.settings_ws.default_model_open {
+        close_default_model_picker(st, tx);
+    } else {
+        st.settings_ws.default_model_open = true;
+        st.settings_ws.default_model_filter.clear();
+        tx.focus("settings-default-model-filter", true);
+        tx.instant();
+        tx.scroll_center_unless_visible_in(
+            "settings-workspace-scroll",
+            "settings-default-model-controls",
+        );
+    }
+}
+
+pub(super) fn render_default_model(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let has_default_model = s.app.server_meta.default_model.is_some();
+    let default_model_desc =
+        default_model_label(s.app.server_meta.default_model.as_ref(), &s.app.models);
+    let open = s.settings_ws.default_model_open;
+    let choose_body = row()
+        .key("settings-default-model-picker")
+        .min_h(38.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(7.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.card_raised)
+        .border(1.0, t.hair_strong)
+        .motion(crate::ui::motion::control())
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .help("Choose the default model for new sessions")
+        .child(icons::svg(&icons::CPU, 13.0, t.brand).a11y_hidden())
+        .child(text("Choose…").font(k.ty.ui_medium).color(t.brand));
+    let choose_btn = crate::ui::sheets_settings::widgets::kit_focus_ring(
+        choose_body.cursor(rune::Cursor::Pointer).hit(),
+        k,
+    );
+    let choose_btn = rune_kit::headless::Button::new(choose_btn)
+        .label("Choose…")
+        .press_on_return(true)
+        .expanded(open)
+        .controls("settings-default-model-drawer")
+        .on_press(toggle_default_model_picker)
+        .build();
+
+    let mut actions = row().gap(8.0).items_center().child(choose_btn);
+    if has_default_model {
+        actions = actions.child(danger_icon_btn(
+            "settings-default-model-clear",
+            &icons::TRASH,
+            13.0,
+            "Clear default",
+            k,
+            t,
+            clear_default_model,
+        ));
+    }
+
+    let current_row = row()
+        .key("settings-default-model-current")
+        .w_full()
+        .min_w(0.0)
+        .px(16.0)
+        .py(12.0)
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .flex_wrap()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(text("Current Default").font(k.ty.small_medium).color(t.muted))
+                .child(
+                    text(default_model_desc)
+                        .font(if has_default_model {
+                            k.ty.ui_medium
+                        } else {
+                            k.ty.caption()
+                        })
+                        .color(if has_default_model { t.text } else { t.muted })
+                        .flow(),
+                ),
+        )
+        .child(actions);
+
+    let mut card = col()
+        .key("settings-default-model-card")
+        .w_full()
+        .min_w(0.0)
+        .radius(t.r_card)
+        .fill(t.card)
+        .border(1.0, t.hair)
+        .clip_rounded(t.r_card)
+        .child(current_row);
+
+    if open {
+        card = card.child(render_default_model_drawer(s, k, t));
+    }
+
+    col()
+        .key("settings-default-model-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(
+            row()
+                .key("settings-default-model-heading")
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    text("DEFAULT MODEL")
+                        .font(k.ty.ui_medium)
+                        .color(t.muted),
+                )
+                .child(
+                    text("For newly created sessions")
+                        .font(k.ty.small)
+                        .color(t.muted),
+                ),
+        )
+        .child(card)
+}
+
+fn render_default_model_drawer(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let chosen = s.app.server_meta.default_model.as_ref();
     let chosen_model = chosen.and_then(|spec| {
         s.app
@@ -234,42 +281,71 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         "Refresh models",
         k,
         t,
-        |st: &mut DesktopState| { st.dispatch(AppAction::RefreshModels); },
+        |st: &mut DesktopState| {
+            st.dispatch(AppAction::RefreshModels);
+        },
     );
-    let close = modal::close_button(
-        "settings-default-model-close",
-        "Close",
+    let close_body = row()
+        .key("settings-default-model-close")
+        .size(36.0, 36.0)
+        .center()
+        .radius(t.r_control)
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .motion(crate::ui::motion::control())
+        .help("Close picker")
+        .child(icons::svg(&icons::CLOSE, 16.0, t.muted).a11y_hidden());
+    let close = crate::ui::sheets_settings::widgets::sheet_button_tx(
+        close_body,
+        "Close picker",
+        false,
         k,
         close_default_model_picker,
     );
-    let header = modal::header(
-        &icons::CPU,
-        t.brand,
-        "Default model",
-        Some("For new sessions"),
-        [refresh],
-        close,
-        k,
-    );
+    let header = row()
+        .key("settings-default-model-header")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .justify_between()
+        .child(
+            text("Choose default model for new sessions")
+                .font(k.ty.ui_medium)
+                .color(t.text)
+                .flow()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(refresh)
+        .child(close);
 
-    let filter_input = TextInput::new(&s.model_filter_edit)
+    let filter_input = TextInput::new(&s.settings_ws.default_model_filter)
         .placeholder("Filter models or providers…")
+        .label("Filter models or providers")
+        .leading_icon(k.glyph.search)
         .width(None)
+        .height(38.0)
+        .text_style(rune::TextStyle::new(13.5, 480.0).lh(24.0))
         .autofocus()
-        .on_edit(|st: &mut DesktopState| &mut st.model_filter_edit)
+        .on_edit(|st: &mut DesktopState| &mut st.settings_ws.default_model_filter)
         .on_change(|_: &mut DesktopState, tx: &mut rune::Tx| {
             tx.scroll_to_instant("settings-default-model-scroll", 0.0, 0.0);
         })
         .build(k);
-
-    let mut controls = col()
+    let filter_wrap = el()
+        .key("settings-default-model-filter")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(10.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(filter_input);
+
+    let mut controls = col()
+        .key("settings-default-model-controls")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(header)
+        .child(filter_wrap);
 
     if let (Some(spec), Some(model)) = (chosen, chosen_model)
         && model.reasoning
@@ -288,12 +364,18 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
             model.levels.clone()
         };
 
-        let mut thinking_row = row().w_full().gap(5.0).flex_wrap().items_center().child(
-            text("Thinking")
-                .font(k.ty.small_medium)
-                .color(t.muted)
-                .pr(4.0),
-        );
+        let mut thinking_row = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .flex_wrap()
+            .items_center()
+            .child(
+                text("Thinking")
+                    .font(k.ty.small_medium)
+                    .color(t.muted)
+                    .pr(4.0),
+            );
         for lvl in levels {
             let active = current_level.eq_ignore_ascii_case(&lvl);
             let prov_cl = spec.provider.clone();
@@ -313,7 +395,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         controls = controls.child(thinking_row);
     }
 
-    let query = s.model_filter_edit.text.trim();
+    let query = s.settings_ws.default_model_filter.text.trim();
     let mut providers: Vec<String> = Vec::new();
     let mut favorite_matches: Vec<&ModelSummary> = Vec::new();
     let mut filtered_models: Vec<&ModelSummary> = Vec::new();
@@ -330,7 +412,8 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         }
     }
 
-    let mut list_inner = col().w_full().min_w(0.0).padding(12.0).gap(12.0);
+    let mut list_inner = col().w_full().min_w(0.0).px(2.0).py(4.0).gap(12.0);
+    let mut estimated_h = 24.0_f32;
     if filtered_models.is_empty() {
         let empty_msg = if s.app.models.is_empty() {
             "No models are available. Add a provider first.".to_string()
@@ -345,16 +428,17 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
                     .flow(),
             ),
         );
+        estimated_h = 96.0;
     } else {
         if !favorite_matches.is_empty() {
-            let mut fav_group = col().w_full().min_w(0.0).gap(4.0).child(
+            let mut fav_group = col().w_full().min_w(0.0).gap(6.0).child(
                 row()
                     .w_full()
                     .min_w(0.0)
                     .items_center()
                     .gap(5.0)
                     .px(6.0)
-                    .child(icons::svg(&icons::STAR, 12.0, t.warn))
+                    .child(icons::svg(&icons::STAR, 12.0, t.warn).a11y_hidden())
                     .child(
                         text(format!("FAVORITES ({})", favorite_matches.len()))
                             .font(k.ty.small_medium)
@@ -375,16 +459,18 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
                 ));
             }
             list_inner = list_inner.child(fav_group);
+            estimated_h += 24.0 + favorite_matches.len() as f32 * 62.0;
         }
 
         for provider in providers {
-            let mut group = col().w_full().min_w(0.0).gap(4.0).child(
+            let mut group = col().w_full().min_w(0.0).gap(6.0).child(
                 text(provider.to_uppercase())
                     .font(k.ty.small_medium)
                     .color(t.muted)
                     .px(6.0)
                     .truncate(),
             );
+            let mut rows_here = 0usize;
             for m in filtered_models.iter().filter(|m| m.provider == provider) {
                 let is_current =
                     chosen.is_some_and(|c| c.provider == m.provider && c.model_id == m.id);
@@ -396,96 +482,85 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
                     k,
                     t,
                 ));
+                rows_here += 1;
             }
+            estimated_h += 28.0 + rows_here as f32 * 62.0;
             list_inner = list_inner.child(group);
         }
     }
+    let list_height = estimated_h.clamp(112.0, 300.0);
 
     let footer_note = if chosen.is_some() {
         "Overrides project defaults for new sessions. Existing sessions are unchanged."
     } else {
         "No default set: falls back to project default, last picked, then Pi's global default."
     };
-    let mut footer_actions = row().gap(8.0).items_center();
-    if chosen.is_some() {
-        footer_actions = footer_actions.child(danger_icon_btn(
-            "settings-default-model-modal-clear",
-            &icons::TRASH,
-            13.0,
-            "Clear default",
-            k,
-            t,
-            clear_default_model,
-        ));
-    }
-    footer_actions = footer_actions.child(primary_btn(
-        "settings-default-model-done",
-        "Done",
+    let done_body = row()
+        .key("settings-default-model-close-picker")
+        .min_h(36.0)
+        .px(13.0)
+        .py(6.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.brand_fill)
+        .motion(crate::ui::motion::control())
+        .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed)
+        .child(text("Close picker").font(k.ty.ui_medium).color(t.brand_fill_ink));
+    let done = crate::ui::sheets_settings::widgets::sheet_button_tx(
+        done_body,
+        "Close picker",
+        false,
         k,
-        t,
         close_default_model_picker,
-    ));
-
-    let footer = row()
+    );
+    let drawer_footer = row()
+        .key("settings-default-model-footer")
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
         .gap(10.0)
+        .pt(8.0)
         .items_center()
         .justify_between()
         .flex_wrap()
+        .fill(t.card)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .sticky_bottom(0.0)
+        .child(
+            text(footer_note)
+                .font(k.ty.caption())
+                .color(t.muted)
+                .flow()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(done);
+
+    col()
+        .key("settings-default-model-drawer")
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .px(16.0)
+        .py(14.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(controls)
         .child(
             col()
-                .grow(1.0)
+                .key("settings-default-model-scroll")
+                .w_full()
                 .min_w(0.0)
-                .child(text(footer_note).font(k.ty.small).color(t.muted).flow()),
+                .h(list_height)
+                .shrink()
+                .min_h(0.0)
+                .radius(t.r_card)
+                .fill(t.card_raised)
+                .border(1.0, t.hair)
+                .scroll(ScrollSpec::default())
+                .child(list_inner)
+                .pocket_scroll_bar(k),
         )
-        .child(footer_actions);
-
-    let scroll_body = col()
-        .key("settings-default-model-scroll")
-        .instant_changes()
-        .w_full()
-        .min_w(0.0)
-        .h(360.0)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(list_inner)
-        .pocket_scroll_bar(k);
-
-    let mut card = col()
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(header)
-        .child(controls)
-        .child(scroll_body)
-        .child(footer);
-
-    // X-202: when mounted inside Server Settings (`ActiveModal::Settings`), `settings-studio-stack`
-    // already carries the T-74 composer fallback from `ui/mod.rs` — putting `COMPOSER_FOCUS` on
-    // this inner modal would focus the workspace during `sync_requested_focus` while Settings stays
-    // open, flipping `workspace_had_focus` to `true` and breaking Settings' own close fallback.
-    // Attach the composer fallback here only when the picker is not nested inside Settings.
-    if !s.workspace_had_focus
-        && s.app.active_session.is_some()
-        && s.app.active_modal != Some(pp_state::ActiveModal::Settings)
-    {
-        card = card.focus_return(crate::ui::COMPOSER_FOCUS);
-    }
-
-    modal::shell(
-        "settings-default-model-modal",
-        600.0,
-        620.0,
-        false,
-        t,
-        card,
-        close_default_model_picker,
-    )
+        .child(drawer_footer)
 }
 
 fn render_default_model_row(
@@ -533,9 +608,10 @@ fn render_default_model_row(
         ))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(7.0)
-        .gap(10.0)
+        .min_h(56.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(12.0)
         .items_center()
         .radius(t.r_row)
         .fill(if is_current {
@@ -572,7 +648,7 @@ fn render_default_model_row(
                 ),
         )
         .child(badges.a11y_hidden());
-    sheet_toggle(
+    sheet_toggle_inset(
         body,
         format!("{display_name} ({}/{})", m.provider, m.id),
         None,

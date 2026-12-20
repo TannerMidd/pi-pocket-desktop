@@ -1,8 +1,5 @@
 
-use rune::{
-    El, SurfaceFit, col,
-    el, row,
-};
+use rune::{El, SurfaceFit, col, el};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
@@ -42,8 +39,8 @@ pub(super) fn push_image_lightbox(overlays: &mut Vec<El>, s: &DesktopState, k: &
     let viewport = if let Some(image) = img {
         el().key("lightbox-canvas")
             .w_full()
-            .h(520.0)
-            .padding(16.0)
+            .h(640.0)
+            .padding(24.0)
             .fill(t.well)
             .child(
                 el().key("lightbox-image")
@@ -65,26 +62,20 @@ pub(super) fn push_image_lightbox(overlays: &mut Vec<El>, s: &DesktopState, k: &
             ))
     };
 
-    let footer = row()
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .justify_end()
-        .fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-        .child(secondary_button("Close", k, t, close_parity_overlay));
+    let footer =
+        super::action_footer(t).child(secondary_button("Close", k, t, close_parity_overlay));
 
     let card = col()
         .w_full()
         .child(header)
-        .child(viewport)
+        .child(viewport.shrink().min_h(0.0))
         .child(footer);
 
     push_modal(
         overlays,
         "image-lightbox",
-        860.0,
-        660.0,
+        920.0,
+        820.0,
         false,
         t,
         card,

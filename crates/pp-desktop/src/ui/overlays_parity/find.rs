@@ -3,15 +3,14 @@ use std::collections::HashSet;
 use pp_protocol::types::{ClientBlock, ClientEntry, PinItem};
 use pp_state::RoomState;
 use rune::{
-    AutoComplete, Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row,
-    text,
+    AutoComplete, Color, Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, TextInput};
 use serde_json::Value;
 
 use crate::app_state::{DesktopState, FIND_FULL_READS_LIMIT};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::overlays::{badge_pill, push_modal};
 
@@ -75,7 +74,8 @@ fn find_header_button(
     };
     row()
         .key(key)
-        .px(10.0)
+        .min_h(38.0)
+        .px(14.0)
         .py(5.5)
         .gap(5.5)
         .items_center()
@@ -90,7 +90,7 @@ fn find_header_button(
         .label(a11y_label)
         .on_press(on_press)
         .child(icons::svg(icon, 13.0, icon_fg))
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .child(text(label).font(k.ty.ui_medium).color(fg))
 }
 
 pub(super) fn entry_searchable_text(entry: &ClientEntry) -> (&'static str, String) {
@@ -276,7 +276,7 @@ fn find_note_banner(key: &str, message: &str, k: &Kit, t: &PocketTokens) -> El {
     row()
         .key(key)
         .w_full()
-        .px(18.0)
+        .px(28.0)
         .py(6.0)
         .gap(8.0)
         .items_center()
@@ -378,8 +378,8 @@ fn render_pin_row(
         return row()
             .key(format!("find-pin-entry-{eid}"))
             .w_full()
-            .px(10.0)
-            .py(8.0)
+            .px(14.0)
+            .py(12.0)
             .gap(10.0)
             .items_start()
             .radius(t.r_row)
@@ -441,8 +441,8 @@ fn render_pin_row(
     row()
         .key(row_key)
         .w_full()
-        .px(10.0)
-        .py(8.0)
+        .px(14.0)
+        .py(12.0)
         .gap(10.0)
         .items_start()
         .radius(t.r_row)
@@ -501,7 +501,7 @@ fn push_find_pinned(
     let mut list_inner = col()
         .key("find-pinned-list")
         .w_full()
-        .padding(10.0)
+        .padding(24.0)
         .gap(6.0);
     if let Some(r) = room
         && !pins.is_empty()
@@ -520,20 +520,13 @@ fn push_find_pinned(
         );
     }
 
-    let results = col()
-        .key("find-pinned-scroll")
-        .w_full()
-        .h(430.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(list_inner)
-        .pocket_scroll_bar(k);
+    let results = super::scroll_body("find-pinned-scroll", 600.0, list_inner, k);
 
     let footer = row()
         .key("find-footer")
         .w_full()
-        .px(18.0)
-        .py(8.0)
+        .px(28.0)
+        .py(12.0)
         .items_center()
         .justify_between()
         .fill(t.card)
@@ -560,8 +553,8 @@ fn push_find_pinned(
     push_modal(
         overlays,
         "find-in-session",
-        640.0,
-        590.0,
+        800.0,
+        760.0,
         true,
         t,
         card,
@@ -681,6 +674,7 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
     let search_input = TextInput::new(edit_ref)
         .placeholder("Search user messages, assistant text, tool paths/commands, shell, notes…")
         .width(None)
+        .height(40.0)
         .autofocus()
         .auto_complete(AutoComplete::List)
         .active_descendant(active_option)
@@ -739,8 +733,8 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
     let search_bar = row()
         .key("find-search-bar")
         .w_full()
-        .px(18.0)
-        .py(10.0)
+        .px(28.0)
+        .py(16.0)
         .gap(8.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
@@ -752,8 +746,8 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
         .role("listbox")
         .label("Matches in this session")
         .w_full()
-        .padding(10.0)
-        .gap(4.0);
+        .padding(24.0)
+        .gap(8.0);
     if room.is_none() {
         list_inner = list_inner.child(
             el().key("find-empty-no-room").w_full().child(empty_state_box(
@@ -806,8 +800,8 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
                 row()
                     .key(find_row_key(eid))
                     .w_full()
-                    .px(10.0)
-                    .py(8.0)
+                    .px(14.0)
+                    .py(12.0)
                     .gap(10.0)
                     .items_start()
                     .radius(t.r_row)
@@ -848,20 +842,13 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
         }
     }
 
-    let results = col()
-        .key("find-results-scroll")
-        .w_full()
-        .h(380.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(list_inner)
-        .pocket_scroll_bar(k);
+    let results = super::scroll_body("find-results-scroll", 550.0, list_inner, k);
 
     let footer = row()
         .key("find-footer")
         .w_full()
-        .px(18.0)
-        .py(8.0)
+        .px(28.0)
+        .py(12.0)
         .items_center()
         .justify_between()
         .fill(t.card)
@@ -933,8 +920,8 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
     push_modal(
         overlays,
         "find-in-session",
-        640.0,
-        590.0,
+        800.0,
+        760.0,
         true,
         t,
         card,

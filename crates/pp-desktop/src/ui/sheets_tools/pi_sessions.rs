@@ -32,6 +32,7 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
     let search_input = TextInput::new(&s.pi_sessions_search_edit)
         .placeholder("Search terminal sessions by title or folder…")
         .width(None)
+        .height(40.0)
         .autofocus()
         .on_edit(|st: &mut DesktopState| &mut st.pi_sessions_search_edit)
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
@@ -42,8 +43,8 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
     let search_btn = sheet_button(
         row()
             .key("pi-sess-search-btn")
-            .min_h(24.0)
-            .px(11.0)
+            .min_h(40.0)
+            .px(16.0)
             .py(6.0)
             .gap(5.0)
             .items_center()
@@ -51,7 +52,7 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
             .fill(t.brand_fill)
             .hover_fill(t.brand_fill_hover)
             .child(icons::svg(&icons::SEARCH, 13.0, t.brand_fill_ink).a11y_hidden())
-            .child(text("Search").font(k.ty.small_medium).color(t.brand_fill_ink)),
+            .child(text("Search").font(k.ty.ui_medium).color(t.brand_fill_ink)),
         "Search",
         false,
         k,
@@ -63,9 +64,9 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
     let toolbar = row()
         .key("pi-sess-toolbar")
         .w_full()
-        .px(16.0)
-        .py(11.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .items_center()
         .fill(t.card)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
@@ -77,7 +78,7 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
         )
         .child(search_btn);
 
-    let mut list_inner = col().w_full().padding(14.0).gap(8.0);
+    let mut list_inner = col().w_full().padding(28.0).gap(12.0);
     if s.app.pi_sessions.is_empty() {
         list_inner = list_inner.child(
             col().w_full().py(38.0).center().child(
@@ -100,7 +101,13 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
                     || s.pi_sessions_ui.error.is_some()
                     || s.pi_sessions_ui.preview.is_some())
             {
-                entry = entry.child(render_pi_session_preview(&s.pi_sessions_ui, k, &t));
+                entry = entry.child(
+                    col()
+                        .w_full()
+                        .min_w(0.0)
+                        .pl(14.0)
+                        .child(render_pi_session_preview(&s.pi_sessions_ui, k, &t)),
+                );
             }
             list_inner = list_inner.child(entry);
         }
@@ -109,7 +116,7 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
     let scroll_list = col()
         .key("pi-sess-scroll")
         .w_full()
-        .h(440.0)
+        .h(520.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -162,7 +169,7 @@ fn render_pi_session_row(
     );
 
     let path_pick = item.path.clone();
-    let pick_label = format!("Preview {title}");
+    let pick_desc = format!("{} · {} msgs", item.cwd, item.messages);
     let pick_btn = sheet_button(
         col()
             .key(format!("pi-sess-pick-{idx}"))
@@ -175,6 +182,7 @@ fn render_pi_session_row(
                     .w_full()
                     .gap(8.0)
                     .items_center()
+                    .a11y_hidden()
                     .child(
                         text(&item.cwd)
                             .font(k.ty.mono)
@@ -191,21 +199,22 @@ fn render_pi_session_row(
                         t,
                     )),
             ),
-        pick_label,
+        title,
         false,
         k,
         move |st| {
             st.select_pi_session_preview(&path_pick);
         },
-    );
+    )
+    .description(pick_desc);
 
     row()
         .key(format!("pi-sess-row-{idx}"))
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .py(10.0)
-        .gap(10.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(12.0)
         .items_center()
         .radius(10.0)
         .fill(if selected { t.card_raised } else { t.card })
@@ -225,9 +234,8 @@ fn render_pi_session_preview(
         .key("pi-sess-preview")
         .w_full()
         .min_w(0.0)
-        .ml(14.0)
-        .padding(12.0)
-        .gap(6.0)
+        .padding(16.0)
+        .gap(10.0)
         .radius(10.0)
         .fill(t.card_raised)
         .border(1.0, t.hair_strong);

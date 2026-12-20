@@ -6,13 +6,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pp_protocol::types::{
     RelayConnectorInput, RelayConnectorStatus, RelayConnectorView, RelayConnectorsResponse,
 };
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::modal;
 use crate::ui::sheets_settings::widgets::{
     compact_btn, compact_icon_btn, danger_compact_icon_btn, modal_header, primary_icon_btn,
     sheet_button, sheet_toggle,
@@ -533,12 +534,8 @@ pub(super) fn render_relay_list_modal(s: &DesktopState, k: &Kit) -> El {
         &t,
     );
 
-    let mut body_inner = col()
-        .key("relay-body-inner")
-        .w_full()
-        .min_w(0.0)
-        .padding(14.0)
-        .gap(12.0);
+    let mut body_inner = modal::body("relay-body-inner");
+    let mut actions = None;
 
     match s.relay_ui.data.as_ref() {
         None => {
@@ -636,22 +633,15 @@ pub(super) fn render_relay_list_modal(s: &DesktopState, k: &Kit) -> El {
                 );
             } else {
                 let now = now_ms();
-                let mut list_col = col()
-                    .key("relay-list")
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(10.0);
+                let mut list_col = col().key("relay-list").w_full().min_w(0.0).gap(10.0);
                 for (idx, connector) in resp.connectors.iter().enumerate() {
-                    list_col = list_col.child(render_connector_card(
-                        idx, connector, resp, s, now, k, &t,
-                    ));
+                    list_col =
+                        list_col.child(render_connector_card(idx, connector, resp, s, now, k, &t));
                 }
-                body_inner = body_inner.child(list_col).child(
-                    row()
+                body_inner = body_inner.child(list_col);
+                actions = Some(
+                    modal::footer(&t)
                         .key("relay-list-footer")
-                        .w_full()
-                        .min_w(0.0)
-                        .justify_end()
                         .child(primary_icon_btn(
                             "relay-add-btn",
                             &icons::PLUS,
@@ -666,23 +656,7 @@ pub(super) fn render_relay_list_modal(s: &DesktopState, k: &Kit) -> El {
         }
     }
 
-    col()
-        .key("relay-modal-card")
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(header)
-        .child(
-            col()
-                .key("relay-scroll")
-                .w_full()
-                .h(500.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body_inner)
-                .pocket_scroll_bar(k),
-        )
+    modal::sheet("relay", header, body_inner, actions, k)
 }
 
 #[cfg(test)]

@@ -23,16 +23,287 @@ fn local_start_reason(reason: &str) -> String {
     }
 }
 
+/// The active launcher scope: all results or one prefixed group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LauncherScope {
+    #[default]
+    All,
+    Actions,
+    Sessions,
+    Themes,
+}
+
+impl LauncherScope {
+    pub(crate) const ALL: &'static [Self] =
+        &[Self::All, Self::Actions, Self::Sessions, Self::Themes];
+
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Actions => ">",
+            Self::Sessions => "@",
+            Self::Themes => "#",
+        }
+    }
+
+    pub(crate) fn token_label(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Actions => "> Actions",
+            Self::Sessions => "@ Sessions",
+            Self::Themes => "# Themes",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Actions => "Actions",
+            Self::Sessions => "Sessions",
+            Self::Themes => "Themes",
+        }
+    }
+
+    pub(crate) fn placeholder(self) -> &'static str {
+        match self {
+            Self::All => "Jump to session, run action, or type >, @, #…",
+            Self::Actions => "Filter actions…",
+            Self::Sessions => "Filter sessions by title, folder, or model…",
+            Self::Themes => "Filter looks and color palettes…",
+        }
+    }
+
+    pub(crate) fn from_prefix(prefix: &str) -> Self {
+        match prefix {
+            ">" => Self::Actions,
+            "@" => Self::Sessions,
+            "#" => Self::Themes,
+            _ => Self::All,
+        }
+    }
+}
+
+/// Launcher main results or the in-place git branch picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LauncherRoute {
+    #[default]
+    Main,
+    Branches,
+}
+
+/// Transient launcher shell state (owned by `DesktopState`, boxed).
+#[derive(Debug, Default)]
+pub(crate) struct LauncherShellState {
+    pub(crate) scope: LauncherScope,
+    pub(crate) route: LauncherRoute,
+    /// Saved `(scope, text, selected)` while the in-place Branches route is open.
+    pub(crate) branches_return: Option<(LauncherScope, String, usize)>,
+}
+
+fn parse_launcher_query(query: &str) -> (LauncherScope, String) {
+    if let Some(rest) = query.strip_prefix('>') {
+        (LauncherScope::Actions, rest.to_string())
+    } else if let Some(rest) = query.strip_prefix('@') {
+        (LauncherScope::Sessions, rest.to_string())
+    } else if let Some(rest) = query.strip_prefix('#') {
+        (LauncherScope::Themes, rest.to_string())
+    } else {
+        (LauncherScope::All, query.to_string())
+    }
+}
+
+fn leading_scope_prefix(text: &str) -> Option<(LauncherScope, String)> {
+    let first = text.chars().next()?;
+    let scope = match first {
+        '>' => LauncherScope::Actions,
+        '@' => LauncherScope::Sessions,
+        '#' => LauncherScope::Themes,
+        _ => return None,
+    };
+    Some((scope, text[first.len_utf8()..].trim_start().to_string()))
+}
+
 impl DesktopState {
+    /// Opening the launcher promotes it to the one active surface: a standalone BranchPicker
+    /// modal and its transient search/selection state are dismissed first.
+    fn dismiss_standalone_branch_picker_for_launcher(&mut self) {
+        if self.app.active_modal == Some(ActiveModal::BranchPicker) {
+            self.app.active_modal = None;
+            self.clear_branch_picker_transients();
+        }
+    }
+
     pub fn open_launcher(&mut self, prefix: &str) {
+        self.dismiss_standalone_branch_picker_for_launcher();
+        let (scope, text) = parse_launcher_query(prefix);
         self.app.launcher_open = true;
         self.app.launcher_query = prefix.to_string();
         self.app.launcher_selected = 0;
         self.app.preview_palette_id = None;
-        self.launcher_edit.replace_text(prefix);
+        self.launcher_edit.replace_text(&text);
+        self.launcher_shell = Some(Box::new(LauncherShellState {
+            scope,
+            route: LauncherRoute::Main,
+            branches_return: None,
+        }));
+    }
+
+    /// The active launcher scope, parsing `launcher_query` when transient state was not set
+    /// through [`Self::open_launcher`] (direct test and demo callers).
+    pub(crate) fn launcher_scope(&self) -> LauncherScope {
+        if let Some(shell) = self.launcher_shell.as_ref() {
+            shell.scope
+        } else {
+            parse_launcher_query(&self.app.launcher_query).0
+        }
+    }
+
+    pub(crate) fn launcher_route(&self) -> LauncherRoute {
+        self.launcher_shell
+            .as_ref()
+            .map_or(LauncherRoute::Main, |shell| shell.route)
+    }
+
+    /// Free text in the launcher input (without the scope prefix).
+    pub(crate) fn launcher_text(&self) -> String {
+        if self.launcher_shell.is_some() {
+            self.launcher_edit.text.clone()
+        } else {
+            parse_launcher_query(&self.app.launcher_query).1
+        }
+    }
+
+    /// Full query sent to `query_launcher`: scope prefix plus free text.
+    pub(crate) fn launcher_effective_query(&self) -> String {
+        format!(
+            "{}{}",
+            self.launcher_scope().prefix(),
+            self.launcher_text()
+        )
+    }
+
+    /// Ensures transient launcher state exists (for direct `launcher_open = true` callers).
+    pub(crate) fn ensure_launcher_shell(&mut self) -> &mut LauncherShellState {
+        if self.launcher_shell.is_none() {
+            let (scope, text) = parse_launcher_query(&self.app.launcher_query);
+            if self.launcher_edit.text != text {
+                self.launcher_edit.replace_text(&text);
+            }
+            self.launcher_shell = Some(Box::new(LauncherShellState {
+                scope,
+                route: LauncherRoute::Main,
+                branches_return: None,
+            }));
+        }
+        self.launcher_shell.as_mut().expect("launcher shell")
+    }
+
+    /// Applies a query input change: leading `>`, `@`, `#` switch scope and strip the prefix;
+    /// selection resets, palette preview clears, and `launcher_query` follows scope + text.
+    pub(crate) fn on_launcher_edit_changed(&mut self) {
+        if !self.app.launcher_open {
+            return;
+        }
+        let mut text = self.launcher_edit.text.clone();
+        if let Some((scope, rest)) = leading_scope_prefix(&text) {
+            let shell = self.ensure_launcher_shell();
+            shell.scope = scope;
+            self.launcher_edit.replace_text(&rest);
+            text = rest;
+        }
+        let scope = self.launcher_scope();
+        self.app.launcher_query = format!("{}{}", scope.prefix(), text);
+        self.app.launcher_selected = 0;
+        self.app.preview_palette_id = None;
+    }
+
+    pub(crate) fn set_launcher_scope(&mut self, scope: LauncherScope) {
+        if !self.app.launcher_open {
+            return;
+        }
+        self.ensure_launcher_shell().scope = scope;
+        let text = self.launcher_edit.text.clone();
+        self.app.launcher_query = format!("{}{}", scope.prefix(), text);
+        self.app.launcher_selected = 0;
+        self.app.preview_palette_id = None;
+    }
+
+    pub(crate) fn cycle_launcher_scope(&mut self, delta: isize) {
+        let all = LauncherScope::ALL;
+        let cur = all
+            .iter()
+            .position(|&scope| scope == self.launcher_scope())
+            .unwrap_or(0) as isize;
+        let len = all.len() as isize;
+        let next = all[((cur + delta) % len + len) as usize % all.len()];
+        self.set_launcher_scope(next);
+    }
+
+    pub(crate) fn clear_launcher_text(&mut self) {
+        if !self.app.launcher_open {
+            return;
+        }
+        self.ensure_launcher_shell();
+        self.launcher_edit.clear();
+        let scope = self.launcher_scope();
+        self.app.launcher_query = scope.prefix().to_string();
+        self.app.launcher_selected = 0;
+        self.app.preview_palette_id = None;
+    }
+
+    /// Enters the in-place Branches route, dispatching one real `LoadBranches` request.
+    pub(crate) fn enter_launcher_branches(&mut self) {
+        if !self.app.launcher_open || self.launcher_route() == LauncherRoute::Branches {
+            return;
+        }
+        self.dismiss_standalone_branch_picker_for_launcher();
+        let scope = self.launcher_scope();
+        let text = self.launcher_text();
+        let selected = self.app.launcher_selected;
+        let shell = self.ensure_launcher_shell();
+        shell.branches_return = Some((scope, text, selected));
+        shell.route = LauncherRoute::Branches;
+        self.app.preview_palette_id = None;
+        self.clear_branch_picker_transients();
+        if let Some(id) = self.app.active_session {
+            self.dispatch(AppAction::LoadBranches(id));
+        }
+    }
+
+    /// Returns from the in-place Branches route to the launcher, restoring scope, text and
+    /// selection.
+    pub(crate) fn leave_launcher_branches(&mut self) {
+        if !self.app.launcher_open {
+            return;
+        }
+        let Some(shell) = self.launcher_shell.as_ref() else {
+            return;
+        };
+        if shell.route != LauncherRoute::Branches {
+            return;
+        }
+        let saved = shell
+            .branches_return
+            .clone()
+            .unwrap_or_else(|| (shell.scope, String::new(), 0));
+        if let Some(shell) = self.launcher_shell.as_mut() {
+            shell.route = LauncherRoute::Main;
+            shell.scope = saved.0;
+            shell.branches_return = None;
+        }
+        self.app.launcher_query = format!("{}{}", saved.0.prefix(), saved.1);
+        self.launcher_edit.replace_text(&saved.1);
+        self.app.launcher_selected = saved.2;
+        self.app.preview_palette_id = None;
+        if self.app.active_modal != Some(ActiveModal::BranchPicker) {
+            self.clear_branch_picker_transients();
+        }
     }
 
     pub fn close_launcher(&mut self, keep_preview: bool) {
+        let owns_inline_branches = self.launcher_shell.as_ref().is_some_and(|shell| {
+            shell.route == LauncherRoute::Branches || shell.branches_return.is_some()
+        });
         if keep_preview {
             if let Some(id) = self.app.preview_palette_id.take()
                 && let Some((idx, _)) = palette_by_id(&id)
@@ -43,6 +314,10 @@ impl DesktopState {
             self.app.preview_palette_id = None;
         }
         self.app.launcher_open = false;
+        self.launcher_shell = None;
+        if owns_inline_branches && self.app.active_modal != Some(ActiveModal::BranchPicker) {
+            self.clear_branch_picker_transients();
+        }
     }
 
     pub fn execute_launcher_item(&mut self, idx: usize) {
@@ -59,7 +334,7 @@ impl DesktopState {
             LauncherItemKind::Theme(palette_idx) => {
                 let id = palette_at(palette_idx).id.to_string();
                 self.select_theme_id(id);
-                self.app.launcher_open = false;
+                self.close_launcher(false);
             }
             LauncherItemKind::Look(look) => {
                 self.close_launcher(false);
@@ -67,7 +342,7 @@ impl DesktopState {
             }
             LauncherItemKind::Action(action_id) => {
                 self.close_launcher(false);
-                self.run_named_action(action_id);
+                crate::ui::overlays::run_parity_or_named_action(self, action_id);
             }
             LauncherItemKind::NewSessionInFolder(cwd) => {
                 self.close_launcher(false);
@@ -139,6 +414,10 @@ impl DesktopState {
     }
 
     pub fn run_named_action(&mut self, action_id: &str) {
+        let was_workspace = self
+            .app
+            .active_modal
+            .is_some_and(super::is_workspace_modal);
         match action_id {
             "new-session" => {
                 // The folder is on the server, which can be another machine: only the
@@ -185,15 +464,20 @@ impl DesktopState {
                 }
             }
             "agy-defaults" => self.open_overlay(Overlay::AgyDefaults),
-            "appearance" => self.app.active_modal = Some(ActiveModal::Appearance),
+            "appearance" => {
+                self.settings_ws.reset();
+                self.app.active_modal = Some(ActiveModal::Appearance);
+            }
             "connect" => {
                 self.open_connect_modal();
             }
-            "model-picker" | "switch-model" => self.app.active_modal = Some(ActiveModal::ModelPicker),
+            "model-picker" | "switch-model" => {
+                self.model_picker = None;
+                self.open_overlay(Overlay::ModelPicker);
+            }
             "default-model" => {
                 self.sync_auto_compact_edit();
-                self.app.active_modal = Some(ActiveModal::Settings);
-                crate::ui::sheets_settings::set_default_model_picker_open(true);
+                self.open_settings_default_model();
                 self.dispatch(AppAction::LoadProviders);
             }
             "shortcuts" => self.app.active_modal = Some(ActiveModal::Shortcuts),
@@ -363,9 +647,14 @@ impl DesktopState {
                         .push_notice("info", "Open a session to export as Markdown");
                 }
             }
-            "settings" | "worktree-settings" => {
+            "settings" => {
                 self.sync_auto_compact_edit();
-                self.app.active_modal = Some(ActiveModal::Settings);
+                self.open_settings_section(super::SettingsSection::Notifications);
+                self.dispatch(AppAction::LoadProviders);
+            }
+            "worktree-settings" => {
+                self.sync_auto_compact_edit();
+                self.open_settings_worktree();
                 self.dispatch(AppAction::LoadProviders);
             }
             "refresh-models" => {
@@ -421,6 +710,7 @@ impl DesktopState {
                 self.dispatch(AppAction::LoadHooks);
             }
             "notifications" => {
+                self.settings_ws.reset();
                 self.app.active_modal = Some(ActiveModal::Notifications);
             }
             "relay" => {
@@ -526,6 +816,14 @@ impl DesktopState {
             }
             _ => {}
         }
+        if was_workspace
+            && !self
+                .app
+                .active_modal
+                .is_some_and(super::is_workspace_modal)
+        {
+            self.reset_settings_workspace_after_close();
+        }
     }
 
     /// Opens the Connect modal, filling the token field only with a token remembered for the
@@ -550,6 +848,7 @@ impl DesktopState {
         self.connect_token_origin = if token.is_empty() { None } else { origin };
         self.connect_token_hint =
             self.fallback_saved_url.is_some() && !self.fallback_saved_kept && token.is_empty();
+        self.reset_settings_workspace_if_open();
         self.app.active_modal = Some(ActiveModal::Connect);
     }
 
@@ -658,6 +957,7 @@ impl DesktopState {
         self.app.connect_error = None;
         self.app.connect_trial = Some(url.clone());
         self.app.connect_keeps_current = true;
+        self.reset_settings_workspace_if_open();
         self.app.active_modal = Some(ActiveModal::Connect);
         let token = crate::worker::HiddenToken(token);
         self.send_command(BackendCommand::TryConnect { url, token });
@@ -669,6 +969,13 @@ impl DesktopState {
     /// window forgets the old server now, and the dialog stays open until the new server says
     /// `connected` (SF-01).
     pub(crate) fn on_connection_started(&mut self, url: String, token: String) {
+        // The old worker can no longer deliver reads, even on the same server.
+        for room in self.app.rooms.values_mut() {
+            if room.file_view_request.take().is_some() && room.selected_file_view.is_none() {
+                room.file_view_error = Some("Connection changed while opening this file.".into());
+            }
+        }
+        self.bump_file_viewer_ui();
         self.awaiting_switch = false;
         // X-161: the server of a local start names its address only when it answers.
         let is_try = self.local_start_try
@@ -702,6 +1009,7 @@ impl DesktopState {
             self.app.server_url = url.clone();
             self.app.server_token = token;
             self.app.connection = pp_state::ConnectionStatus::Connecting { url };
+            self.reset_settings_workspace_if_open();
             self.app.active_modal = Some(ActiveModal::Connect);
         }
     }

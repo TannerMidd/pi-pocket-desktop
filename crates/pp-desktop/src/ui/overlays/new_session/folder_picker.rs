@@ -80,6 +80,7 @@ pub(crate) fn push_change_folder_modal(
     let cwd_input = TextInput::new(&s.new_session_cwd_edit)
         .placeholder("/path/to/workspace")
         .width(None)
+        .height(40.0)
         .on_edit(|st: &mut DesktopState| &mut st.new_session_cwd_edit)
         .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
             st.app.new_session_cwd = st.new_session_cwd_edit.text.clone();
@@ -117,7 +118,7 @@ pub(crate) fn push_change_folder_modal(
     let star_cwd_btn = sheet_toggle(
         row()
             .key("change-folder-star-cwd")
-            .size(30.0, 30.0)
+            .size(40.0, 40.0)
             .center()
             .radius(t.r_control)
             .fill(t.card)
@@ -165,15 +166,15 @@ pub(crate) fn push_change_folder_modal(
     let browse_btn = sheet_button(
         row()
             .key("change-folder-browse")
-            .min_h(24.0)
+            .min_h(38.0)
             .items_center()
-            .px(11.0)
+            .px(14.0)
             .py(6.0)
             .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
-            .child(text("Browse").font(k.ty.small_medium).color(t.text)),
+            .child(text("Browse").font(k.ty.ui_medium).color(t.text)),
         "Browse",
         false,
         k,
@@ -195,23 +196,23 @@ pub(crate) fn push_change_folder_modal(
     let cwd_field = col()
         .key(CWD_FIELD_SCOPE)
         .w_full()
-        .gap(4.0)
+        .gap(8.0)
         .child(
             text("Working directory")
-                .font(k.ty.small_medium)
+                .font(k.ty.ui_medium)
                 .color(t.muted),
         )
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(10.0)
                 .items_center()
                 .child(el().grow(1.0).min_w(0.0).child(cwd_input))
                 .child(star_cwd_btn)
                 .child(browse_btn),
         );
 
-    let mut form_body = col().w_full().padding(16.0).gap(12.0).child(cwd_field);
+    let mut form_body = col().w_full().padding(28.0).gap(16.0).child(cwd_field);
     form_body = append_folder_picker_sections(form_body, s, &current_cwd, k, t);
 
     let session_cwd = s
@@ -237,15 +238,15 @@ pub(crate) fn push_change_folder_modal(
     let cancel_btn = sheet_button(
         row()
             .key("change-folder-cancel")
-            .min_h(24.0)
+            .min_h(38.0)
             .items_center()
-            .px(11.0)
+            .px(14.0)
             .py(6.0)
             .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
-            .child(text("Cancel").font(k.ty.small_medium).color(t.text)),
+            .child(text("Cancel").font(k.ty.ui_medium).color(t.text)),
         "Cancel",
         false,
         k,
@@ -254,18 +255,19 @@ pub(crate) fn push_change_folder_modal(
 
     let submit_body = row()
         .key("change-folder-submit")
-        .min_h(24.0)
+        .min_h(38.0)
         .items_center()
-        .px(12.0)
+        .px(16.0)
         .py(6.0)
         .radius(t.r_control);
     let submit_body = if can_apply {
         submit_body
             .fill(t.brand_fill)
             .hover_fill(t.brand_fill_hover)
+            .press_fill(t.brand_fill_pressed)
             .child(
                 text("Change folder")
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.brand_fill_ink),
             )
     } else {
@@ -273,7 +275,7 @@ pub(crate) fn push_change_folder_modal(
             .fill(t.well)
             .border(1.0, t.hair)
             .cursor(Cursor::Default)
-            .child(text("Change folder").font(k.ty.small_medium).color(t.faint))
+            .child(text("Change folder").font(k.ty.ui_medium).color(t.muted))
     };
     let submit_btn = sheet_button(
         submit_body,
@@ -287,9 +289,9 @@ pub(crate) fn push_change_folder_modal(
 
     let mut footer = row()
         .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .items_center()
         .justify_end()
         .fill(t.card)
@@ -298,7 +300,7 @@ pub(crate) fn push_change_folder_modal(
         footer = footer.child(
             text("Already in this folder")
                 .key("change-folder-already-here")
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.muted)
                 .grow(1.0)
                 .flow(),
@@ -314,7 +316,7 @@ pub(crate) fn push_change_folder_modal(
             col()
                 .key("change-folder-scroll")
                 .w_full()
-                .h(400.0)
+                .max_h(660.0)
                 .shrink()
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
@@ -326,8 +328,8 @@ pub(crate) fn push_change_folder_modal(
     push_modal(
         overlays,
         "change-folder",
-        580.0,
-        620.0,
+        680.0,
+        840.0,
         false,
         t,
         card,
@@ -367,7 +369,7 @@ pub(super) fn append_folder_picker_sections(
                 .key("folder-default-workspace")
                 .grow(1.0)
                 .min_w(0.0)
-                .min_h(24.0)
+                .min_h(40.0)
                 .items_center()
                 .gap(6.0)
                 .px(8.0)
@@ -379,7 +381,7 @@ pub(super) fn append_folder_picker_sections(
                 .child(icons::svg(&icons::FOLDER, 12.5, t.muted).a11y_hidden())
                 .child(
                     text("Default workspace")
-                        .font(k.ty.small_medium)
+                        .font(k.ty.ui_medium)
                         .color(if here { t.brand } else { t.text })
                         .truncate()
                         .a11y_hidden(),
@@ -399,7 +401,7 @@ pub(super) fn append_folder_picker_sections(
         );
         let pin_visual = row()
             .key("folder-default-workspace-pin")
-            .size(24.0, 24.0)
+            .size(40.0, 40.0)
             .center()
             .radius(t.r_control)
             .fill(if always { t.brand_soft } else { t.card })
@@ -434,7 +436,7 @@ pub(super) fn append_folder_picker_sections(
 
     // Favorite folders quick pills with unstar button
     if !s.app.folder_favorites.is_empty() {
-        let mut fav_pills = row().w_full().gap(6.0).flex_wrap().items_center();
+        let mut fav_pills = row().w_full().gap(10.0).flex_wrap().items_center();
         for fav in &s.app.folder_favorites {
             let fav_path = fav.clone();
             let fav_unstar = fav.clone();
@@ -471,7 +473,7 @@ pub(super) fn append_folder_picker_sections(
                                 .key(format!("fav-dir-pick-{fav}"))
                                 .fluid()
                                 .min_w(24.0)
-                                .min_h(24.0)
+                                .min_h(36.0)
                                 .px(2.0)
                                 .gap(4.0)
                                 .items_center()
@@ -480,7 +482,7 @@ pub(super) fn append_folder_picker_sections(
                                 .child(icons::svg(&icons::STAR, 11.5, t.warn).a11y_hidden())
                                 .child(
                                     text(short)
-                                        .font(k.ty.small_medium)
+                                        .font(k.ty.ui_medium)
                                         .color(if active { t.brand } else { t.text })
                                         .truncate(),
                                 ),
@@ -497,7 +499,7 @@ pub(super) fn append_folder_picker_sections(
                         sheet_button(
                             row()
                                 .key(format!("fav-dir-rm-{fav}"))
-                                .size(24.0, 24.0)
+                                .size(36.0, 36.0)
                                 .center()
                                 .radius(4.0)
                                 .hover_fill(k.c.hover)
@@ -519,8 +521,8 @@ pub(super) fn append_folder_picker_sections(
         }
         let mut favorites_col = col()
             .w_full()
-            .gap(5.0)
-            .child(text("Favorites").font(k.ty.small_medium).color(t.muted));
+            .gap(8.0)
+            .child(text("Favorites").font(k.ty.ui_medium).color(t.muted));
         if let Some(place) = workspace_place.take() {
             favorites_col = favorites_col.child(place);
         }
@@ -549,6 +551,7 @@ pub(super) fn append_folder_picker_sections(
     let new_folder_input = TextInput::new(new_folder_ref)
         .placeholder("New folder name (inside current directory)…")
         .width(None)
+        .height(40.0)
         .on_edit(|st: &mut DesktopState| {
             st.surface_text_edits
                 .entry(KEY_NEW_FOLDER.to_string())
@@ -562,7 +565,7 @@ pub(super) fn append_folder_picker_sections(
     form_body = form_body.child(
         row()
             .w_full()
-            .gap(6.0)
+            .gap(10.0)
             .items_center()
             .child(el().grow(1.0).min_w(0.0).child(new_folder_input))
             .child(secondary_button("+ Folder", k, t, move |st| {
@@ -591,7 +594,7 @@ pub(super) fn append_folder_picker_sections(
                 row()
                     .key("fs-parent-row")
                     .w_full()
-                    .min_h(24.0)
+                    .min_h(40.0)
                     .px(8.0)
                     .py(5.0)
                     .gap(6.0)
@@ -603,7 +606,7 @@ pub(super) fn append_folder_picker_sections(
                     .child(text("..").font(k.ty.mono).color(t.link).a11y_hidden())
                     .child(
                         text(parent)
-                            .font(k.ty.small)
+                            .font(k.ty.ui)
                             .color(t.faint)
                             .grow(1.0)
                             .min_w(0.0)
@@ -619,7 +622,7 @@ pub(super) fn append_folder_picker_sections(
         if browse.dirs.is_empty() {
             dir_rows = dir_rows.child(
                 text("No subdirectories")
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.faint)
                     .px(8.0)
                     .py(6.0),
@@ -658,7 +661,7 @@ pub(super) fn append_folder_picker_sections(
                                     .key(format!("fs-dir-open-{}", dir.path))
                                     .grow(1.0)
                                     .min_w(0.0)
-                                    .min_h(24.0)
+                                    .min_h(40.0)
                                     .px(6.0)
                                     .py(4.0)
                                     .gap(6.0)
@@ -699,7 +702,7 @@ pub(super) fn append_folder_picker_sections(
                             sheet_toggle(
                                 row()
                                     .key(format!("fs-dir-star-{}", dir.path))
-                                    .size(24.0, 24.0)
+                                    .size(40.0, 40.0)
                                     .center()
                                     .radius(t.r_row)
                                     .hover_fill(k.c.hover)
@@ -738,7 +741,7 @@ pub(super) fn append_folder_picker_sections(
         let hidden_now = s.show_hidden_folders;
         let hidden_visual = row()
             .key("folder-show-hidden")
-            .min_h(24.0)
+            .min_h(40.0)
             .items_center()
             .gap(7.0)
             .px(4.0)
@@ -749,7 +752,7 @@ pub(super) fn append_folder_picker_sections(
             .child(checkbox_box(hidden_now, k, t).a11y_hidden())
             .child(
                 text("Show hidden")
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.text)
                     .a11y_hidden(),
             );
@@ -787,22 +790,18 @@ pub(super) fn append_folder_picker_sections(
             .min_w(0.0)
             .items_center()
             .gap(2.0)
-            .scroll_x();
+            .flex_wrap();
         for (index, crumb) in crumbs.iter().enumerate() {
             if index > 0 {
-                crumb_row = crumb_row.child(
-                    text("/")
-                        .font(k.ty.small)
-                        .color(t.faint)
-                        .a11y_hidden(),
-                );
+                crumb_row = crumb_row.child(text("/").font(k.ty.ui).color(t.faint).a11y_hidden());
             }
             let target = crumb.path.clone();
             let last = index + 1 == crumbs.len();
             crumb_row = crumb_row.child(sheet_button(
                 row()
                     .key(format!("fs-crumb-{}", crumb.path))
-                    .min_h(24.0)
+                    .max_w(240.0)
+                    .min_h(36.0)
                     .items_center()
                     .px(5.0)
                     .py(2.0)
@@ -811,8 +810,9 @@ pub(super) fn append_folder_picker_sections(
                     .help(format!("Go to {}", crumb.path))
                     .child(
                         text(&crumb.name)
-                            .font(k.ty.small)
+                            .font(k.ty.ui)
                             .color(if last { t.text } else { t.link })
+                            .fluid()
                             .truncate()
                             .a11y_hidden(),
                     ),
@@ -825,7 +825,7 @@ pub(super) fn append_folder_picker_sections(
         form_body = form_body.child(
             col()
                 .w_full()
-                .gap(4.0)
+                .gap(8.0)
                 .child(
                     row()
                         .w_full()
@@ -836,7 +836,7 @@ pub(super) fn append_folder_picker_sections(
                             row()
                                 .items_center()
                                 .gap(6.0)
-                                .child(text("Directories").font(k.ty.small_medium).color(t.muted))
+                                .child(text("Directories").font(k.ty.ui_medium).color(t.muted))
                                 .child(show_hidden_toggle),
                         )
                         .child(crumb_row),
@@ -848,7 +848,7 @@ pub(super) fn append_folder_picker_sections(
                     col()
                         .key(SCROLL_KEY)
                         .w_full()
-                        .h(160.0)
+                        .h(200.0)
                         .min_h(0.0)
                         .radius(t.r_card)
                         .fill(t.well)
@@ -1891,6 +1891,39 @@ mod tests {
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("T-115: expected live element `{key}`"))
+    }
+
+    #[test]
+    fn folder_forms_keep_actions_below_the_scroll_view() {
+        use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+
+        for viewport in [(860.0, 560.0), (1440.0, 900.0)] {
+            for (key, action) in [
+                ("new-session", "new-session-start-btn"),
+                ("change-folder", "change-folder-submit"),
+            ] {
+                let (st, _rx) = if key == "new-session" {
+                    t115_new_session_state()
+                } else {
+                    t115_change_folder_state()
+                };
+                let mut rt =
+                    Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+                for step in 0..4 {
+                    rt.frame(f64::from(step) * 0.5);
+                }
+                let panel = rect_of(&rt, &format!("{key}-panel"));
+                let scroll = rect_of(&rt, &format!("{key}-scroll"));
+                let path = rect_of(&rt, CWD_FIELD_SCOPE);
+                let submit = rect_of(&rt, action);
+                assert_no_horizontal_overflow(&rt, &format!("{key}-panel"), key);
+                assert!(panel[2] >= 660.0 && panel[2] <= viewport.0 - 48.0);
+                assert!(path[0] - scroll[0] >= 24.0 && scroll[2] - path[2] >= 48.0);
+                assert!(rect_of(&rt, &format!("{key}-star-cwd"))[3] >= 40.0);
+                assert!(submit[3] >= 38.0 && submit[1] >= scroll[1] + scroll[3]);
+                assert!(submit[1] + submit[3] <= panel[1] + panel[3]);
+            }
+        }
     }
 
     #[test]

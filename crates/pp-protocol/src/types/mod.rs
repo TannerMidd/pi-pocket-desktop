@@ -321,7 +321,11 @@ pub enum ServerEvent {
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
     FilesLoaded { conversation_id: ConversationId, files: Vec<String> },
-    FileViewed { conversation_id: ConversationId, view: FileViewResponse },
+    FileViewed {
+        conversation_id: ConversationId,
+        request_id: u64,
+        result: Result<FileViewResponse, String>,
+    },
     FsLoaded(FsBrowseResponse),
     BrowserStateLoaded { conversation_id: ConversationId, state: BrowserState },
     BrowserConsoleLoaded { conversation_id: ConversationId, entries: Vec<BrowserConsoleEntry> },
