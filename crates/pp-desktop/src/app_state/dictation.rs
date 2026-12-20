@@ -248,11 +248,17 @@ fn selection_range(edit: &TextEdit) -> (usize, usize) {
 }
 
 fn rebase_from_edit(edit: &TextEdit, seen: usize) -> (DictationBase, usize, bool) {
-    let (start, end) = if edit.focused {
+    let (mut start, mut end) = if edit.focused {
         selection_range(edit)
     } else {
         (edit.text.len(), edit.text.len())
     };
+    for r in super::inline_quotes(edit) {
+        if start <= r.end && end >= r.start {
+            start = (r.end + 1).min(edit.text.len());
+            end = start;
+        }
+    }
     (
         DictationBase {
             before: edit.text[..start].to_string(),
@@ -672,7 +678,14 @@ impl DesktopState {
         };
 
         if let Some(edit) = self.edit_for_target_mut(target) {
-            edit.replace_text(&value);
+            if super::inline_quotes(edit).next().is_some() {
+                // Replace only the transcript span so Rune retains Reply's marks and undo.
+                let from = active.0.base.before.len();
+                edit.set_selection(from, was);
+                edit.insert(&value[from..now]);
+            } else {
+                edit.replace_text(&value);
+            }
             edit.set_selection(new_sel.0, new_sel.1);
             active.0.selection = selection_range(edit);
         }
@@ -843,6 +856,20 @@ mod tests {
         st.on_dictation_error(second, "Device lost".into());
         assert_eq!(st.dictation.waveform(), None);
         assert!(!st.apply_backend_event_changed(level(second)));
+    }
+
+    #[test]
+    fn inline_quote_dictation_stays_below_the_passage() {
+        let (mut st, _rx) = ready_state();
+        st.append_inline_quote("question");
+        st.composer_edit.focused = true;
+        st.composer_edit.set_caret(4);
+        assert!(st.start_dictation(DictationTarget::Session(101)));
+        let sid = st.dictation.active_session_id().unwrap();
+        st.on_dictation_result(sid, &[], "partial");
+        st.on_dictation_result(sid, &["answer".into()], "");
+        assert_eq!(st.composer_edit.text, "> question\nanswer");
+        assert_eq!(crate::app_state::inline_quotes(&st.composer_edit).next(), Some(0..10));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-mod composer_items;
+mod layout_items;
 mod palettes;
 mod status_items;
 mod themes;
@@ -11,7 +11,10 @@ use rune_kit::Kit;
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::layout_slots::Group;
 use crate::ui::sheets_settings::widgets::sheet_toggle;
+
+use self::layout_items::Section;
 
 pub(crate) use self::palettes::launcher_swatch;
 use self::palettes::render_palette_grid;
@@ -308,7 +311,10 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
                 .child(palette_grid),
         )
         .child(self::status_items::render_status_items_section(s, k, t))
-        .child(self::composer_items::render_composer_items_section(s, k, t))
+        .child(layout_items::render(Section::Composer, s, k, t))
+        .child(layout_items::render(Section::Slot(Group::Topbar), s, k, t))
+        .child(layout_items::render(Section::Slot(Group::Places), s, k, t))
+        .child(layout_items::render(Section::Slot(Group::Reply), s, k, t))
 }
 
 #[cfg(test)]
@@ -1041,6 +1047,63 @@ mod b3_29d_tests {
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .map(|e| e.rect)
+    }
+
+    #[test]
+    fn layout_slots_editor_shows_fixed_controls_and_saves_each_group_separately() {
+        use crate::ui::layout_slots::Group;
+        for viewport in [(860.0, 620.0), (1440.0, 900.0)] {
+            let mut rt = run_at(busy_appearance_state(), viewport);
+            let mut clock = 2.0;
+            for (group, slug) in [
+                ("topbar", "menu"),
+                ("topbar", "pip-close"),
+                ("reply", "more"),
+            ] {
+                assert!(rect_opt(&rt, &format!("appearance-{group}-row-core-{slug}")).is_some());
+                assert!(rect_opt(&rt, &format!("appearance-{group}-toggle-core-{slug}")).is_none());
+                assert!(rect_opt(&rt, &format!("appearance-{group}-up-core-{slug}")).is_none());
+            }
+            let groups = [
+                (Group::Topbar, "topbar", "changes", "files"),
+                (Group::Places, "places", "changes", "find"),
+                (Group::Reply, "reply", "react", "time"),
+            ];
+            for (slot, section, earlier, hide) in groups {
+                for key in [
+                    format!("appearance-{section}-up-core-{earlier}"),
+                    format!("appearance-{section}-toggle-core-{hide}"),
+                ] {
+                    scroll_into_view(&mut rt, &key, &mut clock);
+                    rt.click(&key);
+                    clock += 0.25;
+                    rt.frame(clock);
+                }
+                let layout = slot.layout(&rt.state);
+                assert_eq!(layout.order[0], format!("core:{earlier}"));
+                assert!(layout.hidden.contains(&format!("core:{hide}")));
+                let key = format!("appearance-{section}-section");
+                assert_no_horizontal_overflow(&rt, &key, "custom layout editor");
+            }
+            let prefs = rt.state.to_local_prefs();
+            let mut restored = DesktopState::new_with_demo(None, None, true);
+            restored.hydrate_from_prefs(prefs);
+            for (slot, _, _, _) in groups {
+                assert_eq!(slot.layout(&rt.state), slot.layout(&restored));
+            }
+            for (slot, section, _, _) in groups.into_iter().rev() {
+                let key = format!("appearance-{section}-reset");
+                scroll_into_view(&mut rt, &key, &mut clock);
+                rt.click(&key);
+                clock += 0.25;
+                rt.frame(clock);
+                assert!(slot.layout(&rt.state).is_empty());
+                assert!(rect_opt(&rt, &key).is_none());
+                if slot != Group::Topbar {
+                    assert_eq!(rt.state.app.topbar_layout, restored.app.topbar_layout);
+                }
+            }
+        }
     }
 
     #[inline(never)]

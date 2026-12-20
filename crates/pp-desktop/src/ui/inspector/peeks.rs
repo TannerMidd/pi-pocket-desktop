@@ -1,3 +1,7 @@
+mod strip;
+
+pub(crate) use strip::{HEIGHT as STRIP_HEIGHT, render_strip};
+
 use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ConversationId, PeekSummary, SessionListItem};
@@ -5,7 +9,7 @@ use pp_state::{AppAction, Priority, folder_color_hex};
 use rune::{Color, Cursor, El, Icon, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
-use crate::app_state::{DesktopState, WorkspaceBoard};
+use crate::app_state::{DesktopState, PeekTarget, WorkspaceBoard};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::boards::{can_steer, is_own_call, whole_on_tile};
@@ -33,7 +37,7 @@ fn subagent_count(sess: &SessionListItem, state: &str) -> u32 {
 /// Where a session's tile sits: what needs a person, what works, what finished unseen, pinned, then
 /// the session just left (web `peeks.js` `rank`).
 fn peek_rank(sess: &SessionListItem, priority: &Priority<'_>, pinned: bool) -> u8 {
-    if sess.waiting || subagent_count(sess, "waiting") > 0 {
+    if waiting(sess) {
         0
     } else if sess.busy || subagent_count(sess, "working") > 0 {
         1
@@ -60,9 +64,8 @@ pub(crate) fn peek_candidate_ids(s: &DesktopState) -> Vec<ConversationId> {
             !sess.is_archived()
                 && Some(sess.id) != s.app.active_session
                 && (sess.busy
-                    || sess.waiting
+                    || waiting(sess)
                     || subagent_count(sess, "working") > 0
-                    || subagent_count(sess, "waiting") > 0
                     || priority.finished_unseen(sess)
                     || pinned.contains(&sess.id)
                     || Some(sess.id) == s.last_left_session)
@@ -80,8 +83,9 @@ pub(crate) fn peek_candidate_ids(s: &DesktopState) -> Vec<ConversationId> {
         slots[at] = left;
     }
 
-    slots.retain(|id| shown_ids.contains(id));
-    let placed: HashSet<ConversationId> = slots.iter().copied().collect();
+    // Several session switches can happen while the strip is hidden.
+    let mut placed = HashSet::new();
+    slots.retain(|id| shown_ids.contains(id) && placed.insert(*id));
     let mut fresh: Vec<&SessionListItem> = shown
         .iter()
         .copied()
@@ -210,7 +214,7 @@ fn peek_agent_rows(s: &DesktopState, peek: &PeekSummary) -> Vec<PeekAgentRow> {
             asks: asks.unwrap_or(usize::MAX),
         });
     }
-    rows.sort_by_key(|row| (row.asks == usize::MAX && row.waiting, row.asks));
+    rows.sort_by_key(|row| (!row.waiting, row.asks));
     rows
 }
 
@@ -242,54 +246,53 @@ fn render_peek_agents(
         };
         let doing = truncate_chars(&agent.doing, 140);
         let row_label = format!("{}: {} — {}", agent.name, state_label, doing);
-        list = list.child(
-            col()
-                .key(format!("peek-agent-{sid}-{cid}"))
-                .w_full()
-                .min_w(0.0)
-                .px(7.0)
-                .py(5.0)
-                .gap(3.0)
-                .radius(t.r_row)
-                .fill(t.card_raised)
-                .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .label(row_label)
-                .on_press(move |st: &mut DesktopState| st.open_subagent(cid))
-                .child(
-                    row()
-                        .key(format!("peek-agent-head-{sid}-{cid}"))
-                        .w_full()
-                        .gap(5.0)
-                        .items_center()
-                        .child(el().size(6.0, 6.0).radius(t.r_pill).fill(dot))
-                        .child(
-                            text(agent.name.clone())
-                                .font(k.ty.small_medium)
-                                .color(t.text)
-                                .grow(1.0)
-                                .fluid()
-                                .truncate(),
-                        )
-                        .child(
-                            text(state_label)
-                                .font(k.ty.small)
-                                .color(if agent.waiting { t.warn } else { t.muted })
-                                .truncate(),
-                        ),
-                )
-                .child(
-                    text(doing)
-                        .key(format!("peek-agent-doing-{sid}-{cid}"))
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .flow(),
-                ),
-        );
+        let tile = col()
+            .key(format!("peek-agent-{sid}-{cid}"))
+            .w_full()
+            .min_w(0.0)
+            .px(7.0)
+            .py(5.0)
+            .gap(3.0)
+            .radius(t.r_row)
+            .fill(t.card_raised)
+            .hover_fill(t.card)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(row_label)
+            .on_press(move |st: &mut DesktopState| st.open_subagent(cid))
+            .child(
+                row()
+                    .key(format!("peek-agent-head-{sid}-{cid}"))
+                    .w_full()
+                    .gap(5.0)
+                    .items_center()
+                    .child(el().size(6.0, 6.0).radius(t.r_pill).fill(dot))
+                    .child(
+                        text(agent.name.clone())
+                            .font(k.ty.small_medium)
+                            .color(t.text)
+                            .grow(1.0)
+                            .fluid()
+                            .truncate(),
+                    )
+                    .child(
+                        text(state_label)
+                            .font(k.ty.small)
+                            .color(if agent.waiting { t.warn } else { t.muted })
+                            .truncate(),
+                    ),
+            )
+            .child(
+                text(doing)
+                    .key(format!("peek-agent-doing-{sid}-{cid}"))
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            );
+        list = list.child(PeekTarget::Agent(sid, cid).watch(tile));
     }
     if rows.len() > shown_count {
         let more = &rows[shown_count..];
@@ -337,61 +340,154 @@ fn render_peek_agents(
                     .truncate(),
             );
         if !wait_label.is_empty() {
-            more_row = more_row.child(
-                text(wait_label)
-                    .font(k.ty.small)
-                    .color(t.warn)
-                    .truncate(),
-            );
+            more_row = more_row.child(text(wait_label).font(k.ty.small).color(t.warn).truncate());
         }
         list = list.child(more_row);
     }
     Some(list)
 }
 
-pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
-    let candidate_ids = peek_candidate_ids(s);
-    let by_id: HashMap<ConversationId, &SessionListItem> =
-        s.app.sessions.iter().map(|sess| (sess.id, sess)).collect();
-    let candidates: Vec<&SessionListItem> = candidate_ids
+fn waiting(sess: &SessionListItem) -> bool {
+    sess.waiting || sess.approval.is_some() || subagent_count(sess, "waiting") > 0
+}
+
+fn pending<'a>(
+    sess: &'a SessionListItem,
+    peek: Option<&'a PeekSummary>,
+) -> Option<&'a pp_protocol::types::SessionApprovalBrief> {
+    // A scrolled-away tile can retain an old call after someone answered it.
+    sess.approval.as_ref().or_else(|| {
+        peek.filter(|_| waiting(sess))
+            .and_then(|pk| pk.approvals.first())
+    })
+}
+
+fn status(sess: &SessionListItem, t: &PocketTokens) -> (Color, &'static str) {
+    if waiting(sess) {
+        (t.warn, "Waiting")
+    } else if subagent_count(sess, "working") > 0 {
+        (t.ok, "Working")
+    } else {
+        session_status_visual(sess, t)
+    }
+}
+
+fn candidates(s: &DesktopState) -> Vec<&SessionListItem> {
+    let by_id: HashMap<_, _> = s.app.sessions.iter().map(|sess| (sess.id, sess)).collect();
+    peek_candidate_ids(s)
         .iter()
         .filter_map(|id| by_id.get(id).copied())
-        .collect();
+        .collect()
+}
 
-    let peek_ids: Vec<ConversationId> = candidates.iter().map(|sess| sess.id).collect();
-    let refresh_btn =
-        icon_small_button(&icons::RELOAD, "Refresh", k, t, move |st: &mut DesktopState| {
-            st.dispatch(AppAction::SubscribePeeks(peek_ids.clone()));
-        })
-        .key("peeks-refresh")
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .label("Refresh");
+fn hide_button(k: &Kit, t: &PocketTokens) -> El {
+    crate::ui::sheets_settings::widgets::sheet_button(
+        el().key("peeks-hide")
+            .size(28.0, 28.0)
+            .center()
+            .radius(t.r_control)
+            .hover_fill(t.card_raised)
+            .help("Hide Peeks (Alt+P)")
+            .child(icons::svg(&icons::CLOSE, 13.0, t.muted).a11y_hidden()),
+        "Hide Peeks",
+        false,
+        k,
+        DesktopState::toggle_peeks,
+    )
+}
 
-    let header = row()
+fn jumps(
+    s: &DesktopState,
+    tiles: &[&SessionListItem],
+    across: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Vec<El> {
+    let Some(first) = tiles
+        .iter()
+        .position(|sess| s.peek_visibility.tile_visible(sess.id))
+    else {
+        return Vec::new();
+    };
+    let mut buttons = Vec::new();
+    for before in [true, false] {
+        let away: Vec<_> = tiles
+            .iter()
+            .enumerate()
+            .filter(|(i, sess)| {
+                (*i < first) == before && waiting(sess) && !s.peek_visibility.tile_visible(sess.id)
+            })
+            .map(|(_, sess)| sess.id)
+            .collect();
+        let Some(&id) = (if before { away.last() } else { away.first() }) else {
+            continue;
+        };
+        let arrow = match (before, across) {
+            (true, true) => "←",
+            (false, true) => "→",
+            (true, false) => "↑",
+            (false, false) => "↓",
+        };
+        let side = if before { "before" } else { "after" };
+        let count = away.len();
+        let label = format!("{count} waiting {side} — show nearest");
+        buttons.push(
+            row()
+                .key(format!("peeks-jump-{side}"))
+                .min_h(26.0)
+                .min_w(32.0)
+                .max_w(52.0)
+                .px(4.0)
+                .center()
+                .radius(t.r_control)
+                .fill(t.warn_soft)
+                .hover_fill(t.card_raised)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(label.clone())
+                .help(label)
+                .on_press(move |_: &mut DesktopState, tx: &mut rune::Tx| {
+                    tx.scroll_center_in_instant("peeks-scroll", format!("peek-card-{id}"));
+                })
+                .child(
+                    text(format!("{arrow} {count}"))
+                        .font(k.ty.small_medium)
+                        .color(t.warn)
+                        .truncate(),
+                ),
+        );
+    }
+    buttons
+}
+
+pub(crate) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let candidates = candidates(s);
+    let mut header = row()
         .key("peeks-toolbar")
         .w_full()
         .px(10.0)
         .py(8.0)
+        .gap(5.0)
         .items_center()
-        .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(icons::svg(&icons::GRID, 13.0, t.muted))
         .child(
-            row()
-                .gap(5.5)
-                .items_center()
+            text(format!("Live Peeks ({})", candidates.len()))
+                .font(k.ty.small_medium)
+                .color(t.muted)
+                .grow(1.0)
                 .fluid()
-                .child(icons::svg(&icons::GRID, 13.0, t.muted))
-                .child(
-                    text(format!("Live Peeks ({})", candidates.len()))
-                        .font(k.ty.small_medium)
-                        .color(t.muted)
-                        .fluid()
-                        .truncate(),
-                ),
-        )
-        .child(refresh_btn);
+                .truncate(),
+        );
+    for jump in jumps(s, &candidates, false, k, t) {
+        header = header.child(jump);
+    }
+    if s.app.inspector != pp_state::InspectorTab::Peeks {
+        header = header.child(hide_button(k, t));
+    }
 
     if candidates.is_empty() {
         return col()
@@ -472,19 +568,11 @@ fn peek_approval_button(
     btn
 }
 
-fn render_peek_card(
-    s: &DesktopState,
-    sess: &SessionListItem,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
+fn render_peek_card(s: &DesktopState, sess: &SessionListItem, k: &Kit, t: &PocketTokens) -> El {
     let sid = sess.id;
     let peek = s.app.peeks.get(&sid);
-    let (dot_color, status_label) = session_status_visual(sess, t);
-    let approval = sess
-        .approval
-        .as_ref()
-        .or_else(|| peek.and_then(|pk| pk.approvals.first()));
+    let (dot_color, status_label) = status(sess, t);
+    let approval = pending(sess, peek);
 
     let mut card = col()
         .key(format!("peek-card-{sid}"))
@@ -670,6 +758,16 @@ fn render_peek_card(
             body = body.child(
                 text(subject_text)
                     .key(format!("peek-approval-subject-{sid}"))
+                    .on_intersection(
+                        rune::IntersectionSpec::new().threshold(0.9999),
+                        move |st: &mut DesktopState, entry, _| {
+                            st.peek_visibility
+                                .subject(sid, entry.intersection_ratio >= 0.9999);
+                        },
+                    )
+                    .on_unmount(move |st: &mut DesktopState, _| {
+                        st.peek_visibility.subject(sid, false)
+                    })
                     .font(k.ty.mono)
                     .color(t.text)
                     .flow(),
@@ -746,7 +844,7 @@ fn render_peek_card(
                     },
                 ));
             showed_approval_open = true;
-        } else if !whole || own_call {
+        } else if !whole || own_call || !s.peek_visibility.subject_visible(sid) {
             let deny_id = appr.id.clone();
             appr_actions = appr_actions
                 .child(peek_approval_button(
@@ -865,7 +963,7 @@ fn render_peek_card(
         card = card.child(actions);
     }
 
-    card
+    PeekTarget::Tile(sid).watch(card)
 }
 
 #[cfg(test)]
@@ -1213,6 +1311,7 @@ mod tests {
         let mut rt = run_app(st, (1280.0, 900.0));
 
         // Load live peek lines into the card (the exact transition that triggered X-50).
+        rt.state.app.sessions[1].waiting = true;
         rt.state.app.peeks.insert(
             PEEK_ID,
             PeekSummary {
@@ -1448,6 +1547,222 @@ mod tests {
         );
         assert!(!texts.iter().any(|t| t.contains("<svg")), "{texts:?}");
     }
+    fn peek_lists(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<Vec<ConversationId>> {
+        drain_cmds(rx)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                BackendCommand::App(AppAction::SubscribePeeks(ids)) => Some(ids),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn bounds(rt: &Runtime<DesktopState>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .rect
+    }
+
+    fn check_peeks_layout(viewport: (f32, f32), wide: bool) {
+        let (mut st, mut rx) = peeks_state(None);
+        st.app.inspector = InspectorTab::None;
+        st.app.connection_id = Some("test".into());
+        st.toggle_peeks();
+        for id in 202..=225 {
+            st.app.sessions.push(SessionListItem {
+                busy: true,
+                ..selection_session(id)
+            });
+        }
+        let mut rt = run_app(st, viewport);
+        assert_eq!(has_key(&rt, "peeks-column"), wide);
+        assert_eq!(has_key(&rt, "peeks-strip"), !wide);
+        let main = bounds(&rt, "main-pane");
+        let panel = bounds(&rt, if wide { "peeks-column" } else { "peeks-strip" });
+        if wide {
+            assert!(main[2] >= 400.0 && main[0] + main[2] <= panel[0] + 0.5);
+        } else {
+            assert!(panel[0] >= main[0] && panel[0] + panel[2] <= main[0] + main[2] + 0.5);
+            assert!(panel[3] <= 110.0);
+        }
+        let visible = rt.state.wanted_peek_ids();
+        assert!(
+            visible.contains(&201) && !visible.contains(&225),
+            "{visible:?}"
+        );
+        let clip = bounds(&rt, "peeks-scroll");
+        for id in 201..=225 {
+            let card = bounds(&rt, &format!("peek-card-{id}"));
+            let intersects =
+                (0..2).all(|i| card[i] < clip[i] + clip[i + 2] && card[i] + card[i + 2] > clip[i]);
+            assert_eq!(
+                visible.contains(&id),
+                intersects,
+                "{id} {card:?} in {clip:?}"
+            );
+        }
+        // A call can start after its session has a stable slot far beyond the viewport.
+        rt.update(|s, tx| {
+            s.tick_peeks(0.20, tx);
+            s.app.sessions[1].waiting = true;
+            s.app.sessions.last_mut().unwrap().waiting = true;
+            s.app.sessions_rev += 1;
+        });
+        assert!(peek_lists(&mut rx).is_empty());
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+        assert!(has_key(&rt, "peeks-jump-after"));
+        rt.click("peeks-jump-after");
+        for _ in 0..6 {
+            rt.frame(0.016);
+        }
+        assert!(has_key(&rt, "peeks-jump-before"));
+        let after = rt.state.wanted_peek_ids();
+        assert!(after.contains(&225) && !after.contains(&201), "{after:?}");
+        assert!(peek_lists(&mut rx).is_empty());
+        rt.update(|s, tx| s.tick_peeks(1.0, tx));
+        assert_eq!(peek_lists(&mut rx), vec![after.clone()]);
+        rt.update(|s, _| s.set_window_focused(false));
+        assert_eq!(peek_lists(&mut rx), vec![Vec::<u64>::new()]);
+        rt.update(|s, tx| {
+            s.set_window_focused(true);
+            s.tick_peeks(2.0, tx);
+            s.tick_peeks(2.24, tx);
+        });
+        assert!(peek_lists(&mut rx).is_empty());
+        rt.update(|s, tx| s.tick_peeks(2.26, tx));
+        assert_eq!(peek_lists(&mut rx), vec![after]);
+
+        rt.update(|s, _| s.open_inspector(InspectorTab::Files));
+        // On narrow windows the strip moves above the top bar during this transition.
+        for _ in 0..30 {
+            rt.frame(0.016);
+        }
+        assert!(has_key(&rt, "peeks-strip") && !has_key(&rt, "peeks-column"));
+        let strip = bounds(&rt, "peeks-strip");
+        let files = bounds(&rt, "inspector-slot");
+        assert!(
+            strip[0] + strip[2] <= files[0] + 0.5 || strip[1] + strip[3] <= files[1] + 0.5,
+            "strip {strip:?} covered by inspector {files:?}"
+        );
+        rt.click("peeks-hide");
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(!rt.state.peeks_enabled && !has_key(&rt, "peeks-strip"));
+        assert_eq!(rt.state.app.inspector, InspectorTab::Files);
+        rt.update(|s, tx| s.tick_peeks(3.0, tx));
+        assert_eq!(peek_lists(&mut rx), vec![Vec::<u64>::new()]);
+    }
+
+    #[test]
+    fn peeks_narrow_strip_jumps_and_settles() {
+        check_peeks_layout((800.0, 800.0), false);
+    }
+
+    #[test]
+    fn peeks_wide_column_jumps_and_settles() {
+        check_peeks_layout((1420.0, 840.0), true);
+    }
+
+    #[test]
+    fn peeks_strip_shows_only_one_agent_and_opens_the_call_without_allowing_it() {
+        let (mut st, _rx) = peeks_state(Some(brief("ask", 503, "bash", "ls", None, None)));
+        st.app.inspector = InspectorTab::None;
+        st.toggle_peeks();
+        st.app.peeks.insert(
+            PEEK_ID,
+            PeekSummary {
+                conversation_id: PEEK_ID,
+                lines: Vec::new(),
+                agents: vec![
+                    json!({"conversationId": 501}),
+                    json!({"conversationId": 503}),
+                ],
+                approvals: vec![brief("ask", 503, "bash", "ls", None, None)],
+            },
+        );
+        let mut rt = run_app(st, (850.0, 820.0));
+        assert!(has_key(&rt, "peek-agent-201-503"));
+        assert!(!has_key(&rt, "peek-agent-201-501"));
+        assert_eq!(rt.state.wanted_peek_ids(), vec![201, 503]);
+        assert!(!has_key(&rt, "peek-allow-201"));
+        rt.click("peek-open-201");
+        rt.frame(0.016);
+        assert_eq!(rt.state.app.active_session, Some(503));
+    }
+
+    #[test]
+    fn peeks_folded_team_only_requests_the_worker_in_the_summary() {
+        let (mut st, _) = peeks_state(None);
+        st.app.inspector = InspectorTab::None;
+        for id in 501..=502 {
+            st.app.sessions.push(SessionListItem {
+                busy: true,
+                linked_from: Some(pp_protocol::types::LinkRef { id: ACTIVE_ID }),
+                ..selection_session(id)
+            });
+        }
+        let mut rt = run_app(st, (1280.0, 960.0));
+        let folded = rt.state.wanted_peek_ids();
+        assert_eq!(folded.len(), 1);
+        assert!([501, 502].contains(&folded[0]));
+        rt.update(|s, _| {
+            s.team_bar_open.insert(ACTIVE_ID, true);
+        });
+        for _ in 0..30 {
+            rt.frame(0.016);
+        }
+        let mut expanded = rt.state.wanted_peek_ids();
+        expanded.sort_unstable();
+        assert_eq!(
+            expanded,
+            vec![501, 502],
+            "list {:?}, first {:?}, second {:?}",
+            bounds(&rt, &format!("team-bar-list-{ACTIVE_ID}")),
+            bounds(&rt, "team-peek-501"),
+            bounds(&rt, "team-peek-502")
+        );
+        rt.update(|s, _| {
+            s.team_bar_open.insert(ACTIVE_ID, false);
+        });
+        for _ in 0..30 {
+            rt.frame(0.016);
+        }
+        assert_eq!(rt.state.wanted_peek_ids(), folded);
+    }
+
+    #[test]
+    fn peeks_does_not_allow_a_cached_or_clipped_call() {
+        let (mut st, _) = peeks_state(None);
+        st.app.peeks.insert(
+            PEEK_ID,
+            PeekSummary {
+                conversation_id: PEEK_ID,
+                lines: Vec::new(),
+                agents: Vec::new(),
+                approvals: vec![brief("old", PEEK_ID, "bash", "ls", None, None)],
+            },
+        );
+        let mut rt = run_app(st, (1280.0, 900.0));
+        assert!(!has_key(&rt, "peek-allow-201"));
+        rt.update(|s, _| {
+            s.app.sessions[1].waiting = true;
+            s.app.sessions_rev += 1;
+        });
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(has_key(&rt, "peek-allow-201"));
+        rt.update(|s, _| s.peek_visibility.subject(201, false));
+        rt.frame(0.016);
+        assert!(!has_key(&rt, "peek-allow-201"));
+        assert!(has_key(&rt, "peek-approval-open-201"));
+    }
+
     fn selection_session(id: ConversationId) -> SessionListItem {
         SessionListItem {
             id,
@@ -1561,14 +1876,13 @@ mod tests {
                 approvals: Vec::new(),
             },
         );
-        let ids = st.wanted_peek_ids();
-        assert_eq!(
-            ids,
-            vec![PEEK_ID, 503, 501, 502, 504],
-            "tiles first, then the subagent peeks in tile order"
-        );
-
+        assert!(st.wanted_peek_ids().is_empty(), "no layout yet");
         let mut rt = run_app(st, (1280.0, 960.0));
+        assert_eq!(
+            rt.state.wanted_peek_ids(),
+            vec![PEEK_ID, 503, 501, 502],
+            "tiles first, then visible agents only; not the fourth under More"
+        );
         assert!(t57_has_text(&rt, "Tester"));
         assert!(t57_has_text(&rt, "needs approval"));
         assert!(t57_has_text(&rt, "bash cargo test"));

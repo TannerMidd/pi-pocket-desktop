@@ -241,7 +241,7 @@ fn section_summary(s: &DesktopState, section: SettingsSection) -> String {
     match section {
         SettingsSection::Notifications => notifications_summary(s),
         SettingsSection::Appearance => {
-            format!("{} · {:.0}px", s.active_look_label(), s.app.font_size)
+            format!("{} · {}px", s.active_look_label(), s.app.font_size)
         }
         SettingsSection::Models => models_summary(s),
         SettingsSection::Runtime => runtime_summary(s),

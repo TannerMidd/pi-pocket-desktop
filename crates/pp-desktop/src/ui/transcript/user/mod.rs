@@ -260,7 +260,7 @@ fn render_presented_card(
             body_col = body_col.child(
                 text(written)
                     .key(format!("{pane_key}-presented-{id}-text"))
-                    .font(k.ty.body)
+                    .font(crate::theme_kit::conversation_font(s, k))
                     .color(t.text)
                     .flow(),
             );

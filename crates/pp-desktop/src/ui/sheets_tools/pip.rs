@@ -1650,6 +1650,7 @@ pub(crate) fn send_pip_message(
             crate::app_state::SendingMessage {
                 conv_id: id,
                 text: prompt,
+                inline_quotes: Vec::new(),
                 quotes: Vec::new(),
                 attachments: sent,
                 fingerprint,

@@ -502,7 +502,7 @@ impl DesktopState {
                     self.open_inspector(InspectorTab::People);
                 }
             }
-            "toggle-peeks" => self.open_inspector(InspectorTab::Peeks),
+            "toggle-peeks" => self.toggle_peeks(),
             "toggle-subagents" => self.open_inspector(InspectorTab::Subagents),
             "toggle-running" => self.open_inspector(InspectorTab::Running),
             "toggle-thinking" => {
@@ -762,6 +762,7 @@ impl DesktopState {
                     self.app.active_modal = Some(ActiveModal::ResetHandoff);
                 }
             }
+            "launcher" => self.open_launcher(""),
             "session-menu" => {
                 self.app.active_modal = Some(ActiveModal::SessionMenu);
             }

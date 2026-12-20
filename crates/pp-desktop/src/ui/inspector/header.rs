@@ -307,7 +307,7 @@ pub(super) fn render_inspector_header(
         false,
         k,
         |st: &mut DesktopState| {
-            // The common close path ends what the tab subscribed to (PiP, subagents, peeks, browser).
+            // The common close path ends what the tab subscribed to (PiP, subagents, browser).
             let open = st.app.inspector;
             if open != InspectorTab::None {
                 st.open_inspector(open);
@@ -336,6 +336,7 @@ pub(super) fn render_inspector_header(
     let shown: Vec<_> = tab_specs(counts)
         .into_iter()
         .filter(|(tab, ..)| match tab {
+            InspectorTab::Peeks => s.supports_peeks(),
             InspectorTab::Pip => server_feature_available(s, ServerFeature::AssistantMode),
             InspectorTab::Design => server_feature_available(s, ServerFeature::DesignStudio),
             _ => true,

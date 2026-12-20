@@ -827,7 +827,7 @@ fn dispatch_bubble_entry(
         }
         ShortcutId::AltPeeks if alt_only => {
             if alt_key == Some('p') {
-                s.open_inspector(InspectorTab::Peeks);
+                s.toggle_peeks();
                 return true;
             }
             false

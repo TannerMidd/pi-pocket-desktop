@@ -53,7 +53,7 @@ impl DesktopState {
                 true
             }
             "peeks" => {
-                self.open_inspector(InspectorTab::Peeks);
+                self.toggle_peeks();
                 true
             }
             "shortcuts" => {

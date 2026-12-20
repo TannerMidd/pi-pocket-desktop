@@ -708,7 +708,7 @@ fn render_prose_chunk(
 
     let code_bg = k.alpha(k.c.text_base, 0.09);
     let code_color = k.roles.code.unwrap_or(t.text);
-    let code_size = (body_font.size * 0.88).max(11.0);
+    let code_size = body_font.size * crate::theme_kit::CODE_SCALE;
 
     for part in parts {
         match part {
@@ -825,11 +825,7 @@ fn render_user_body_content(
         let mut prose_idx = 0usize;
         let mut mention_counter = 0usize;
 
-        let code_font = TextStyle {
-            size: (body_font.size * 0.88).max(11.0),
-            line_height: (body_font.line_px() * 0.92).max(16.0),
-            ..k.ty.mono
-        };
+        let code_font = crate::theme_kit::conversation_code_font(body_font, k);
 
         for part in quote_parts(rest) {
             match part {
@@ -974,6 +970,7 @@ pub(super) fn render_user_look_body(
 ) -> El {
     let spec = PocketTheme::from_state(s).spec;
     let author = resolve_author(s, room, id, from, &spec, t);
+    let font = crate::theme_kit::conversation_font(s, k);
 
     match s.app.look {
         ThemeLook::Pocket => {
@@ -992,9 +989,7 @@ pub(super) fn render_user_look_body(
                 bubble = bubble.child(render_author_header(name, author.color, pane_key, id, k, t));
             }
 
-            if let Some(body_el) =
-                render_user_body_content(body, room, pane_key, id, k.ty.body, k, t)
-            {
+            if let Some(body_el) = render_user_body_content(body, room, pane_key, id, font, k, t) {
                 bubble = bubble.child(body_el);
             }
 
@@ -1017,7 +1012,7 @@ pub(super) fn render_user_look_body(
         }
         ThemeLook::Lantern => {
             let warm_tint = mix(t.pane, t.brand, if t.is_light { 0.065 } else { 0.06 });
-            let editorial_font = k.ty.body.lh(k.ty.body.line_px() * 1.15);
+            let editorial_font = font.lh(font.line_px() * 1.15);
 
             let mut block = col()
                 .key(format!("{pane_key}-user-{id}"))

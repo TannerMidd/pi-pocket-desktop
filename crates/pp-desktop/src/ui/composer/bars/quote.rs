@@ -2,11 +2,12 @@
 use pp_protocol::types::ConversationId;
 use pp_state::QuoteStyle;
 use rune::{
-    Align, Color, Cursor, El, SelectionChange, Side, TextSelection, Tx, col, el, row, text,
+    Align, Color, Cursor, El, LineFill, SelectionChange, Side, TextHighlight, TextSelection, Tx,
+    col, el, row, text,
 };
 use rune_kit::{Kit, headless};
 
-use crate::app_state::{DesktopState, ReplySelection};
+use crate::app_state::{DesktopState, PipQuote, ReplySelection, inline_quotes};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
@@ -302,9 +303,15 @@ pub(crate) fn quote_reply(
 ) {
     s.reply_selection = None;
     let passage = passage.trim();
-    if !passage.is_empty() {
-        s.app
-            .push_quoted_entry(room_id, (entry_id, passage.to_string()));
+    if passage.is_empty() || s.app.active_session != Some(room_id) || s.is_sending(room_id) {
+        return;
+    }
+    if s.is_pip_board_open() && !s.is_pip_panel_open() {
+        s.pip_quote = Some(Box::new(PipQuote { text: passage.to_string(), session: None }));
+    } else if s.app.quote_style == QuoteStyle::Separate {
+        s.app.push_quoted_entry(room_id, (entry_id, passage.to_string()));
+    } else {
+        s.append_inline_quote(passage);
     }
 }
 
@@ -322,9 +329,7 @@ fn strip_key(base: &str, index: usize) -> String {
     }
 }
 
-/// Session `room_id`'s quotes, each drawn in the chosen [`QuoteStyle`] (X-187, X-291,
-/// `web/quote-box.js` `QUOTE_STYLES` and `web/composer.js` `quote-strips`), with its own × and
-/// "Clear quotes" under two or more. `None` without a quote.
+/// Quotes added in Separate stay in strips, even after switching styles.
 pub(crate) fn render_quote_strips(
     s: &DesktopState,
     room_id: ConversationId,
@@ -336,11 +341,10 @@ pub(crate) fn render_quote_strips(
     if quotes.is_empty() {
         return None;
     }
-    let style = s.app.quote_style;
     let mut strips = col().key("composer-quote-strips").w_full().min_w(0.0).gap(4.0);
     for (index, (entry_id, excerpt)) in quotes.iter().enumerate() {
         strips = strips.child(render_quote_strip(
-            room_id, index, *entry_id, excerpt, style, k, t,
+            room_id, index, *entry_id, excerpt, k, t,
         ));
     }
     if quotes.len() > 1 {
@@ -362,7 +366,6 @@ fn render_quote_strip(
     index: usize,
     entry_id: u64,
     excerpt: &str,
-    style: QuoteStyle,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -373,32 +376,9 @@ fn render_quote_strip(
     let on_dismiss = move |s: &mut DesktopState| {
         s.app.remove_quoted_entry(room_id, index);
     };
-    match style {
-        QuoteStyle::Separate => quote_strip_row(
-            key,
-            label_key,
-            preview_key,
-            dismiss_key,
-            entry_id,
-            excerpt,
-            k,
-            t,
-            on_dismiss,
-        ),
-        QuoteStyle::Fade | QuoteStyle::Tint | QuoteStyle::Ghost => quote_inline_row(
-            style,
-            key,
-            strip_key("composer-quote-mark", index),
-            label_key,
-            preview_key,
-            dismiss_key,
-            entry_id,
-            excerpt,
-            k,
-            t,
-            on_dismiss,
-        ),
-    }
+    quote_strip_row(
+        key, label_key, preview_key, dismiss_key, entry_id, excerpt, k, t, on_dismiss,
+    )
 }
 
 /// The quote strip over PiP's box (X-289, `web/pip.js` `pip-quote-strip`), with the look and the
@@ -435,67 +415,72 @@ fn quote_label(entry_id: u64, excerpt: &str) -> String {
     }
 }
 
-/// Inline quote drawing for Fade, Tint, and Ghost (`web/style.css:29914-29952`, X-291).
-#[allow(clippy::too_many_arguments)]
-fn quote_inline_row(
-    style: QuoteStyle,
-    key: String,
-    mark_key: String,
-    label_key: String,
-    preview_key: String,
-    dismiss_key: String,
-    entry_id: u64,
-    excerpt: &str,
+pub(crate) fn decorate_inline_quotes(input: El, s: &DesktopState, t: &PocketTokens) -> El {
+    let mut highlights = Vec::new();
+    let mut fills = Vec::new();
+    for r in inline_quotes(&s.composer_edit) {
+        let (bg, ink) = if s.composer_input.marked_quote == Some(r.start) {
+            (t.err_soft, t.err)
+        } else {
+            match s.app.quote_style {
+                QuoteStyle::Ghost => (Color::TRANSPARENT, t.muted.alpha(0.72)),
+                QuoteStyle::Tint => {
+                    fills.push(LineFill::new(r.start, r.end).bg(t.link.alpha(0.12)));
+                    (Color::TRANSPARENT, t.muted)
+                }
+                QuoteStyle::Fade | QuoteStyle::Separate => (t.link.alpha(0.08), t.muted),
+            }
+        };
+        highlights.push(TextHighlight::new(r, bg).color(ink));
+    }
+    input.line_fills(fills).text_highlights(highlights)
+}
+
+pub(crate) fn inline_quote_controls(
+    s: &DesktopState,
+    sending: bool,
     k: &Kit,
     t: &PocketTokens,
-    on_dismiss: impl Fn(&mut DesktopState) + 'static,
-) -> El {
-    let preview = single_line_preview(excerpt, "(quoted passage)");
-    let label = quote_label(entry_id, excerpt);
-    let (mark_color, preview_color) = match style {
-        QuoteStyle::Ghost => (t.hair_strong, t.muted.alpha(0.72)),
-        QuoteStyle::Fade | QuoteStyle::Tint | QuoteStyle::Separate => (t.link, t.muted),
+) -> Option<El> {
+    let n = inline_quotes(&s.composer_edit).count();
+    if n == 0 {
+        return None;
+    }
+    let marked = s.composer_input.marked_quote;
+    let (label, action, color) = if marked.is_some() {
+        ("Backspace again to remove".to_owned(), "Remove quote", t.err)
+    } else if n == 1 {
+        ("1 quote".to_owned(), "Remove quote", t.muted)
+    } else {
+        (format!("{n} quotes"), "Clear quotes", t.muted)
     };
-    let mut r = row()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
+    let button = row()
+        .key("inline-quote-remove")
+        .px(6.0)
+        .min_h(24.0)
         .items_center()
-        .gap(6.0)
-        .px(8.0)
-        .py(4.0);
-    r = match style {
-        QuoteStyle::Fade => r
-            .corners([4.0, 0.0, 0.0, 4.0])
-            .linear_gradient(
-                std::f32::consts::FRAC_PI_2,
-                [(0.0, t.link.alpha(0.20)), (0.85, Color::TRANSPARENT)],
-            ),
-        QuoteStyle::Tint => r.radius(6.0).fill(t.link.alpha(0.12)),
-        QuoteStyle::Ghost | QuoteStyle::Separate => r,
-    };
-    r.child(
-        text(">")
-            .key(mark_key)
-            .font(k.ty.small_medium)
-            .color(mark_color),
-    )
-    .child(
-        text(label)
-            .key(label_key)
-            .font(k.ty.text_xsmall)
-            .color(mark_color),
-    )
-    .child(
-        text(preview)
-            .key(preview_key)
-            .font(k.ty.text_xsmall)
-            .color(preview_color)
-            .truncate()
-            .grow(1.0)
-            .min_w(0.0),
-    )
-    .child(dismiss_icon_button(dismiss_key, "Remove the quote", k, t, on_dismiss))
+        .radius(t.r_row)
+        .child(text(action).font(k.ty.text_xsmall).color(t.link));
+    let mut controls = row()
+        .key("inline-quote-count")
+        .w_full()
+        .items_center()
+        .child(text(label).font(k.ty.text_xsmall).color(color).min_w(0.0).grow(1.0).truncate());
+    if n > 1 && marked.is_none()
+        && let Some(at) = inline_quotes(&s.composer_edit)
+            .find(|r| (r.start..=r.end + 1).contains(&s.composer_edit.focus))
+            .map(|r| r.start)
+    {
+        controls = controls.child(super::super::with_dismiss_disabled(sending, || {
+            dismiss_icon_button(
+                "inline-quote-dismiss".into(), "Remove this quote", k, t,
+                move |s| s.remove_inline_quotes(Some(at)),
+            )
+        }));
+    }
+    Some(controls.child(sheet_button(button, action, sending, k, move |s| {
+        s.remove_inline_quotes(marked);
+    })))
 }
 
 /// One Separate quote strip: what it quotes, a one-line preview, and its × keyed `dismiss_key`.
@@ -596,6 +581,126 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn inline_quote_send_preserves_interleaving_excludes_pastes_and_restores_after_failure() {
+        let (mut st, mut rx) = connected_two_rooms();
+        let room = st.app.active_session.unwrap();
+        let other = *st.app.rooms.keys().find(|&&id| id != room).unwrap();
+        let (_, label) = st.composer_input.store_paste(room, "expanded".into());
+        st.composer_edit.replace_text("Intro 🦀  ");
+        super::quote_reply(&mut st, room, 2, format!("Q1 {label}\r\n\r\n@private.rs"));
+        st.insert_composer_text(&format!("A1 {label}"));
+        super::quote_reply(&mut st, room, 4, "Q2".into());
+        st.insert_composer_text("A2");
+        let draft = st.composer_edit.text.clone();
+        let expected = format!("Intro 🦀\n\n> Q1 {label}\n>\n> @private.rs\n\nA1 expanded\n\n> Q2\n\nA2");
+        st.composer_inline_files = true;
+        st.submit_composer();
+        let request_id = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|cmd| {
+            if let BackendCommand::SubmitWithAttachments { text, request_id, inline_files, .. } = cmd {
+                assert_eq!(text, expected);
+                assert!(!inline_files);
+                Some(request_id)
+            } else {
+                None
+            }
+        }).expect("sent message");
+        st.select_session(other);
+        st.submit_failed(room, &request_id, "offline");
+        assert_eq!(super::inline_quotes(&st.composer_edit).count(), 0);
+        st.select_session(room);
+        assert_eq!(st.composer_edit.text, draft);
+        assert_eq!(super::inline_quotes(&st.composer_edit).count(), 2);
+        st.submit_composer();
+        assert_eq!(drain_sends(&mut rx), vec![(room, expected, Some(request_id))]);
+    }
+
+    #[test]
+    fn inline_quote_stays_in_place_when_separate_is_selected_and_blocks_commands() {
+        let (mut st, mut rx) = connected_two_rooms();
+        let room = st.app.active_session.unwrap();
+        st.composer_edit.replace_text("!echo no");
+        super::quote_reply(&mut st, room, 1, "question".into());
+        st.submit_composer();
+        assert!(drain_sends(&mut rx).is_empty());
+        assert_eq!(st.composer_edit.text, "!echo no\n> question\n");
+        st.composer_edit.set_selection(0, 8);
+        st.insert_composer_text("intro");
+        st.app.quote_style = pp_state::QuoteStyle::Separate;
+        super::quote_reply(&mut st, room, 2, "strip".into());
+        st.submit_composer();
+        assert_eq!(drain_sends(&mut rx)[0].1, "> strip\n\nintro\n\n> question");
+    }
+
+    #[test]
+    fn inline_quote_ime_commit_redirects_and_undo_preserves_the_mark() {
+        let (mut st, _rx) = connected_two_rooms();
+        st.append_inline_quote("question");
+        st.composer_edit.set_caret(4);
+        st.composer_edit.insert("答");
+        st.protect_inline_quotes(Some(rune::InputCause::ImeCommit));
+        assert_eq!(st.composer_edit.text, "> question\n答");
+        st.composer_edit.undo();
+        assert_eq!(st.composer_edit.text, "> question\n");
+        assert_eq!(super::inline_quotes(&st.composer_edit).next(), Some(0..10));
+        st.composer_edit.undo();
+        assert!(st.composer_edit.text.is_empty());
+        st.composer_edit.redo();
+        assert_eq!(super::inline_quotes(&st.composer_edit).next(), Some(0..10));
+    }
+
+    #[test]
+    fn inline_quote_backspace_preview_and_undo_keep_the_right_identical_block() {
+        use rune::{Key, KeyEvent, Mods};
+        let (mut st, _rx) = connected_two_rooms();
+        let room = st.app.active_session.unwrap();
+        st.composer_edit.focused = true;
+        super::quote_reply(&mut st, room, 1, "same".into());
+        super::quote_reply(&mut st, room, 2, "same".into());
+        let mut rt = Runtime::new(st, composer_view, (800.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let press = |rt: &mut Runtime<DesktopState>, key: Key| {
+            rt.key(KeyEvent { key, mods: Mods::NONE });
+            rt.frame(1.0);
+        };
+        press(&mut rt, Key::Backspace);
+        assert_eq!(rt.state.composer_input.marked_quote, Some(8));
+        assert_eq!(rt.state.composer_edit.text, "> same\n\n> same\n");
+        press(&mut rt, Key::Left);
+        assert_eq!(rt.state.composer_input.marked_quote, None);
+        press(&mut rt, Key::Right);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Backspace);
+        assert_eq!(rt.state.composer_edit.text, "> same\n");
+        rt.state.composer_edit.undo();
+        assert_eq!(super::inline_quotes(&rt.state.composer_edit).collect::<Vec<_>>(), [0..6, 8..14]);
+        rt.state.composer_edit.redo();
+        assert_eq!(super::inline_quotes(&rt.state.composer_edit).count(), 1);
+    }
+
+    #[test]
+    fn inline_quote_redirects_paste_blocks_partial_delete_and_allows_whole_replacement() {
+        use rune::{ClipboardContent, Key, KeyEvent, Mods};
+        let (mut st, _rx) = connected_two_rooms();
+        let room = st.app.active_session.unwrap();
+        st.composer_edit.replace_text("hi");
+        super::quote_reply(&mut st, room, 1, "@x.rs".into());
+        st.composer_edit.set_caret(2);
+        assert!(st.inline_quote_key(&KeyEvent { key: Key::Delete, mods: Mods::NONE }));
+        st.composer_edit.set_selection(4, 7);
+        assert!(st.inline_quote_key(&KeyEvent { key: Key::Backspace, mods: Mods::NONE }));
+        assert!(st.handle_composer_paste(room, &ClipboardContent::new("answer")));
+        assert_eq!(st.composer_edit.text, "hi\n> @x.rs\nanswer");
+        st.composer_edit.set_caret(6);
+        assert!(st.handle_composer_paste(room, &ClipboardContent::new("a".repeat(2200))));
+        assert_eq!(st.composer_edit.text, "hi\n> @x.rs\n[Pasted text #1 · 2200 characters]answer");
+        st.composer_edit.set_selection(3, 10);
+        st.insert_composer_text("> now ordinary");
+        assert_eq!(super::inline_quotes(&st.composer_edit).count(), 0);
+        st.composer_edit.undo();
+        assert_eq!(super::inline_quotes(&st.composer_edit).next(), Some(3..10));
     }
 
     fn has_quote_strip(rt: &Runtime<DesktopState>) -> bool {
@@ -804,12 +909,10 @@ mod tests {
         );
 
         press(&mut rt, "reply-quote-pill", 12.0);
-        assert_eq!(
-            rt.state.app.quoted_entry_of(room),
-            Some(&(entry, passage.clone())),
-            "a press on Reply puts the passage in the quote strip"
-        );
-        assert!(has_quote_strip(&rt), "the quote strip shows");
+        assert_eq!(rt.state.app.quote_style, pp_state::QuoteStyle::Fade);
+        assert!(rt.state.composer_edit.text.starts_with("> "));
+        assert_eq!(super::inline_quotes(&rt.state.composer_edit).count(), 1);
+        assert!(!has_quote_strip(&rt));
         assert!(rt.state.composer_edit.focused, "a press on Reply focuses the message box");
         assert!(pill(&rt).is_none(), "the pill goes once the passage is quoted");
         assert!(rt.state.reply_selection.is_none());
@@ -1055,6 +1158,7 @@ mod tests {
     ) {
         let (mut st, rx) = connected_two_rooms();
         let room = st.app.active_session.expect("demo active session");
+        st.app.quote_style = pp_state::QuoteStyle::Separate;
         st.app.fold_activity = false;
         st.app.expanded_tools.insert(format!("{room}:call_read_1"));
         (full_view(st), room, rx)
@@ -1158,6 +1262,7 @@ mod tests {
     fn t83_x187_two_quotes_kept() {
         let (mut st, mut rx) = connected_two_rooms();
         let room = st.app.active_session.expect("demo active session");
+        st.app.quote_style = pp_state::QuoteStyle::Separate;
         super::quote_reply(&mut st, room, 2, "first passage".into());
         super::quote_reply(&mut st, room, 5, "second passage".into());
         let mut rt = Runtime::new(st, composer_view, (800.0, 400.0), Env::new(true, 1.0));
@@ -1346,6 +1451,7 @@ mod tests {
     ) {
         let (mut st, rx) = connected_two_rooms();
         let room = st.app.active_session.expect("demo active session");
+        st.app.quote_style = pp_state::QuoteStyle::Separate;
         st.app.thinking_mode = pp_state::ThinkingMode::Open;
         let r = st.app.rooms.get_mut(&room).expect("active room");
         r.live.busy = true;
@@ -1407,6 +1513,7 @@ mod tests {
     #[test]
     fn t131_x290_reply_on_pending_shell_card() {
         let (mut rt, room, _rx) = t131_pending_shell_scene();
+        rt.state.app.quote_style = pp_state::QuoteStyle::Separate;
         let card = shown_key_ending(&rt, "-sh-pend-88");
         select_in(&mut rt, &card, 2.5);
         let pick = rt
@@ -1518,104 +1625,38 @@ mod tests {
         let (mut st, _rx) = connected_two_rooms();
         let room = st.app.active_session.expect("demo active session");
         st.app.quote_style = style;
-        st.app
-            .set_quoted_entry(room, Some((7, "quoted passage for style check".into())));
-        let k = build_kit_cached_for_state(&st);
-        let t = *k.ext::<crate::theme_kit::PocketTokens>();
-
+        super::quote_reply(&mut st, room, 7, "quoted passage for style check".into());
         let mut rt = Runtime::new(st, composer_view, (800.0, 400.0), Env::new(true, 1.0));
         rt.frame(0.0);
-
+        let separate = style == pp_state::QuoteStyle::Separate;
+        assert_eq!(has_quote_strip(&rt), separate);
+        assert_eq!(has_key(&rt, "inline-quote-count"), !separate);
         crate::text_flow::check::assert_no_horizontal_overflow(
             &rt,
-            "composer-quote-strips",
+            if separate { "composer-quote-strips" } else { "composer-card" },
             &format!("X-291: quote style {style:?} must not overflow"),
         );
-
-        let all = rt.elements();
-        let strip = all
-            .iter()
-            .find(|e| !e.exiting && e.key.as_deref() == Some("composer-quote-strip"))
-            .unwrap_or_else(|| panic!("X-291: {style:?} must render composer-quote-strip"));
-        assert!(
-            strip.rect[2] > 0.0 && strip.rect[3] > 0.0,
-            "X-291: {style:?} strip must have non-zero size: {:?}",
-            strip.rect
-        );
-        assert!(
-            has_key(&rt, "composer-quote-dismiss"),
-            "X-291: {style:?} must render dismiss button"
-        );
-
-        let mark = all
-            .iter()
-            .find(|e| !e.exiting && e.key.as_deref() == Some("composer-quote-mark"));
-        let preview = all
-            .iter()
-            .find(|e| !e.exiting && e.key.as_deref() == Some("composer-quote-preview"))
-            .unwrap_or_else(|| panic!("X-291: {style:?} must render composer-quote-preview"));
-
-        match style {
-            pp_state::QuoteStyle::Fade => {
-                assert_eq!(
-                    strip.fill,
-                    rune::Color::TRANSPARENT,
-                    "Fade uses a horizontal gradient instead of a solid fill"
-                );
-                assert_eq!(strip.border_color, None, "Fade has no outer border");
-                assert_eq!(
-                    strip.radius, 4.0,
-                    "Fade uses 4pt left corners [4, 0, 0, 4], got radius={}",
-                    strip.radius
-                );
-                let mark = mark.expect("Fade draws the `>` quote mark");
-                assert_eq!(mark.text_color, Some(t.link));
-                assert_eq!(preview.text_color, Some(t.muted));
-            }
-            pp_state::QuoteStyle::Tint => {
-                assert_eq!(
-                    strip.fill,
-                    t.link.alpha(0.12),
-                    "Tint fills with 12% accent"
-                );
-                assert_eq!(strip.border_color, None, "Tint has no outer border");
-                assert_eq!(strip.radius, 6.0, "Tint uses 6pt corners");
-                let mark = mark.expect("Tint draws the `>` quote mark");
-                assert_eq!(mark.text_color, Some(t.link));
-                assert_eq!(preview.text_color, Some(t.muted));
-            }
-            pp_state::QuoteStyle::Ghost => {
-                assert_eq!(
-                    strip.fill,
-                    rune::Color::TRANSPARENT,
-                    "Ghost has transparent background"
-                );
-                assert_eq!(strip.border_color, None, "Ghost has no border");
-                assert_eq!(strip.radius, 0.0, "Ghost has no rounded box");
-                let mark = mark.expect("Ghost draws the `>` quote mark");
-                assert_eq!(mark.text_color, Some(t.hair_strong));
-                assert_eq!(preview.text_color, Some(t.muted.alpha(0.72)));
-            }
-            pp_state::QuoteStyle::Separate => {
-                assert_eq!(strip.fill, t.card, "Separate uses card fill");
-                assert_eq!(
-                    strip.border_color,
-                    Some(t.link.alpha(0.75)),
-                    "Separate uses accent border"
-                );
-                assert_eq!(strip.radius, t.r_row, "Separate uses r_row radius");
-                assert!(mark.is_none(), "Separate uses the strip card, not an inline `>` mark");
-                assert_eq!(preview.text_color, Some(t.muted));
-            }
+        if separate {
+            assert!(rt.state.composer_edit.text.is_empty());
+            assert!(has_key(&rt, "composer-quote-preview"));
+            let k = build_kit_cached_for_state(&rt.state);
+            let t = k.ext::<crate::theme_kit::PocketTokens>();
+            let elements = rt.elements();
+            let strip = elements.iter().find(|e| !e.exiting
+                && e.key.as_deref() == Some("composer-quote-strip")).unwrap();
+            assert_eq!(strip.fill, t.card);
+            assert_eq!(strip.border_color, Some(t.link.alpha(0.75)));
+            assert_eq!(strip.radius, t.r_row);
+            rt.click("composer-quote-dismiss");
+        } else {
+            assert_eq!(rt.state.composer_edit.text, "> quoted passage for style check\n");
+            assert_eq!(super::inline_quotes(&rt.state.composer_edit).count(), 1);
+            rt.click("inline-quote-remove");
         }
-
-        // Dismiss works in every style.
-        rt.click("composer-quote-dismiss");
         rt.frame(0.5);
-        assert!(
-            !has_quote_strip(&rt),
-            "X-291: dismissing {style:?} must remove the quote strip"
-        );
+        assert!(!has_quote_strip(&rt));
+        assert!(!has_key(&rt, "inline-quote-count"));
+        assert!(rt.state.composer_edit.text.is_empty());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
 use super::super::util::{format_clock_hm, truncate_chars};
-use super::reactions::append_reaction_controls;
+use super::reactions::{append_reaction_controls, append_reaction_pills};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_answer_actions(
@@ -42,154 +42,164 @@ pub(super) fn render_answer_actions(
         .pt(3.0)
         .flex_wrap();
 
-    // Timestamp (HH:MM)
-    if let Some(ts) = at {
-        bar = bar
-            .child(
-                text(format_clock_hm(ts))
-                    .key(format!("{pane_key}-act-{entry_id}-ts"))
-                    .font(k.ty.small)
-                    .color(t.faint),
-            )
-            .child(el().w(1.0).h(12.0).mx(3.0).fill(t.hair));
-    }
-
-    bar = append_reaction_controls(
-        bar, s, room, conv_id, entry_id, my_uid, &rx_picker_key, rx_picker_open, pane_key, k, t,
-    );
-
-    // Discuss button: quotes reply into People side-chat & opens People inspector
-    let discuss_quote = if quote_source.is_empty() {
-        format!("Entry #{entry_id}")
-    } else {
-        quote_source.clone()
-    };
-    bar = bar.child(
-        action_icon_btn(
-            format!("{pane_key}-act-{entry_id}-discuss"),
-            "Discuss in People side chat",
-            &icons::CHAT,
-            t.muted,
-            Color::TRANSPARENT,
-            k,
-            t,
-        )
-        .on_press(move |state: &mut DesktopState| {
-            state.app.people_quote = Some((entry_id, discuss_quote.clone()));
-            state.app.people_tab = PeopleTab::Chat;
-            if state.app.inspector != InspectorTab::People {
-                state.open_inspector(InspectorTab::People);
+    bar = append_reaction_pills(bar, room, conv_id, entry_id, my_uid, pane_key, k, t);
+    for item in crate::ui::layout_slots::Group::Reply.visible(s) {
+        match item.id {
+            "core:time" => {
+                if let Some(ts) = at {
+                    bar = bar.child(
+                        text(format_clock_hm(ts))
+                            .key(format!("{pane_key}-act-{entry_id}-ts"))
+                            .font(k.ty.small)
+                            .color(t.faint),
+                    );
+                }
             }
-        }),
-    );
-
-    // Pin button (X-284: keyboard toggle button whose accessible name starts with visible "Pinned")
-    let (pin_label, pin_body) = if is_pinned {
-        (
-            "Pinned, unpin message",
-            row()
-                .key(format!("{pane_key}-act-{entry_id}-pin"))
-                .help("Unpin message")
-                .h(24.0)
-                .min_w(24.0)
-                .px(6.0)
-                .items_center()
-                .gap(4.5)
-                .radius(6.0)
-                .fill(t.brand_soft)
-                .hover_fill(t.card_raised)
-                .press_fill(k.c.pressed)
-                .child(icons::svg(&icons::PIN, 13.5, t.brand).a11y_hidden())
-                .child(text("Pinned").font(k.ty.small_medium).color(t.brand)),
-        )
-    } else {
-        (
-            "Pin message",
-            row()
-                .key(format!("{pane_key}-act-{entry_id}-pin"))
-                .help("Pin message")
-                .h(24.0)
-                .min_w(24.0)
-                .px(6.0)
-                .center()
-                .radius(6.0)
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.card_raised)
-                .press_fill(k.c.pressed)
-                .child(icons::svg(&icons::PIN, 13.5, t.muted).a11y_hidden()),
-        )
-    };
-    bar = bar.child(sheet_toggle(
-        pin_body,
-        pin_label,
-        None,
-        is_pinned,
-        k,
-        move |state: &mut DesktopState| {
-            state.dispatch(AppAction::TogglePin {
-                id: conv_id,
-                entry_id,
-            });
-        },
-    ));
-
-    bar = bar.child(el().w(1.0).h(12.0).mx(3.0).fill(t.hair));
-
-    // Copy button: copies FULL untruncated markdown (`full_entry_markdown`)!
-    if !full_markdown.is_empty() {
-        let copy_payload = full_markdown.clone();
-        bar = bar.child(
-            action_chip_icon(
-                format!("{pane_key}-act-{entry_id}-copy"),
-                "Copy reply as Markdown",
-                "Copy reply as Markdown",
-                &icons::COPY,
-                "Copy",
-                t.muted,
-                Color::TRANSPARENT,
-                k,
-                t,
-            )
-            .on_press(move |state: &mut DesktopState, tx: &mut Tx| {
-                tx.copy(copy_payload.clone());
-                state.app.push_notice("info", "Copied reply");
-            }),
-        );
-    }
-
-    // Ask someone button (when ask-someone / pocket-ask-someone extension is enabled)
-    if has_ask_someone && !full_markdown.is_empty() {
-        let first_80 = truncate_chars(
-            &full_markdown
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
-            80,
-        );
-        let prompt = format!(
-            "Use ask_someone to write a question for someone who has not seen this chat, about your answer that starts \"{first_80}\". Give them the background they need to answer."
-        );
-        bar = bar.child(
-            action_chip_icon(
-                format!("{pane_key}-act-{entry_id}-ask-someone"),
-                "Ask someone, draft a question about this reply",
-                "Draft an Ask Someone question about this reply",
-                &icons::HELP,
-                "Ask someone",
-                t.muted,
-                Color::TRANSPARENT,
-                k,
-                t,
-            )
-            .on_press(move |state: &mut DesktopState| {
-                insert_prompt_at_caret(state, &prompt);
-                state
-                    .app
-                    .push_notice("info", "Inserted ask_someone prompt in composer");
-            }),
-        );
+            "core:react" => {
+                bar = append_reaction_controls(
+                    bar,
+                    s,
+                    conv_id,
+                    entry_id,
+                    &rx_picker_key,
+                    rx_picker_open,
+                    pane_key,
+                    k,
+                    t,
+                );
+            }
+            "core:discuss" => {
+                let discuss_quote = if quote_source.is_empty() {
+                    format!("Entry #{entry_id}")
+                } else {
+                    quote_source.clone()
+                };
+                bar = bar.child(
+                    action_icon_btn(
+                        format!("{pane_key}-act-{entry_id}-discuss"),
+                        "Discuss in People side chat",
+                        &icons::CHAT,
+                        t.muted,
+                        Color::TRANSPARENT,
+                        k,
+                        t,
+                    )
+                    .on_press(move |state: &mut DesktopState| {
+                        state.app.people_quote = Some((entry_id, discuss_quote.clone()));
+                        state.app.people_tab = PeopleTab::Chat;
+                        if state.app.inspector != InspectorTab::People {
+                            state.open_inspector(InspectorTab::People);
+                        }
+                    }),
+                );
+            }
+            "core:pin" => {
+                let (pin_label, pin_body) = if is_pinned {
+                    (
+                        "Pinned, unpin message",
+                        row()
+                            .key(format!("{pane_key}-act-{entry_id}-pin"))
+                            .help("Unpin message")
+                            .h(24.0)
+                            .min_w(24.0)
+                            .px(6.0)
+                            .items_center()
+                            .gap(4.5)
+                            .radius(6.0)
+                            .fill(t.brand_soft)
+                            .hover_fill(t.card_raised)
+                            .press_fill(k.c.pressed)
+                            .child(icons::svg(&icons::PIN, 13.5, t.brand).a11y_hidden())
+                            .child(text("Pinned").font(k.ty.small_medium).color(t.brand)),
+                    )
+                } else {
+                    (
+                        "Pin message",
+                        row()
+                            .key(format!("{pane_key}-act-{entry_id}-pin"))
+                            .help("Pin message")
+                            .h(24.0)
+                            .min_w(24.0)
+                            .px(6.0)
+                            .center()
+                            .radius(6.0)
+                            .fill(Color::TRANSPARENT)
+                            .hover_fill(t.card_raised)
+                            .press_fill(k.c.pressed)
+                            .child(icons::svg(&icons::PIN, 13.5, t.muted).a11y_hidden()),
+                    )
+                };
+                bar = bar.child(sheet_toggle(
+                    pin_body,
+                    pin_label,
+                    None,
+                    is_pinned,
+                    k,
+                    move |state: &mut DesktopState| {
+                        state.dispatch(AppAction::TogglePin {
+                            id: conv_id,
+                            entry_id,
+                        });
+                    },
+                ));
+            }
+            "core:copy" if !full_markdown.is_empty() => {
+                let copy_payload = full_markdown.clone();
+                bar = bar.child(
+                    action_chip_icon(
+                        format!("{pane_key}-act-{entry_id}-copy"),
+                        "Copy reply as Markdown",
+                        "Copy reply as Markdown",
+                        &icons::COPY,
+                        "Copy",
+                        t.muted,
+                        Color::TRANSPARENT,
+                        k,
+                        t,
+                    )
+                    .on_press(
+                        move |state: &mut DesktopState, tx: &mut Tx| {
+                            tx.copy(copy_payload.clone());
+                            state.app.push_notice("info", "Copied reply");
+                        },
+                    ),
+                );
+            }
+            "ext:ask-someone:ask" if has_ask_someone && !full_markdown.is_empty() => {
+                let first_80 = truncate_chars(
+                    &full_markdown
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    80,
+                );
+                let prompt = format!(
+                    "Use ask_someone to write a question for someone who has not seen this chat, about your answer that starts \"{first_80}\". Give them the background they need to answer."
+                );
+                bar = bar.child(
+                    action_chip_icon(
+                        format!("{pane_key}-act-{entry_id}-ask-someone"),
+                        "Ask someone, draft a question about this reply",
+                        "Draft an Ask Someone question about this reply",
+                        &icons::HELP,
+                        "Ask someone",
+                        t.muted,
+                        Color::TRANSPARENT,
+                        k,
+                        t,
+                    )
+                    .on_press(move |state: &mut DesktopState| {
+                        insert_prompt_at_caret(state, &prompt);
+                        state
+                            .app
+                            .push_notice("info", "Inserted ask_someone prompt in composer");
+                    }),
+                );
+            }
+            _ => {}
+        }
     }
 
     // More button -> opens Overlay::MessageActions { entry_id }
@@ -258,8 +268,7 @@ fn insert_prompt_at_caret(state: &mut DesktopState, prompt: &str) {
     };
 
     let insertion = format!("{prefix}{prompt}{suffix}");
-    state.composer_edit.insert(&insertion);
-    state.save_current_draft();
+    state.insert_composer_text(&insertion);
 }
 
 pub(super) fn action_icon_btn(
@@ -398,6 +407,51 @@ mod tests {
             rt.frame(step as f64 * 0.1);
         }
         rt
+    }
+
+    #[test]
+    fn layout_slots_reply_updates_memoized_answers_and_keeps_reactions_and_more() {
+        use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+        for viewport in [(740.0, 620.0), (1440.0, 900.0)] {
+            let mut st = make_ask_someone_state("Existing answer");
+            st.app
+                .rooms
+                .get_mut(&101)
+                .unwrap()
+                .reactions
+                .insert("7".into(), [("👍".into(), vec!["u-me".into()])].into());
+            let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.25);
+            let has = |rt: &Runtime<DesktopState>, key: &str| {
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+            };
+            assert!(has(&rt, "primary-act-7-react"));
+            rt.update(|st, _| {
+                st.app.reply_layout.order = ["core:copy", "core:more", "core:time"]
+                    .map(str::to_string)
+                    .to_vec();
+                st.app.reply_layout.hidden = ["core:react", "core:more", "ext:ask-someone:ask"]
+                    .map(str::to_string)
+                    .into();
+            });
+            rt.frame(0.5);
+            rt.frame(0.75);
+            assert!(!has(&rt, "primary-act-7-react"));
+            assert!(!has(&rt, "primary-act-7-ask-someone"));
+            assert!(has(&rt, "primary-act-7-rx-0"));
+            assert!(has(&rt, "primary-act-7-more"));
+            let copy = rect_of(&rt, "primary-act-7-copy");
+            let time = rect_of(&rt, "primary-act-7-ts");
+            assert!(copy[0] < time[0] || copy[1] + copy[3] <= time[1]);
+            assert_no_horizontal_overflow(&rt, "primary-act-7", "custom reply actions");
+            rt.update(|st, _| st.app.reply_layout = Default::default());
+            rt.frame(1.0);
+            assert!(has(&rt, "primary-act-7-react"));
+            assert!(has(&rt, "primary-act-7-ask-someone"));
+        }
     }
 
     #[test]

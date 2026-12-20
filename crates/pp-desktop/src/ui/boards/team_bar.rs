@@ -921,15 +921,21 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         bar = bar.child(counts_row);
 
         if !lead_snippet.is_empty() {
-            bar = bar.child(
-                text(lead_snippet)
-                    .font(k.ty.small)
-                    .color(t.faint)
-                    .truncate()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0),
-            );
+            let mut snippet = text(lead_snippet)
+                .font(k.ty.small)
+                .color(t.faint)
+                .truncate()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0);
+            if let Some(item) = active_items
+                .first()
+                .filter(|it| it.state == WorkState::Working)
+            {
+                snippet = crate::app_state::PeekTarget::Summary(conv_id, item.conv_id)
+                    .watch(snippet.key(format!("team-folded-peek-{}", item.conv_id)));
+            }
+            bar = bar.child(snippet);
         } else {
             bar = bar.child(el().grow(1.0));
         }
@@ -1928,7 +1934,17 @@ fn render_team_item_row(
         item_col = item_col.child(confirm_box.child(confirm_actions));
     }
 
-    item_col
+    if item.state == WorkState::Working {
+        crate::app_state::PeekTarget::Team(room.header.id, item_id).watch(
+            col()
+                .key(format!("team-peek-{item_id}"))
+                .w_full()
+                .min_w(0.0)
+                .child(item_col),
+        )
+    } else {
+        item_col
+    }
 }
 
 #[cfg(test)]

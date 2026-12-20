@@ -1510,17 +1510,18 @@ mod tests {
     }
 
     #[test]
-    fn enlarged_home_scales_shortcuts_and_grows_the_action_strip() {
+    fn conversation_size_keeps_home_shortcuts_and_action_strip_fixed() {
+        let normal = run_home(home_state(), (1280.0, 900.0));
         let mut st = home_state();
-        st.app.font_size = 28.0;
+        st.app.font_size = 32.0;
         let rt = run_home(st, (1280.0, 900.0));
         assert_no_horizontal_overflow(&rt, "home-", "large Home text");
         let shortcut = rt.elements().into_iter()
             .find(|e| e.text.as_deref() == Some("Alt N"))
             .unwrap();
-        assert_eq!(shortcut.text_style.unwrap().size, 22.0);
+        assert_eq!(shortcut.text_style.unwrap().size, super::KEYCAP.size);
         let button = rect_of(&rt, "home-act-new");
-        assert!(button[3] > 42.0);
+        assert_eq!(button, rect_of(&normal, "home-act-new"));
         assert!(shortcut.rect[0] + shortcut.rect[2] <= button[0] + button[2]);
     }
 

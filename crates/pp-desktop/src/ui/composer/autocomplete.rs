@@ -562,6 +562,9 @@ fn find_at_token_at_caret(edit: &TextEdit) -> Option<(Range<usize>, &str)> {
         return None;
     }
     let before = &text[..caret];
+    if crate::app_state::quoted_line(before.rsplit('\n').next().unwrap_or("")) {
+        return None;
+    }
     let after = &text[caret..];
 
     // 1. Quoted mention: `(?:^|[\s([{])@"([^"\n]*)$`
@@ -1312,6 +1315,16 @@ mod tests {
             rt.state.app.esc_pressed_at.is_some(),
             "Escape after composer blurs while busy must arm double-Esc abort"
         );
+    }
+
+    #[test]
+    fn inline_quote_mentions_do_not_offer_files_or_trigger_send_along() {
+        let mut edit = rune::TextEdit::new("   > @src/private.rs");
+        assert!(super::find_at_token_at_caret(&edit).is_none());
+        assert!(!crate::app_state::mentions_files(&edit));
+        edit.insert("\n@src/public.rs");
+        assert!(crate::app_state::mentions_files(&edit));
+        assert_eq!(super::find_at_token_at_caret(&edit).unwrap().1, "src/public.rs");
     }
 
     #[test]

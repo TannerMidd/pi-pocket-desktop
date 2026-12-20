@@ -1,0 +1,245 @@
+use pp_state::SlotLayout;
+
+use crate::app_state::{DesktopState, has_extension_named, is_worktree_released};
+use crate::ext_ui::slots::apply_slot_order;
+use crate::ui::boards::can_steer;
+use crate::ui::server_compat::{ServerFeature, server_feature_available};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Group {
+    Topbar,
+    Places,
+    Reply,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Item {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub fixed: bool,
+}
+
+const fn item(id: &'static str, label: &'static str) -> Item {
+    Item {
+        id,
+        label,
+        fixed: false,
+    }
+}
+
+const fn fixed(id: &'static str, label: &'static str) -> Item {
+    Item {
+        id,
+        label,
+        fixed: true,
+    }
+}
+
+impl Group {
+    // Include native extension defaults before applying the saved order. Only the renderer
+    // filters unavailable actions, so a temporarily missing item never changes the order.
+    fn defaults(self) -> &'static [Item] {
+        const TOPBAR: &[Item] = &[
+            item("core:subagents", "Subagents working"),
+            item("core:changes", "Changes"),
+            item("core:peeks", "Peek tiles"),
+            item("core:files", "Files"),
+            item("core:browser", "Browser"),
+            item("ext:design:design", "Design Studio"),
+            item("ext:antigravity:runs", "Antigravity runs"),
+            item("ext:session-tags:edit", "Edit tags"),
+            item("desktop:find", "Find"),
+            item("core:artifacts", "Artifacts"),
+            item("core:people", "People"),
+            fixed("core:menu", "Menu"),
+            fixed("core:pip-close", "Close PiP"),
+        ];
+        const PLACES: &[Item] = &[
+            item("core:files", "Files"),
+            item("core:changes", "Changes"),
+            item("core:browser", "Browser"),
+            item("core:artifacts", "Artifacts"),
+            item("core:chat", "Chat"),
+            item("core:find", "Find"),
+            item("core:launcher", "Launcher"),
+            item("core:branch", "Branch"),
+            item("core:pip", "PiP"),
+            item("core:peeks", "Peeks"),
+            item("ext:design:design", "Design Studio"),
+        ];
+        const REPLY: &[Item] = &[
+            item("core:time", "Message time"),
+            item("core:react", "React"),
+            item("core:discuss", "Discuss"),
+            item("core:pin", "Pin"),
+            item("core:copy", "Copy"),
+            item("ext:ask-someone:ask", "Ask someone"),
+            fixed("core:more", "More"),
+        ];
+        match self {
+            Self::Topbar => TOPBAR,
+            Self::Places => PLACES,
+            Self::Reply => REPLY,
+        }
+    }
+
+    pub fn layout(self, s: &DesktopState) -> &SlotLayout {
+        match self {
+            Self::Topbar => &s.app.topbar_layout,
+            Self::Places => &s.app.places_layout,
+            Self::Reply => &s.app.reply_layout,
+        }
+    }
+
+    pub fn layout_mut(self, s: &mut DesktopState) -> &mut SlotLayout {
+        match self {
+            Self::Topbar => &mut s.app.topbar_layout,
+            Self::Places => &mut s.app.places_layout,
+            Self::Reply => &mut s.app.reply_layout,
+        }
+    }
+
+    pub fn arranged(self, s: &DesktopState) -> Vec<Item> {
+        let mut items = self.defaults().to_vec();
+        apply_slot_order(&mut items, &self.layout(s).order, |i| {
+            (!i.fixed).then_some(i.id)
+        });
+        items
+    }
+
+    pub fn visible(self, s: &DesktopState) -> impl Iterator<Item = Item> + '_ {
+        let hidden = &self.layout(s).hidden;
+        self.arranged(s)
+            .into_iter()
+            .filter(move |i| i.fixed || !hidden.contains(i.id))
+    }
+
+    pub fn move_by(self, s: &mut DesktopState, id: &str, delta: isize) {
+        let mut ids: Vec<_> = self
+            .arranged(s)
+            .into_iter()
+            .filter(|i| !i.fixed)
+            .map(|i| i.id)
+            .collect();
+        let Some(at) = ids.iter().position(|&other| other == id) else {
+            return;
+        };
+        let Some(to) = at.checked_add_signed(delta).filter(|&to| to < ids.len()) else {
+            return;
+        };
+        ids.swap(at, to);
+        let order = &mut self.layout_mut(s).order;
+        if ids
+            .iter()
+            .copied()
+            .eq(self.defaults().iter().filter(|i| !i.fixed).map(|i| i.id))
+        {
+            order.clear();
+        } else {
+            *order = ids.into_iter().map(str::to_owned).collect();
+        }
+    }
+}
+
+pub(super) struct Place {
+    pub item: Item,
+    pub action: &'static str,
+    pub description: &'static str,
+}
+
+/// Tools and the session menu are two views of the same Places, not the independent rail pins.
+pub(super) fn places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
+    let room = s.app.active_room();
+    let workspace = can_steer(s)
+        && s.app
+            .active_session
+            .is_some_and(|id| !is_worktree_released(s, id));
+    let files = workspace
+        && room.is_none_or(|r| !r.header.cwd.contains("://") && !r.agent.cwd.contains("://"));
+    Group::Places.visible(s).filter_map(move |item| {
+        let (action, description) = match item.id {
+            "core:files" if files => ("toggle-files", "Browse workspace files"),
+            "core:changes" if files => ("toggle-changes", "Inspect modified files and patches"),
+            "core:browser"
+                if s.app.active_session.is_some()
+                    && (s.app.server_meta.extensions.is_empty()
+                        || has_extension_named(&s.app.server_meta.extensions, "browser")
+                        || room
+                            .is_some_and(|r| r.browser.as_ref().is_some_and(|b| b.available))) =>
+            {
+                ("toggle-browser", "Live server browser & console")
+            }
+            "core:artifacts" if s.app.active_session.is_some() => {
+                ("session-artifacts", "View session outputs")
+            }
+            "core:chat" if s.app.active_session.is_some() && s.is_collab_mode() => {
+                ("chat-people", "Open side chat")
+            }
+            "core:find" if s.app.active_session.is_some() => {
+                ("find", "Search transcript & history")
+            }
+            "core:launcher" => ("launcher", "Jump to sessions, actions & themes"),
+            "core:branch" if workspace && room.is_some_and(|r| r.branch.is_some()) => {
+                ("branch-picker", "Switch Git branch")
+            }
+            "core:pip"
+                if s.app.server_meta.pip
+                    && server_feature_available(s, ServerFeature::AssistantMode) =>
+            {
+                ("toggle-pip", "PiP assistant")
+            }
+            "core:peeks" if s.supports_peeks() => ("toggle-peeks", "Monitor background rooms live"),
+            "ext:design:design"
+                if s.app.active_session.is_some()
+                    && server_feature_available(s, ServerFeature::DesignStudio) =>
+            {
+                ("design", "HTML designs, comments, tweaks & design system")
+            }
+            _ => return None,
+        };
+        Some(Place {
+            item,
+            action,
+            description,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_slots_partial_order_keeps_extensions_fixed_anchors_and_later_items() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.app.reply_layout.order = [
+            "core:more",
+            "core:copy",
+            "core:copy",
+            "ext:missing:action",
+            "core:time",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        st.app.reply_layout.hidden.insert("core:more".into());
+        let ids = |s: &DesktopState| Group::Reply.visible(s).map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&st),
+            [
+                "core:copy",
+                "core:react",
+                "core:discuss",
+                "core:pin",
+                "core:time",
+                "ext:ask-someone:ask",
+                "core:more",
+            ]
+        );
+        Group::Reply.move_by(&mut st, "ext:ask-someone:ask", -1);
+        Group::Reply.move_by(&mut st, "core:more", -1);
+        assert_eq!(
+            &ids(&st)[4..],
+            &["ext:ask-someone:ask", "core:time", "core:more"]
+        );
+    }
+}

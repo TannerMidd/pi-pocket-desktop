@@ -2804,13 +2804,15 @@ mod tests {
     }
 
     #[test]
-    fn large_sidebar_shortcuts_grow_with_their_text() {
-        let mut st = make_selection_test_state(&[(824, "working")]);
-        st.app.font_size = 28.0;
-        st.alt_held = true;
-        let rt = run(st, (1280.0, 800.0));
-        let keycap = find_el(&rt, "sess-alt-num-working-824");
-        assert!(keycap.rect[3] >= 24.0, "{:?}", keycap.rect);
+    fn conversation_size_keeps_sidebar_shortcuts_fixed() {
+        let keycap = |size| {
+            let mut st = make_selection_test_state(&[(824, "working")]);
+            st.app.font_size = size;
+            st.alt_held = true;
+            let rt = run(st, (1280.0, 800.0));
+            find_el(&rt, "sess-alt-num-working-824").rect
+        };
+        assert_eq!(keycap(10.0), keycap(32.0));
     }
 
     #[test]

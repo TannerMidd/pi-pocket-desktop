@@ -600,7 +600,7 @@ impl PocketTheme {
     }
 
     /// Resolves one preview palette id (`"desktop"`, built-in palette id, or server palette id).
-    fn resolve_preview_id(state: &DesktopState, id: &str) -> Option<Self> {
+    pub(crate) fn resolve_preview_id(state: &DesktopState, id: &str) -> Option<Self> {
         if id == "desktop" {
             return Some(Self::resolve_desktop(state));
         }
@@ -840,10 +840,29 @@ pub fn build_kit_cached_stamped(spec: &PocketPaletteSpec, stamp: &str, font_size
     })
 }
 
-/// Resolves [`PocketTheme::from_state`] and returns a cached [`Kit`] keyed by `(spec, stamp, font_size)`.
+pub(crate) fn conversation_font(s: &DesktopState, k: &Kit) -> TextStyle {
+    let size = pp_state::conversation_text_size(s.app.font_size);
+    TextStyle {
+        size,
+        line_height: size * 1.6,
+        ..k.ty.body
+    }
+}
+
+pub(crate) const CODE_SCALE: f32 = 5.0 / 6.0;
+
+pub(crate) fn conversation_code_font(body: TextStyle, k: &Kit) -> TextStyle {
+    TextStyle {
+        size: body.size * CODE_SCALE,
+        line_height: body.size * 1.25,
+        ..k.ty.mono
+    }
+}
+
+/// The shell keeps its own metrics. Only conversation text uses the reading preference.
 pub fn build_kit_cached_for_state(state: &DesktopState) -> Kit {
     let theme = PocketTheme::from_state(state);
-    build_kit_cached_stamped(&theme.spec, &theme.stamp, state.app.font_size)
+    build_kit_cached_stamped(&theme.spec, &theme.stamp, 14.0)
 }
 
 /// Builds a [`rune_kit::Kit`] tuned to Pi Pocket's semantic tokens and aesthetic,

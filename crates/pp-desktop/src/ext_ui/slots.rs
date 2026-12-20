@@ -466,6 +466,33 @@ pub(crate) fn extension_composer_items(_s: &DesktopState) -> Vec<ComposerSlotIte
     Vec::new()
 }
 
+/// Web slots.js: permute only the positions named by the user. Items without a movable
+/// ID are fixed; new items keep their registered positions even with an older saved order.
+pub(crate) fn apply_slot_order<T: Clone>(
+    items: &mut [T],
+    order: &[String],
+    movable_id: impl Fn(&T) -> Option<&str>,
+) {
+    if order.is_empty() {
+        return;
+    }
+    let mut positions = Vec::new();
+    for id in order {
+        if let Some(pos) = items
+            .iter()
+            .position(|item| movable_id(item) == Some(id.as_str()))
+            && !positions.contains(&pos)
+        {
+            positions.push(pos);
+        }
+    }
+    let named: Vec<_> = positions.iter().map(|&pos| items[pos].clone()).collect();
+    positions.sort_unstable();
+    for (pos, item) in positions.into_iter().zip(named) {
+        items[pos] = item;
+    }
+}
+
 /// Arranges core + extension composer slot items according to user `order` and `hidden` prefs
 /// (`web/slots.js:55-64, 113-151`).
 ///
@@ -479,45 +506,11 @@ pub(crate) fn arranged_composer_slot(
 ) -> Vec<ArrangedComposerItem> {
     let mut all = core_composer_items();
     all.extend(ext_items);
-
-    let mut indexed: Vec<(usize, ComposerSlotItem)> = all.into_iter().enumerate().collect();
-    indexed.sort_by_key(|(idx, item)| (item.order, *idx));
-    let list: Vec<ComposerSlotItem> = indexed.into_iter().map(|(_, item)| item).collect();
-
-    let fixed_positions: Vec<(usize, ComposerSlotItem)> = list
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| item.fixed)
-        .map(|(idx, item)| (idx, item.clone()))
-        .collect();
-
-    let mut movable: Vec<ComposerSlotItem> = list.into_iter().filter(|item| !item.fixed).collect();
-
-    // `reorder` from `web/slots.js:55-64`: deduplicate `custom_order`, collect matching movable
-    // items, then fill the exact indices they already occupy in the new order.
-    let mut seen = BTreeSet::new();
-    let named: Vec<ComposerSlotItem> = custom_order
-        .iter()
-        .filter(|id| seen.insert((*id).as_str()))
-        .filter_map(|id| movable.iter().find(|item| &item.id == id).cloned())
-        .collect();
-    let named_ids: BTreeSet<String> = named.iter().map(|item| item.id.clone()).collect();
-    let mut next_named = named.into_iter();
-    for slot in &mut movable {
-        if named_ids.contains(&slot.id)
-            && let Some(replacement) = next_named.next()
-        {
-            *slot = replacement;
-        }
-    }
-
-    for (idx, fixed_item) in fixed_positions {
-        let at = idx.min(movable.len());
-        movable.insert(at, fixed_item);
-    }
-
-    movable
-        .into_iter()
+    all.sort_by_key(|item| item.order);
+    apply_slot_order(&mut all, custom_order, |item| {
+        (!item.fixed).then_some(item.id.as_str())
+    });
+    all.into_iter()
         .map(|item| {
             let is_hidden = !item.fixed && hidden.contains(&item.id);
             ArrangedComposerItem {
@@ -571,8 +564,8 @@ pub(crate) fn move_composer_slot(
     }
 }
 
-/// Shows or hides a non-fixed composer slot item (`web/slots.js` `setShown`).
-pub(crate) fn set_composer_slot_shown(
+/// Shows or hides a non-fixed slot item (`web/slots.js` `setShown`).
+pub(crate) fn set_slot_shown(
     hidden: &mut BTreeSet<String>,
     slot_id: &str,
     fixed: bool,
@@ -594,8 +587,8 @@ pub(crate) fn reset_composer_slots(order: &mut Vec<String>, hidden: &mut BTreeSe
     hidden.clear();
 }
 
-/// Stable element-key slug for a composer slot id (`"core:attach"` -> `"core-attach"`).
-pub(crate) fn composer_slot_key_slug(slot_id: &str) -> String {
+/// Stable element-key slug for a slot id (`"core:attach"` -> `"core-attach"`).
+pub(crate) fn slot_key_slug(slot_id: &str) -> String {
     sanitize_key_slug(slot_id)
 }
 

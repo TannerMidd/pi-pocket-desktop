@@ -283,30 +283,9 @@ pub(crate) struct ArrangedSlot {
 /// named slots take the positions they held in `defaults` in the order `order` gives, while
 /// unnamed slots keep their default positions.
 fn reorder_cluster(defaults: &[Slot], order: &[String]) -> Vec<Slot> {
-    let mut named: Vec<Slot> = Vec::with_capacity(defaults.len());
-    for id in order {
-        if let Some(&slot) = defaults.iter().find(|s| s.id() == id.as_str())
-            && !named.contains(&slot)
-        {
-            named.push(slot);
-        }
-    }
-    if named.is_empty() {
-        return defaults.to_vec();
-    }
-    let mut next = 0;
-    defaults
-        .iter()
-        .map(|&slot| {
-            if named.contains(&slot) {
-                let picked = named[next];
-                next += 1;
-                picked
-            } else {
-                slot
-            }
-        })
-        .collect()
+    let mut items = defaults.to_vec();
+    crate::ext_ui::slots::apply_slot_order(&mut items, order, |s| Some(s.id()));
+    items
 }
 
 /// Resolves all status line slots in cluster-preserving order with fixed anchors kept in place:
@@ -1664,7 +1643,7 @@ fn shortcuts_button(t: &PocketTokens) -> Pill {
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn is_agy_run_active(run: &AgyRunSummary) -> bool {
+pub(super) fn is_agy_run_active(run: &AgyRunSummary) -> bool {
     let st = run.status.trim().to_ascii_lowercase();
     if matches!(
         st.as_str(),

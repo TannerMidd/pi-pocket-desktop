@@ -449,7 +449,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                     s.app.expanded_thoughts.len(),
                     s.decoded_images.len(),
                     s.image_requests_inflight.len(),
-                    has_ask_someone,
+                    (has_ask_someone, &s.app.reply_layout),
                     is_collab,
                     s.app.user.id.as_str(),
                     s.app.user.name.as_str(),
@@ -760,6 +760,10 @@ fn render_transcript_segments_col(
     t: &PocketTokens,
 ) -> El {
     let conv_id = room.header.id;
+    // History, ordinary entries and split assistant runs each have their own memo.
+    let mut reply_hasher = std::collections::hash_map::DefaultHasher::new();
+    (has_ask_someone, &s.app.reply_layout).hash(&mut reply_hasher);
+    let reply_key = reply_hasher.finish();
     let mut seg_col = col()
         .key(format!("{pane_key}-segments-col"))
         .w_full()
@@ -917,6 +921,7 @@ fn render_transcript_segments_col(
                     img_sig,
                     user_sig,
                     pres_sig,
+                    reply_key,
                     is_collab,
                     theme_key,
                     arrival,
@@ -1051,7 +1056,7 @@ fn render_transcript_segments_col(
                     (
                         latest_busy,
                         img_sig,
-                        has_ask_someone,
+                        reply_key,
                         is_collab,
                         subagents_len,
                         user_sig,
@@ -1172,7 +1177,7 @@ fn render_transcript_segments_col(
                         is_highlighted,
                         is_latest,
                         latest_busy,
-                        has_ask_someone,
+                        reply_key,
                         is_collab,
                         subagents_len,
                         theme_key,

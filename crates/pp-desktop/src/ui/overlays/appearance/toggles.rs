@@ -1,6 +1,6 @@
 use pp_state::{
-    CodeLigaturesPref, ColumnWidth, Density, FoldedLessons, InspectorTab, MotionPref, PipMode,
-    QuoteStyle, ThinkingMode, ToolCallsPref,
+    CodeLigaturesPref, ColumnWidth, Density, FoldedLessons, MotionPref, PipMode, QuoteStyle,
+    ThinkingMode, ToolCallsPref,
 };
 use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::{Kit, headless};
@@ -14,87 +14,7 @@ use crate::ui::sheets_settings::widgets::{kit_focus_ring_inset, sheet_button, sh
 pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
     let mut rows = Vec::new();
 
-    rows.push(
-        row()
-            .key("appearance-font-size-row")
-            .w_full()
-            .min_w(0.0)
-            .px(16.0)
-            .py(10.0)
-            .min_h(56.0)
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .flex_wrap()
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(3.0)
-                    .child(text("Font Size").font(k.ty.body_medium).color(t.text).flow())
-                    .child(
-                        text("Base reading scale for transcripts and chrome (11px–20px).")
-                            .font(k.ty.ui)
-                            .color(t.muted)
-                            .flow(),
-                    ),
-            )
-            .child(
-                row()
-                    .gap(6.0)
-                    .items_center()
-                    .child(appearance_small_button(
-                        "appearance-font-dec",
-                        "−",
-                        "Decrease font size",
-                        36.0,
-                        k,
-                        t,
-                        |st: &mut DesktopState| {
-                            st.app.font_size = (st.app.font_size - 1.0).clamp(11.0, 20.0);
-                            st.save_prefs();
-                        },
-                    ))
-                    .child(
-                        el().w(54.0)
-                            .min_h(36.0)
-                            .center()
-                            .radius(t.r_control)
-                            .fill(t.well)
-                            .border(1.0, t.hair)
-                            .child(
-                                text(format!("{:.0}px", s.app.font_size))
-                                    .font(k.ty.mono)
-                                    .color(t.text),
-                            ),
-                    )
-                    .child(appearance_small_button(
-                        "appearance-font-inc",
-                        "+",
-                        "Increase font size",
-                        36.0,
-                        k,
-                        t,
-                        |st: &mut DesktopState| {
-                            st.app.font_size = (st.app.font_size + 1.0).clamp(11.0, 20.0);
-                            st.save_prefs();
-                        },
-                    ))
-                    .child(appearance_small_button(
-                        "appearance-font-reset",
-                        "Reset",
-                        "Reset font size",
-                        36.0,
-                        k,
-                        t,
-                        |st: &mut DesktopState| {
-                            st.app.font_size = 14.0;
-                            st.save_prefs();
-                        },
-                    )),
-            ),
-    );
+    rows.push(text_size_row(s, k, t));
 
     rows.push(keyed_segmented_setting_row(
         "appearance-column-width",
@@ -225,12 +145,12 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
         "appearance-peeks",
         "Peek tiles",
         "Active sessions beside this one (Alt+P)",
-        s.app.inspector == InspectorTab::Peeks,
+        s.peeks_enabled,
         false,
         k,
         t,
         |st: &mut DesktopState| {
-            st.open_inspector(InspectorTab::Peeks);
+            st.toggle_peeks();
         },
     ));
 
@@ -733,6 +653,161 @@ fn keyed_segmented_setting_row<'a>(
         .child(group)
 }
 
+fn apply_text_size(st: &mut DesktopState, value: f32) {
+    let size = pp_state::conversation_text_size(value);
+    if size != st.app.font_size {
+        st.app.font_size = size;
+        st.save_prefs();
+    }
+}
+
+fn finish_text_size(st: &mut DesktopState) {
+    if let Some(edit) = st.theme_ui.text_size_edit.take()
+        && let Ok(size) = edit.text.trim().parse::<f32>()
+        && size.is_finite()
+    {
+        apply_text_size(st, size);
+    }
+}
+
+fn text_size_row(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    use pp_state::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
+    use rune::{TextEdit, Tx};
+    let size = s.app.font_size;
+    let current = TextEdit::new(size.to_string());
+    let field = rune_kit::TextInput::new(s.theme_ui.text_size_edit.as_ref().unwrap_or(&current))
+        .label("Conversation text size in pixels")
+        .width(Some(64.0))
+        .text_style(k.ty.ui.lh(24.0))
+        .height(36.0)
+        .on_edit(|st: &mut DesktopState| {
+            st.theme_ui
+                .text_size_edit
+                .get_or_insert_with(|| TextEdit::new(st.app.font_size.to_string()))
+        })
+        .on_change(|st: &mut DesktopState, _: &mut Tx| {
+            if let Some(edit) = &st.theme_ui.text_size_edit
+                && let Ok(size) = edit.text.trim().parse::<f32>()
+                && (MIN_TEXT_SIZE..=MAX_TEXT_SIZE).contains(&size)
+            {
+                apply_text_size(st, size);
+            }
+        })
+        .on_submit(|st: &mut DesktopState, tx: &mut Tx| {
+            finish_text_size(st);
+            tx.blur();
+        })
+        .build(k)
+        .key("appearance-font-input")
+        .on_focus_within_change(|st: &mut DesktopState, within, _| {
+            if !within {
+                finish_text_size(st);
+            }
+        });
+    let mut presets = row().min_w(0.0).flex_wrap().gap(4.0);
+    for (key, label, px) in [
+        ("appearance-font-13", "13", 13.0),
+        ("appearance-font-15", "15", 15.0),
+        ("appearance-font-17", "17", 17.0),
+        ("appearance-font-20", "20", 20.0),
+    ] {
+        let active = px == size;
+        let button = row()
+            .key(key)
+            .size(36.0, 36.0)
+            .center()
+            .radius(t.r_control)
+            .fill(if active { t.brand_fill } else { t.card })
+            .border(1.0, if active { t.brand_fill } else { t.hair_strong })
+            .hover_fill(if active { t.brand_fill } else { k.c.hover })
+            .child(text(label).font(k.ty.ui_medium).color(if active {
+                t.brand_fill_ink
+            } else {
+                t.text
+            }));
+        presets = presets.child(sheet_toggle(
+            button,
+            format!("{label} pixels"),
+            None,
+            active,
+            k,
+            move |st| {
+                st.theme_ui.text_size_edit = None;
+                apply_text_size(st, px);
+            },
+        ));
+    }
+    let controls = row()
+        .items_center()
+        .gap(4.0)
+        .min_w(0.0)
+        .flex_wrap()
+        .child(appearance_small_button(
+            "appearance-font-dec",
+            "−",
+            "Decrease font size",
+            36.0,
+            k,
+            t,
+            |st| {
+                apply_text_size(st, st.app.font_size - TEXT_SIZE_STEP);
+            },
+        ))
+        .child(field)
+        .child(text("px").font(k.ty.ui).color(t.muted))
+        .child(appearance_small_button(
+            "appearance-font-inc",
+            "+",
+            "Increase font size",
+            36.0,
+            k,
+            t,
+            |st| {
+                apply_text_size(st, st.app.font_size + TEXT_SIZE_STEP);
+            },
+        ))
+        .child(appearance_small_button(
+            "appearance-font-reset",
+            "Reset",
+            "Reset font size",
+            36.0,
+            k,
+            t,
+            |st| {
+                apply_text_size(st, DEFAULT_TEXT_SIZE);
+            },
+        ));
+    col()
+        .key("appearance-font-size-row")
+        .w_full()
+        .min_w(0.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(6.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(
+            text("Font Size")
+                .font(k.ty.body_medium)
+                .color(t.text)
+                .flow(),
+        )
+        .child(
+            text("Conversation only · 10–32 px in half-pixel steps")
+                .font(k.ty.ui)
+                .color(t.muted)
+                .flow(),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(8.0)
+                .child(presets)
+                .child(controls),
+        )
+}
+
 fn appearance_small_button(
     key: &'static str,
     label: &'static str,
@@ -821,6 +896,58 @@ mod a11y19_tests {
             has_kit_focus_ring(rt, *clock, ring_color),
             "X-309: focused `{target}` must paint the kit focus ring"
         );
+    }
+
+    #[test]
+    fn conversation_size_field_steps_presets_and_blur() {
+        for width in [260.0, 720.0] {
+            let st = DesktopState::new_with_demo(None, None, true);
+            let mut rt = Runtime::new(
+                st,
+                |s, _| {
+                    let k = build_kit_cached_for_state(s);
+                    super::text_size_row(s, &k, &k.ext::<crate::theme_kit::PocketTokens>())
+                },
+                (width, 420.0),
+                Env::new(true, 1.0),
+            );
+            let mut clock = 0.0;
+            rt.frame(clock);
+            assert_no_horizontal_overflow(&rt, "appearance-font-size-row", "text size editor");
+            for (key, px) in [
+                ("appearance-font-13", 13.0),
+                ("appearance-font-inc", 13.5),
+                ("appearance-font-dec", 13.0),
+                ("appearance-font-17", 17.0),
+                ("appearance-font-20", 20.0),
+                ("appearance-font-reset", 15.0),
+            ] {
+                rt.click(key);
+                clock += 0.25;
+                rt.frame(clock);
+                assert_eq!(rt.state.app.font_size, px, "{key} at {width}");
+            }
+            for (raw, expected) in [("4", 10.0), ("15.5", 15.5), ("44", 32.0)] {
+                rt.click("appearance-font-input");
+                clock += 0.25;
+                rt.frame(clock);
+                rt.key(KeyEvent {
+                    key: Key::Command('a'),
+                    mods: Mods::CMD,
+                });
+                press_key(&mut rt, Key::Text(raw.into()), &mut clock);
+                if raw == "15.5" {
+                    assert_eq!(rt.state.app.font_size, expected);
+                }
+                press_key(
+                    &mut rt,
+                    if raw == "44" { Key::Tab } else { Key::Enter },
+                    &mut clock,
+                );
+                assert_eq!(rt.state.app.font_size, expected, "{raw} at {width}");
+                assert!(rt.state.theme_ui.text_size_edit.is_none());
+            }
+        }
     }
 
     #[test]
@@ -925,7 +1052,7 @@ mod a11y19_tests {
 
     #[test]
     fn par6_p054_p055_appearance_controls_audit_and_interactions() {
-        use pp_state::{FoldedLessons, InspectorTab, MotionPref, ToolCallsPref};
+        use pp_state::{FoldedLessons, MotionPref, ToolCallsPref};
 
         let mut st = DesktopState::new_with_demo(None, None, true);
         st.apply_scene("chat");
@@ -1067,7 +1194,7 @@ mod a11y19_tests {
         rt.click("appearance-peeks");
         clock += 0.25;
         rt.frame(clock);
-        assert_eq!(rt.state.app.inspector, InspectorTab::Peeks);
+        assert!(rt.state.peeks_enabled);
 
         scroll_to(&mut rt, "appearance-switch-tabs", &mut clock);
         rt.click("appearance-switch-tabs");

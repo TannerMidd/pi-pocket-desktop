@@ -103,6 +103,13 @@ pub(super) fn topbar_version(s: &DesktopState, room: &RoomState, rid: Conversati
         .hash(&mut h);
 
     // Buttons.
+    s.app.topbar_layout.hash(&mut h);
+    s.is_pip_board_open().hash(&mut h);
+    room.artifacts.len().hash(&mut h);
+    s.app.user.role.hash(&mut h);
+    for run in &room.agy_runs {
+        super::status_line::is_agy_run_active(run).hash(&mut h);
+    }
     (s.app.inspector as u8).hash(&mut h);
     room.changed_files_count().hash(&mut h);
     room.changes

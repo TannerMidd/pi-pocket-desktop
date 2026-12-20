@@ -190,13 +190,7 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                                     } else {
                                         format!("Answer to \"{title_use}\":\n{ans_use}")
                                     };
-                                    let next = if st.composer_edit.text.trim().is_empty() {
-                                        formatted
-                                    } else {
-                                        format!("{}\n\n{formatted}", st.composer_edit.text.trim_end())
-                                    };
-                                    st.composer_edit.replace_text(&next);
-                                    st.set_active_draft(next);
+                                    st.insert_into_composer(formatted);
                                     st.send_command(BackendCommand::MarkAskSomeoneUsed {
                                         conv_id,
                                         qid: qid_use.clone(),

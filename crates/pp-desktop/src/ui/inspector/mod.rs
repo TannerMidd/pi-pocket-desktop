@@ -3,7 +3,7 @@ mod file_viewer;
 pub(crate) use file_viewer::save_session_file;
 mod files;
 mod header;
-mod peeks;
+pub(crate) mod peeks;
 mod people;
 mod subagents;
 mod widgets;
@@ -21,7 +21,7 @@ use self::files::render_files_tab;
 use self::header::{
     HeaderCounts, HeaderLayout, header_layout, online_presence_count, render_inspector_header,
 };
-pub(crate) use self::peeks::{peek_agent_ids, peek_candidate_ids};
+pub(crate) use self::peeks::peek_agent_ids;
 use self::peeks::render_peeks_tab;
 use self::people::render_people_tab;
 use self::subagents::render_subagents_tab;
@@ -66,6 +66,7 @@ pub fn render_inspector(s: &DesktopState, k: &Kit, frame: InspectorFrame) -> El 
     // The header reads only which density layout fits, not the pixel width itself.
     let layout: HeaderLayout = header_layout(s.app.inspector, &counts, frame);
     let header_ver = (
+        s.supports_peeks(),
         s.app.inspector as u8,
         counts.running,
         header_room_sig,

@@ -419,7 +419,6 @@ impl DesktopState {
                     self.send_command(BackendCommand::LoadRunningBoard);
                 }
                 crate::ui::composer::handle_files_event(self, files_event);
-                self.sync_peeks_subscription();
             }
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────

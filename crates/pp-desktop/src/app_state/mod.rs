@@ -33,6 +33,8 @@ mod invite;
 mod kept_prefs;
 mod launcher;
 mod notices;
+mod peeks;
+pub(crate) use peeks::PeekTarget;
 mod prefs_saver;
 mod sessions;
 mod settings_ws;
@@ -77,7 +79,8 @@ pub use composer::{
     ComposerInputState, PipQuote, ReplySelection, SendingMessage, SessionAttachments,
 };
 pub(crate) use composer::{
-    mentions_files, restored_attachment_preview_key, restored_image_upload_path,
+    inline_quotes, mentions_files, quoted_line, restored_attachment_preview_key,
+    restored_image_upload_path,
 };
 pub use design::{
     DesignBackdrop, DesignCheck, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
@@ -410,6 +413,8 @@ pub struct DesktopState {
     pub last_left_session: Option<ConversationId>,
     /// The Peeks tab's tile order, kept while sessions stay selected (web `slots`, P-114).
     pub peek_slots: std::cell::RefCell<Vec<ConversationId>>,
+    pub peeks_enabled: bool,
+    pub(crate) peek_visibility: Box<peeks::PeekVisibility>,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -789,8 +794,7 @@ pub struct DesktopState {
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
-    /// Normalized (sorted, deduped) set of peek tile ids last sent via `SubscribePeeks`
-    /// while the Peeks tab is open (X-107).
+    /// Normalized ids last sent to this connection (X-107).
     pub last_peeks_sent: Option<Vec<ConversationId>>,
     /// Per-conversation soft line wrap switch for the Files inspector viewer (SC-04).
     pub file_viewer_wrap: HashMap<ConversationId, bool>,
@@ -961,6 +965,8 @@ impl DesktopState {
             rail_pins: Vec::new(),
             last_left_session: None,
             peek_slots: std::cell::RefCell::new(Vec::new()),
+            peeks_enabled: false,
+            peek_visibility: Box::default(),
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -1340,9 +1346,8 @@ impl DesktopState {
         self.app.density = prefs.density;
         self.app.column_width = prefs.column_width;
         self.app.thinking_mode = prefs.thinking_mode;
-        if prefs.font_size.is_finite() && prefs.font_size > 0.0 {
-            self.app.font_size = prefs.font_size.clamp(10.0, 28.0);
-        }
+        self.app.font_size = pp_state::conversation_text_size(prefs.font_size);
+        self.theme_ui.text_size_edit = None;
         self.app.set_pinned_sessions(prefs.pinned_sessions);
         self.ask_drafts = prefs.ask_drafts;
         self.ask_other_drafts = prefs.ask_other_drafts;
@@ -1403,7 +1408,7 @@ impl DesktopState {
         //    composer.input: add new items at the end of this lane.
         // ── end of composer.input lane header ──
         self.composer_input
-            .load_legacy_drafts(self.app.drafts.clone());
+            .load_legacy_drafts(self.app.drafts.clone(), prefs.draft_quotes);
         // ── lane: composer.slash ──────────────────────────────────────────
         //    composer.slash: add new items at the end of this lane.
         // ── end of composer.slash lane header ──
@@ -1456,6 +1461,9 @@ impl DesktopState {
         self.app.quote_reply = prefs.quote_reply;
         self.app.ask_pip_quote = prefs.ask_pip_quote;
         self.app.quote_style = prefs.quote_style;
+        self.app.topbar_layout = prefs.topbar_layout;
+        self.app.places_layout = prefs.places_layout;
+        self.app.reply_layout = prefs.reply_layout;
         self.app.status_order = prefs.status_order;
         self.app.status_hidden = prefs.status_hidden;
         self.show_hidden_folders = prefs.show_hidden_folders;
@@ -1463,6 +1471,7 @@ impl DesktopState {
         self.app.tiling = prefs.tiling;
         self.app.wallpaper = prefs.wallpaper;
         self.app.show_session_tabs = prefs.show_session_tabs;
+        self.peeks_enabled = prefs.peeks;
         self.app.sidebar_folded = prefs.sidebar_folded;
         self.app.fold_activity = prefs.fold_activity;
         self.app.motion = prefs.motion;
@@ -1618,6 +1627,7 @@ impl DesktopState {
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
         favorite_models.sort();
         let viewed_diff_files = self.unscoped_viewed_for_prefs();
+        let (drafts, draft_quotes) = self.drafts_for_prefs();
         let look = if !self.has_safe_live_scope()
             && let Some(server_look) = self
                 .theme_ui
@@ -1636,12 +1646,13 @@ impl DesktopState {
             density: self.app.density,
             column_width: self.app.column_width,
             thinking_mode: self.app.thinking_mode,
-            font_size: self.app.font_size,
+            font_size: pp_state::conversation_text_size(self.app.font_size),
             pinned_sessions,
             favorite_models,
             viewed_diff_files,
             work_cleared_at: self.app.work_cleared_at.clone(),
-            drafts: self.drafts_for_prefs(),
+            drafts,
+            draft_quotes,
             // X-154: the flat list names no conversation and no person, so no scope can
             // recall it (web `person-storage.js` drops such records too); the scoped `history`
             // replaces it.
@@ -1728,6 +1739,9 @@ impl DesktopState {
             quote_reply: self.app.quote_reply,
             ask_pip_quote: self.app.ask_pip_quote,
             quote_style: self.app.quote_style,
+            topbar_layout: self.app.topbar_layout.clone(),
+            places_layout: self.app.places_layout.clone(),
+            reply_layout: self.app.reply_layout.clone(),
             status_order: self.app.status_order.clone(),
             status_hidden: self.app.status_hidden.clone(),
             show_hidden_folders: self.show_hidden_folders,
@@ -1739,6 +1753,7 @@ impl DesktopState {
             tiling: self.app.tiling,
             wallpaper: self.app.wallpaper,
             show_session_tabs: self.app.show_session_tabs,
+            peeks: self.peeks_enabled,
             sidebar_folded: self.app.sidebar_folded,
             fold_activity: self.app.fold_activity,
             motion: self.app.motion,
@@ -1846,6 +1861,7 @@ impl DesktopState {
         self.app.wallpaper.hash(&mut hasher);
         self.app.motion.hash(&mut hasher);
         self.app.folded_lessons.hash(&mut hasher);
+        self.app.diff_layout.label().hash(&mut hasher);
         if let Some((id, until)) = &self.code_copied
             && self.now_secs < *until
         {
@@ -1940,7 +1956,6 @@ impl DesktopState {
             }
             changed |= self.take_backend_event_changed(ev);
         }
-        self.sync_peeks_subscription();
         self.save_prefs_if_kept_changed();
         changed
     }
@@ -2110,6 +2125,7 @@ impl DesktopState {
         self.last_peeks_sent = None;
         self.last_left_session = None;
         self.peek_slots.borrow_mut().clear();
+        *self.peek_visibility = Default::default();
         self.file_viewer_wrap.clear();
         self.file_viewer_preview.clear();
         self.queue_interrupt_pending = None;
@@ -2239,15 +2255,7 @@ impl DesktopState {
                 self.sync_diff_state();
             }
             AppAction::RespondApproval { approval_id, allow } => {
-                for room in self.app.rooms.values_mut() {
-                    room.approvals.retain(|a| a.id != *approval_id);
-                }
-                for sess in &mut self.app.sessions {
-                    if let Some(ask) = sess.approval.take_if(|a| a.id == *approval_id) {
-                        // X-85: more calls behind it keep the session in Needs you (web `answeredNow`).
-                        sess.waiting = ask.count > 1;
-                    }
-                }
+                self.remove_answered_approval(approval_id);
                 self.app.push_notice(
                     "info",
                     if *allow {
@@ -2258,12 +2266,7 @@ impl DesktopState {
                 );
             }
             AppAction::SubscribePeeks(ids) => {
-                self.last_peeks_sent =
-                    if ids.is_empty() && self.app.inspector != pp_state::InspectorTab::Peeks {
-                        None
-                    } else {
-                        Some(normalized_peek_ids(ids))
-                    };
+                self.last_peeks_sent = Some(normalized_peek_ids(ids));
             }
             AppAction::LoadChanges(id) => {
                 if let Some(room) = self.app.rooms.get_mut(id)
@@ -2290,12 +2293,8 @@ impl DesktopState {
             },
             other => other,
         };
-        let is_switch = matches!(&action, AppAction::SwitchSession(_));
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(BackendCommand::App(action));
-        }
-        if is_switch {
-            self.sync_peeks_subscription();
         }
     }
 
@@ -2311,69 +2310,21 @@ impl DesktopState {
                 == Some(true)
     }
 
-    /// The sessions whose peeks the app shows now (`web/peeks.js` `screenIds`): the Peeks tab's
-    /// tiles while it is open, then the working members of the open session's team bar, whose
-    /// rows say what each one does now (`web/team-bar.js` `Bar` watches its rows, CG-01). At
-    /// most 20, the server's limit (`MAX_PEEKS`).
-    pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
-        if !self.supports_peeks() {
-            return Vec::new();
+    fn remove_answered_approval(&mut self, approval_id: &str) {
+        for room in self.app.rooms.values_mut() {
+            room.approvals.retain(|a| a.id != approval_id);
         }
-        let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
-            let candidates = crate::ui::inspector::peek_candidate_ids(self);
-            let mut all = candidates.clone();
-            for id in &candidates {
-                if let Some(peek) = self.app.peeks.get(id) {
-                    all.extend(crate::ui::inspector::peek_agent_ids(peek));
-                }
+        for sess in &mut self.app.sessions {
+            if let Some(ask) = sess.approval.take_if(|a| a.id == approval_id) {
+                // More calls behind this one keep the session in Needs you (X-85).
+                sess.waiting = ask.count > 1;
             }
-            all
-        } else {
-            Vec::new()
-        };
-        if let Some(lead) = self.app.active_session {
-            if let Some(room) = self.app.rooms.get(&lead) {
-                ids.extend(
-                    room.subagents
-                        .iter()
-                        .filter(|sub| sub.busy)
-                        .map(|sub| sub.conversation_id),
-                );
-            }
-            ids.extend(
-                self.app
-                    .sessions
-                    .iter()
-                    .filter(|sess| {
-                        sess.busy
-                            && !sess.is_archived()
-                            && sess.linked_from.as_ref().map(|l| l.id) == Some(lead)
-                    })
-                    .map(|sess| sess.id),
-            );
         }
-        let mut seen = HashSet::new();
-        ids.retain(|id| seen.insert(*id));
-        ids.truncate(20);
-        ids
-    }
-
-    /// Sends `AppAction::SubscribePeeks` when the set of sessions whose peeks show changed since
-    /// the last send (X-107, CG-01); an empty list ends them.
-    pub fn sync_peeks_subscription(&mut self) {
-        if self.app.demo_mode || self.cmd_tx.is_none() {
-            return;
+        for peek in self.app.peeks.values_mut() {
+            peek.approvals.retain(|a| a.id != approval_id);
         }
-        let ids = self.wanted_peek_ids();
-        let key = normalized_peek_ids(&ids);
-        if self.last_peeks_sent.as_ref() == Some(&key) {
-            return;
-        }
-        if self.last_peeks_sent.is_none() && key.is_empty() {
-            self.last_peeks_sent = Some(key);
-            return;
-        }
-        self.dispatch(AppAction::SubscribePeeks(ids));
+        self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
+        self.app.peeks_rev = self.app.peeks_rev.wrapping_add(1);
     }
 
     fn apply_local_fallback(&mut self, action: &AppAction) {
@@ -2448,15 +2399,7 @@ impl DesktopState {
                 self.app.push_notice("info", "Stopped active run");
             }
             AppAction::RespondApproval { approval_id, allow } => {
-                for room in self.app.rooms.values_mut() {
-                    room.approvals.retain(|a| a.id != *approval_id);
-                }
-                for sess in &mut self.app.sessions {
-                    if let Some(ask) = sess.approval.take_if(|a| a.id == *approval_id) {
-                        // X-85: more calls behind it keep the session in Needs you (web `answeredNow`).
-                        sess.waiting = ask.count > 1;
-                    }
-                }
+                self.remove_answered_approval(approval_id);
                 self.app.push_notice(
                     "info",
                     if *allow {

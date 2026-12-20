@@ -1682,6 +1682,9 @@ fn appearance_principal_controls_precede_theme_and_palette_galleries() {
         "appearance-ask-pip-quote",
         "appearance-status-toggle-core-context",
         "appearance-composer-toggle-core-plan",
+        "appearance-topbar-toggle-core-changes",
+        "appearance-places-toggle-core-files",
+        "appearance-reply-toggle-core-copy",
     ];
     for key in all_keys {
         assert!(has_key(&rt, key), "Appearance missing real control `{key}`");
@@ -1715,7 +1718,7 @@ fn appearance_principal_controls_precede_theme_and_palette_galleries() {
     rt.update(|_, tx| tx.scroll_to_bottom_instant(SCROLL_KEY));
     frames(&mut rt, 2.0, 3);
     let scroll = rect_of(&rt, SCROLL_KEY);
-    let bottom = rect_of(&rt, "appearance-composer-toggle-core-plan");
+    let bottom = rect_of(&rt, "appearance-reply-toggle-core-copy");
     assert!(
         bottom[1] >= scroll[1] - 1.0 && bottom[1] + bottom[3] <= scroll[1] + scroll[3] + 1.0,
         "lower appearance controls stay reachable by scrolling; bottom={bottom:?} scroll={scroll:?}"

@@ -7,6 +7,7 @@ pub mod design;
 pub mod home;
 pub mod icons;
 pub mod inspector;
+mod layout_slots;
 pub mod markdown;
 mod memo_versions;
 mod modal;
@@ -39,6 +40,7 @@ use rune_kit::Kit;
 use crate::app_state::{ActiveResizeGuide, DesktopState, ResizeKind};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
+use inspector::peeks;
 
 /// Memo version of `sidebar-panel` (`render_sidebar`). Kept cheap so unchanged poll ticks
 /// produce the exact same hash and do not rebuild the sidebar.
@@ -53,6 +55,12 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
         .floor() as u32;
 
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    if s.app.rail_dest == pp_state::RailDestination::Tools {
+        for place in layout_slots::places(s) {
+            place.action.hash(&mut h);
+        }
+        (s.app.inspector as u8, s.is_pip_shown(), s.peeks_enabled).hash(&mut h);
+    }
     (
         (
             s.app.sessions_rev,
@@ -201,7 +209,8 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         });
 
     // 1 + 2. Unified Left Navigation Window (Places Rail + Resizable Sidebar with zero gap)
-    let rail_ver = (memo_versions::rail_version(s), theme_key);
+    let peek_switch = (s.peeks_enabled, s.supports_peeks());
+    let rail_ver = (memo_versions::rail_version(s), theme_key, peek_switch);
 
     let mut nav_window = row().key("nav-window").h_full().min_h(0.0).fill(t.rail);
     nav_window = if tiled {
@@ -233,8 +242,39 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         )
     });
 
+    let show_peeks = s.peeks_enabled
+        && s.supports_peeks()
+        && s.app.inspector != pp_state::InspectorTab::Peeks
+        && s.workspace_board.is_none()
+        && s.app.active_room().is_some();
+    let peek_column = (show_peeks && insp_place.is_none())
+        .then(|| place_inspector_with_tiling(window_w, sb_width, 340.0, 340.0, tiled))
+        .filter(|place| !place.overlay);
+    let peek_strip = show_peeks && peek_column.is_none();
+    let overlaid = insp_place.is_some_and(|place| place.overlay);
+    let peek_version = (
+        (
+            s.app.sessions_rev,
+            s.app.peeks_rev,
+            s.app.active_session,
+            s.last_left_session,
+        ),
+        (
+            s.peek_visibility.revision,
+            s.app.user.role.as_str(),
+            s.app.user.id.as_str(),
+            s.app.server_meta.approval_rule.as_deref(),
+        ),
+        theme_key,
+    );
+    let strip = || {
+        memo("peeks-strip", peek_version, || {
+            peeks::render_strip(s, &k, &t)
+        })
+    };
+
     if let Some(sb_width) = sb_width {
-        let sidebar_ver = (sidebar_memo_version(s), theme_key);
+        let sidebar_ver = (sidebar_memo_version(s), theme_key, peek_switch);
         nav_window = nav_window.child(
             col()
                 .key("sidebar-slot")
@@ -290,6 +330,10 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .clip_rounded(t.r_window);
     }
 
+    // An overlay can cover the whole chat. Reserve the strip above it in that case.
+    if peek_strip && overlaid {
+        main_pane = main_pane.child(strip());
+    }
     if let Some(banner) = server_compat::render_server_compat_banner(s, &k) {
         main_pane = main_pane.child(banner);
     }
@@ -321,7 +365,11 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .iter()
             .filter(|a| a.is_unresolved_failure())
             .count();
-        let topbar_ver = (memo_versions::topbar_version(s, room, rid), theme_key);
+        let topbar_ver = (
+            memo_versions::topbar_version(s, room, rid),
+            theme_key,
+            peek_switch,
+        );
         let linked_ver = (s.app.sessions_rev, rid, theme_key);
         main_pane = main_pane
             .child(memo(format!("topbar-{rid}"), topbar_ver, || {
@@ -332,6 +380,10 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                 linked_ver,
                 || topbar::render_linked_sessions_bar(s, room, &k),
             ));
+
+        if peek_strip && !overlaid {
+            main_pane = main_pane.child(strip());
+        }
 
         if s.view_cache.stale.contains(&rid) {
             main_pane = main_pane.child(
@@ -476,6 +528,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                 (
                     frame.overlay,
                     inspector::header_version(s, frame),
+                    (s.supports_peeks(), s.peek_visibility.revision),
                     s.app.inspector as u8,
                     s.app.sessions_rev,
                     s.app.diff_split,
@@ -512,7 +565,8 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             // and bottom inside the main pane's border), under its rounded clip. No resize
             // gutter in this mode.
             let edge = if tiled { 1.0 } else { 0.0 };
-            main_pane = main_pane.child(slot.pin(None, Some(edge), Some(edge), Some(edge)));
+            let top = edge + if peek_strip { peeks::STRIP_HEIGHT } else { 0.0 };
+            main_pane = main_pane.child(slot.pin(None, Some(top), Some(edge), Some(edge)));
         } else {
             docked_inspector = Some((slot.h_full(), place.max_width));
         }
@@ -539,6 +593,24 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                 -1.0,
             ))
             .child(slot);
+    }
+
+    if let Some(place) = peek_column {
+        let mut panel = col()
+            .key("peeks-column")
+            .w(place.width)
+            .h_full()
+            .min_h(0.0)
+            .fill(t.panel);
+        if tiled {
+            panel = panel
+                .radius(t.r_window)
+                .border(1.0, t.window_border)
+                .clip_rounded(t.r_window);
+        }
+        workspace = workspace.child(panel.child(memo("peeks-tab", peek_version, || {
+            peeks::render_peeks_tab(s, &k, &t)
+        })));
     }
 
     let mut overlay_layer = Vec::new();

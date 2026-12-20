@@ -1,4 +1,4 @@
-use pp_state::{AppAction, LauncherItem, LauncherItemKind, palette_at, query_launcher};
+use pp_state::{AppAction, LauncherItem, LauncherItemKind, query_launcher};
 use rune::{
     AutoComplete, Color, Cursor, El, Key, KeyEvent, Orientation, ScrollSpec, TextStyle, Tx,
     col, el, row, text,
@@ -739,24 +739,31 @@ fn render_launcher_row(
     idx: usize,
     item: &LauncherItem,
     selected: bool,
-    active_session: Option<u64>,
+    s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let active_session = s.app.active_session;
     let leading = match &item.kind {
-        LauncherItemKind::Theme(palette_idx) => el()
-            .key(format!("launcher-swatch-{idx}"))
-            .child(super::appearance::launcher_swatch(palette_at(*palette_idx), t).a11y_hidden()),
-        LauncherItemKind::Look(_)
-        | LauncherItemKind::ServerLook(_)
-        | LauncherItemKind::DynamicPalette(_) => row().size(18.0, 18.0).center().child(
-            icons::svg(
-                &icons::PALETTE,
-                15.0,
-                if selected { t.text } else { t.muted },
+        LauncherItemKind::Theme(_) | LauncherItemKind::DynamicPalette(_) => item
+            .kind
+            .palette_id()
+            .and_then(|id| crate::theme_kit::PocketTheme::resolve_preview_id(s, id))
+            .map(|palette| {
+                super::appearance::launcher_swatch(&palette.spec, t)
+                    .key(format!("launcher-swatch-{idx}"))
+            })
+            .unwrap_or_else(el),
+        LauncherItemKind::Look(_) | LauncherItemKind::ServerLook(_) => {
+            row().size(18.0, 18.0).center().child(
+                icons::svg(
+                    &icons::PALETTE,
+                    15.0,
+                    if selected { t.text } else { t.muted },
+                )
+                .a11y_hidden(),
             )
-            .a11y_hidden(),
-        ),
+        }
         LauncherItemKind::Session(id) => {
             let color = if active_session == Some(*id) {
                 t.brand
@@ -1184,7 +1191,6 @@ fn render_main_results(
     } else {
         s.app.launcher_selected.min(visible_len - 1)
     };
-    let active_session = s.app.active_session;
     let mut list = col()
         .key("launcher-list")
         .w_full()
@@ -1265,7 +1271,7 @@ fn render_main_results(
                     idx,
                     item,
                     idx == selected,
-                    active_session,
+                    s,
                     k,
                     t,
                 ));
@@ -3620,6 +3626,15 @@ mod redesign_tests {
         assert_eq!(st.theme_id, "fjord@light");
         assert_eq!(st.active_look_id(), "fjord");
         assert!(!st.app.launcher_open);
+        st.open_launcher("#Glacier");
+        let items = launcher_visible_items(&st);
+        let rt = run_rt(st, (760.0, 720.0));
+        for (index, item) in items.iter().enumerate() {
+            assert_eq!(
+                has_key(&rt, &format!("launcher-swatch-{index}")),
+                item.kind.palette_id().is_some()
+            );
+        }
     }
 
     #[test]

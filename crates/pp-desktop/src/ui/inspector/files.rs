@@ -39,15 +39,11 @@ pub(super) fn is_image_path(path: &str) -> bool {
 
 pub(super) fn insert_at_path_into_composer(st: &mut DesktopState, path: &str) {
     let mention = format!("@{path}");
-    let cur = st.composer_edit.text.clone();
-    let updated = if cur.is_empty() {
-        format!("{mention} ")
-    } else if cur.ends_with(char::is_whitespace) {
-        format!("{cur}{mention} ")
-    } else {
-        format!("{cur} {mention} ")
-    };
-    st.composer_edit.replace_text(&updated);
+    let cur = &st.composer_edit.text;
+    let space = if cur.is_empty() || cur.ends_with(char::is_whitespace) { "" } else { " " };
+    let at = cur.len();
+    st.composer_edit.set_caret(at);
+    st.insert_composer_text(&format!("{space}{mention} "));
     st.app
         .push_notice("info", format!("Attached {mention} to composer"));
 }

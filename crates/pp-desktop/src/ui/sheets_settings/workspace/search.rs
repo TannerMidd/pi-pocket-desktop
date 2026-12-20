@@ -202,8 +202,8 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
     out.push(SearchEntry::new(
         SettingsSection::Appearance,
         "Font Size",
-        "Base reading scale for transcripts and chrome (11px–20px).",
-        "font size scale reading text zoom 11 20",
+        "Conversation only · 10–32 px in half-pixel steps",
+        "font size scale reading text zoom transcript 10 13 15 17 20 32",
         "appearance-font-inc",
     ));
     out.push(SearchEntry::new(
@@ -398,6 +398,27 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
         "Choose which buttons appear in the message box and their order.",
         "message box buttons composer order hide show reset",
         "appearance-composer-toggle-core-plan",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Appearance,
+        "Top bar buttons",
+        "Choose which session tools appear beside the title and in More.",
+        "layout topbar order hide show reset files changes browser people",
+        "appearance-topbar-toggle-core-subagents",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Appearance,
+        "Places",
+        "Arrange the shortcuts in Tools and the session menu.",
+        "layout places shortcuts order hide show reset launcher branch chat",
+        "appearance-places-toggle-core-files",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Appearance,
+        "Under Pi’s answers",
+        "Choose the time and actions shown under each answer.",
+        "layout reply actions order hide show reset react discuss pin copy",
+        "appearance-reply-toggle-core-time",
     ));
 
     // Auto-Compact & Models (server; feature gates and real data).
