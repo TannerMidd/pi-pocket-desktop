@@ -708,6 +708,8 @@ pub struct DesktopState {
     pub provider_refresh_errors: HashMap<String, String>,
     /// Custom provider add/edit form, model discovery, and remove confirmation (P-169..P-171, X-08).
     pub custom_prov: Box<crate::ui::sheets_settings::CustomProviderFormState>,
+    pub(crate) provider_page: crate::ui::sheets_settings::ProviderPage,
+    pub(crate) subagent_extra_rows: usize,
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
@@ -1159,6 +1161,8 @@ impl DesktopState {
             provider_refresh_error: None,
             provider_refresh_errors: HashMap::new(),
             custom_prov: Box::default(),
+            provider_page: Default::default(),
+            subagent_extra_rows: 0,
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──

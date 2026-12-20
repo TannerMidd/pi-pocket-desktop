@@ -193,6 +193,8 @@ fn t40_x78_auth_json_note_appears_once_without_signed_in_and_notes_non_owner() {
         !has_key(&rt, "providers-subagent-models"),
         "X-78: non-owner does not see owner-only subagent model settings"
     );
+    assert!(!has_key(&rt, "providers-custom"));
+    assert!(!has_key(&rt, "prov-apikey-anthropic"));
     assert_no_horizontal_overflow(&rt, "providers-panel", "T-40 non-owner unconfigured");
 }
 
@@ -275,14 +277,27 @@ fn t40_x78_subagent_models_chooser_shows_current_and_toggles() {
         "X-78: available model row shows in chooser"
     );
 
-    // Scroll down so the Subagent Models chooser is inside the viewport, then click GPT-5.4.
-    let body = rect_of(&rt, "providers-modal-scroll");
-    let (cx, cy) = (body[0] + body[2] * 0.5, body[1] + body[3] * 0.5);
-    for i in 0..4 {
-        rt.wheel(cx, cy, -400.0);
-        rt.frame(2.0 + i as f64 * 0.1);
-    }
+    // The chooser is visible on entry, independently of the provider list.
+    rt.click("prov-subagent-filter-allowed");
+    settle(&mut rt, 2.0);
+    assert!(has_key(
+        &rt,
+        "prov-subagent-model-anthropic/claude-sonnet-4-6"
+    ));
+    assert!(!has_key(&rt, "prov-subagent-model-openai/gpt-5.4"));
+    rt.click("prov-subagent-filter-all");
     settle(&mut rt, 3.0);
+    rt.click_by_role_in("providers-panel", "textbox", "Find a model");
+    rt.key(KeyEvent {
+        key: Key::Text("GPT".into()),
+        mods: Mods::NONE,
+    });
+    settle(&mut rt, 4.0);
+    assert!(!has_key(
+        &rt,
+        "prov-subagent-model-anthropic/claude-sonnet-4-6"
+    ));
+    assert!(has_key(&rt, "prov-row-anthropic"));
 
     rt.click("prov-subagent-model-openai/gpt-5.4");
     settle(&mut rt, 5.0);
@@ -313,6 +328,90 @@ fn t40_x78_subagent_models_chooser_shows_current_and_toggles() {
         "X-78: toggling a subagent model must dispatch AppAction::SetSubagentModel, got {sent:?}"
     );
     assert_no_horizontal_overflow(&rt, "providers-panel", "T-40 subagent models");
+}
+
+#[test]
+fn compact_inline_providers_keeps_the_auth_note_clear_of_the_model_list() {
+    let mut st = three_provider_state();
+    st.run_named_action("model-picker");
+    let mut rt = Runtime::new(
+        st,
+        crate::ui::render_root,
+        (860.0, 560.0),
+        Env::new(true, 1.0),
+    );
+    settle(&mut rt, 0.0);
+    rt.click("model-picker-providers");
+    settle(&mut rt, 1.0);
+    let list = rect_of(&rt, "prov-subagent-scroll");
+    let note = rect_of(&rt, "providers-auth-json-note");
+    assert!(
+        list[1] + list[3] <= note[1],
+        "model list {list:?} overlaps note {note:?}"
+    );
+    assert_no_horizontal_overflow(&rt, "model-picker-panel", "compact inline Providers");
+}
+
+#[test]
+fn provider_and_model_scroll_areas_are_independent_and_more_models_are_reachable() {
+    let mut st = three_provider_state();
+    for i in 0..30 {
+        let mut model = st.app.models[0].clone();
+        model.id = format!("test-{i}");
+        st.app.models.push(model);
+        st.app.providers.push(provider(
+            &format!("p-{i}"),
+            &format!("Test {i}"),
+            false,
+            None,
+        ));
+    }
+    let mut rt = run(st);
+    let controls = rect_of(&rt, "prov-subagent-controls");
+    rt.update(|_, tx| tx.scroll_into_view_in("prov-subagent-scroll", "prov-subagent-next"));
+    settle(&mut rt, 2.0);
+    assert!(rt.scroll_offset_f64("prov-subagent-scroll").unwrap().1 > 0.0);
+    assert_eq!(
+        rt.scroll_offset_f64("providers-modal-scroll").unwrap().1,
+        0.0
+    );
+    assert_eq!(controls, rect_of(&rt, "prov-subagent-controls"));
+    rt.click("prov-subagent-next");
+    settle(&mut rt, 3.0);
+    assert!(has_key(&rt, "prov-subagent-model-anthropic/test-20"));
+    assert!(rt.duplicate_keys().is_empty());
+}
+
+#[test]
+fn provider_navigation_changes_only_the_detail_until_an_action_is_pressed() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = three_provider_state();
+    st.cmd_tx = Some(tx);
+    st.app.demo_mode = false;
+    let mut rt = run(st);
+    while rx.try_recv().is_ok() {}
+    assert!(has_key(&rt, "prov-logout-anthropic"));
+    rt.click("prov-row-openai");
+    settle(&mut rt, 2.0);
+    assert!(has_key(&rt, "prov-logout-openai"));
+    assert!(!has_key(&rt, "prov-logout-anthropic"));
+    rt.update(|_, tx| tx.focus("prov-row-openai", true));
+    settle(&mut rt, 3.0);
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::NONE,
+    });
+    settle(&mut rt, 4.0);
+    assert_eq!(rt.presented_focus_key(), Some("prov-row-google"));
+    assert!(has_key(&rt, "prov-apikey-google"));
+    assert!(!has_key(&rt, "prov-logout-google"));
+    assert!(rx.try_recv().is_err());
+    rt.click("prov-apikey-google");
+    settle(&mut rt, 5.0);
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::App(AppAction::ProviderLogin { provider_id, login_type }))
+        if provider_id == "google" && login_type == "api_key")
+    );
 }
 
 #[test]
@@ -441,6 +540,16 @@ fn desktop_dialog_providers_roomy_layout_footer_and_viewports() {
         let panel = rect_of(&rt, "providers-panel");
         let scroll = rect_of(&rt, "providers-modal-scroll");
         let footer = rect_of(&rt, "providers-footer");
+        let pane = rect_of(&rt, "providers-detail-scroll");
+        let model = rect_of(&rt, "prov-subagent-model-anthropic/claude-sonnet-4-6");
+        assert!(
+            scroll[0] + scroll[2] <= pane[0] + 1.0,
+            "rail must not overlap the detail pane"
+        );
+        assert!(
+            model[1] >= pane[1] && model[1] + model[3] <= footer[1],
+            "first model must be visible at {viewport:?}: {model:?}"
+        );
         let done = rt
             .elements()
             .into_iter()

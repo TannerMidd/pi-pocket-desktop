@@ -675,6 +675,7 @@ impl DesktopState {
                 self.dispatch(AppAction::LoadGallery { refresh: false });
             }
             "providers" => {
+                self.provider_page = Default::default();
                 self.app.active_modal = Some(ActiveModal::Providers);
                 self.dispatch(AppAction::LoadProviders);
             }

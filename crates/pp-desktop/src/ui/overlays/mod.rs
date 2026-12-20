@@ -246,7 +246,7 @@ pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> 
                 ));
             }
             ActiveModal::Providers => {
-                overlays.push(crate::ui::sheets_settings::render_providers_modal(s, k));
+                overlays.push(crate::ui::sheets_settings::render_providers_modal(s, k, geometry));
             }
             ActiveModal::UsageSpend => {
                 overlays.push(crate::ui::sheets_settings::render_usage_spend_modal(s, k));

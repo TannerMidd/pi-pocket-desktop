@@ -979,10 +979,15 @@ mod t46_tests {
             ("prov-auth-dismiss", "Dismiss"),
             ("prov-subagent-filter-all", "All models"),
             ("prov-subagent-filter-allowed", "Allowed"),
+            ("providers-custom", "Custom providers"),
             ("custom-prov-del-ollama", "Delete"),
             ("custom-prov-add-btn", "Add Provider"),
         ];
         for (key, expected_name) in expected_buttons {
+            if key == "custom-prov-del-ollama" {
+                rt.click("providers-custom");
+                settle(&mut rt, 1.0);
+            }
             let el = find_el(&rt, key);
             assert_eq!(el.role, "button", "X-79: `{key}` must have role button");
             assert!(el.focusable, "X-79: `{key}` must be keyboard focusable");

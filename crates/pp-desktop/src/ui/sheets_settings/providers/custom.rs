@@ -1089,7 +1089,11 @@ mod b212b_tests {
     }
 
     fn scroll_to_bottom(rt: &mut Runtime<DesktopState>, from: f64) {
-        let body = rect_of(rt, "providers-modal-scroll");
+        if !has_key(rt, "custom-providers-list") {
+            rt.click("providers-custom");
+            rt.frame(from);
+        }
+        let body = rect_of(rt, "providers-detail-scroll");
         let (cx, cy) = (body[0] + body[2] * 0.5, body[1] + body[3] * 0.5);
         for i in 0..8 {
             rt.wheel(cx, cy, -1200.0);
@@ -1354,9 +1358,6 @@ mod b212b_tests {
             "providers-group-head-signed-in",
             "providers-group-head-not-configured",
             "prov-meta-anthropic",
-            "custom-providers-list",
-            "custom-prov-form",
-            "custom-prov-models-section",
         ] {
             assert_direct_children_keyed(&rt, container);
         }
@@ -1373,13 +1374,19 @@ mod b212b_tests {
         settle(&mut rt, 4.0);
         assert_direct_children_keyed(&rt, "providers-scroll-inner");
         assert_direct_children_keyed(&rt, "providers-builtin-list");
-        assert_direct_children_keyed(&rt, "custom-providers-list");
+        rt.click("providers-custom");
+        settle(&mut rt, 5.0);
+        for container in ["custom-providers-list", "custom-prov-form", "custom-prov-models-section"] {
+            assert_direct_children_keyed(&rt, container);
+        }
 
         rt.click("providers-search-clear");
         settle(&mut rt, 6.0);
         assert_direct_children_keyed(&rt, "providers-scroll-inner");
         assert_direct_children_keyed(&rt, "providers-builtin-list");
 
+        rt.click("providers-custom");
+        settle(&mut rt, 7.0);
         // Exact SF-03 transition: custom_providers goes 0 -> 1 (previously 2 -> 1 unkeyed children).
         rt.update(|st, _| {
             st.app.custom_providers.push(CustomProviderRow {
@@ -1433,7 +1440,7 @@ mod b212b_tests {
 
         // Enter Edit mode so all form buttons and model checkboxes are mounted.
         rt.update(|_, tx| {
-            tx.scroll_into_view_in("providers-modal-scroll", "custom-prov-edit-lab");
+            tx.scroll_into_view_in("providers-detail-scroll", "custom-prov-edit-lab");
         });
         settle(&mut rt, 3.0);
         rt.click("custom-prov-edit-lab");

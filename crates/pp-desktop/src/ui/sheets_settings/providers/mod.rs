@@ -1,256 +1,421 @@
 #[cfg(test)]
 mod b112a_tests;
-#[cfg(test)]
-mod t40_tests;
 mod custom;
 mod list;
+#[cfg(test)]
+mod t40_tests;
 
 use std::collections::HashSet;
 
 use pp_protocol::types::ModelRefreshResult;
 use pp_state::AppAction;
-use rune::{Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Cursor, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::{icons, motion};
+use crate::ui::{icons, modal, overlays::OverlayGeometry};
 
 pub use self::custom::CustomProviderFormState;
 use self::custom::append_custom_providers_section;
-use self::list::{
-    append_builtin_providers_section, is_owner_role, provider_matches_error_key,
-    provider_matches_query,
-};
+use self::list::{is_owner_role, provider_matches_error_key, provider_matches_query};
 use super::auth_flow::render_auth_flow_card;
 use super::widgets::{
-    badge_pill, close_modal, compact_btn, compact_icon_btn, compact_icon_btn_disabled,
-    kit_focus_ring, modal_header, modal_shell, section_card, segment_item, segmented_container,
-    sheet_button,
+    badge_pill, close_modal, compact_btn, kit_focus_ring, primary_btn, segment_item,
+    segmented_container, sheet_button, sheet_button_tx, sheet_toggle_tx,
 };
 
-// ---------------------------------------------------------------------------
-// 3. Providers & Authentication Modal
-// ---------------------------------------------------------------------------
+const TITLE: TextStyle = TextStyle::new(20.0, 650.0).lh(26.0);
+const SECTION: TextStyle = TextStyle::new(17.0, 620.0).lh(23.0);
+const DETAIL: &str = "providers-detail-scroll";
 
-/// Search source for the shared provider body. The standalone sheet reads and clears
-/// `s.providers_search_edit`; the model picker's inline route uses its own state so the
-/// standalone search stays untouched.
-#[derive(Clone, Copy)]
-pub(crate) struct ProvidersSearch<'a> {
-    pub(crate) query: &'a str,
-    pub(crate) clear: fn(&mut DesktopState),
+#[derive(Default)]
+pub(crate) enum ProviderPage {
+    #[default]
+    First,
+    Provider(String),
+    Custom,
 }
 
-fn clear_standalone_providers_search(st: &mut DesktopState) {
-    st.providers_search_edit.clear();
+/// Keep the picker's seeded search independent of the standalone search.
+pub(crate) struct ProvidersRoute<'a> {
+    pub edit: &'a TextEdit,
+    pub edit_mut: fn(&mut DesktopState) -> &mut TextEdit,
+    pub back: Option<El>,
+    pub close: El,
+    pub compact: bool,
 }
 
-impl ProvidersSearch<'_> {
-    pub(crate) fn standalone(s: &DesktopState) -> ProvidersSearch<'_> {
-        ProvidersSearch {
-            query: &s.providers_search_edit.text,
-            clear: clear_standalone_providers_search,
-        }
-    }
-}
-
-pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
+pub(crate) fn render_providers_modal(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> El {
     let t = k.ext::<PocketTokens>();
-    let configured_count = s.app.providers.iter().filter(|p| p.configured).count();
-    let total_count = s.app.providers.len();
-    let subtitle = if total_count > 0 {
-        format!("{configured_count} of {total_count} providers configured")
-    } else {
-        "Manage API keys, OAuth sign-in, and custom OpenAI-compatible providers".to_string()
+    let route = ProvidersRoute {
+        edit: &s.providers_search_edit,
+        edit_mut: |st| &mut st.providers_search_edit,
+        back: None,
+        close: modal::close_button("providers-close", "Close", k, close_modal),
+        compact: geometry.window.0 < 960.0 || geometry.window.1 < 700.0,
     };
-
-    let header_actions = row()
-        .gap(6.0)
-        .items_center()
-        .child(compact_icon_btn_disabled(
-            "prov-refresh-models",
-            &icons::RELOAD,
-            13.0,
-            if s.provider_refresh_loading {
-                "Refreshing…"
-            } else {
-                "Refresh models"
-            },
-            s.provider_refresh_loading,
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.provider_refresh_loading = true;
-                st.provider_refresh_error = None;
-                st.dispatch(AppAction::RefreshModels);
-            },
-        ))
-        .child(compact_icon_btn(
-            "prov-reload",
-            &icons::RELOAD,
-            13.0,
-            "Reload",
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.dispatch(AppAction::LoadProviders);
-            },
-        ));
-
-    let header = modal_header(
-        "providers",
-        &icons::KEY,
-        "Providers & Authentication",
-        Some(&subtitle),
-        Some(header_actions),
-        k,
-        &t,
-    );
-
-    let mut search_bar = row()
-        .key("providers-search-bar")
-        .w_full()
-        .min_w(0.0)
-        .px(28.0)
-        .py(14.0)
-        .gap(10.0)
-        .items_center()
-        .fill(t.card)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(
-            el().key("providers-search-wrap")
-                .grow(1.0)
-                .min_w(0.0)
-                .child(
-                    TextInput::new(&s.providers_search_edit)
-                        .placeholder("Search providers")
-                        .leading_icon(k.glyph.search)
-                        .width(None)
-                        .on_edit(|st: &mut DesktopState| &mut st.providers_search_edit)
-                        .build(k),
-                ),
-        );
-    if !s.providers_search_edit.text.is_empty() {
-        search_bar = search_bar.child(compact_btn(
-            "providers-search-clear",
-            "Clear",
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.providers_search_edit.clear();
-            },
-        ));
-    }
-
-    let scroll_inner = render_providers_body(s, k, &t, ProvidersSearch::standalone(s));
-
-    let mut scroll_body = col()
-        .key("providers-modal-scroll")
-        .label("Providers")
-        .w_full()
-        .min_w(0.0)
-        .shrink()
-        .min_h(0.0);
-    // L-021: the sheet opens at the top. Without an autofocus target the modal focuses its first
-    // text field (the custom provider form at the end of the list) and scrolls down to it. A
-    // sign-in question keeps its own autofocus field.
-    if s.app.auth_flow.as_ref().is_none_or(|f| f.prompt.is_none()) {
-        scroll_body = scroll_body.focusable(true).no_focus_ring().autofocus();
-    }
-    let scroll_body = scroll_body
-        .scroll(ScrollSpec::default())
-        .child(scroll_inner)
-        .pocket_scroll_bar(k);
-
-    let done_btn = sheet_button(
+    let card = render_providers_body(s, k, &t, route).child(
         row()
-            .key("providers-done")
-            .min_h(38.0)
-            .px(16.0)
-            .py(8.0)
+            .key("providers-footer")
+            .w_full()
+            .min_w(0.0)
+            .px(20.0)
+            .py(10.0)
+            .items_center()
+            .gap(12.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+            .child(el().grow(1.0).min_w(0.0).child(auth_note(s, k, &t)))
+            .child(primary_btn("providers-done", "Done", k, &t, close_modal)),
+    );
+    modal::workspace_shell(
+        "providers",
+        geometry.window,
+        geometry.top_inset,
+        &t,
+        card,
+        close_modal,
+    )
+}
+
+fn auth_note(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let note = if is_owner_role(s) {
+        "Shared with Pi · ~/.pi/agent/auth.json"
+    } else {
+        "Shared with Pi · ~/.pi/agent/auth.json · only the owner can change them"
+    };
+    row()
+        .key("providers-auth-json-note")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .child(icons::svg(&icons::SHIELD, 15.0, t.muted).a11y_hidden())
+        .child(text(note).font(k.ty.small).color(t.muted).flow())
+}
+
+fn refresh_button(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let label = if s.provider_refresh_loading {
+        "Refreshing…"
+    } else {
+        "Refresh models"
+    };
+    sheet_button_tx(
+        row()
+            .key("prov-refresh-models")
+            .min_h(36.0)
+            .px(12.0)
+            .gap(7.0)
             .items_center()
             .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair_strong)
-            .motion(motion::control())
             .hover_fill(k.c.hover)
             .press_fill(k.c.pressed)
-            .child(text("Done").font(k.ty.ui_medium).color(t.text)),
-        "Done",
-        false,
+            .child(icons::svg(&icons::RELOAD, 14.0, t.body).a11y_hidden())
+            .child(text(label).font(k.ty.ui_medium).color(t.text)),
+        label,
+        s.provider_refresh_loading,
         k,
-        close_modal,
-    );
-
-    let footer = row()
-        .key("providers-footer")
-        .w_full()
-        .min_w(0.0)
-        .px(28.0)
-        .py(16.0)
-        .gap(12.0)
-        .items_center()
-        .justify_end()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-        .child(done_btn);
-
-    let card = col()
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(header)
-        .child(search_bar)
-        .child(scroll_body)
-        .child(footer);
-    modal_shell("providers", 860.0, 780.0, &t, card)
+        |st, tx| {
+            tx.scroll_to_instant(DETAIL, 0.0, 0.0);
+            st.provider_refresh_loading = true;
+            st.provider_refresh_error = None;
+            st.dispatch(AppAction::RefreshModels);
+        },
+    )
 }
 
-/// The provider list body shared by the standalone Providers sheet and the in-place Providers
-/// route of the model picker. Keeps the real search, grouping, owner gating, auth flow card,
-/// subagent picks, and custom provider management.
 pub(crate) fn render_providers_body(
     s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
-    search: ProvidersSearch<'_>,
+    route: ProvidersRoute<'_>,
 ) -> El {
-    let mut scroll_inner = col()
-        .key("providers-scroll-inner")
+    let inline = route.back.is_some();
+    let compact = route.compact;
+    let owner = is_owner_role(s);
+    let custom = owner && matches!(s.provider_page, ProviderPage::Custom);
+    let count = s.app.providers.iter().filter(|p| p.configured).count();
+    let total = s.app.providers.len();
+    let mut title = text("Providers").font(k.text(TITLE)).color(t.text);
+    if inline {
+        title = sheet_button_tx(
+            row()
+                .key("model-picker-providers")
+                .min_h(36.0)
+                .items_center()
+                .radius(t.r_control)
+                .hover_fill(k.c.hover)
+                .child(title),
+            "Providers",
+            false,
+            k,
+            |_, tx| tx.focus("model-picker-providers-search", true),
+        );
+    }
+    let header = row()
+        .key("providers-header")
         .w_full()
         .min_w(0.0)
-        .px(28.0)
-        .py(24.0)
-        .gap(20.0);
+        .items_center()
+        .px(18.0)
+        .py(if compact { 10.0 } else { 14.0 })
+        .gap(12.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .children(route.back)
+        .child(title)
+        .child(
+            text(format!("{count} of {total} configured"))
+                .grow(1.0)
+                .font(k.ty.ui)
+                .color(t.muted)
+                .truncate()
+                .fluid(),
+        )
+        .child(refresh_button(s, k, t))
+        .child(route.close);
 
-    let needle = search.query.trim().to_lowercase();
-
-    // Refresh models status strip (`web/model-refresh.js:72-87`, X-117).
+    let scroll = if inline {
+        "model-picker-providers-scroll"
+    } else {
+        "providers-modal-scroll"
+    };
+    let search_key = if inline {
+        "model-picker-providers-search"
+    } else {
+        "providers-search-wrap"
+    };
+    let edit_mut = route.edit_mut;
+    let clear = move |st: &mut DesktopState, tx: &mut Tx| {
+        edit_mut(st).clear();
+        st.provider_page = ProviderPage::First;
+        tx.scroll_to_instant(scroll, 0.0, 0.0);
+        tx.scroll_to_instant(DETAIL, 0.0, 0.0);
+        tx.focus(search_key, true);
+    };
+    let mut input = TextInput::new(route.edit)
+        .placeholder("Search providers")
+        .label(if inline {
+            "Filter providers"
+        } else {
+            "Search providers"
+        })
+        .leading_icon(k.glyph.search)
+        .width(None)
+        .height(36.0)
+        .on_edit(edit_mut)
+        .on_change(move |st: &mut DesktopState, tx: &mut Tx| {
+            st.provider_page = ProviderPage::First;
+            tx.scroll_to_instant(scroll, 0.0, 0.0);
+            tx.scroll_to_instant(DETAIL, 0.0, 0.0);
+        });
+    if !route.edit.text.is_empty() {
+        input = input.trailing(sheet_button_tx(
+            el().key("providers-search-clear")
+                .size(24.0, 24.0)
+                .center()
+                .radius(t.r_row)
+                .help("Clear search")
+                .hover_fill(k.c.hover)
+                .child(icons::svg(&icons::CLOSE, 12.0, t.body).a11y_hidden()),
+            "Clear search",
+            false,
+            k,
+            clear,
+        ));
+    }
+    let search = row()
+        .key("providers-search-bar")
+        .w_full()
+        .min_w(0.0)
+        .px(14.0)
+        .pt(14.0)
+        .pb(8.0)
+        .gap(6.0)
+        .items_center()
+        .child(
+            el().key(search_key)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(input.build(k)),
+        )
+        .child(sheet_button(
+            el().key("prov-reload")
+                .size(32.0, 32.0)
+                .center()
+                .radius(t.r_control)
+                .hover_fill(k.c.hover)
+                .help("Reload provider status")
+                .child(icons::svg(&icons::RELOAD, 15.0, t.muted).a11y_hidden()),
+            "Reload",
+            false,
+            k,
+            |st| st.dispatch(AppAction::LoadProviders),
+        ));
+    let query = route.edit.text.trim();
+    let needle = query.to_lowercase();
+    let rows = list::filtered_providers(s, &needle);
+    let selected = list::selected_provider(s, &rows);
+    let mut catalog = col()
+        .key(scroll)
+        .label("Providers")
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0);
+    if !inline
+        && s.app
+            .auth_flow
+            .as_ref()
+            .is_none_or(|flow| flow.prompt.is_none())
+    {
+        catalog = catalog.focusable(true).no_focus_ring().autofocus();
+    }
+    let mut items = list::provider_list(s, k, t, &rows, selected, scroll);
+    if !s.app.providers.is_empty() && rows.is_empty() {
+        items = items.child(
+            col()
+                .key("providers-search-empty")
+                .w_full()
+                .min_w(0.0)
+                .padding(10.0)
+                .gap(8.0)
+                .items_center()
+                .child(
+                    text(format!("No providers match \"{query}\"."))
+                        .font(k.ty.ui)
+                        .color(t.muted)
+                        .flow(),
+                )
+                .child(sheet_button_tx(
+                    row()
+                        .key("providers-search-empty-clear")
+                        .min_h(34.0)
+                        .px(10.0)
+                        .items_center()
+                        .radius(t.r_control)
+                        .hover_fill(k.c.hover)
+                        .child(text("Clear search").font(k.ty.ui_medium).color(t.brand)),
+                    "Clear search",
+                    false,
+                    k,
+                    clear,
+                )),
+        );
+    }
+    let mut rail = col()
+        .key("providers-rail")
+        .w(if compact { 244.0 } else { 302.0 })
+        .min_h(0.0)
+        .fill(t.rail)
+        .border_sides([0.0, 1.0, 0.0, 0.0], t.hair)
+        .child(search)
+        .child(
+            catalog
+                .scroll(ScrollSpec::default())
+                .child(items)
+                .pocket_scroll_bar(k),
+        );
+    if owner {
+        let link = row()
+            .key("providers-custom")
+            .w_full()
+            .min_w(0.0)
+            .min_h(40.0)
+            .px(12.0)
+            .gap(9.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(if custom { t.brand_soft } else { t.card })
+            .border(1.0, if custom { t.brand } else { t.hair_strong })
+            .hover_fill(k.c.hover)
+            .child(icons::svg(&icons::GLOBE, 16.0, t.brand).a11y_hidden())
+            .child(
+                text("Custom providers")
+                    .grow(1.0)
+                    .font(k.ty.ui_medium)
+                    .color(t.text)
+                    .truncate()
+                    .fluid(),
+            )
+            .child(
+                text(s.app.custom_providers.len().to_string())
+                    .font(k.ty.ui_medium)
+                    .color(t.muted)
+                    .a11y_hidden(),
+            );
+        rail = rail.child(
+            col()
+                .key("providers-custom-nav")
+                .w_full()
+                .padding(12.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .child(sheet_toggle_tx(
+                    link,
+                    "Custom providers",
+                    Some(&format!("{} configured", s.app.custom_providers.len())),
+                    custom,
+                    k,
+                    move |st, tx| {
+                        st.provider_page = if custom {
+                            ProviderPage::First
+                        } else {
+                            ProviderPage::Custom
+                        };
+                        tx.scroll_to_instant(DETAIL, 0.0, 0.0);
+                    },
+                )),
+        );
+    }
+    let mut detail = col()
+        .key("providers-scroll-inner")
+        .min_h_frac(1.0)
+        .w_full()
+        .min_w(0.0)
+        .padding(if compact { 16.0 } else { 24.0 })
+        .gap(if compact { 14.0 } else { 20.0 });
+    if let Some(flow) = &s.app.auth_flow {
+        detail = detail.child(render_auth_flow_card(flow, s, k, t));
+    }
     if let Some(status) = render_refresh_status(s, k, t, &needle) {
-        scroll_inner = scroll_inner.child(status);
+        detail = detail.child(status);
     }
-
-    // A sign-in whose provider row is not currently shown (unknown or hidden by search) opens above
-    // the list (`web/sheets/providers.js:570-571`).
-    if let Some(flow) = s.app.auth_flow.as_ref().filter(|f| {
-        !s.app
-            .providers
-            .iter()
-            .any(|p| p.id == f.provider_id && provider_matches_query(p, &needle))
-    }) {
-        scroll_inner = scroll_inner.child(render_auth_flow_card(flow, s, k, t));
+    if custom {
+        detail = append_custom_providers_section(detail, s, k, t);
+    } else {
+        if let Some(p) = selected {
+            detail = detail.child(list::provider_detail(p, owner, k, t));
+        }
+        if owner {
+            detail = append_subagent_models_section(detail, s, k, t);
+        }
     }
-
-    scroll_inner = append_builtin_providers_section(scroll_inner, s, k, t, search);
-
-    if is_owner_role(s) {
-        scroll_inner = append_subagent_models_section(scroll_inner, s, k, t);
+    if inline {
+        detail = detail.child(auth_note(s, k, t));
     }
-
-    scroll_inner = append_custom_providers_section(scroll_inner, s, k, t);
-
-    scroll_inner
+    let pane = col()
+        .key(DETAIL)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(detail)
+        .pocket_scroll_bar(k);
+    col().w_full().min_w(0.0).min_h(0.0).child(header).child(
+        row()
+            .key("providers-split")
+            .w_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .grow(1.0)
+            .shrink()
+            .child(rail)
+            .child(pane),
+    )
 }
 
 fn format_refresh_summary(result: &ModelRefreshResult) -> String {
@@ -269,12 +434,7 @@ fn format_refresh_summary(result: &ModelRefreshResult) -> String {
     }
 }
 
-fn render_refresh_status(
-    s: &DesktopState,
-    k: &Kit,
-    t: &PocketTokens,
-    needle: &str,
-) -> Option<El> {
+fn render_refresh_status(s: &DesktopState, k: &Kit, t: &PocketTokens, needle: &str) -> Option<El> {
     if !s.provider_refresh_loading
         && s.provider_refresh_error.is_none()
         && s.provider_refresh_result.is_none()
@@ -326,11 +486,10 @@ fn render_refresh_status(
         // (`providers/list.rs`). Render any unmatched errors here so no refresh error is lost.
         for (idx, err) in res.errors.iter().enumerate() {
             let key = err.provider.trim().to_ascii_lowercase();
-            let shown_on_row = s
-                .app
-                .providers
-                .iter()
-                .any(|p| provider_matches_query(p, needle) && provider_matches_error_key(p, &key));
+            let shown_on_row =
+                s.app.providers.iter().any(|p| {
+                    provider_matches_query(p, needle) && provider_matches_error_key(p, &key)
+                });
             if !shown_on_row {
                 body = body.child(
                     text(format!("{}: {}", err.provider, err.message))
@@ -348,13 +507,12 @@ fn render_refresh_status(
 
 /// Subagent allowed-model chooser in the Providers sheet (`web/sheets/providers.js:29-204`, X-78).
 fn append_subagent_models_section(
-    mut scroll_inner: El,
+    scroll_inner: El,
     s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    const MAX_VISIBLE_UNFILTERED: usize = 12;
-    const SEARCH_THRESHOLD: usize = 8;
+    const PAGE_SIZE: usize = 12;
 
     let allowed_set: HashSet<&str> = s
         .app
@@ -368,6 +526,7 @@ fn append_subagent_models_section(
         spec: String,
         display_name: String,
         provider_label: String,
+        context_window: u64,
         allowed: bool,
         not_signed_in: bool,
         needs_sign_in: bool,
@@ -398,6 +557,7 @@ fn append_subagent_models_section(
             spec,
             display_name,
             provider_label,
+            context_window: m.context_window,
             allowed,
             not_signed_in: false,
             needs_sign_in: m.sign_in.unwrap_or(false),
@@ -423,6 +583,7 @@ fn append_subagent_models_section(
             spec: spec.clone(),
             display_name: model_id.to_string(),
             provider_label,
+            context_window: 0,
             allowed: true,
             not_signed_in: true,
             needs_sign_in: false,
@@ -431,7 +592,7 @@ fn append_subagent_models_section(
 
     let allowed_count = s.app.server_meta.subagent_models.len();
     let summary_text = if allowed_count == 0 {
-        "0 for subagents · None allowed (uses session's model)".to_string()
+        "0 allowed · Using session model".to_string()
     } else {
         format!("{allowed_count} for subagents")
     };
@@ -439,14 +600,32 @@ fn append_subagent_models_section(
     let filter = s.providers_subagent_filter;
     let model_needle = s.providers_subagent_search_edit.text.trim().to_lowercase();
 
+    let heading = row()
+        .key("prov-subagent-heading")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .items_center()
+        .child(
+            text("Subagent Models")
+                .grow(1.0)
+                .font(k.text(SECTION))
+                .color(t.text)
+                .truncate()
+                .fluid(),
+        )
+        .child(
+            text(summary_text)
+                .key("prov-subagent-summary")
+                .font(k.ty.ui_medium)
+                .color(if allowed_count > 0 { t.brand } else { t.muted }),
+        );
     let controls = row()
         .key("prov-subagent-controls")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
-        .flex_wrap()
+        .gap(10.0)
         .items_center()
-        .justify_between()
         .child(
             segmented_container(t)
                 .child(segment_item(
@@ -471,35 +650,44 @@ fn append_subagent_models_section(
                 )),
         )
         .child(
-            text(summary_text)
-                .key("prov-subagent-summary")
-                .font(k.ty.small_medium)
-                .color(if allowed_count > 0 { t.brand } else { t.muted })
-                .flow(),
-        );
-
-    let mut body = col()
-        .key("providers-subagent-models")
-        .w_full()
-        .min_w(0.0)
-        .gap(12.0)
-        .child(controls);
-
-    if candidates.len() > SEARCH_THRESHOLD || !model_needle.is_empty() {
-        body = body.child(
             el().key("prov-subagent-search-wrap")
-                .w_full()
+                .grow(1.0)
                 .min_w(0.0)
                 .child(
                     TextInput::new(&s.providers_subagent_search_edit)
                         .placeholder("Find a model")
+                        .label("Find a model")
                         .leading_icon(k.glyph.search)
                         .width(None)
+                        .height(36.0)
                         .on_edit(|st: &mut DesktopState| &mut st.providers_subagent_search_edit)
+                        .on_change(|_: &mut DesktopState, tx: &mut Tx| {
+                            tx.scroll_to_instant("prov-subagent-scroll", 0.0, 0.0);
+                        })
                         .build(k),
                 ),
         );
-    }
+    let mut body = col()
+        .key("providers-subagent-models")
+        .grow(1.0)
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .child(
+            col()
+                .key("providers-subagent-heading")
+                .w_full()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(heading)
+                .child(
+                    text("Choose models across all providers for subagents and linked sessions.")
+                        .font(k.ty.ui)
+                        .color(t.muted)
+                        .flow(),
+                ),
+        )
+        .child(controls);
 
     let filtered: Vec<&Candidate> = candidates
         .iter()
@@ -530,7 +718,7 @@ fn append_subagent_models_section(
         );
     } else {
         let limit = if filter == 0 && model_needle.is_empty() {
-            MAX_VISIBLE_UNFILTERED
+            PAGE_SIZE + s.subagent_extra_rows
         } else {
             filtered.len()
         };
@@ -568,15 +756,11 @@ fn append_subagent_models_section(
                 .child(
                     text(&c.display_name)
                         .key(format!("prov-subagent-name-{}", c.spec))
-                        .font(k.ty.small_medium)
+                        .grow(1.0)
+                        .font(k.ty.ui_medium)
                         .color(t.text)
                         .truncate()
                         .fluid(),
-                )
-                .child(
-                    badge_pill(&c.provider_label, t.muted, t.card, k, t)
-                        .key(format!("prov-subagent-prov-{}", c.spec))
-                        .a11y_hidden(),
                 );
 
             if c.not_signed_in {
@@ -593,7 +777,7 @@ fn append_subagent_models_section(
                 );
             }
 
-            let row_body = row()
+            let mut row_body = row()
                 .key(format!("prov-subagent-model-{}", c.spec))
                 .w_full()
                 .min_w(0.0)
@@ -617,20 +801,40 @@ fn append_subagent_models_section(
                 .hit()
                 .child(checkbox)
                 .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(title_row)
-                        .child(
-                            text(&c.spec)
-                                .font(k.ty.mono)
-                                .color(t.muted)
-                                .truncate()
-                                .fluid()
-                                .a11y_hidden(),
-                        ),
+                    col().grow(1.0).min_w(0.0).gap(2.0).child(title_row).child(
+                        text(&c.spec)
+                            .font(k.ty.small.mono())
+                            .color(t.muted)
+                            .truncate()
+                            .fluid()
+                            .a11y_hidden(),
+                    ),
                 );
+            let mut provider = col()
+                .items_end()
+                .min_w(0.0)
+                .max_w_frac(0.4)
+                .gap(2.0)
+                .a11y_hidden()
+                .child(
+                    text(&c.provider_label)
+                        .key(format!("prov-subagent-prov-{}", c.spec))
+                        .font(k.ty.small_medium)
+                        .color(t.body)
+                        .truncate(),
+                );
+            if c.context_window > 0 {
+                provider = provider.child(
+                    text(format!(
+                        "{} context",
+                        pp_state::format_token_count(c.context_window)
+                    ))
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .truncate(),
+                );
+            }
+            row_body = row_body.child(provider);
             let mut cb = headless::Checkbox::new(c.allowed, kit_focus_ring(row_body, k))
                 .label(format!("{} ({})", c.display_name, c.spec))
                 .on_toggle(move |st: &mut DesktopState| {
@@ -642,10 +846,7 @@ fn append_subagent_models_section(
                             .iter()
                             .any(|m| m == &spec_toggle)
                         {
-                            st.app
-                                .server_meta
-                                .subagent_models
-                                .push(spec_toggle.clone());
+                            st.app.server_meta.subagent_models.push(spec_toggle.clone());
                         }
                     } else {
                         st.app
@@ -668,33 +869,40 @@ fn append_subagent_models_section(
 
         if filtered.len() > limit {
             list_col = list_col.child(
-                text(format!(
-                    "Showing {limit} of {} models — filter above to see more.",
-                    filtered.len()
-                ))
-                .key("prov-subagent-more")
-                .font(k.ty.small)
-                .color(t.muted)
-                .flow(),
+                row()
+                    .key("prov-subagent-more")
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        text(format!("Showing {limit} of {} models", filtered.len()))
+                            .font(k.ty.small)
+                            .color(t.muted)
+                            .flow(),
+                    )
+                    .child(compact_btn("prov-subagent-next", "Show more", k, t, |st| {
+                        st.subagent_extra_rows += PAGE_SIZE
+                    })),
             );
         }
 
-        body = body.child(list_col);
+        // Reserve the remaining pane for models. Long sign-in cards can still scroll the pane.
+        body = body.child(
+            col()
+                .key("prov-subagent-scroll")
+                .label("Subagent models")
+                .w_full()
+                .min_w(0.0)
+                .h(122.0)
+                .grow(1.0)
+                .scroll(ScrollSpec::default())
+                .child(list_col.padding(4.0))
+                .pocket_scroll_bar(k),
+        );
     }
 
-    scroll_inner = scroll_inner.child(
-        section_card(
-            &icons::CPU,
-            "Subagent Models",
-            "Checked models can be picked by subagents and linked sessions (none = session's model).",
-            body,
-            k,
-            t,
-        )
-        .key("providers-subagent-section"),
-    );
-
-    scroll_inner
+    scroll_inner.child(body)
 }
 
 #[cfg(test)]
