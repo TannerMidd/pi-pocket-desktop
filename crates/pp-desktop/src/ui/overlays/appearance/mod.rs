@@ -54,15 +54,15 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
     let mut look_grid = el()
         .key("look-grid")
         .w_full()
-        .auto_fill_columns(180.0)
-        .gap(10.0);
+        .auto_fill_columns(236.0)
+        .gap(12.0);
     for &look in ThemeLook::ALL {
         let active = active_server_look_id.is_none() && s.app.look == look;
         let card = col()
             .key(format!("look-card-{}", look.id()))
             .min_w(0.0)
-            .padding(12.0)
-            .gap(4.0)
+            .padding(16.0)
+            .gap(8.0)
             .radius(t.r_card)
             .fill(if active { t.brand_soft } else { t.card })
             .border(1.0, if active { t.brand.alpha(0.55) } else { t.hair })
@@ -76,7 +76,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                     .justify_between()
                     .child(
                         text(look.label())
-                            .font(k.ty.ui_medium)
+                            .font(k.ty.body_medium)
                             .color(if active { t.brand } else { t.text })
                             .truncate()
                             .fluid(),
@@ -89,7 +89,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
             )
             .child(
                 text(look.description())
-                    .font(k.ty.small)
+                    .font(k.ty.ui)
                     .color(t.muted)
                     .flow()
                     .a11y_hidden(),
@@ -129,8 +129,8 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
             let card = col()
                 .key(format!("look-card-{}", theme.id))
                 .min_w(0.0)
-                .padding(12.0)
-                .gap(4.0)
+                .padding(16.0)
+                .gap(8.0)
                 .radius(t.r_card)
                 .fill(if active { t.brand_soft } else { t.card })
                 .border(1.0, if active { t.brand.alpha(0.55) } else { t.hair })
@@ -144,7 +144,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                         .justify_between()
                         .child(
                             text(label.clone())
-                                .font(k.ty.ui_medium)
+                                .font(k.ty.body_medium)
                                 .color(if active { t.brand } else { t.text })
                                 .truncate()
                                 .fluid(),
@@ -157,7 +157,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 )
                 .child(
                     text(desc.clone())
-                        .font(k.ty.small)
+                        .font(k.ty.ui)
                         .color(t.muted)
                         .flow()
                         .a11y_hidden(),
@@ -182,20 +182,20 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
 
     let body = col()
         .w_full()
-        .padding(16.0)
-        .gap(16.0)
+        .padding(28.0)
+        .gap(20.0)
         .child(
             col()
                 .w_full()
-                .gap(8.0)
-                .child(text("LOOK").font(k.ty.small_medium).color(t.faint))
+                .gap(12.0)
+                .child(text("LOOK").font(k.ty.ui_medium).color(t.muted))
                 .child(look_grid),
         )
         .children(self::themes::render_server_themes(s, k, t))
         .child(
             col()
                 .w_full()
-                .gap(8.0)
+                .gap(12.0)
                 .child(
                     row()
                         .w_full()
@@ -203,13 +203,13 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                         .justify_between()
                         .child(
                             text(format!("PALETTES ({})", PALETTES.len()))
-                                .font(k.ty.small_medium)
-                                .color(t.faint),
+                                .font(k.ty.ui_medium)
+                                .color(t.muted),
                         )
                         .child(
                             text("Hover any palette to preview live")
-                                .font(k.ty.small)
-                                .color(t.faint),
+                                .font(k.ty.ui)
+                                .color(t.muted),
                         ),
                 )
                 .child(palette_grid),
@@ -218,38 +218,34 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
             col()
                 .key("appearance-layout-section")
                 .w_full()
-                .gap(10.0)
-                .pt(4.0)
+                .gap(12.0)
+                .pt(16.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-                .child(
-                    text("LAYOUT & MOTION")
-                        .font(k.ty.small_medium)
-                        .color(t.faint),
-                )
+                .child(text("LAYOUT & MOTION").font(k.ty.ui_medium).color(t.muted))
                 .children(layout_controls),
         )
         .child(
             col()
                 .key("appearance-conversation-section")
                 .w_full()
-                .gap(10.0)
-                .pt(4.0)
+                .gap(12.0)
+                .pt(16.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-                .child(text("CONVERSATION").font(k.ty.small_medium).color(t.faint))
+                .child(text("CONVERSATION").font(k.ty.ui_medium).color(t.muted))
                 .children(conversation_controls),
         )
         .child(
             col()
                 .key("appearance-quotes-section")
                 .w_full()
-                .gap(10.0)
-                .pt(4.0)
+                .gap(12.0)
+                .pt(16.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
                 .child(
                     text("QUOTES")
                         .key("appearance-quotes-heading")
-                        .font(k.ty.small_medium)
-                        .color(t.faint),
+                        .font(k.ty.ui_medium)
+                        .color(t.muted),
                 )
                 .children(quote_controls),
         )
@@ -260,7 +256,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
         col()
             .key("appearance-scroll")
             .w_full()
-            .h(540.0)
+            .h(800.0)
             .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -271,8 +267,8 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
     push_modal(
         overlays,
         "appearance",
-        660.0,
-        680.0,
+        880.0,
+        900.0,
         false,
         t,
         card,
@@ -878,16 +874,35 @@ mod b3_29d_tests {
     }
 
     fn run(st: DesktopState) -> Runtime<DesktopState> {
-        let mut rt = Runtime::new(
-            st,
-            crate::ui::render_root,
-            (1280.0, 800.0),
-            Env::new(true, 1.0),
-        );
+        run_at(st, (1280.0, 800.0))
+    }
+
+    fn run_at(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
         for step in 0..4 {
             rt.frame(f64::from(step) * 0.5);
         }
         rt
+    }
+
+    #[test]
+    fn appearance_keeps_header_above_inset_scrolling_grid() {
+        for viewport in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+            let mut rt = run_at(busy_appearance_state(), viewport);
+            let panel = rect_of(&rt, "appearance-panel");
+            let scroll = rect_of(&rt, "appearance-scroll");
+            let grid = rect_of(&rt, "look-grid");
+            let close = rect_of(&rt, "modal-close-Appearance & Layout");
+            assert_no_horizontal_overflow(&rt, "appearance-panel", "appearance");
+            assert!(panel[2] >= 720.0 && panel[2] <= viewport.0 - 48.0);
+            assert!(panel[3] <= viewport.1 * 0.88 + 1.0);
+            assert!(grid[0] - scroll[0] >= 24.0 && scroll[2] - grid[2] >= 48.0);
+            assert!(close[1] + close[3] <= scroll[1]);
+            rt.wheel(scroll[0] + 12.0, scroll[1] + 80.0, -160.0);
+            rt.frame(2.0);
+            assert!(rect_of(&rt, "look-grid")[1] < grid[1]);
+            assert_eq!(rect_of(&rt, "modal-close-Appearance & Layout"), close);
+        }
     }
 
     fn scroll_into_view(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {

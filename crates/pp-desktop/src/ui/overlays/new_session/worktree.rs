@@ -79,8 +79,8 @@ pub(super) fn append_worktree_section(
     let worktree_visual = row()
         .key("new-session-worktree-toggle")
         .w_full()
-        .px(10.0)
-        .py(8.0)
+        .px(14.0)
+        .py(12.0)
         .gap(10.0)
         .items_center()
         .radius(t.r_card)
@@ -106,7 +106,7 @@ pub(super) fn append_worktree_section(
             col()
                 .grow(1.0)
                 .fluid()
-                .gap(1.0)
+                .gap(4.0)
                 .child(
                     text("Create Git Worktree")
                         .font(k.ty.ui_medium)
@@ -231,7 +231,7 @@ pub(super) fn append_worktree_section(
         let mut text_col = col()
             .grow(1.0)
             .fluid()
-            .gap(2.0)
+            .gap(4.0)
             .child(text(status_line).font(k.ty.small).color(t.text).flow());
         if let Some(detail) = detail_line {
             text_col = text_col.child(text(detail).font(k.ty.small).color(t.muted).flow());
@@ -249,8 +249,8 @@ pub(super) fn append_worktree_section(
             row()
                 .key("new-session-wt-preview")
                 .w_full()
-                .px(10.0)
-                .py(7.0)
+                .px(14.0)
+                .py(12.0)
                 .gap(8.0)
                 .items_center()
                 .radius(t.r_row)

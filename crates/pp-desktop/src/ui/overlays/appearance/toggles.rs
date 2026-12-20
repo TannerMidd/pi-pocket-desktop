@@ -215,7 +215,7 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
                     }))
                     .child(
                         el().w(54.0)
-                            .py(4.0)
+                            .min_h(38.0)
                             .center()
                             .radius(t.r_control)
                             .fill(t.well)
@@ -424,7 +424,7 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
             let pill = row()
                 .key(format!("appearance-quote-style-{}", style.id()))
                 .min_w(24.0)
-                .min_h(24.0)
+                .min_h(36.0)
                 .px(10.0)
                 .py(4.0)
                 .items_center()
@@ -444,11 +444,11 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
                     },
                 )
                 .hover_fill(if active { t.card_raised } else { k.c.hover })
-                .child(
-                    text(style.label())
-                        .font(k.ty.small_medium)
-                        .color(if active { t.text } else { t.muted }),
-                );
+                .child(text(style.label()).font(k.ty.ui_medium).color(if active {
+                    t.text
+                } else {
+                    t.muted
+                }));
             group = group.child(sheet_toggle(
                 pill,
                 style.label(),
@@ -474,16 +474,16 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(1.0)
+                        .gap(4.0)
                         .child(
                             text("Quotes in the message box")
-                                .font(k.ty.ui_medium)
+                                .font(k.ty.body_medium)
                                 .color(t.text)
                                 .flow(),
                         )
                         .child(
                             text("Inline style or a separate strip above the box")
-                                .font(k.ty.small)
+                                .font(k.ty.ui)
                                 .color(t.muted)
                                 .flow(),
                         ),
@@ -541,9 +541,9 @@ fn keyed_toggle_setting_row(
         .key(key)
         .w_full()
         .min_w(0.0)
-        .min_h(24.0)
-        .px(10.0)
-        .py(8.0)
+        .min_h(36.0)
+        .px(14.0)
+        .py(12.0)
         .gap(12.0)
         .items_center()
         .radius(t.r_card)
@@ -553,25 +553,19 @@ fn keyed_toggle_setting_row(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(4.0)
                 .child(
                     text(title)
-                        .font(k.ty.ui_medium)
+                        .font(k.ty.body_medium)
                         .color(if disabled { t.muted } else { t.text })
                         .flow(),
                 )
-                .child(
-                    text(desc)
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .flow()
-                        .a11y_hidden(),
-                ),
+                .child(text(desc).font(k.ty.ui).color(t.muted).flow().a11y_hidden()),
         )
         .child(track.a11y_hidden());
 
     if !disabled {
-        content = content.hover_fill(k.c.hover);
+        content = content.hover_fill(k.c.hover).press_fill(k.c.pressed);
     } else {
         content = content.opacity(0.6);
     }
@@ -612,7 +606,7 @@ fn keyed_segmented_setting_row<'a>(
         let pill = row()
             .key(opt_key)
             .min_w(24.0)
-            .min_h(24.0)
+            .min_h(36.0)
             .px(10.0)
             .py(4.0)
             .items_center()
@@ -632,7 +626,7 @@ fn keyed_segmented_setting_row<'a>(
                 },
             )
             .hover_fill(if active { t.card_raised } else { k.c.hover })
-            .child(text(opt_label).font(k.ty.small_medium).color(if active {
+            .child(text(opt_label).font(k.ty.ui_medium).color(if active {
                 t.text
             } else {
                 t.muted
@@ -650,10 +644,10 @@ fn keyed_segmented_setting_row<'a>(
     let mut label_col = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(1.0)
-        .child(text(title).font(k.ty.ui_medium).color(t.text).flow());
+        .gap(4.0)
+        .child(text(title).font(k.ty.body_medium).color(t.text).flow());
     if let Some(detail) = desc {
-        label_col = label_col.child(text(detail).font(k.ty.small).color(t.muted).flow());
+        label_col = label_col.child(text(detail).font(k.ty.ui).color(t.muted).flow());
     }
 
     row()
@@ -684,7 +678,7 @@ fn segmented_row<'a>(
     for (opt_label, active, on_press) in options {
         let pill = row()
             .min_w(24.0)
-            .min_h(24.0)
+            .min_h(36.0)
             .px(10.0)
             .py(4.0)
             .items_center()
@@ -704,7 +698,7 @@ fn segmented_row<'a>(
                 },
             )
             .hover_fill(if active { t.card_raised } else { k.c.hover })
-            .child(text(opt_label).font(k.ty.small_medium).color(if active {
+            .child(text(opt_label).font(k.ty.ui_medium).color(if active {
                 t.text
             } else {
                 t.muted
@@ -724,7 +718,7 @@ fn segmented_row<'a>(
         .items_center()
         .justify_between()
         .gap(12.0)
-        .child(text(label).font(k.ty.ui_medium).color(t.text))
+        .child(text(label).font(k.ty.body_medium).color(t.text))
         .child(group)
 }
 

@@ -35,16 +35,13 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
 
     let title_field = col()
         .w_full()
-        .gap(4.0)
-        .child(
-            text("Title (optional)")
-                .font(k.ty.small_medium)
-                .color(t.muted),
-        )
+        .gap(8.0)
+        .child(text("Title (optional)").font(k.ty.ui_medium).color(t.muted))
         .child(
             TextInput::new(&s.new_session_title_edit)
                 .placeholder("e.g. Refactor diff renderer…")
                 .width(None)
+                .height(40.0)
                 .autofocus()
                 .on_edit(|st: &mut DesktopState| &mut st.new_session_title_edit)
                 .build(k),
@@ -61,6 +58,7 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     let cwd_input = TextInput::new(&s.new_session_cwd_edit)
         .placeholder("/path/to/workspace")
         .width(None)
+        .height(40.0)
         .on_edit(|st: &mut DesktopState| &mut st.new_session_cwd_edit)
         .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
             st.app.new_session_cwd = st.new_session_cwd_edit.text.clone();
@@ -92,7 +90,7 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     let star_cwd_btn = sheet_button(
         row()
             .key("new-session-star-cwd")
-            .size(30.0, 30.0)
+            .size(40.0, 40.0)
             .center()
             .radius(t.r_control)
             .fill(t.card)
@@ -156,16 +154,12 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     let cwd_field = col()
         .key("folder-picker-cwd")
         .w_full()
-        .gap(4.0)
-        .child(
-            text("Workspace path")
-                .font(k.ty.small_medium)
-                .color(t.muted),
-        )
+        .gap(8.0)
+        .child(text("Workspace path").font(k.ty.ui_medium).color(t.muted))
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(10.0)
                 .items_center()
                 .child(el().grow(1.0).min_w(0.0).child(cwd_input))
                 .child(star_cwd_btn)
@@ -174,8 +168,8 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
 
     let mut form_body = col()
         .w_full()
-        .padding(12.0)
-        .gap(8.0)
+        .padding(28.0)
+        .gap(16.0)
         .child(title_field)
         .child(cwd_field);
 
@@ -185,10 +179,10 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     let worktree_blocked = s.app.new_session_worktree && !worktree_preview_ready(s, &current_cwd);
     let mut start_body = row()
         .key("new-session-start-btn")
-        .px(12.0)
+        .px(16.0)
         .py(6.0)
         .min_w(24.0)
-        .min_h(24.0)
+        .min_h(38.0)
         .items_center()
         .radius(t.r_control);
 
@@ -197,18 +191,15 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
             .cursor(Cursor::NotAllowed)
             .fill(t.well)
             .border(1.0, t.hair)
-            .child(
-                text("Create Session")
-                    .font(k.ty.small_medium)
-                    .color(t.muted),
-            );
+            .child(text("Create Session").font(k.ty.ui_medium).color(t.muted));
     } else {
         start_body = start_body
             .fill(t.brand_fill)
             .hover_fill(t.brand_fill_hover)
+            .press_fill(t.brand_fill_pressed)
             .child(
                 text("Create Session")
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.brand_fill_ink),
             );
     }
@@ -224,9 +215,9 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     let footer = row()
         .key("new-session-footer")
         .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .items_center()
         .justify_end()
         .fill(t.card)
@@ -244,7 +235,7 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
             col()
                 .key("new-session-scroll")
                 .w_full()
-                .max_h(560.0)
+                .max_h(660.0)
                 .shrink()
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
@@ -256,8 +247,8 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     push_modal(
         overlays,
         "new-session",
-        580.0,
         680.0,
+        840.0,
         false,
         t,
         card,
@@ -345,6 +336,17 @@ mod tests {
             .unwrap_or_else(|| panic!("no element with key `{key}`"))
     }
 
+    fn reveal_worktree(rt: &mut Runtime<DesktopState>) {
+        let footer = rect_of(rt, "new-session-footer");
+        let scroll = rect_of(rt, "new-session-scroll");
+        // Use the inset so the directory list does not receive the wheel event.
+        for step in 0..8 {
+            rt.wheel(scroll[0] + 12.0, scroll[1] + scroll[3] * 0.5, -120.0);
+            rt.frame(2.0 + f64::from(step) * 0.25);
+        }
+        assert_eq!(rect_of(rt, "new-session-footer"), footer);
+    }
+
     #[test]
     fn b111c_new_session_modal_worktree_section_fits_and_scrolls_at_800x600() {
         // 1) At 800x600 with the toggle on and a long unspaced preview path:
@@ -366,8 +368,12 @@ mod tests {
                 preview: long_prev,
             },
         );
-        let rt_compact = run(st_compact, (800.0, 600.0));
-        assert!(rt_compact.duplicate_keys().is_empty(), "duplicate keys in compact modal");
+        let mut rt_compact = run(st_compact, (800.0, 600.0));
+        reveal_worktree(&mut rt_compact);
+        assert!(
+            rt_compact.duplicate_keys().is_empty(),
+            "duplicate keys in compact modal"
+        );
         assert_no_horizontal_overflow(&rt_compact, "new-session", "800x600 compact wt=on");
         let panel = rect_of(&rt_compact, "new-session-panel");
         let scroll = rect_of(&rt_compact, "new-session-scroll");
@@ -419,13 +425,7 @@ mod tests {
             "expected new-session-scroll to scroll at 800x600 with browser open (max_y={max_y:.1})"
         );
 
-        // Scroll to the bottom of the modal body and verify worktree section sits inside scroll viewport.
-        let cx = scroll[0] + scroll[2] * 0.5;
-        let cy = scroll[1] + scroll[3] * 0.5;
-        for _ in 0..8 {
-            rt_browse.wheel(cx, cy, -120.0);
-            rt_browse.frame(2.5);
-        }
+        reveal_worktree(&mut rt_browse);
         let scrolled_y = rt_browse
             .scroll_offset_f64("new-session-scroll")
             .map_or(0.0, |(_, y)| y);
@@ -456,8 +456,12 @@ mod tests {
                 preview: ready_preview("/home/dev/shop-web"),
             },
         );
-        let rt_1280 = run(st_1280, (1280.0, 800.0));
-        assert!(rt_1280.duplicate_keys().is_empty(), "duplicate keys at 1280x800");
+        let mut rt_1280 = run(st_1280, (1280.0, 800.0));
+        reveal_worktree(&mut rt_1280);
+        assert!(
+            rt_1280.duplicate_keys().is_empty(),
+            "duplicate keys at 1280x800"
+        );
         assert_no_horizontal_overflow(&rt_1280, "new-session", "1280x800 browse wt=on");
         let panel_1280 = rect_of(&rt_1280, "new-session-panel");
         let scroll_1280 = rect_of(&rt_1280, "new-session-scroll");
