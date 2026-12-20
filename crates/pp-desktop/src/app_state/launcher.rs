@@ -139,6 +139,10 @@ impl DesktopState {
     }
 
     pub fn run_named_action(&mut self, action_id: &str) {
+        let was_workspace = self
+            .app
+            .active_modal
+            .is_some_and(super::is_workspace_modal);
         match action_id {
             "new-session" => {
                 // The folder is on the server, which can be another machine: only the
@@ -534,6 +538,14 @@ impl DesktopState {
             }
             _ => {}
         }
+        if was_workspace
+            && !self
+                .app
+                .active_modal
+                .is_some_and(super::is_workspace_modal)
+        {
+            self.reset_settings_workspace_after_close();
+        }
     }
 
     /// Opens the Connect modal, filling the token field only with a token remembered for the
@@ -558,6 +570,7 @@ impl DesktopState {
         self.connect_token_origin = if token.is_empty() { None } else { origin };
         self.connect_token_hint =
             self.fallback_saved_url.is_some() && !self.fallback_saved_kept && token.is_empty();
+        self.reset_settings_workspace_if_open();
         self.app.active_modal = Some(ActiveModal::Connect);
     }
 
@@ -666,6 +679,7 @@ impl DesktopState {
         self.app.connect_error = None;
         self.app.connect_trial = Some(url.clone());
         self.app.connect_keeps_current = true;
+        self.reset_settings_workspace_if_open();
         self.app.active_modal = Some(ActiveModal::Connect);
         let token = crate::worker::HiddenToken(token);
         self.send_command(BackendCommand::TryConnect { url, token });
@@ -717,6 +731,7 @@ impl DesktopState {
             self.app.server_url = url.clone();
             self.app.server_token = token;
             self.app.connection = pp_state::ConnectionStatus::Connecting { url };
+            self.reset_settings_workspace_if_open();
             self.app.active_modal = Some(ActiveModal::Connect);
         }
     }

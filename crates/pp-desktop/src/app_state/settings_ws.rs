@@ -144,6 +144,13 @@ impl DesktopState {
         self.settings_ws.reset();
         self.app.preview_palette_id = None;
     }
+
+    /// Clears workspace transients when another overlay, modal, or event replaces the workspace.
+    pub fn reset_settings_workspace_if_open(&mut self) {
+        if self.app.active_modal.is_some_and(is_workspace_modal) {
+            self.reset_settings_workspace_after_close();
+        }
+    }
 }
 
 /// The effective category for an active settings workspace variant.

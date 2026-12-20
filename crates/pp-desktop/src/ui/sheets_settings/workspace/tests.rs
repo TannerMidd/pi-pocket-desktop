@@ -550,6 +550,258 @@ fn direct_entries_named_actions_category_switching_and_focus_return() {
 }
 
 #[test]
+fn direct_appearance_and_notifications_entries_switch_categories_and_focus() {
+    // Direct Appearance entry: clicking a category normalizes the modal and runs entry hooks.
+    let (mut st, mut rx, _fake) = rich_state("owner");
+    st.auto_compact_edit.replace_text("stale");
+    st.run_named_action("appearance");
+    assert_eq!(st.app.active_modal, Some(ActiveModal::Appearance));
+    let mut rt = run(st, (1440.0, 900.0));
+    assert!(has_key(&rt, "settings-panel-appearance"));
+    rt.click("settings-nav-models");
+    frames(&mut rt, 2.0, 4);
+    assert_eq!(
+        rt.state.app.active_modal,
+        Some(ActiveModal::Settings),
+        "switching category must normalize the modal route"
+    );
+    assert_eq!(rt.state.settings_ws.section, SettingsSection::Models);
+    assert!(has_key(&rt, "settings-panel-models"));
+    assert!(!has_key(&rt, "settings-panel-appearance"));
+    assert_eq!(
+        rt.state.auto_compact_edit.text, "400k",
+        "switching into Models from direct Appearance must sync auto-compact input"
+    );
+    let cmds = drain_cmds(&mut rx);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::App(AppAction::LoadProviders))),
+        "switching into Models must dispatch LoadProviders, got {cmds:?}"
+    );
+    drop(rt);
+
+    // Direct Appearance entry: arrow/End navigation switches category and focus.
+    let (st, _rx, _fake) = rich_state("owner");
+    let mut rt = run(st, (1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.app.active_modal = Some(ActiveModal::Appearance);
+        tx.focus("settings-nav-appearance", true);
+    });
+    frames(&mut rt, 2.0, 3);
+    let mut clock = 3.0;
+    press_key(&mut rt, Key::End, &mut clock);
+    assert_eq!(
+        rt.state.app.active_modal,
+        Some(ActiveModal::Settings),
+        "arrow navigation from direct Appearance normalizes the modal"
+    );
+    assert_eq!(rt.state.settings_ws.section, SettingsSection::Runtime);
+    assert!(has_key(&rt, "settings-panel-runtime"));
+    assert_eq!(rt.presented_focus_key(), Some("settings-nav-runtime"));
+    drop(rt);
+
+    // Direct Appearance entry: search navigation switches to Runtime and focuses the target.
+    let (st, _rx, _fake) = rich_state("owner");
+    let mut rt = run(st, (1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.app.active_modal = Some(ActiveModal::Appearance);
+        tx.focus("settings-search-input", true);
+    });
+    frames(&mut rt, 2.0, 3);
+    let mut clock = 3.0;
+    press_key(
+        &mut rt,
+        Key::Text("Enable Git Worktrees".into()),
+        &mut clock,
+    );
+    press_key(&mut rt, Key::Enter, &mut clock);
+    frames(&mut rt, 4.0, 4);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Settings));
+    assert_eq!(rt.state.settings_ws.section, SettingsSection::Runtime);
+    assert!(has_key(&rt, "settings-panel-runtime"));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-wt-enabled"),
+        "search navigation from direct Appearance must focus the target"
+    );
+    drop(rt);
+
+    // Direct Notifications entry: clicking Models normalizes, loads models, and stays on Models.
+    let (mut st, mut rx, _fake) = rich_state("owner");
+    st.auto_compact_edit.replace_text("stale");
+    st.run_named_action("notifications");
+    assert_eq!(st.app.active_modal, Some(ActiveModal::Notifications));
+    let mut rt = run(st, (1440.0, 900.0));
+    assert!(has_key(&rt, "settings-panel-notifications"));
+    rt.click("settings-nav-models");
+    frames(&mut rt, 2.0, 4);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Settings));
+    assert_eq!(rt.state.settings_ws.section, SettingsSection::Models);
+    assert!(has_key(&rt, "settings-panel-models"));
+    assert_eq!(rt.state.auto_compact_edit.text, "400k");
+    let cmds = drain_cmds(&mut rx);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::App(AppAction::LoadProviders))),
+        "switching from direct Notifications to Models must dispatch LoadProviders, got {cmds:?}"
+    );
+    drop(rt);
+
+    // Direct Notifications entry: arrow Down switches to Appearance and normalizes.
+    let (st, _rx, _fake) = rich_state("owner");
+    let mut rt = run(st, (1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.app.active_modal = Some(ActiveModal::Notifications);
+        tx.focus("settings-nav-notifications", true);
+    });
+    frames(&mut rt, 2.0, 3);
+    let mut clock = 3.0;
+    press_key(&mut rt, Key::Down, &mut clock);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Settings));
+    assert_eq!(rt.state.settings_ws.section, SettingsSection::Appearance);
+    assert!(has_key(&rt, "settings-panel-appearance"));
+    assert_eq!(rt.presented_focus_key(), Some("settings-nav-appearance"));
+    drop(rt);
+
+    // Direct Notifications entry: search navigation reaches Models and focuses the control.
+    let (mut st, mut rx, _fake) = rich_state("owner");
+    st.auto_compact_edit.replace_text("stale");
+    st.run_named_action("notifications");
+    let mut rt = run(st, (1440.0, 900.0));
+    rt.update(|_, tx| tx.focus("settings-search-input", true));
+    frames(&mut rt, 2.0, 3);
+    let mut clock = 3.0;
+    press_key(
+        &mut rt,
+        Key::Text("Use project, last picked".into()),
+        &mut clock,
+    );
+    press_key(&mut rt, Key::Enter, &mut clock);
+    frames(&mut rt, 4.0, 4);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Settings));
+    assert_eq!(rt.state.settings_ws.section, SettingsSection::Models);
+    assert!(has_key(&rt, "settings-panel-models"));
+    assert_eq!(rt.state.auto_compact_edit.text, "400k");
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-default-model-clear")
+    );
+    let cmds = drain_cmds(&mut rx);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::App(AppAction::LoadProviders))),
+        "search navigation into Models must dispatch LoadProviders, got {cmds:?}"
+    );
+}
+
+fn seed_workspace_transients(st: &mut DesktopState) {
+    st.open_settings_default_model();
+    st.settings_ws.search_edit.replace_text("default");
+    st.settings_ws.default_model_filter.replace_text("claude");
+}
+
+fn assert_workspace_transients_reset(st: &DesktopState, label: &str) {
+    assert_eq!(
+        st.settings_ws.section,
+        SettingsSection::Notifications,
+        "{label}: section resets"
+    );
+    assert_eq!(st.settings_ws.search_query(), "", "{label}: search resets");
+    assert!(
+        !st.settings_ws.default_model_open,
+        "{label}: inline drawer closes"
+    );
+    assert_eq!(
+        st.settings_ws.default_model_filter.text, "",
+        "{label}: drawer filter resets"
+    );
+    assert!(
+        st.settings_ws.pending_focus.is_none(),
+        "{label}: pending focus clears"
+    );
+}
+
+#[test]
+fn leaving_workspace_via_other_modal_events_actions_and_overlays_resets_transients() {
+    // Backend ThemeEditOpened closes the modal (server theme Edit with Pi) and resets.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    seed_workspace_transients(&mut st);
+    st.apply_backend_event(BackendEvent::ThemeEditOpened {
+        conv_id: 1,
+        draft: "edit this theme".into(),
+    });
+    assert_eq!(st.app.active_modal, None);
+    assert_workspace_transients_reset(&st, "ThemeEditOpened");
+    // A later direct Settings entry opens the default Notifications section, not stale Models.
+    st.app.active_modal = Some(ActiveModal::Settings);
+    let rt = run(st, (1440.0, 900.0));
+    assert!(has_key(&rt, "settings-panel-notifications"));
+    assert!(!has_key(&rt, "settings-default-model-drawer"));
+    drop(rt);
+
+    // Gallery review start and failure with a conversation close the modal and reset.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    seed_workspace_transients(&mut st);
+    st.apply_backend_event(BackendEvent::GalleryReviewStarted { conv_id: 42 });
+    assert_eq!(st.app.active_modal, None);
+    assert_workspace_transients_reset(&st, "GalleryReviewStarted");
+    seed_workspace_transients(&mut st);
+    st.apply_backend_event(BackendEvent::GalleryReviewFailed {
+        name: "review".into(),
+        conv_id: Some(42),
+        error: "failed".into(),
+    });
+    assert_eq!(st.app.active_modal, None);
+    assert_workspace_transients_reset(&st, "GalleryReviewFailed");
+
+    // Local CreateSession action clears the modal and resets.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    seed_workspace_transients(&mut st);
+    st.app.demo_mode = true;
+    st.dispatch(AppAction::CreateSession {
+        cwd: "/tmp/project".into(),
+        title: None,
+        worktree: false,
+    });
+    assert_eq!(st.app.active_modal, None);
+    assert_workspace_transients_reset(&st, "CreateSession");
+
+    // Opening an overlay replaces the workspace and resets.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    seed_workspace_transients(&mut st);
+    st.open_overlay(crate::app_state::Overlay::HistorySearch);
+    assert_eq!(st.app.active_modal, None);
+    assert_workspace_transients_reset(&st, "open_overlay");
+
+    // Named action leaving the workspace for another modal resets.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    seed_workspace_transients(&mut st);
+    st.run_named_action("hooks");
+    assert_eq!(st.app.active_modal, Some(ActiveModal::Hooks));
+    assert_workspace_transients_reset(&st, "named action hooks");
+
+    // Pocket Models from the Models pane leaves Settings for Hush and resets.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    st.open_settings_section(SettingsSection::Models);
+    st.settings_ws.default_model_open = true;
+    st.settings_ws.default_model_filter.replace_text("claude");
+    let mut rt = run(st, (1440.0, 900.0));
+    for _ in 0..20 {
+        let body = rect_of(&rt, SCROLL_KEY);
+        let target = rect_of(&rt, "settings-clf-pocket-models");
+        if target[1] >= body[1] && target[1] + target[3] <= body[1] + body[3] {
+            break;
+        }
+        rt.wheel(body[0] + body[2] * 0.5, body[1] + body[3] * 0.5, -160.0);
+        rt.frame(2.0);
+    }
+    rt.click("settings-clf-pocket-models");
+    frames(&mut rt, 3.0, 4);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Hush));
+    assert_workspace_transients_reset(&rt.state, "Pocket Models button");
+}
+
+#[test]
 fn esc_stages_search_drawer_close_and_launcher_overlay_does_not_close_workspace() {
     let (mut st, _rx, _fake) = rich_state("owner");
     st.open_settings_section(SettingsSection::Notifications);
@@ -717,10 +969,30 @@ fn notifications_defaults_os_off_semantics_local_save_and_test() {
         .into_iter()
         .find(|e| !e.exiting && e.text.as_deref() == Some("Approvals"))
         .expect("Approvals label");
+    let k = crate::theme_kit::build_kit_cached_for_state(&rt.state);
+    let t = *k.ext::<crate::theme_kit::PocketTokens>();
     assert!(
-        approval_text.opacity < 0.8,
-        "child rows must dim when OS alerts are off, opacity={}",
+        approval_text.opacity >= 0.99,
+        "child row labels keep full opacity when OS alerts are off, got {}",
         approval_text.opacity
+    );
+    assert!(
+        crate::theme_kit::contrast_ratio(approval_text.text_color.unwrap(), t.card) >= 4.5,
+        "OS-off child row labels must keep >= 4.5 contrast on card"
+    );
+    let note_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.text.as_deref()
+                    == Some("OS alerts are off. In-app pop-ups work independently.")
+        })
+        .expect("OS-off note");
+    assert!(note_el.opacity >= 0.99, "OS-off note stays fully visible");
+    assert!(
+        crate::theme_kit::contrast_ratio(note_el.text_color.unwrap(), t.well) >= 4.5,
+        "OS-off note contrast must pass on its well surface"
     );
     let test_el = live(&rt, "notifications-send-test").expect("test button");
     assert!(

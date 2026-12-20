@@ -2162,6 +2162,7 @@ impl DesktopState {
                     // server answers; the Connect dialog shows the start and its Cancel.
                     self.app.connect_keeps_current = true;
                     self.local_start_try = true;
+                    self.reset_settings_workspace_if_open();
                     self.app.active_modal = Some(ActiveModal::Connect);
                 } else {
                     self.app.connect_keeps_current = false;
@@ -2563,6 +2564,7 @@ impl DesktopState {
                 room.agent.cwd = cwd.clone();
                 self.app.sessions.insert(0, item);
                 self.app.rooms.insert(next_id, room);
+                self.reset_settings_workspace_if_open();
                 self.app.active_modal = None;
                 self.select_session(next_id);
             }
@@ -2579,6 +2581,7 @@ impl DesktopState {
 
     /// Opens a rich desktop overlay (mapping `ModelPicker`/`Shortcuts` cleanly onto existing modals).
     pub fn open_overlay(&mut self, ov: Overlay) {
+        self.reset_settings_workspace_if_open();
         let was_agy = matches!(self.overlay, Some(Overlay::AgyRunView));
         let now_agy = matches!(ov, Overlay::AgyRunView);
         if was_agy && !now_agy {
@@ -3120,6 +3123,7 @@ impl DesktopState {
             self.close_launcher(false);
         }
         if !keep_modal {
+            self.reset_settings_workspace_if_open();
             self.app.active_modal = None;
             self.overlay = None;
         }

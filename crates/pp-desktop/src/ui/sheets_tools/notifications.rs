@@ -33,7 +33,9 @@ fn toggle_setting_row(
         dimmed,
         last,
     } = spec;
-    let dim = if dimmed { 0.55 } else { 1.0 };
+    // Only the switch affordance dims. Text keeps the passing muted ink so labels stay at
+    // WCAG AA contrast (>= 4.5:1) while the row remains editable.
+    let switch_opacity = if dimmed { 0.55 } else { 1.0 };
     let track = row()
         .w(36.0)
         .h(20.0)
@@ -55,7 +57,7 @@ fn toggle_setting_row(
     let switch = row()
         .gap(8.0)
         .items_center()
-        .opacity(dim)
+        .opacity(switch_opacity)
         .a11y_hidden()
         .child(state_label)
         .child(track);
@@ -78,7 +80,6 @@ fn toggle_setting_row(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .opacity(dim)
                 .child(
                     text(title)
                         .font(k.ty.ui_medium)
@@ -194,11 +195,13 @@ pub(crate) fn render_notifications_pane(s: &DesktopState, k: &Kit, t: &PocketTok
                 .color(t.muted),
         );
     if dimmed {
+        let note_color =
+            crate::theme_kit::ensure_contrast(t.warn, t.well, 4.5, t.is_light);
         subhead = subhead.child(
             text("OS alerts are off. In-app pop-ups work independently.")
                 .key("notifications-idle-note")
                 .font(k.ty.small)
-                .color(t.warn)
+                .color(note_color)
                 .flow(),
         );
     }
@@ -666,6 +669,73 @@ mod b221c_tests {
         let mut hydrated = DesktopState::default();
         hydrated.hydrate_from_prefs(parsed);
         assert_eq!(hydrated.app.notify_prefs, saved.notify);
+    }
+
+    #[test]
+    fn os_off_labels_keep_aa_contrast_in_dark_and_light_and_states_stay_distinct() {
+        for palette_id in ["pocket-dark", "pocket-light"] {
+            let mut st = live_state(false);
+            let (pal_idx, _) = pp_state::palette_by_id(palette_id).expect("built-in palette");
+            st.app.palette_index = pal_idx;
+            st.theme_id = palette_id.into();
+            st.app.notify_prefs.enabled = false;
+            st.app.active_modal = Some(ActiveModal::Notifications);
+            let mut rt = Runtime::new(st, crate::ui::render_root, WIDE, Env::new(true, 1.0));
+            for step in 0..4 {
+                rt.frame(f64::from(step) * 0.25);
+            }
+            let k = build_kit_cached_for_state(&rt.state);
+            let t = *k.ext::<crate::theme_kit::PocketTokens>();
+            let find_text = |text: &str| {
+                rt.elements()
+                    .into_iter()
+                    .find(|e| !e.exiting && e.text.as_deref() == Some(text))
+                    .unwrap_or_else(|| panic!("{palette_id}: missing text {text:?}"))
+            };
+            for label in [
+                "Pi finished",
+                "Approvals",
+                "Waiting to retry",
+                "Stalled work",
+                "Mentions",
+                "Chat messages",
+            ] {
+                let el = find_text(label);
+                assert!(
+                    el.opacity >= 0.99,
+                    "{palette_id}: OS-off label {label:?} must keep full opacity, got {}",
+                    el.opacity
+                );
+                let ratio =
+                    crate::theme_kit::contrast_ratio(el.text_color.unwrap(), t.card);
+                assert!(
+                    ratio >= 4.5,
+                    "{palette_id}: OS-off label {label:?} contrast {ratio:.2} must be >= 4.5"
+                );
+            }
+            let note = find_text("OS alerts are off. In-app pop-ups work independently.");
+            assert!(note.opacity >= 0.99, "{palette_id}: OS-off note stays visible");
+            assert_ne!(
+                note.text_color.unwrap(),
+                t.muted,
+                "{palette_id}: OS-off note keeps its distinct warning ink"
+            );
+            let note_ratio =
+                crate::theme_kit::contrast_ratio(note.text_color.unwrap(), t.well);
+            assert!(
+                note_ratio >= 4.5,
+                "{palette_id}: OS-off note contrast {note_ratio:.2} must be >= 4.5"
+            );
+            let test_btn = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("notifications-send-test"))
+                .expect("test button");
+            assert!(
+                test_btn.disabled,
+                "{palette_id}: OS-off test notification stays disabled"
+            );
+        }
     }
 
     #[test]

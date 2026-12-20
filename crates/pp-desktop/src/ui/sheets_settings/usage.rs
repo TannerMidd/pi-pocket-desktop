@@ -145,6 +145,7 @@ impl DesktopState {
     /// Opens the Usage & Spend modal, loads the cached usage snapshot and spend summary, and arms
     /// a one-shot auto-refresh of refreshable subscription providers once the snapshot lands.
     pub fn open_usage_spend_modal(&mut self) {
+        self.reset_settings_workspace_if_open();
         self.app.active_modal = Some(ActiveModal::UsageSpend);
         if !matches!(self.usage_spend_ui.codex, codex::ReportState::Loading(_)) {
             self.usage_spend_ui.codex = Default::default();

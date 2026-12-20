@@ -101,6 +101,7 @@ pub(crate) fn sheet_toggle_tx(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn close_modal(st: &mut DesktopState) {
+    st.reset_settings_workspace_if_open();
     st.app.active_modal = None;
     st.app.preview_palette_id = None;
 }

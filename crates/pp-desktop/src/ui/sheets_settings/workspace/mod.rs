@@ -9,7 +9,7 @@ mod tests;
 use std::rc::Rc;
 
 use pp_protocol::types::GuardDisplayState;
-use pp_state::ActiveModal;
+use pp_state::{ActiveModal, AppAction};
 use rune::{
     Color, El, Key, KeyEvent, Mods, Orientation, ScrollSpec, TextStyle, Tx, col, el, row, text,
 };
@@ -133,12 +133,28 @@ pub(crate) fn handle_settings_workspace_key(
 }
 
 fn select_section(st: &mut DesktopState, section: SettingsSection) {
+    let previous_modal = st.app.active_modal;
+    let previous_section = previous_modal
+        .filter(|modal| is_workspace_modal(*modal))
+        .map(|modal| section_for_modal(st, modal));
+    let was_normalized = previous_modal == Some(ActiveModal::Settings);
     st.settings_ws.section = section;
+    // Direct Appearance/Notifications entries pin the category through their variant. Once the
+    // person picks a category, the workspace owns it via the Settings variant.
+    st.app.active_modal = Some(ActiveModal::Settings);
     st.settings_ws.search_edit.clear();
     st.settings_ws.pending_focus = None;
     if section != SettingsSection::Models {
         st.settings_ws.default_model_open = false;
         st.settings_ws.default_model_filter.clear();
+    }
+    let server_section = matches!(section, SettingsSection::Models | SettingsSection::Runtime);
+    let previous_server = previous_section.is_some_and(|previous| {
+        matches!(previous, SettingsSection::Models | SettingsSection::Runtime)
+    });
+    if server_section && (!was_normalized || !previous_server) {
+        st.sync_auto_compact_edit();
+        st.dispatch(AppAction::LoadProviders);
     }
 }
 

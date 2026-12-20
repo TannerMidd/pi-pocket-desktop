@@ -93,6 +93,7 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
         false,
         k,
         |st: &mut DesktopState| {
+            st.reset_settings_workspace_if_open();
             crate::ui::sheets_extensions::open_pocket_models_sheet(st);
         },
     );

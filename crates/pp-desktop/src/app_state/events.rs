@@ -1348,6 +1348,7 @@ impl DesktopState {
             }
             BackendEvent::ThemeEditOpened { conv_id, draft } => {
                 self.set_draft_for(conv_id, draft);
+                self.reset_settings_workspace_if_open();
                 self.app.active_modal = None;
             }
             BackendEvent::ThemeNotice { message } => {
@@ -1384,6 +1385,7 @@ impl DesktopState {
             BackendEvent::GalleryReviewStarted { conv_id: _ } => {
                 self.gallery_ui.review_busy = None;
                 self.gallery_ui.close_subview();
+                self.reset_settings_workspace_if_open();
                 self.app.active_modal = None;
                 self.app
                     .push_notice("info", "Reviewing in plan mode (read-only).");
@@ -1396,6 +1398,7 @@ impl DesktopState {
                 self.gallery_ui.review_busy = None;
                 if conv_id.is_some() {
                     self.gallery_ui.close_subview();
+                    self.reset_settings_workspace_if_open();
                     self.app.active_modal = None;
                 }
                 self.app.push_notice("error", error);
