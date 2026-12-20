@@ -676,11 +676,19 @@ pub(super) async fn handle_action(
                 files: resp.files,
             });
         }
-        AppAction::ViewFile { id, path } => {
-            let view = client.view_file(id, &path).await?;
+        AppAction::ViewFile {
+            id,
+            path,
+            request_id,
+        } => {
+            let result = client
+                .view_file(id, &path)
+                .await
+                .map_err(|err| super::user_facing_error(&err));
             emit(ServerEvent::FileViewed {
                 conversation_id: id,
-                view,
+                request_id,
+                result,
             });
         }
         AppAction::LoadBrowser(id) => {

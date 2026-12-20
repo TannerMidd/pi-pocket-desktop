@@ -45,6 +45,32 @@ impl DesktopState {
                 );
                 return before != after;
             }
+            BackendEvent::Server(
+                sev @ ServerEvent::FileViewed {
+                    conversation_id,
+                    request_id,
+                    ..
+                },
+            ) => {
+                if self
+                    .app
+                    .rooms
+                    .get(&conversation_id)
+                    .and_then(|r| r.file_view_request)
+                    != Some(request_id)
+                {
+                    return false;
+                }
+                apply_server_event(&mut self.app, sev);
+                if let Some(view) = self.app.rooms[&conversation_id].selected_file_view.as_ref()
+                    && !view.display.is_empty()
+                    && !view.display.starts_with(['/', '~'])
+                {
+                    let path = view.display.clone();
+                    self.reveal_file_in_tree(conversation_id, &path);
+                }
+                self.bump_file_viewer_ui();
+            }
             BackendEvent::Server(sev) => {
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
                 let is_users = matches!(sev, ServerEvent::Users(_));

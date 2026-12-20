@@ -2197,7 +2197,7 @@ mod tests {
         assert!(
             cmds.iter().any(|c| matches!(
                 c,
-                BackendCommand::App(AppAction::ViewFile { id, path })
+                BackendCommand::App(AppAction::ViewFile { id, path, .. })
                     if *id == PIP_ID && path == "src/app.ts"
             )),
             "clicking file link in PiP reply must dispatch ViewFile for PiP, got: {cmds:?}"

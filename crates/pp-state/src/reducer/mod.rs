@@ -395,18 +395,31 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         }
         ServerEvent::FileViewed {
             conversation_id,
-            view,
+            request_id,
+            result,
         } => {
-            let room = state.rooms.entry(conversation_id).or_default();
-            let same_file = room
-                .selected_file_path
-                .as_deref()
-                .is_some_and(|p| p == view.path || p == view.display);
-            if !same_file {
-                room.selected_file_line = None;
+            if let Some(room) = state.rooms.get_mut(&conversation_id)
+                && room.file_view_request == Some(request_id)
+            {
+                room.file_view_request = None;
+                match result {
+                    Ok(view) => {
+                        // The server resolves aliases like `./src/a.rs`. Its display path
+                        // matches the session tree; the viewer keeps the absolute path.
+                        room.selected_file_path = Some(if view.display.is_empty() {
+                            view.path.clone()
+                        } else {
+                            view.display.clone()
+                        });
+                        room.selected_file_view = Some(view);
+                        room.file_view_error = None;
+                    }
+                    Err(error) => {
+                        room.selected_file_view = None;
+                        room.file_view_error = Some(error);
+                    }
+                }
             }
-            room.selected_file_path = Some(view.path.clone());
-            room.selected_file_view = Some(view);
         }
         ServerEvent::BrowserStateLoaded {
             conversation_id,

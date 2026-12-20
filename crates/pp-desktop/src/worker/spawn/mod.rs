@@ -1584,6 +1584,12 @@ pub(crate) fn spawn_backend_worker_with_store(
                                             conv_id: *id,
                                             error: "Not connected to a Pi Pocket server".into(),
                                         });
+                                    } else if let BackendCommand::App(AppAction::ViewFile { id, request_id, .. }) = &other {
+                                        (scope.emit_server)(ServerEvent::FileViewed {
+                                            conversation_id: *id,
+                                            request_id: *request_id,
+                                            result: Err("Not connected to a Pi Pocket server".into()),
+                                        });
                                     } else if !other.is_passive() {
                                         emit_server(ServerEvent::ActionError(
                                             "Not connected to a Pi Pocket server".into(),
