@@ -1,5 +1,4 @@
 use pp_protocol::types::{ConversationId, FileViewResponse};
-use pp_state::AppAction;
 use rune::{
     Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, Tx, col, el, rich, row, text,
 };
@@ -435,6 +434,7 @@ pub(super) fn render_file_viewer(
             view.kind.as_str(),
             view.size,
             view.truncated,
+            s.file_viewer_ui_gen.get(),
             view.text.as_ref().map(String::len),
             view.entries.as_ref().map(Vec::len),
         ),
@@ -567,6 +567,7 @@ pub(super) fn render_file_viewer(
                 if let Some(r) = st.app.rooms.get_mut(&cid) {
                     r.selected_file_view = None;
                     r.selected_file_line = None;
+                    r.file_view_request = None;
                 }
             },
         ));
@@ -979,13 +980,7 @@ pub(super) fn render_file_viewer(
                     false,
                     k,
                     move |st: &mut DesktopState| {
-                        if let Some(r) = st.app.rooms.get_mut(&cid) {
-                            r.selected_file_line = None;
-                        }
-                        st.dispatch(AppAction::ViewFile {
-                            id: cid,
-                            path: next_path.clone(),
-                        });
+                        st.open_file_in_viewer(cid, &next_path, None);
                     },
                 ));
             }

@@ -2237,11 +2237,6 @@ impl DesktopState {
                     self.bump_changes_ui();
                 }
             }
-            AppAction::ViewFile { id, .. } => {
-                if let Some(room) = self.app.rooms.get_mut(id) {
-                    room.selected_file_line = None;
-                }
-            }
             _ => {}
         }
 
@@ -2572,11 +2567,6 @@ impl DesktopState {
                 self.app.pending_connect_token = None;
                 self.app
                     .push_notice("warning", "Network worker inactive in demo mode");
-            }
-            AppAction::ViewFile { id, .. } => {
-                if let Some(room) = self.app.rooms.get_mut(id) {
-                    room.selected_file_line = None;
-                }
             }
             _ => {}
         }

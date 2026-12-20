@@ -423,14 +423,8 @@ fn flatten_visible_tree(
 }
 
 fn open_file_from_tree(st: &mut DesktopState, cid: ConversationId, path: &str) {
-    if let Some(r) = st.app.rooms.get_mut(&cid) {
-        r.selected_file_path = Some(path.to_owned());
-    }
     st.reveal_file_in_tree(cid, path);
-    st.dispatch(AppAction::ViewFile {
-        id: cid,
-        path: path.to_owned(),
-    });
+    st.open_file_in_viewer(cid, path, None);
     if is_image_path(path) {
         st.ensure_file_image(cid, path);
     }
@@ -489,6 +483,7 @@ pub(super) fn render_files_tab(
     t: &PocketTokens,
 ) -> El {
     rune::memo::track_generation(&s.files_tree_ui_gen);
+    rune::memo::track_generation(&s.file_viewer_ui_gen);
 
     let Some(room) = room else {
         return empty_state(
@@ -602,7 +597,9 @@ pub(super) fn render_files_tab(
         .child(collapse_all_btn)
         .child(refresh_btn);
 
-    let has_preview = room.selected_file_view.is_some();
+    let has_preview = room.selected_file_view.is_some()
+        || room.file_view_request.is_some()
+        || room.file_view_error.is_some();
     let expanded_set = s.files_tree_expanded.get(&cid);
 
     let list_inner = rune::memo(
@@ -1207,6 +1204,47 @@ pub(super) fn render_files_tab(
 
     if let Some(view) = room.selected_file_view.as_ref() {
         root = root.child(render_file_viewer(s, cid, view, k, t));
+    } else if has_preview && let Some(path) = room.selected_file_path.as_deref() {
+        let mut status = col()
+            .key("file-viewer-status")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .padding(14.0)
+            .gap(10.0)
+            .child(text(path).font(k.ty.small_medium).color(t.text).flow());
+        if let Some(error) = &room.file_view_error {
+            let path = path.to_owned();
+            let line = room.selected_file_line;
+            status = status
+                .child(
+                    text(error)
+                        .key("file-viewer-error")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                )
+                .child(sheet_button(
+                    row()
+                        .key("file-viewer-retry")
+                        .min_h(28.0)
+                        .items_center()
+                        .child(text("Retry").font(k.ty.small_medium).color(t.link)),
+                    "Retry opening file",
+                    false,
+                    k,
+                    move |st: &mut DesktopState| st.open_file_in_viewer(cid, &path, line),
+                ));
+        } else {
+            status = status.child(
+                text("Loading file…")
+                    .key("file-viewer-loading")
+                    .font(k.ty.small)
+                    .color(t.muted),
+            );
+        }
+        root = root.child(status.pocket_scroll_bar(k));
     }
 
     root

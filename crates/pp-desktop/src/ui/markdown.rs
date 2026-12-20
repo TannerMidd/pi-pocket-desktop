@@ -43,7 +43,7 @@ use pp_protocol::types::ConversationId;
 use rune::{
     Color, Cursor, Direction, El, LiveRegion, TextStyle, Tx, WakeKey, col, el, rich, row, text,
 };
-use rune_kit::markdown::CodeFrame;
+use rune_kit::markdown::{CodeFrame, TextLink};
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_kit::{FocusRingMetrics, Kit, Markdown, MarkdownStyle, headless};
 
@@ -451,7 +451,7 @@ fn file_target(path: &str) -> LinkTarget {
 }
 
 /// Splits a trailing `:N` or `:N-M` off `s`.
-fn split_line(s: &str) -> (&str, Option<u32>) {
+pub(super) fn split_line(s: &str) -> (&str, Option<u32>) {
     let b = s.as_bytes();
     let digits_before = |end: usize| {
         b[..end]
@@ -476,6 +476,33 @@ fn split_line(s: &str) -> (&str, Option<u32>) {
         return (&s[..at - 1], s[at..].parse().ok());
     }
     (s, None)
+}
+
+/// Rune passes only prose outside links, code and math. Keep sentence punctuation out of paths.
+fn bare_file_links(run: &str) -> Vec<TextLink> {
+    let mut links = Vec::new();
+    let mut offset = 0;
+    for word in run.split_inclusive(char::is_whitespace) {
+        let token = word.trim_start_matches(['(', '[', '{', '\'', '"']);
+        let start = offset + word.len() - token.len();
+        offset += word.len();
+        let path = token
+            .trim_end()
+            .trim_end_matches(['.', ',', ':', ';', '!', '?', ')', ']', '}', '\'', '"']);
+        if path.contains(['.', '/'])
+            && !path.contains('@')
+            && !path.starts_with("//")
+            && !is_app_route(path)
+            && (!path.starts_with('/') || path[1..].contains(['/', '.']))
+            && looks_like_path(path, false)
+        {
+            links.push(TextLink::new(
+                start..start + path.len(),
+                format!("{FILE_SCHEME}{path}"),
+            ));
+        }
+    }
+    links
 }
 
 /// A local file link, with the path rules of inline code. App routes and URL schemes are not files
@@ -1257,6 +1284,11 @@ impl BoxedMd {
     }
 
     #[inline(never)]
+    fn bare_file_links(self) -> Self {
+        Self(Box::new((*self.0).text_links((), bare_file_links)))
+    }
+
+    #[inline(never)]
     fn disable_inline_math(self) -> Self {
         #[cfg(test)]
         record_probe_sp();
@@ -1330,6 +1362,9 @@ fn pocket_markdown_boxed(src: &str, ctx: &MdCtx) -> BoxedMd {
         .code_frame_key(code_key);
     if ctx.on_open_file.is_some() {
         md = md.code_link(look.link);
+        if ctx.base.is_none() {
+            md = md.bare_file_links();
+        }
     }
     if !ctx.math_inline && may_have_math(src) {
         md = md.disable_inline_math().disable_block_math();
@@ -1579,6 +1614,8 @@ mod tests {
 
     use super::*;
     use crate::theme_kit::build_kit_cached_for_state;
+
+    mod file_links;
 
     thread_local! {
         /// The document the test view draws, and its math switch.

@@ -783,7 +783,8 @@ fn render_prose_chunk(
                     return;
                 }
                 if let Some((_, path)) = targets.iter().find(|(id, _)| id == link_id) {
-                    st.open_file_in_viewer(conv_id, path, None);
+                    let (path, line) = crate::ui::markdown::split_line(path);
+                    st.open_file_in_viewer(conv_id, path, line);
                 }
             },
         );
@@ -1292,7 +1293,7 @@ mod tests {
     fn b218b_p065_file_mention_is_button_and_opens_files_viewer() {
         let mut st = room_state(vec![user_entry(
             1,
-            "Please check @src/main.rs, @\"docs/my file.md\", @Makefile and ask @alice about foo@bar.com and `@not/a/mention.rs`.",
+            "Please check @src/main.rs:7, @\"docs/my file.md\", @Makefile and ask @alice about foo@bar.com and `@not/a/mention.rs`.",
             None,
         )]);
         st.app
@@ -1342,6 +1343,8 @@ mod tests {
             Some("src/main.rs"),
             "P-065: pressing @src/main.rs must select src/main.rs in the Files viewer"
         );
+
+        assert_eq!(rt.state.app.rooms[&101].selected_file_line, Some(7));
 
         // Quoted path click selects docs/my file.md (re-query after Files pane opens and shifts layout).
         let quoted_pos = rt

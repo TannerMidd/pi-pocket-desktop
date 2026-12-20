@@ -1,7 +1,7 @@
 use std::hash::{Hash, Hasher};
 
 use pp_protocol::types::{ChangedFile, ConversationId};
-use pp_state::{AppAction, InspectorTab};
+use pp_state::AppAction;
 use rune::{Color, Cursor, El, TextStyle, Tx, WakeKey, el, row, text};
 use rune_kit::{Kit, headless};
 
@@ -161,16 +161,7 @@ impl DesktopState {
 
     /// Opens a changed file in the in-app Files inspector viewer (`files.rs:273-284`).
     pub(crate) fn open_changed_file(&mut self, cid: ConversationId, path: &str) {
-        if let Some(r) = self.app.rooms.get_mut(&cid) {
-            r.selected_file_path = Some(path.to_string());
-        }
-        if self.app.inspector != InspectorTab::Files {
-            self.open_inspector(InspectorTab::Files);
-        }
-        self.dispatch(AppAction::ViewFile {
-            id: cid,
-            path: path.to_string(),
-        });
+        self.open_file_in_viewer(cid, path, None);
         if is_image_path(path) {
             self.ensure_file_image(cid, path);
         }
@@ -809,7 +800,7 @@ mod tests {
         assert!(
             cmds.iter().any(|c| matches!(
                 c,
-                BackendCommand::App(AppAction::ViewFile { id: 101, path }) if path == "src/app.rs"
+                BackendCommand::App(AppAction::ViewFile { id: 101, path, .. }) if path == "src/app.rs"
             )),
             "clicking Open must queue AppAction::ViewFile: {cmds:?}"
         );
