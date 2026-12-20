@@ -813,14 +813,14 @@ pub fn render_floating_pip_overlay(
     let mut out = Vec::with_capacity(2);
 
     if layout.narrow {
-        out.push(
+        out.push(crate::ui::motion::backdrop(
             el().key("pip-float-scrim")
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
                 .fill(t.desk.alpha(0.55))
                 .a11y_hidden(),
-        );
+        ));
     }
 
     let body = render_pip_panel(
@@ -1252,7 +1252,7 @@ fn render_pip_panel(
         .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
+        .scroll(ScrollSpec::stick_bottom())
         .child(feed_inner)
         .pocket_scroll_bar(k);
 
@@ -1976,6 +1976,77 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn pip_follows_streaming_text_only_while_pinned() {
+        const FEED: &str = "pip-feed-scroll";
+        for floating in [false, true] {
+            let (mut st, _rx) = pip_state();
+            if floating {
+                st.app.inspector = InspectorTab::None;
+                st.open_pip_floating();
+            }
+            let room = st.app.pip_room.as_mut().unwrap();
+            for id in 3..30 {
+                room.order.push(id);
+                room.entries.insert(id, ClientEntry::User {
+                    id,
+                    text: format!("Question {id}"),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: None,
+                    presentation: None,
+                });
+            }
+            let mut rt = run(st, VIEW);
+            let offset = |rt: &Runtime<DesktopState>| rt.scroll_offset_f64(FEED).unwrap().1;
+            let max = |rt: &Runtime<DesktopState>| rt.scroll_max_f64(FEED).unwrap().1;
+            let initial = max(&rt);
+            assert!(initial > 100.0 && (offset(&rt) - initial).abs() < 1.0);
+            let stream = |s: &mut DesktopState, lines| {
+                s.app.pip_room.as_mut().unwrap().live_blocks = vec![ClientBlock::Text {
+                    text: "A longer reply.\n\n".repeat(lines),
+                }];
+            };
+            rt.update(|s, _| stream(s, 6));
+            settle(&mut rt, 2.0);
+            let grown = max(&rt);
+            assert!(grown > initial && (offset(&rt) - grown).abs() < 1.0);
+
+            rt.update(|_, tx| {
+                tx.release_stick_bottom(FEED);
+                tx.scroll_to_instant(FEED, 0.0, 60.0);
+            });
+            settle(&mut rt, 2.5);
+            rt.update(|s, _| stream(s, 12));
+            settle(&mut rt, 3.0);
+            assert!(max(&rt) > grown);
+            assert!((offset(&rt) - 60.0).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn narrow_pip_scrim_uses_the_dialog_fade_unless_motion_is_reduced() {
+        for reduced in [false, true] {
+            let (mut st, _rx) = pip_state();
+            st.app.inspector = InspectorTab::None;
+            st.app.motion = pp_state::MotionPref::Auto;
+            let mut rt = run(st, (600.0, 720.0));
+            rt.set_system_reduced_motion(reduced);
+            rt.update(|s, tx| {
+                s.open_pip_floating();
+                tx.animated();
+            });
+            rt.frame(0.0);
+            let opacity = |rt: &Runtime<DesktopState>| rt.presented("pip-float-scrim").unwrap().1;
+            assert_eq!(opacity(&rt) > 0.99, reduced);
+            rt.frame(0.17);
+            assert_eq!(opacity(&rt), 1.0);
+            rt.frame(0.6);
+            assert_eq!(rt.next_wake(), None);
+        }
     }
 
     #[test]

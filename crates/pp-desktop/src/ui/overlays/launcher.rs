@@ -9,7 +9,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle_tx};
 
 use super::widgets::{badge_pill, push_modal};
 use super::{PARITY_LAUNCHER_ACTIONS, localize_shortcut, run_parity_or_named_action};
@@ -284,7 +284,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         s.app.launcher_selected.min(total_visible - 1)
     };
 
- let prefix_pill = |prefix: &'static str, label: &'static str| -> El {
+    let prefix_pill = |prefix: &'static str, label: &'static str| -> El {
         let active = !prefix.is_empty() && s.app.launcher_query.trim_start().starts_with(prefix);
         let pill_body = row()
             .key(format!("launcher-prefix-{label}"))
@@ -309,9 +309,9 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                     .font(k.ty.small_medium)
                     .color(if active { t.brand } else { t.muted }),
             );
-        sheet_toggle(pill_body, label, None, active, k, move |st: &mut DesktopState| {
-            let next = if active { "" } else { prefix };
-            st.open_launcher(next);
+        sheet_toggle_tx(pill_body, label, None, active, k, move |st, tx| {
+            st.open_launcher(if active { "" } else { prefix });
+            tx.scroll_to_instant("launcher-results", 0.0, 0.0);
         })
     };
 
@@ -336,7 +336,8 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .large()
         .autofocus()
         .on_edit(|st: &mut DesktopState| &mut st.launcher_edit)
-        .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
+        .on_change(|st: &mut DesktopState, tx: &mut Tx| {
+            tx.scroll_to_instant("launcher-results", 0.0, 0.0);
             st.app.launcher_query = st.launcher_edit.text.clone();
             st.app.launcher_selected = 0;
             st.app.preview_palette_id = None;
@@ -1355,6 +1356,25 @@ mod a11y14_tests {
         rt.frame(0.0);
         assert_no_horizontal_overflow(&rt, "compact-result", "launcher badge");
         assert!(rt.elements().iter().any(|e| e.truncate && e.text_cut));
+    }
+
+    #[test]
+    fn launcher_filter_and_prefix_changes_reveal_the_first_result() {
+        let mut rt = run_launcher(demo_launcher_state(">"), COMPACT);
+        for (step, typing) in [true, false].into_iter().enumerate() {
+            let clock = 2.0 + step as f64;
+            rt.update(|_, tx| tx.scroll_to_instant("launcher-results", 0.0, 500.0));
+            rt.frame(clock);
+            assert!(rt.scroll_offset_f64("launcher-results").unwrap().1 > 0.0);
+            if typing {
+                rt.key(KeyEvent { key: Key::Text("a".into()), mods: Mods::NONE });
+            } else {
+                rt.click(PREFIX_CHIPS[0].0);
+            }
+            rt.frame(clock + 0.2);
+            assert_eq!(rt.state.app.launcher_query, if typing { ">a" } else { "" });
+            assert_eq!(rt.scroll_offset_f64("launcher-results").unwrap().1, 0.0);
+        }
     }
 
     #[test]

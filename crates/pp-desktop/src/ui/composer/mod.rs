@@ -30,8 +30,8 @@ use crate::ui::sheets_settings::widgets::kit_focus_ring;
 pub(crate) use self::attachments::render_attachment_chips_for;
 use self::attachments::{render_inline_files_strip, render_pending_attachments_row};
 use self::autocomplete::{
-    active_autocomplete_option_key, handle_composer_key_preview, render_autocomplete_popup,
-    sync_autocomplete_dismissal,
+    AutocompleteKind, handle_composer_key_preview, render_autocomplete_popup,
+    resolve_autocomplete_for_state, sync_autocomplete_dismissal,
 };
 pub(crate) use self::autocomplete::{
     AutocompleteFilesState, capture_files_event, handle_files_event,
@@ -65,7 +65,7 @@ fn with_dismiss_disabled<R>(disabled: bool, f: impl FnOnce() -> R) -> R {
 
 /// Renders the floating Pi Pocket message composer, stacked context strips
 /// (plan mode, turn-taking driver, goal/watch pills, held messages, queued inbox,
-/// quoted excerpt), and inline `/` command & `@` file autocomplete popup.
+/// quoted excerpt), and anchored `/` command & `@` file autocomplete popup.
 pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     // X-245: a removed session hides the composer (matching `web/app.js:918-920`).
     if room.missing.is_some() {
@@ -133,13 +133,11 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         column = column.child(strips);
     }
 
-    // 2. Inline floating autocomplete popup (directly above the composer card)
-    if let Some(popup) = render_autocomplete_popup(s, room, k, &t) {
-        column = column.child(popup);
+    let suggestions = resolve_autocomplete_for_state(s, room);
+    column = column.child(render_composer_card(s, room, suggestions.as_ref(), k, &t));
+    if let Some(list) = suggestions {
+        column = column.child(render_autocomplete_popup(s, list, k, &t));
     }
-
-    // 3. Main floating composer card
-    column = column.child(render_composer_card(s, room, k, &t));
 
     col()
         .key("composer-wrap")
@@ -155,7 +153,13 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 // Main Floating Composer Card
 // ---------------------------------------------------------------------------
 
-fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
+fn render_composer_card(
+    s: &DesktopState,
+    room: &RoomState,
+    suggestions: Option<&AutocompleteKind>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let room_id = room.header.id;
     let busy = room.is_busy();
     let sending = s.is_sending(room_id);
@@ -272,15 +276,7 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
         "Ask Pi anything…"
     };
 
-    let active_ac_option = active_autocomplete_option_key(s, room);
-    let editor = render_composer_editor(
-        s,
-        room_id,
-        sending,
-        placeholder,
-        active_ac_option.as_deref(),
-        k,
-    );
+    let editor = render_composer_editor(s, room_id, sending, placeholder, suggestions, k);
 
     inner = inner.child(el().w_full().child(editor));
 
@@ -411,7 +407,7 @@ fn render_composer_editor(
     room_id: pp_protocol::types::ConversationId,
     sending: bool,
     placeholder: &str,
-    active_ac_option: Option<&str>,
+    suggestions: Option<&AutocompleteKind>,
     k: &Kit,
 ) -> El {
     let TextAreaMetrics { style, padding } = k
@@ -455,7 +451,21 @@ fn render_composer_editor(
             handled
         },
     );
-    edits.change(move |s: &mut DesktopState, _tx: &mut Tx| {
+    if suggestions.is_some() {
+        edits.focus_change(move |s: &mut DesktopState, focused, _| {
+            if !focused && s.app.active_session == Some(room_id)
+                && let Some(room) = s.app.active_room()
+                && let Some(list) = resolve_autocomplete_for_state(s, room)
+            {
+                list.dismiss(s);
+            }
+        });
+    }
+    let scroll_key = suggestions.map(AutocompleteKind::scroll_key);
+    edits.change(move |s: &mut DesktopState, tx: &mut Tx| {
+        if let Some(key) = scroll_key {
+            tx.scroll_to_instant(key, 0.0, 0.0);
+        }
         s.save_current_draft();
         s.autocomplete_idx = 0;
         sync_autocomplete_dismissal(s);
@@ -468,11 +478,12 @@ fn render_composer_editor(
         }
     });
 
+    let active = suggestions.map(|list| list.option_key(s.autocomplete_idx));
     let field = headless::TextField::wrap(raw)
         .placeholder_text(placeholder)
         .read_only(sending)
         .auto_complete(AutoComplete::List)
-        .active_descendant(active_ac_option)
+        .active_descendant(active.as_deref())
         .with_edits(edits)
         .build();
 
@@ -493,7 +504,7 @@ fn render_composer_editor(
         if s.is_sending(room_id) {
             return false;
         }
-        let handled = handle_composer_key_preview(s, ev);
+        let handled = handle_composer_key_preview(s, ev, tx);
         s.flush_pending_clipboard(tx);
         handled
     })

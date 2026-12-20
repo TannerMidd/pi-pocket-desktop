@@ -177,6 +177,34 @@ fn b112d_l023_guard_badge_states_match_web_and_status_line() {
 }
 
 #[test]
+fn default_model_filter_reveals_the_first_match_and_its_provider() {
+    const SCROLL: &str = "settings-default-model-scroll";
+    let (mut st, _rx) = settings_state();
+    for i in 0..25 {
+        let mut model = st.app.models[0].clone();
+        model.id = format!("claude-{i}");
+        st.app.models.push(model);
+    }
+    super::set_default_model_picker_open(true);
+    let mut rt = run(st);
+    rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0.0, 300.0));
+    rt.frame(2.0);
+    assert!(rt.scroll_offset_f64(SCROLL).unwrap().1 > 0.0);
+    rt.key(rune::KeyEvent { key: rune::Key::Text("claude".into()), mods: rune::Mods::NONE });
+    rt.frame(2.2);
+    assert_eq!(rt.state.model_filter_edit.text, "claude");
+    assert_eq!(rt.scroll_offset_f64(SCROLL).unwrap().1, 0.0);
+    let k = crate::theme_kit::build_kit_cached_for_state(&rt.state);
+    let bg = k.ext::<crate::theme_kit::PocketTokens>().card_raised;
+    for label in ["ANTHROPIC", "claude-opus"] {
+        let fg = rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some(label))
+            .unwrap().text_color.unwrap();
+        assert!(crate::theme_kit::contrast_ratio(fg, bg) >= 4.5, "{label}");
+    }
+}
+
+#[test]
 fn b112d_p161_default_model_choose_sets_thinking_and_clears() {
     let (st, mut rx) = settings_state();
     let mut rt = run(st);

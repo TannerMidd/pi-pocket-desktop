@@ -50,11 +50,22 @@ pub(crate) fn sheet_toggle(
     k: &Kit,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
+    sheet_toggle_tx(content, label, description, active, k, move |s, _| on_toggle(s))
+}
+
+pub(crate) fn sheet_toggle_tx(
+    content: El,
+    label: impl Into<String>,
+    description: Option<&str>,
+    active: bool,
+    k: &Kit,
+    on_toggle: impl Fn(&mut DesktopState, &mut rune::Tx) + 'static,
+) -> El {
     let content = kit_focus_ring(content.motion(motion::control()).cursor(Cursor::Pointer).hit(), k);
     let mut toggle = headless::Toggle::new(active, content)
         .label(label)
         .press_on_return(true)
-        .on_toggle(on_toggle);
+        .on_toggle_tx(on_toggle);
     if let Some(desc) = description {
         toggle = toggle.description(desc);
     }

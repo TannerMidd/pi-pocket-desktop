@@ -6,7 +6,7 @@ use pp_state::{
     AppAction, AppState, RoomState, SendMode, filter_slash_commands,
 };
 use rune::{
-    Color, Cursor, El, Key, KeyEvent, ScrollSpec, Shadow, TextEdit, col, row, spacer, text,
+    Align, Color, Cursor, El, Key, KeyEvent, ScrollSpec, Shadow, Side, TextEdit, Tx, col, row, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Kit,
@@ -379,19 +379,36 @@ pub(super) fn resolve_autocomplete_for_state(
     }
 }
 
-pub(super) fn active_autocomplete_option_key(
-    s: &DesktopState,
-    room: &RoomState,
-) -> Option<String> {
-    let ac = resolve_autocomplete_for_state(s, room)?;
-    match ac {
-        AutocompleteKind::Slash(items) => {
-            let active = s.autocomplete_idx.min(items.len().checked_sub(1)?);
-            Some(format!("ac-slash-{}", items[active].name))
+impl AutocompleteKind {
+    fn len(&self) -> usize {
+        match self {
+            Self::Slash(items) => items.len(),
+            Self::File { files, .. } => files.len(),
         }
-        AutocompleteKind::File { files, .. } => {
-            let active = s.autocomplete_idx.min(files.len().checked_sub(1)?);
-            Some(format!("ac-file-{active}"))
+    }
+
+    pub(super) fn dismiss(&self, s: &mut DesktopState) {
+        match self {
+            Self::Slash(_) => s.autocomplete_hide_slash = true,
+            Self::File { token_range, .. } => {
+                s.autocomplete_hidden_mention = Some(token_range.start);
+            }
+        }
+        s.autocomplete_idx = 0;
+    }
+
+    pub(super) fn scroll_key(&self) -> &'static str {
+        match self {
+            Self::Slash(_) => "ac-slash-scroll",
+            Self::File { .. } => "ac-file-scroll",
+        }
+    }
+
+    pub(super) fn option_key(&self, index: usize) -> String {
+        let active = index.min(self.len() - 1);
+        match self {
+            Self::Slash(items) => format!("ac-slash-{}", items[active].name),
+            Self::File { .. } => format!("ac-file-{active}"),
         }
     }
 }
@@ -737,7 +754,7 @@ fn apply_file_candidate(s: &mut DesktopState, token_range: Range<usize>, path: &
     s.autocomplete_files.clear_mention_key();
 }
 
-pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent) -> bool {
+pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Mod+Enter submits with alternate delivery mode while busy (Steer <-> FollowUp)
     if matches!(ev.key, Key::Enter) && ev.mods.primary() && !ev.mods.shift {
         if !has_blocking_attachments(s) {
@@ -763,55 +780,29 @@ pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent) -
         return false;
     };
 
-    let count = match &ac {
-        AutocompleteKind::Slash(items) => items.len(),
-        AutocompleteKind::File { files, .. } => files.len(),
-    };
-    if count == 0 {
-        return false;
-    }
+    let count = ac.len();
+    let current = s.autocomplete_idx.min(count - 1);
 
     match ev.key {
         Key::Escape if !ev.mods.primary() && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift => {
+            ac.dismiss(s);
+            true
+        }
+        Key::Down | Key::Up => {
+            let step = if ev.key == Key::Down { 1 } else { count - 1 };
+            s.autocomplete_idx = (current + step) % count;
+            tx.scroll_center_unless_visible_in_instant(
+                ac.scroll_key(),
+                ac.option_key(s.autocomplete_idx),
+            );
+            true
+        }
+        Key::Enter if ev.mods.shift || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt => false,
+        Key::Tab | Key::Enter => {
             match ac {
-                AutocompleteKind::Slash(_) => {
-                    s.autocomplete_hide_slash = true;
-                }
-                AutocompleteKind::File { token_range, .. } => {
-                    s.autocomplete_hidden_mention = Some(token_range.start);
-                }
-            }
-            s.autocomplete_idx = 0;
-            true
-        }
-        Key::Down => {
-            s.autocomplete_idx = (s.autocomplete_idx + 1) % count;
-            true
-        }
-        Key::Up => {
-            s.autocomplete_idx = if s.autocomplete_idx == 0 {
-                count - 1
-            } else {
-                s.autocomplete_idx - 1
-            };
-            true
-        }
-        Key::Tab => {
-            let idx = s.autocomplete_idx.min(count - 1);
-            match ac {
-                AutocompleteKind::Slash(items) => apply_slash_candidate(s, &items[idx]),
+                AutocompleteKind::Slash(items) => apply_slash_candidate(s, &items[current]),
                 AutocompleteKind::File { token_range, files } => {
-                    apply_file_candidate(s, token_range, &files[idx]);
-                }
-            }
-            true
-        }
-        Key::Enter if !ev.mods.shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt => {
-            let idx = s.autocomplete_idx.min(count - 1);
-            match ac {
-                AutocompleteKind::Slash(items) => apply_slash_candidate(s, &items[idx]),
-                AutocompleteKind::File { token_range, files } => {
-                    apply_file_candidate(s, token_range, &files[idx]);
+                    apply_file_candidate(s, token_range, &files[current]);
                 }
             }
             true
@@ -822,11 +813,10 @@ pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent) -
 
 pub(super) fn render_autocomplete_popup(
     s: &DesktopState,
-    room: &RoomState,
+    ac: AutocompleteKind,
     k: &Kit,
     t: &PocketTokens,
-) -> Option<El> {
-    let ac = resolve_autocomplete_for_state(s, room)?;
+) -> El {
     let shadow = Shadow {
         x: 0.0,
         y: -4.0,
@@ -836,10 +826,7 @@ pub(super) fn render_autocomplete_popup(
         inset: false,
     };
 
-    let scroll_key = match &ac {
-        AutocompleteKind::Slash(_) => "ac-slash-scroll",
-        AutocompleteKind::File { .. } => "ac-file-scroll",
-    };
+    let scroll_key = ac.scroll_key();
 
     let (title, list_el) = match ac {
         AutocompleteKind::Slash(items) => {
@@ -883,7 +870,7 @@ pub(super) fn render_autocomplete_popup(
                     row_el = row_el.child(
                         text(item.args_hint)
                             .font(k.ty.small.mono())
-                            .color(t.faint)
+                            .color(t.muted)
                             .truncate(),
                     );
                 }
@@ -960,7 +947,7 @@ pub(super) fn render_autocomplete_popup(
                     row_el = row_el.child(
                         text(dir)
                             .font(k.ty.small.mono())
-                            .color(t.faint)
+                            .color(t.muted)
                             .truncate_middle()
                             .grow(1.0),
                     );
@@ -974,6 +961,7 @@ pub(super) fn render_autocomplete_popup(
 
     let scrollable_list = col()
         .key(scroll_key)
+        .shrink()
         .w_full()
         .min_h(0.0)
         .max_h(260.0)
@@ -981,9 +969,12 @@ pub(super) fn render_autocomplete_popup(
         .child(list_el)
         .pocket_scroll_bar(k);
 
-    Some(
+    crate::ui::motion::menu(
         col()
             .key("composer-autocomplete-popup")
+            .anchored_fit("composer-card", Side::Top, Align::Start, 6.0)
+            .instant_changes()
+            .shrink()
             .w_full()
             .min_h(0.0)
             .padding(6.0)
@@ -998,15 +989,19 @@ pub(super) fn render_autocomplete_popup(
                     .items_center()
                     .px(8.0)
                     .py(2.0)
-                    .child(text(title).font(k.ty.small_medium).color(t.muted))
-                    .child(spacer())
+                    .gap(8.0)
+                    .child(text(title).font(k.ty.small_medium).color(t.muted).truncate())
                     .child(
                         text("↑↓ select · Tab / ↵ insert")
                             .font(k.ty.small)
-                            .color(t.faint),
-                    ),
+                            .color(t.muted)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .justify_between(),
             )
             .child(scrollable_list),
+        5.0,
     )
 }
 
@@ -1082,6 +1077,84 @@ mod tests {
             })
             .map(|issue| format!("{issue:?}"))
             .collect()
+    }
+
+    #[test]
+    fn suggestions_float_above_the_card_and_reveal_the_keyboard_selection() {
+        use crate::text_flow::check::rect_of;
+
+        for (query, scroll) in [("/", "ac-slash-scroll"), ("@", "ac-file-scroll")] {
+            let mut rt = chat_runtime();
+            rt.update(|s, _| {
+                s.app.active_room_mut().unwrap().files =
+                    (0..24).map(|n| format!("src/file-{n}.rs")).collect();
+            });
+            rt.frame(0.02);
+            focus_composer(&mut rt);
+            let transcript = rect_of(&rt, "primary-scroll");
+            let offset = rt.scroll_offset_f64("primary-scroll");
+            rt.key(KeyEvent { key: Key::Text(query.into()), mods: Mods::NONE });
+            rt.frame(0.3);
+            assert_eq!(rect_of(&rt, "primary-scroll"), transcript, "{query}");
+            assert_eq!(rt.scroll_offset_f64("primary-scroll"), offset);
+
+            rt.set_viewport((760.0, 410.0), 1.0);
+            rt.frame(0.5);
+            let card = rect_of(&rt, "composer-card");
+            let popup = rect_of(&rt, "composer-autocomplete-popup");
+            assert!((popup[0] - card[0]).abs() <= 1.0 && (popup[2] - card[2]).abs() <= 1.0,
+                "{query}: {popup:?} vs {card:?}");
+            assert!(popup[1] >= 7.0 && (popup[1] + popup[3] + 6.0 - card[1]).abs() <= 1.0,
+                "{query}: {popup:?} vs {card:?}");
+            let viewport = rect_of(&rt, scroll);
+            assert!(viewport[3] > 32.0 && viewport[1] + viewport[3] <= card[1]);
+            for (key, frame) in [(Key::Up, 0.6), (Key::Down, 0.7)] {
+                rt.key(KeyEvent { key, mods: Mods::NONE });
+                rt.frame(frame);
+                let s = &rt.state;
+                let list = super::resolve_autocomplete_for_state(s, s.app.active_room().unwrap()).unwrap();
+                let active = rect_of(&rt, &list.option_key(s.autocomplete_idx));
+                assert!(active[1] >= viewport[1] - 1.0
+                    && active[1] + active[3] <= viewport[1] + viewport[3] + 1.0,
+                    "{query}: {active:?} outside {viewport:?}");
+                assert!(s.composer_edit.focused);
+            }
+            let hint = rt.elements().into_iter().find(|e| {
+                e.text.as_deref() == Some("↑↓ select · Tab / ↵ insert")
+            }).unwrap();
+            let k = crate::theme_kit::build_kit_cached_for_state(&rt.state);
+            let bg = k.ext::<crate::theme_kit::PocketTokens>().card_raised;
+            assert!(crate::theme_kit::contrast_ratio(hint.text_color.unwrap(), bg) >= 4.5);
+
+            rt.update(|_, tx| tx.blur());
+            rt.frame(0.9);
+            assert!(!popup_open(&rt), "{query} must not obscure the transcript after blur");
+            assert_eq!(rt.state.composer_edit.text, query);
+        }
+    }
+
+    #[test]
+    fn filtering_mentions_resets_the_list_and_pointer_selection_keeps_focus() {
+        let mut rt = chat_runtime();
+        rt.update(|s, _| {
+            s.app.active_room_mut().unwrap().files =
+                (0..24).map(|n| format!("src/file-{n}.rs")).collect();
+        });
+        rt.frame(0.02);
+        focus_composer(&mut rt);
+        rt.key(KeyEvent { key: Key::Text("@".into()), mods: Mods::NONE });
+        rt.frame(0.3);
+        rt.key(KeyEvent { key: Key::Up, mods: Mods::NONE });
+        rt.frame(0.4);
+        assert!(rt.scroll_offset_f64("ac-file-scroll").unwrap().1 > 0.0);
+        rt.key(KeyEvent { key: Key::Text("s".into()), mods: Mods::NONE });
+        rt.frame(0.5);
+        assert_eq!(rt.scroll_offset_f64("ac-file-scroll").unwrap().1, 0.0);
+        rt.click("ac-file-0");
+        rt.frame(0.8);
+        assert_eq!(rt.state.composer_edit.text, "@src/file-0.rs ");
+        assert!(rt.state.composer_edit.focused);
+        assert!(!popup_open(&rt));
     }
 
     #[test]

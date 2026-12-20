@@ -257,6 +257,9 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         .width(None)
         .autofocus()
         .on_edit(|st: &mut DesktopState| &mut st.model_filter_edit)
+        .on_change(|_: &mut DesktopState, tx: &mut rune::Tx| {
+            tx.scroll_to_instant("settings-default-model-scroll", 0.0, 0.0);
+        })
         .build(k);
 
     let mut controls = col()
@@ -378,7 +381,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
             let mut group = col().w_full().min_w(0.0).gap(4.0).child(
                 text(provider.to_uppercase())
                     .font(k.ty.small_medium)
-                    .color(t.faint)
+                    .color(t.muted)
                     .px(6.0)
                     .truncate(),
             );
@@ -443,6 +446,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
 
     let scroll_body = col()
         .key("settings-default-model-scroll")
+        .instant_changes()
         .w_full()
         .min_w(0.0)
         .h(360.0)
@@ -562,7 +566,7 @@ fn render_default_model_row(
                 .child(
                     text(&m.id)
                         .font(k.ty.mono)
-                        .color(t.faint)
+                        .color(t.muted)
                         .truncate()
                         .a11y_hidden(),
                 ),

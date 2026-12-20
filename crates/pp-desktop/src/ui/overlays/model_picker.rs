@@ -11,7 +11,7 @@ use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::apply_default_model;
 use crate::ui::sheets_settings::widgets::{
-    badge_pill, progress_bar, segmented_container, sheet_button, sheet_toggle,
+    badge_pill, progress_bar, segmented_container, sheet_button, sheet_toggle, sheet_toggle_tx,
 };
 
 use super::THINKING_LEVELS;
@@ -464,7 +464,10 @@ fn picker_segment_toggle(
             .font(k.ty.small_medium)
             .color(if active { t.brand } else { t.muted }),
     );
-    sheet_toggle(body, label, None, active, k, on_toggle)
+    sheet_toggle_tx(body, label, None, active, k, move |st, tx| {
+        on_toggle(st);
+        tx.scroll_to_instant("model-picker-scroll", 0.0, 0.0);
+    })
 }
 
 pub(crate) fn push_model_picker(
@@ -708,7 +711,7 @@ pub(crate) fn push_model_picker(
                             .child(scoped_btn)
                             .child(all_btn),
                     )
-                    .child(text("Tab").font(k.ty.small.mono()).color(t.faint)),
+                    .child(text("Tab").font(k.ty.small.mono()).color(t.muted)),
             );
         }
 
@@ -950,7 +953,7 @@ pub(crate) fn push_model_picker(
                 .child(
                     text(provider.to_uppercase())
                         .font(k.ty.small_medium)
-                        .color(t.faint)
+                        .color(t.muted)
                         .px(6.0)
                         .truncate(),
                 );
@@ -1004,6 +1007,7 @@ pub(crate) fn push_model_picker(
     card = card.child(controls).child(
         col()
             .key("model-picker-scroll")
+            .instant_changes()
             .w_full()
             .h(380.0)
             .shrink()
@@ -1914,6 +1918,15 @@ mod b225a_tests {
             "P-155: unscoped model m3 must be hidden in scoped view"
         );
 
+        let k = crate::theme_kit::build_kit_cached_for_state(&rt.state);
+        let bg = k.ext::<crate::theme_kit::PocketTokens>().card_raised;
+        for label in ["Tab", "FAUX"] {
+            let fg = rt.elements().into_iter()
+                .find(|e| e.text.as_deref() == Some(label))
+                .unwrap().text_color.unwrap();
+            assert!(crate::theme_kit::contrast_ratio(fg, bg) >= 4.5, "{label}");
+        }
+
         // Tab switches from scoped -> all.
         press_key(&mut rt, Key::Tab, Mods::NONE, &mut clock);
         assert!(
@@ -2015,6 +2028,20 @@ mod b225a_tests {
         );
 
         assert_no_horizontal_overflow(&rt, "model-picker-panel", "P-157 100 models");
+
+        // Favorites can still fill several screens. Reset the viewport with the selection.
+        rt.update(|st, _| {
+            for m in st.app.models.iter().take(40) {
+                st.app.favorite_models.insert(format!("{}/{}", m.provider, m.id));
+            }
+        });
+        rt.frame(3.5);
+        rt.click("model-picker-filter-favorites");
+        rt.frame(3.6);
+        assert!(rt.scroll_max_f64("model-picker-scroll").unwrap().1 > 100.0);
+        assert_eq!(rt.scroll_offset_f64("model-picker-scroll").unwrap().1, 0.0);
+        assert!(!rt.elements().iter().any(|e| e.exiting
+            && e.key.as_deref().is_some_and(|key| key.starts_with("model-group-"))));
     }
 
     #[test]
