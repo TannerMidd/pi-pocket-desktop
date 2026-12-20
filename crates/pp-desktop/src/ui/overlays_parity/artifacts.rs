@@ -2,7 +2,9 @@ use pp_protocol::types::{ConversationId, ShareView};
 use rune::{Cursor, El, Icon, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
-use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
+use crate::app_state::{
+    ArtifactConfirmation, ArtifactMutation, ArtifactViewerState, DesktopState, Overlay,
+};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
@@ -27,6 +29,141 @@ use super::close_parity_overlay;
 // ===========================================================================
 // 5. Overlay::ArtifactViewer
 // ===========================================================================
+
+fn can_steer(s: &DesktopState) -> bool {
+    let role = s.app.user.role.trim();
+    !role.is_empty() && !role.eq_ignore_ascii_case("viewer")
+}
+
+fn can_share(s: &DesktopState) -> bool {
+    can_steer(s) && s.app.user.sessions.is_none()
+}
+
+pub(crate) fn can_delete_artifact(s: &DesktopState, conv_id: ConversationId) -> bool {
+    // Session grants cover the root and its subagents (`PocketApp.canSee`).
+    let visible = s.app.user.sessions.as_ref().is_none_or(|ids| {
+        let mut root = conv_id;
+        for _ in 0..s.app.rooms.len() {
+            let Some(parent) = s
+                .app
+                .rooms
+                .get(&root)
+                .and_then(|r| r.header.parent.as_ref())
+            else {
+                break;
+            };
+            root = parent.id;
+        }
+        ids.contains(&root)
+    });
+    visible
+        && can_steer(s)
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::ArtifactDelete,
+        )
+}
+
+fn finish_confirmation(st: &mut DesktopState, target: &ArtifactConfirmation, confirm: bool) {
+    if !matches!(&st.overlay, Some(Overlay::ArtifactConfirm(current)) if current == target) {
+        return;
+    }
+    close_parity_overlay(st);
+    let conv_id = target.conv_id;
+    match &target.mutation {
+        ArtifactMutation::Delete { from_list, .. } => {
+            if *from_list {
+                st.app.active_modal = Some(pp_state::ActiveModal::Artifacts);
+            } else if !confirm {
+                st.open_overlay(Overlay::ArtifactViewer);
+            }
+            if confirm && can_delete_artifact(st, conv_id) {
+                st.dispatch(pp_state::AppAction::DeleteArtifact {
+                    id: conv_id,
+                    artifact_id: target.artifact_id.clone(),
+                });
+            }
+        }
+        ArtifactMutation::Revoke { token, .. } => {
+            st.open_overlay(Overlay::ArtifactViewer);
+            if confirm && can_share(st) {
+                st.send_command(BackendCommand::RevokeShare {
+                    conv_id,
+                    token: token.clone(),
+                });
+            }
+        }
+    }
+}
+
+pub(super) fn push_artifact_confirmation(
+    overlays: &mut Vec<El>,
+    target: &ArtifactConfirmation,
+    k: &Kit,
+    t: &PocketTokens,
+) {
+    let (heading, label, warning) = match &target.mutation {
+        ArtifactMutation::Delete { versions, .. } => (
+            "Delete artifact?",
+            "Delete",
+            format!(
+                "This permanently deletes every version ({versions}). Links and cards in replies stop working. Pi’s original messages keep their text. You cannot undo this."
+            ),
+        ),
+        ArtifactMutation::Revoke { token, version } => {
+            let scope = version.map_or_else(|| "newest version".into(), |v| format!("v{v}"));
+            let suffix = token
+                .chars()
+                .skip(token.chars().count().saturating_sub(6))
+                .collect::<String>();
+            (
+                "Revoke link?",
+                "Revoke",
+                format!(
+                    "Anyone with the link ending in …{suffix} ({scope}) will no longer be able to open it. The artifact and other links stay available."
+                ),
+            )
+        }
+    };
+    let identity = format!(
+        "Session #{} · {}\n“{}”",
+        target.conv_id, target.artifact_id, target.title
+    );
+    let body = super::sections()
+        .child(text(identity).font(k.ty.ui_medium).color(t.text).flow())
+        .child(text(warning).font(k.ty.ui).color(t.body).flow());
+    let cancel = target.clone();
+    let confirm = target.clone();
+    let footer = super::action_footer(t)
+        .child(
+            icon_secondary_button(&icons::CLOSE, "Cancel", k, t, move |st| {
+                finish_confirmation(st, &cancel, false);
+            })
+            .key("artifact-cancel"),
+        )
+        .child(
+            icon_danger_button(&icons::TRASH, label, k, t, move |st| {
+                finish_confirmation(st, &confirm, true);
+            })
+            .key("artifact-confirm"),
+        );
+    let card = col()
+        .w_full()
+        .min_h(0.0)
+        .child(parity_modal_header(&icons::TRASH, t.err, heading, None, k))
+        .child(super::scroll_body("artifact-warning", 200.0, body, k))
+        .child(footer);
+    push_modal(
+        overlays,
+        "artifact-confirmation",
+        520.0,
+        420.0,
+        false,
+        t,
+        card,
+        close_parity_overlay,
+    );
+}
 
 pub(crate) fn normalize_artifact_kind(raw: &str) -> &'static str {
     let lower = raw.to_ascii_lowercase();
@@ -68,7 +205,7 @@ pub(crate) fn artifact_browser_url(
 }
 
 /// Opens the native Artifact Viewer overlay for the given conversation, artifact id, and version,
-/// reusing cached content when present and requesting fresh content + shares from the server.
+/// reusing cached content when present and requesting fresh content from the server.
 pub(crate) fn open_artifact_in_viewer(
     st: &mut DesktopState,
     conv_id: ConversationId,
@@ -105,7 +242,6 @@ pub(crate) fn open_artifact_in_viewer(
         artifact_id,
         version: ver_str,
     });
-    st.send_command(BackendCommand::LoadShares { conv_id });
     st.app.active_modal = None;
     st.open_overlay(Overlay::ArtifactViewer);
 }
@@ -145,7 +281,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     let kind_badge = normalize_artifact_kind(&viewer.artifact_type);
     let version = viewer.version.max(1);
     let versions = viewer.versions.max(version);
-    let share_open = viewer.share_open;
+    let share_open = can_share(s) && viewer.share_open;
 
     let cached_key = format!("{conv_id}:{art_id}:{version}");
     let content = viewer
@@ -248,18 +384,13 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
             } else {
                 false
             };
-            if opening {
+            if opening && can_share(st) {
                 st.send_command(BackendCommand::LoadShares { conv_id });
             }
         },
     );
 
-    let is_html_artifact = kind_badge == "HTML"
-        || viewer
-            .title
-            .to_ascii_lowercase()
-            .ends_with(".html")
-        || art_id.to_ascii_lowercase().ends_with(".html");
+    let is_html_artifact = kind_badge == "HTML";
 
     let mut header_actions = vec![
         badge_pill(kind_badge, t.brand, t.brand_soft, k, t).key("artifact-kind-badge"),
@@ -279,7 +410,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
                 t,
                 move |st: &mut DesktopState| {
                     close_parity_overlay(st);
-                    st.open_design_studio(Some(art_id_design.clone()));
+                    st.open_artifact_in_design(conv_id, art_id_design.clone(), version);
                 },
             )
             .key("artifact-open-design"),
@@ -292,7 +423,9 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         header_actions.push(download_btn);
     }
     header_actions.push(reload_btn);
-    header_actions.push(share_btn);
+    if can_share(s) {
+        header_actions.push(share_btn);
+    }
 
     // Keep the kind badge beside the title and Close. Wrap the buttons below on narrow panels.
     const PANEL_WIDTH: f32 = 900.0;
@@ -328,14 +461,32 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         .py(INSET)
         .gap(GAP)
         .flex_wrap()
-        .items_center()
-        .child(
-            text("Versions")
-                .key("art-ver-label")
-                .font(k.ty.ui_medium)
-                .color(t.muted),
-        );
+        .items_center();
 
+    if can_delete_artifact(s, conv_id) {
+        let target = ArtifactConfirmation {
+            conv_id,
+            artifact_id: art_id.clone(),
+            title: viewer.title.clone(),
+            mutation: ArtifactMutation::Delete {
+                versions,
+                from_list: false,
+            },
+        };
+        ver_row = ver_row.child(
+            icon_danger_button(&icons::TRASH, "Delete", k, t, move |st| {
+                st.open_overlay(Overlay::ArtifactConfirm(target.clone()));
+            })
+            .key("artifact-delete"),
+        );
+    }
+
+    ver_row = ver_row.child(
+        text("Versions")
+            .key("art-ver-label")
+            .font(k.ty.ui_medium)
+            .color(t.muted),
+    );
     for vnum in 1..=versions {
         let active = vnum == version;
         let art_cl = art_id.clone();
@@ -730,37 +881,35 @@ fn render_artifact_share_panel(
                 .child(text("Duration").font(k.ty.ui).color(t.muted))
                 .child(dur_row),
         )
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .child(icon_primary_button(
-                    &icons::EXTERNAL,
-                    "Publish link",
-                    k,
-                    t,
-                    move |st| {
-                        let (ver, hrs) = st
-                            .artifact_viewer
-                            .as_ref()
-                            .map(|v| {
-                                let ver = if v.share_follow_newest {
-                                    None
-                                } else {
-                                    Some(v.version)
-                                };
-                                (ver, v.share_hours)
-                            })
-                            .unwrap_or((Some(version), None));
-                        st.send_command(BackendCommand::CreateShare {
-                            conv_id,
-                            artifact_id: art_publish.clone(),
-                            version: ver,
-                            hours: hrs,
-                        });
-                    },
-                )),
-        );
+        .child(row().w_full().justify_end().child(icon_primary_button(
+            &icons::EXTERNAL,
+            "Publish link",
+            k,
+            t,
+            move |st| {
+                if !can_share(st) {
+                    return;
+                }
+                let (ver, hrs) = st
+                    .artifact_viewer
+                    .as_ref()
+                    .map(|v| {
+                        let ver = if v.share_follow_newest {
+                            None
+                        } else {
+                            Some(v.version)
+                        };
+                        (ver, v.share_hours)
+                    })
+                    .unwrap_or((Some(version), None));
+                st.send_command(BackendCommand::CreateShare {
+                    conv_id,
+                    artifact_id: art_publish.clone(),
+                    version: ver,
+                    hours: hrs,
+                });
+            },
+        )));
 
     let shares_resp = s.app.shares.get(&conv_id);
     let base = shares_resp
@@ -782,7 +931,9 @@ fn render_artifact_share_panel(
                 k,
                 t,
                 move |st| {
-                    st.send_command(BackendCommand::LoadShares { conv_id });
+                    if can_share(st) {
+                        st.send_command(BackendCommand::LoadShares { conv_id });
+                    }
                 })),
         );
 
@@ -790,7 +941,7 @@ fn render_artifact_share_panel(
         .map(|r| {
             r.shares
                 .iter()
-                .filter(|sh| sh.id.is_empty() || sh.id == art_id)
+                .filter(|sh| sh.id == art_id && !sh.token.is_empty())
                 .collect()
         })
         .unwrap_or_default();
@@ -813,7 +964,15 @@ fn render_artifact_share_panel(
                 format!("{base}{}", sh.path)
             };
             let url_copy = full_url.clone();
-            let token_revoke = sh.token.clone();
+            let target = ArtifactConfirmation {
+                conv_id,
+                artifact_id: art_id.to_owned(),
+                title: viewer.title.clone(),
+                mutation: ArtifactMutation::Revoke {
+                    token: sh.token.clone(),
+                    version: sh.version,
+                },
+            };
             let ver_tag = match sh.version {
                 Some(v) => format!("v{v}"),
                 None => "Newest".to_string(),
@@ -878,12 +1037,12 @@ fn render_artifact_share_panel(
                         })
                         .build(),
                     )
-                    .child(icon_danger_button(&icons::TRASH, "Revoke", k, t, move |st| {
-                        st.send_command(BackendCommand::RevokeShare {
-                            conv_id,
-                            token: token_revoke.clone(),
-                        });
-                    })),
+                    .child(
+                        icon_danger_button(&icons::TRASH, "Revoke", k, t, move |st| {
+                            st.open_overlay(Overlay::ArtifactConfirm(target.clone()));
+                        })
+                        .key(format!("share-revoke-{}", sh.token)),
+                    ),
             );
         }
     }
@@ -893,6 +1052,102 @@ fn render_artifact_share_panel(
         .child(publish_box.key("artifact-share-publish"))
         .child(shares_col);
     super::scroll_body("artifact-share-scroll", 620.0, inner, k)
+}
+
+#[test]
+fn artifact_lifecycle_role_and_scope_keep_download_available() {
+    use rune::{Env, Runtime};
+
+    for (role, scope, delete, share) in [
+        ("owner", None, true, true),
+        ("guest", None, true, true),
+        ("guest", Some(vec![101]), true, false),
+        ("guest", Some(vec![102]), false, false),
+        ("viewer", None, false, false),
+        ("", None, false, false),
+    ] {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.user.role = role.into();
+        st.app.user.sessions = scope;
+        open_artifact_in_viewer(&mut st, 101, "a".into(), "A".into(), "html".into(), 1, 1);
+        st.artifact_viewer.as_mut().unwrap().share_open = true;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(rt.presented("artifact-delete").is_some(), delete);
+        assert_eq!(rt.presented("artifact-share-tab").is_some(), share);
+        assert_eq!(rt.presented("artifact-share-scroll").is_some(), share);
+        assert!(rt.presented("artifact-download-btn").is_some());
+    }
+}
+
+#[test]
+fn artifact_lifecycle_revoke_requires_confirmation_and_rechecks_scope() {
+    use rune::{Env, Runtime};
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.app.user.role = "guest".into();
+    st.app.user.sessions = None;
+    st.app.server_meta.pocket_version = Some("0.36.7".into());
+    open_artifact_in_viewer(&mut st, 102, "a".into(), "A".into(), "html".into(), 1, 2);
+    st.artifact_viewer.as_mut().unwrap().share_open = true;
+    st.app.shares.entry(102).or_default().shares = vec![ShareView {
+        id: "a".into(),
+        token: "sample-link".into(),
+        version: Some(1),
+        ..Default::default()
+    }];
+    let mut rt = Runtime::new(
+        st,
+        crate::ui::render_root,
+        (1280.0, 1000.0),
+        Env::new(true, 1.0),
+    );
+    for attempt in 0..3 {
+        let start = f64::from(attempt) * 4.0;
+        rt.frame(start);
+        rt.frame(start + 1.0);
+        rt.click("share-revoke-sample-link");
+        rt.frame(start + 2.0);
+        rt.frame(start + 3.0);
+        assert!(matches!(
+            rt.state.overlay,
+            Some(Overlay::ArtifactConfirm(_))
+        ));
+        while let Ok(cmd) = rx.try_recv() {
+            assert!(!matches!(cmd, BackendCommand::RevokeShare { .. }));
+        }
+        if attempt == 1 {
+            rt.update(|st, _| st.app.user.sessions = Some(vec![102]));
+        }
+        rt.click(if attempt == 0 {
+            "artifact-cancel"
+        } else {
+            "artifact-confirm"
+        });
+        assert_eq!(rt.state.overlay, Some(Overlay::ArtifactViewer));
+        let mut revoked = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::RevokeShare { conv_id, token } = cmd {
+                revoked.push((conv_id, token));
+            }
+        }
+        if attempt == 2 {
+            assert_eq!(revoked, vec![(102, "sample-link".to_owned())]);
+        } else {
+            assert!(revoked.is_empty());
+        }
+        rt.update(|st, _| st.app.user.sessions = None);
+    }
 }
 
 #[test]

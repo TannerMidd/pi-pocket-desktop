@@ -22,7 +22,7 @@ pub(crate) use self::notifications::{render_notifications_pane, render_notificat
 pub use self::pi_sessions::render_pi_sessions_modal;
 pub use self::pip::render_floating_pip_overlay;
 pub use self::pip::render_pip_inspector;
-pub(crate) use self::pip::restore_failed_pip_send;
+pub(crate) use self::pip::{restore_failed_pip_send, send_pip_message};
 pub(crate) use self::schedules::SchedulesSheetState;
 pub use self::schedules::render_schedules_modal;
 pub use self::session_text::render_session_text_modal;

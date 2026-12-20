@@ -1,5 +1,6 @@
 mod changes;
 mod file_viewer;
+pub(crate) use file_viewer::save_session_file;
 mod files;
 mod header;
 mod peeks;

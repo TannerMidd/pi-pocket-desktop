@@ -425,7 +425,6 @@ async fn handle_command(
         // ── end of design lane header ──
         cmd @ (BackendCommand::LoadDesignArtifacts { .. }
         | BackendCommand::LoadDesignDetail { .. }
-        | BackendCommand::RenderDesignPreview { .. }
         | BackendCommand::ExportDesign { .. }
         | BackendCommand::RestoreDesignVersion { .. }
         | BackendCommand::AddDesignComment { .. }

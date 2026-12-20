@@ -1,6 +1,6 @@
 # Install
 
-Download your platform's file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each package and archive holds the app, Node.js v26.15.1, and Pi Pocket server 0.36.4. Each also holds `LICENSE` (MIT) and `THIRD-PARTY-NOTICES`, the licences of the fonts, libraries and Node.js that it ships; `install.sh` puts both in `~/.local/share/pi-pocket-desktop/`.
+Download your platform's file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each package and archive holds the app, Node.js v26.15.1, and Pi Pocket server 0.36.7. Each also holds `LICENSE` (MIT) and `THIRD-PARTY-NOTICES`, the licences of the fonts, libraries and Node.js that it ships; `install.sh` puts both in `~/.local/share/pi-pocket-desktop/`.
 
 > [!IMPORTANT]
 > The app uses the same data folder as Pi Pocket: `~/.pi-pocket` (`%USERPROFILE%\.pi-pocket` on Windows). Make a copy of that folder before the first start.

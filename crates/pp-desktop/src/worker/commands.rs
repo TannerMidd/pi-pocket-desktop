@@ -14,6 +14,18 @@ use pp_protocol::{
 use pp_state::{AppAction, SendMode};
 use serde_json::Value;
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DesignCheckTarget {
+    pub conv_id: ConversationId,
+    pub artifact_id: String,
+    pub version: u32,
+    pub viewport: String,
+    pub canvas_size: (u32, u32),
+    pub color_scheme: String,
+    pub mode: Option<String>,
+    pub revision: Option<String>,
+}
+
 /// Unified command channel from the UI thread to the background Tokio worker.
 ///
 /// Variants are grouped in lanes (`// lane: …`). Add a new variant at the end of its own lane,
@@ -637,15 +649,6 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         artifact_id: String,
     },
-    RenderDesignPreview {
-        conv_id: ConversationId,
-        artifact_id: String,
-        version: Option<u32>,
-        viewport: String,
-        tweaks: Option<Value>,
-        slide: Option<u32>,
-        cache_key: String,
-    },
     ExportDesign {
         conv_id: ConversationId,
         artifact_id: String,
@@ -696,11 +699,8 @@ pub enum BackendCommand {
         revision: Option<String>,
     },
     RunDesignCheck {
-        conv_id: ConversationId,
-        artifact_id: String,
-        version: Option<u32>,
-        viewport: String,
-        color_scheme: Option<String>,
+        target: DesignCheckTarget,
+        request: u64,
     },
     FixDesignExact {
         conv_id: ConversationId,
@@ -708,6 +708,7 @@ pub enum BackendCommand {
         version: Option<u32>,
         viewport: String,
         color_scheme: Option<String>,
+        mode: Option<String>,
     },
     /// `POST c/:id/system` (P-226): saves token edits and guidelines, or adds or removes a mode.
     SaveDesignSystem {
@@ -849,6 +850,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── end of conversation lane header ──
         AppAction::LoadBranches(_) | AppAction::LoadPrompts(_) => true,
         AppAction::Configure { .. }
+        | AppAction::ConfigurePip { .. }
         | AppAction::SetPlan { .. }
         | AppAction::ApprovePlan(_)
         | AppAction::Compact(_)
@@ -1230,7 +1232,6 @@ impl BackendCommand {
             // ── end of design lane header ──
             Self::LoadDesignArtifacts { .. }
             | Self::LoadDesignDetail { .. }
-            | Self::RenderDesignPreview { .. }
             | Self::LoadDesignSystem { .. }
             | Self::RunDesignCheck { .. }
             | Self::LoadDesignSource { .. } => true,
@@ -1915,23 +1916,9 @@ pub enum BackendEvent {
         artifact_id: String,
         error: String,
     },
-    DesignPreviewReady {
-        conv_id: ConversationId,
-        artifact_id: String,
-        version: u32,
-        viewport: String,
-        key: String,
-        bytes: Vec<u8>,
-    },
-    DesignPreviewFailed {
-        conv_id: ConversationId,
-        artifact_id: String,
-        viewport: String,
-        key: String,
-        error: String,
-    },
     DesignExported {
         conv_id: ConversationId,
+        version: Option<u32>,
         artifact_id: String,
         export: DesignExportResponse,
     },
@@ -1949,13 +1936,11 @@ pub enum BackendEvent {
         error: String,
     },
     DesignCheckLoaded {
-        conv_id: ConversationId,
-        artifact_id: String,
+        request: u64,
         response: DesignCheckResponse,
     },
     DesignCheckFailed {
-        conv_id: ConversationId,
-        artifact_id: String,
+        request: u64,
         error: String,
     },
     /// The server saved the change of `SaveDesignSystem` (P-226): `system` is the new system.
@@ -2045,6 +2030,7 @@ pub enum BackendEvent {
     // ── lane: pip_voice ───────────────────────────────────────────────
     //    pip_voice: add new items at the end of this lane.
     // ── end of pip_voice lane header ──
+    PipOpenFailed,
     /// Cumulative `final_text` and latest `partial` from `/api/x/hush/listen` (P-148).
     DictationResult {
         session_id: u64,

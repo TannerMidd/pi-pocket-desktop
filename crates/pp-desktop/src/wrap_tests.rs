@@ -357,7 +357,10 @@ fn design_check_error_wraps_next_to_its_icon() {
             .expect("valid design fixture"),
         ],
     );
-    st.design.check_error = Some(long_sentence("Check failed"));
+    st.design.check = Some(crate::app_state::DesignCheck {
+        target: st.design_check_target(101, "a1", 1),
+        result: Some(Err(long_sentence("Check failed"))),
+    });
     let rt = run(st, (1440.0, 1200.0));
     assert!(has_text(&rt, "Check failed"), "the check error must render");
     assert_no_horizontal_overflow(&rt, "", "Q-08 design check error");

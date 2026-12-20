@@ -4599,18 +4599,6 @@ async fn t58_x134_worker_error_paths_omit_url_and_raw_reqwest_text() {
             },
         ),
         (
-            "RenderDesignPreview",
-            BackendCommand::RenderDesignPreview {
-                conv_id: 7,
-                artifact_id: "card-1".into(),
-                version: Some(1),
-                viewport: "desktop".into(),
-                tweaks: None,
-                slide: None,
-                cache_key: "design:7:card-1:1:desktop".into(),
-            },
-        ),
-        (
             "LoadDesignSystem",
             BackendCommand::LoadDesignSystem {
                 conv_id: 7,
@@ -4620,11 +4608,15 @@ async fn t58_x134_worker_error_paths_omit_url_and_raw_reqwest_text() {
         (
             "RunDesignCheck",
             BackendCommand::RunDesignCheck {
-                conv_id: 7,
-                artifact_id: "card-1".into(),
-                version: Some(1),
-                viewport: "desktop".into(),
-                color_scheme: None,
+                target: super::DesignCheckTarget {
+                    conv_id: 7,
+                    artifact_id: "card-1".into(),
+                    version: 1,
+                    viewport: "desktop".into(),
+                    color_scheme: "light".into(),
+                    ..Default::default()
+                },
+                request: 1,
             },
         ),
         ("LoadAgyRuns", BackendCommand::LoadAgyRuns { conv_id: 7 }),
@@ -4686,7 +4678,6 @@ async fn t58_x134_worker_error_paths_omit_url_and_raw_reqwest_text() {
                 | BackendEvent::BrowserLoadFailed { error, .. }
                 | BackendEvent::DesignArtifactsFailed { error, .. }
                 | BackendEvent::DesignDetailFailed { error, .. }
-                | BackendEvent::DesignPreviewFailed { error, .. }
                 | BackendEvent::DesignSystemFailed { error, .. }
                 | BackendEvent::DesignCheckFailed { error, .. }
                 | BackendEvent::UpdatesStatusFailed { error }

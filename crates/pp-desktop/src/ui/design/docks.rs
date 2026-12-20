@@ -14,7 +14,7 @@ use crate::app_state::{
     coerce_tweak_value, design_preview_cache_key, format_tweak_display, is_valid_tweak_name,
 };
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 
@@ -173,7 +173,7 @@ fn render_compare_pane(
         .flex_wrap()
         .items_center();
 
-    for &v in versions.iter().rev().take(8) {
+    for &v in versions.iter().rev() {
         let is_sel = v == version;
         let is_other = v == other_version;
         let pill = el()
@@ -258,9 +258,16 @@ fn render_compare_pane(
                         .color(t.text),
                 ),
         )
-        .child(picker);
-
-    let aid_render = art.id.clone();
+        .child(
+            col()
+                .key(format!("design-compare-scroll-{side_key}"))
+                .w_full()
+                .min_w(0.0)
+                .max_h(84.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(picker.w_full())
+                .pocket_scroll_bar(k),
+        );
     let frame = col().w_full().min_w(0.0).h(300.0).fill(canvas_bg);
     let content = if let Some(img) = s.decoded_images.get(&cache_key) {
         crate::ui::motion::loaded(
@@ -272,60 +279,17 @@ fn render_compare_pane(
                     .pixels_fit(img.pixels(), SurfaceFit::Fit),
             ),
         )
-    } else if s.design.preview_loading_keys.contains(&cache_key) {
-        frame
-            .padding(16.0)
-            .center()
-            .gap(6.0)
-            .child(icons::svg(&icons::SPARKLE, 20.0, t.brand))
-            .child(
-                text(format!("Rendering v{version}…"))
-                    .font(k.ty.small_medium)
-                    .color(t.ink_on(canvas_bg))
-                    .w_full()
-                    .align(Align::Center)
-                    .flow(),
-            )
-    } else if let Some(err) = s.design.preview_errors_by_key.get(&cache_key) {
-        frame
-            .padding(16.0)
-            .center()
-            .gap(8.0)
-            .child(
-                text(err)
-                    .font(k.ty.small)
-                    .color(canvas_fg)
-                    .w_full()
-                    .align(Align::Center)
-                    .flow(),
-            )
-            .child(small_action_btn(
-                format!("design-compare-retry-{side_key}"),
-                &icons::RELOAD,
-                "Retry preview",
-                false,
-                k,
-                t,
-                move |st: &mut DesktopState| {
-                    st.render_design_preview_for(conv_id, aid_render.clone(), Some(version));
-                },
-            ))
     } else {
-        frame
-            .padding(16.0)
-            .center()
-            .gap(8.0)
-            .child(small_action_btn(
-                format!("design-compare-render-{side_key}"),
-                &icons::EYE,
-                &format!("Render v{version}"),
-                false,
-                k,
-                t,
-                move |st: &mut DesktopState| {
-                    st.render_design_preview_for(conv_id, aid_render.clone(), Some(version));
-                },
+        frame.padding(16.0).center().child(
+            text(format!(
+                "No saved PNG for v{version} at this size. Live preview is unavailable."
             ))
+            .font(k.ty.small)
+            .color(canvas_fg)
+            .w_full()
+            .align(Align::Center)
+            .flow(),
+        )
     };
 
     col()

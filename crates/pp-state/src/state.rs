@@ -1656,6 +1656,11 @@ pub enum AppAction {
     // ── lane: conversation ────────────────────────────────────────────
     //    conversation: add new items at the end of this lane.
     // ── end of conversation lane header ──
+    ConfigurePip {
+        id: ConversationId,
+        model: Option<ModelRef>,
+        thinking_level: Option<String>,
+    },
     Configure {
         id: ConversationId,
         model: Option<ModelRef>,
@@ -2048,6 +2053,16 @@ impl std::fmt::Debug for AppAction {
                 .debug_struct("RemoveWorktree")
                 .field("id", id)
                 .field("force", force)
+                .finish(),
+            Self::ConfigurePip {
+                id,
+                model,
+                thinking_level,
+            } => f
+                .debug_struct("ConfigurePip")
+                .field("id", id)
+                .field("model", model)
+                .field("thinking_level", thinking_level)
                 .finish(),
             Self::Configure {
                 id,

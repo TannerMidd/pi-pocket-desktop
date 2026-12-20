@@ -127,6 +127,12 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         ));
     }
 
+    if s.is_pip_board_open()
+        && !s.is_pip_panel_open()
+        && let Some(strip) = render_pip_quote_strip(s, k, &t)
+    {
+        column = column.child(strip);
+    }
     if let Some(strips) =
         with_dismiss_disabled(sending, || render_quote_strips(s, room_id, sending, k, &t))
     {

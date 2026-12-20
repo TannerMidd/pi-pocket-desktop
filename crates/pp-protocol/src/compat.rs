@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 /// The server release that this app was tested with. Managed installs and release bundles install
 /// exactly this version (never `@latest`). `scripts/bundle.sh` and `scripts/install.sh` carry the
 /// same value; a unit test keeps them in sync.
-pub const TESTED_SERVER_VERSION: &str = "0.36.4";
+pub const TESTED_SERVER_VERSION: &str = "0.36.7";
 
 /// The server versions this app accepts without a warning.
 ///
@@ -30,7 +30,7 @@ pub const SUPPORTED_SERVER_RANGE: &str = ">=0.36.1, <0.37.0";
 /// The npm package name of the Pi Pocket server.
 pub const SERVER_NPM_PACKAGE: &str = "pi-pocket";
 
-/// The npm spec that installs the tested server release, for example `pi-pocket@0.36.4`.
+/// The npm spec that installs the tested server release, for example `pi-pocket@0.36.7`.
 pub fn server_install_spec() -> String {
     format!("{SERVER_NPM_PACKAGE}@{TESTED_SERVER_VERSION}")
 }
@@ -41,7 +41,7 @@ pub fn server_update_spec() -> String {
     format!("{SERVER_NPM_PACKAGE}@{}", supported_range().npm_range())
 }
 
-/// The git tag of the tested server release in the Pi Pocket repository, for example `v0.36.4`.
+/// The git tag of the tested server release in the Pi Pocket repository, for example `v0.36.7`.
 pub fn server_git_tag() -> String {
     format!("v{TESTED_SERVER_VERSION}")
 }
@@ -769,6 +769,18 @@ mod tests {
             "{older}"
         );
         assert!(check_server_version(None).warning().is_some());
+    }
+
+    #[test]
+    fn server_pin_keeps_compatible_patch_releases() {
+        assert_eq!(server_update_spec(), "pi-pocket@>=0.36.1 <0.37.0");
+        for version in ["0.36.1", "0.36.4", "0.36.7", "0.36.99"] {
+            let status = check_server_version(Some(version));
+            assert_eq!(status.warning(), None, "{version}");
+        }
+        for version in ["0.36.0", "0.36.8-beta.1", "0.37.0"] {
+            assert!(!is_server_version_supported(version), "{version}");
+        }
     }
 
     #[test]

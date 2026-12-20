@@ -76,23 +76,6 @@ pub(super) fn render_studio_header(
             }
             if let Some(aid) = st.design.selected_artifact.clone() {
                 let ver_num = st.design.selected_version.unwrap_or(0);
-                let vp = st.design.effective_viewport_api_str();
-                let is_deck = st
-                    .design_artifacts_for(conv_id)
-                    .iter()
-                    .find(|a| a.id == aid)
-                    .is_some_and(DesignArtifactSummary::is_deck);
-                let slide = is_deck.then_some(st.design.deck_slide.max(1));
-                let tweaks = st.design.active_tweaks_value(conv_id, &aid);
-                let key = crate::app_state::design_preview_cache_key(
-                    conv_id,
-                    &aid,
-                    ver_num,
-                    &vp,
-                    slide,
-                    tweaks.as_ref(),
-                );
-                st.decoded_images.remove(&key);
                 st.send_command(BackendCommand::LoadDesignDetail {
                     conv_id,
                     artifact_id: aid.clone(),
@@ -104,7 +87,7 @@ pub(super) fn render_studio_header(
                         version: ver_num,
                     });
                 }
-                st.refresh_active_design_previews();
+                st.design.check = None;
             }
         },
     );

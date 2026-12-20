@@ -11,8 +11,8 @@ mod versions;
 mod widgets;
 
 use pp_protocol::types::{
-    DesignArtifactSummary, DesignCheckFinding, DesignCheckResponse, DesignComment,
-    DesignDetailResponse, DesignSystemResponse,
+    DesignCheckFinding, DesignCheckResponse, DesignComment, DesignDetailResponse,
+    DesignSystemResponse,
 };
 use rune::{Align, Color, El, TextStyle, col, text};
 use rune_kit::Kit;
@@ -298,18 +298,19 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
     };
 
     let artifacts = s.design_artifacts_for(conv_id);
-    let selected_art: Option<&DesignArtifactSummary> = s
-        .design
-        .selected_artifact
-        .as_deref()
-        .and_then(|id| artifacts.iter().find(|a| a.id == id))
-        .or_else(|| artifacts.first());
-
+    let selected_art = match s.design.selected_artifact.as_deref() {
+        Some(id) => artifacts.iter().find(|a| {
+            a.id == id
+                && s.design
+                    .selected_version
+                    .is_none_or(|v| a.versions.iter().any(|m| m.version == v))
+        }),
+        None => artifacts.first(),
+    };
     let active_art_id = selected_art.map(|a| a.id.clone());
     let active_version = selected_art.map(|a| {
         s.design
             .selected_version
-            .filter(|v| a.versions.iter().any(|m| m.version == *v))
             .unwrap_or_else(|| a.latest_version())
     });
 
@@ -321,9 +322,16 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
         .map(|d| d.comments.iter().filter(|c| !c.is_resolved()).count())
         .unwrap_or(0);
 
-    let check_resp: Option<&DesignCheckResponse> = active_art_id
-        .as_deref()
-        .and_then(|aid| s.design.check_by_key.get(&(conv_id, aid.to_string())));
+    let check = s.design.check.as_ref().filter(|check| {
+        active_art_id
+            .as_deref()
+            .zip(active_version)
+            .is_some_and(|(id, version)| {
+                check.target == s.design_check_target(conv_id, id, version)
+            })
+    });
+    let check_resp: Option<&DesignCheckResponse> =
+        check.and_then(|c| c.result.as_ref()?.as_ref().ok());
     let check_errors = check_resp.map_or(0, |c| c.report.summary.errors);
     let check_warnings = check_resp.map_or(0, |c| c.report.summary.warnings);
 
@@ -391,12 +399,19 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
         DesignTab::Canvas => {
             render_canvas_tab(s, conv_id, &artifacts, selected_art, active_version, k, &t)
         }
-        DesignTab::Versions => render_versions_tab(conv_id, selected_art, active_version, k, &t),
+        DesignTab::Versions => render_versions_tab(
+            conv_id,
+            selected_art,
+            active_version,
+            s.design_system_can_edit(),
+            k,
+            &t,
+        ),
         DesignTab::Comments => {
             render_comments_tab(s, conv_id, selected_art, active_version, detail, k, &t)
         }
         DesignTab::Check => {
-            render_check_tab(s, conv_id, selected_art, active_version, check_resp, k, &t)
+            render_check_tab(s, conv_id, selected_art, active_version, check, k, &t)
         }
     };
 
@@ -417,8 +432,9 @@ mod tests {
     use super::*;
     use crate::theme_kit::build_kit_cached_for_state;
     use pp_protocol::types::{
-        DesignCheckReport, DesignCheckSummary, DesignCommentTarget, DesignComponentSpec,
-        DesignResolvedToken, DesignSystemData, DesignTokenModeValue, DesignVersionMeta,
+        DesignArtifactSummary, DesignCheckReport, DesignCheckSummary, DesignCommentTarget,
+        DesignComponentSpec, DesignResolvedToken, DesignSystemData, DesignTokenModeValue,
+        DesignVersionMeta,
     };
     use pp_state::RoomState;
     use std::collections::HashMap;
@@ -616,9 +632,9 @@ mod tests {
             },
         );
 
-        s.design.check_by_key.insert(
-            (7, "hero-a".into()),
-            DesignCheckResponse {
+        s.design.check = Some(crate::app_state::DesignCheck {
+            target: s.design_check_target(7, "hero-a", 2),
+            result: Some(Ok(DesignCheckResponse {
                 id: "hero-a".into(),
                 version: 2,
                 report: DesignCheckReport {
@@ -641,8 +657,8 @@ mod tests {
                     },
                     ..Default::default()
                 },
-            },
-        );
+            })),
+        });
 
         for tab in [
             DesignTab::Canvas,

@@ -4,6 +4,15 @@ Measured 2026-12-19 on `v0.1.0-alpha.4` (commit `a9368a6`), against the web app 
 
 **Overall: 96 %** (457 full, 13 partial, and 8 missing, of 478 measured features).
 
+## Native changes against web 0.36.7 (not a recount)
+
+- **Gated:** Opening Design, changing a viewport, picking a version or slide, and comparing versions no longer export files. Live preview is unavailable. Open in Browser shows the selected artifact. Canvas and Compare can show static snapshots from explicit PNG exports only.
+- **Export and checks:** Explicit exports write to the session folder and can replace files. Only deck PNG requests include a slide. Save locally downloads the returned relative path. Compare lists all versions. Check and Fix use the selected mode and server preset; custom and rotated sizes use a nearest preset, not exact pixels. Reports are tied to the session, artifact, version, mode, canvas size, preset and known system revision. There are no rendered finding pins.
+- **Artifacts:** Delete and Revoke require confirmation. Steering permits deletion in accessible sessions; sharing requires unrestricted session access. Open in Design keeps the origin and version. Interactive HTML and the state bridge remain unavailable.
+- **PiP:** Floating and Board model and thinking requests are separate from normal configuration. `/pip` opens PiP; `/pip text` waits for its target and keeps failed questions for retry. Placement changes carry draft text, a PiP quote and session attachments. Floating drop, paste, image display and picker features remain partial.
+- **Shell:** Sidebar rows show all tags. Launcher searches include tags and server looks and palettes. Classifier Hub offers an owner-only Open action. This does not add arbitrary extension UI or CSS support.
+- **Packaging:** Fresh bundles and managed installation use 0.36.7. Compatibility remains `>=0.36.1, <0.37.0`. Changing the pin does not replace an existing compatible managed server.
+
 ## Method
 
 - The base is a feature list made by reading the code of the web app and of this app. Each feature is 1 row: 499 rows. 19 rows are browser-only and do not apply (20 originally; "Open in new tab" is counted as missing), leaving 480 web features.

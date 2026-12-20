@@ -992,11 +992,19 @@ impl DesktopState {
             .of(id)
             .iter()
             .any(|a| a.uploaded.is_some());
-        if raw.is_empty() && !has_uploaded_attachments {
+        let pip_board = self.is_pip_board_open() && !self.is_pip_panel_open();
+        let pip_quote = pip_board && self.pip_quote.is_some();
+        if raw.is_empty() && !has_uploaded_attachments && !pip_quote {
             return;
         }
         let expanded = self.composer_input.expand(id, &raw);
-        if self.app.quoted_entry_of(id).is_some() && expanded.starts_with(['/', '!']) {
+        let pip_command = expanded
+            .split_whitespace()
+            .next()
+            .is_some_and(|cmd| cmd.eq_ignore_ascii_case("/pip"));
+        if (self.app.quoted_entry_of(id).is_some() || (pip_quote && !pip_command))
+            && expanded.starts_with(['/', '!'])
+        {
             self.app.push_notice("info", "A quote cannot go with a command. Remove the quotes to run it.");
             return;
         }
@@ -1041,7 +1049,8 @@ impl DesktopState {
         // Built-in client slash commands & server extension commands.
         if expanded.starts_with('/') {
             self.slash_keep_text = false;
-            if self.execute_slash_command(&expanded) {
+            // /pip can switch to Board immediately. Clear the source before loading its draft.
+            if pip_command || self.execute_slash_command(&expanded) {
                 if std::mem::take(&mut self.slash_keep_text) {
                     return;
                 }
@@ -1053,6 +1062,9 @@ impl DesktopState {
                 self.note_typing(id, None);
                 self.set_active_draft(String::new());
                 self.save_prefs();
+                if pip_command {
+                    self.execute_slash_command(&expanded);
+                }
                 return;
             }
         }
@@ -1099,6 +1111,11 @@ impl DesktopState {
         self.set_active_draft(String::new());
         self.save_prefs();
 
+        // Keep the session renderer’s file-mention and structured quote path when needed.
+        if pip_board && (pip_quote || (!inline_files && quotes.is_empty())) {
+            crate::ui::sheets_tools::send_pip_message(self, id, final_text, true, effective_mode);
+            return;
+        }
         if !live {
             // Demo mode: the local fallback echoes the message.
             self.dispatch(AppAction::Submit {
@@ -1223,6 +1240,9 @@ impl DesktopState {
         // A send of files only has no words to give back: its chips are back.
         if !words.is_empty() {
             self.restore_words(conv_id, on_screen, &words);
+            if !on_screen && self.is_pip_panel_open() && self.is_pip_target(conv_id) {
+                self.take_board_draft(conv_id);
+            }
         }
         self.save_prefs();
 
@@ -1260,7 +1280,7 @@ impl DesktopState {
     }
 
     /// Puts `words` back in the composer of `conv_id`, above anything typed since.
-    fn restore_words(&mut self, conv_id: ConversationId, on_screen: bool, words: &str) {
+    pub(crate) fn restore_words(&mut self, conv_id: ConversationId, on_screen: bool, words: &str) {
         if !on_screen {
             let existing = self.draft_for(conv_id);
             let draft = if !existing.trim().is_empty() {

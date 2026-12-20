@@ -101,7 +101,7 @@ fn rich_state(
         .favorite_models
         .insert("anthropic/claude-opus".into());
 
-    st.app.server_meta.pocket_version = Some("0.36.4".into());
+    st.app.server_meta.pocket_version = Some(pp_protocol::compat::TESTED_SERVER_VERSION.into());
     st.app.server_meta.pip = true;
     st.app.server_meta.extensions = vec!["pocket-memory".into()];
     st.app.server_meta.default_model = Some(DefaultModelSpec {

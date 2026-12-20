@@ -3,7 +3,7 @@
 use pp_protocol::{NoticeEvent, ServerEvent};
 use pp_state::{
     ActiveModal, AppAction, InspectorTab, LauncherItemKind, PeopleTab, ThemeLook, ThinkingMode,
-    palette_at, palette_by_id, query_launcher,
+    palette_by_id, query_launcher,
 };
 
 use crate::worker::{BackendCommand, BackendEvent};
@@ -331,14 +331,11 @@ impl DesktopState {
                 self.close_launcher(false);
                 self.select_session(id);
             }
-            LauncherItemKind::Theme(palette_idx) => {
-                let id = palette_at(palette_idx).id.to_string();
-                self.select_theme_id(id);
-                self.close_launcher(false);
-            }
-            LauncherItemKind::Look(look) => {
-                self.close_launcher(false);
-                self.choose_look(look);
+            LauncherItemKind::Theme(_)
+            | LauncherItemKind::DynamicPalette(_)
+            | LauncherItemKind::Look(_)
+            | LauncherItemKind::ServerLook(_) => {
+                self.commit_launcher_theme(&item.kind);
             }
             LauncherItemKind::Action(action_id) => {
                 self.close_launcher(false);
@@ -352,6 +349,15 @@ impl DesktopState {
                     worktree: false,
                 });
             }
+        }
+    }
+
+    pub(crate) fn commit_launcher_theme(&mut self, kind: &LauncherItemKind) {
+        self.close_launcher(false);
+        if let Some(id) = kind.palette_id() {
+            self.select_theme_id(id);
+        } else if let Some(id) = kind.look_id() {
+            self.choose_server_look(id);
         }
     }
 

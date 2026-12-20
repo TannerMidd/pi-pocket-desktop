@@ -85,7 +85,7 @@ impl DesktopState {
                 true
             }
             "pip" => {
-                self.run_named_action("toggle-pip");
+                self.run_pip_command(arg);
                 true
             }
             "browser" => {

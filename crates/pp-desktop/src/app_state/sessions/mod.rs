@@ -143,11 +143,6 @@ impl DesktopState {
                 self.send_command(BackendCommand::StartBrowserFrames { conv_id: id });
             }
             if self.app.inspector == InspectorTab::Design && prev_session != Some(id) {
-                self.design.selected_artifact = None;
-                self.design.selected_version = None;
-                self.design.preview_key = None;
-                self.design.preview_loading = false;
-                self.design.preview_error = None;
                 self.design.artifacts_loading = true;
                 self.design.system_loading = true;
                 self.send_command(BackendCommand::LoadDesignArtifacts { conv_id: id });
@@ -399,7 +394,7 @@ impl DesktopState {
                 self.dispatch(AppAction::SubscribePeeks(ids));
             }
             InspectorTab::Design => {
-                self.open_design_studio(self.design.selected_artifact.clone());
+                self.open_design_studio(None);
             }
             InspectorTab::None => {}
         }

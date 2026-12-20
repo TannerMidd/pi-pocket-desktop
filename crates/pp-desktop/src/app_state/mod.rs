@@ -80,7 +80,7 @@ pub(crate) use composer::{
     mentions_files, restored_attachment_preview_key, restored_image_upload_path,
 };
 pub use design::{
-    DesignBackdrop, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
+    DesignBackdrop, DesignCheck, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
     design_mode_name_error, design_token_raw_text,
 };
 #[cfg(test)]
@@ -232,6 +232,20 @@ pub(crate) struct SessionHoldState {
     pub holding: Option<ConversationId>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtifactMutation {
+    Delete { versions: u32, from_list: bool },
+    Revoke { token: String, version: Option<u32> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactConfirmation {
+    pub conv_id: ConversationId,
+    pub artifact_id: String,
+    pub title: String,
+    pub mutation: ArtifactMutation,
+}
+
 /// Desktop overlays extending `pp_state::ActiveModal` for full web parity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
@@ -242,6 +256,7 @@ pub enum Overlay {
     SessionActions { session_id: ConversationId },
     ImageLightbox,
     ArtifactViewer,
+    ArtifactConfirm(ArtifactConfirmation),
     Invite,
     People,
     EditTags,
@@ -2016,6 +2031,7 @@ impl DesktopState {
         self.forget_server_notices();
         self.composer_edit.replace_text("");
         self.pip_edit.clear();
+        self.pip_float.pending_questions.clear();
         self.pip_quote = None;
         self.pip_float.open = false;
         self.pip_float.drag_origin = None;
@@ -2108,6 +2124,7 @@ impl DesktopState {
         if self.app.active_session == next {
             return;
         }
+        self.reset_design_selection();
         let prev_tab = self.app.inspector;
         if !inspector_is_session_panel(prev_tab) {
             return;
@@ -2258,6 +2275,21 @@ impl DesktopState {
             _ => {}
         }
 
+        // Board shares the ordinary picker and slash commands. Classify the target, not
+        // the visible panel: a regular session can be configured underneath floating PiP.
+        let action = match action {
+            AppAction::Configure {
+                id,
+                model,
+                thinking_level,
+                cwd: None,
+            } if self.is_pip_target(id) => AppAction::ConfigurePip {
+                id,
+                model,
+                thinking_level,
+            },
+            other => other,
+        };
         let is_switch = matches!(&action, AppAction::SwitchSession(_));
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(BackendCommand::App(action));
@@ -2448,6 +2480,18 @@ impl DesktopState {
                     room.plan = None;
                 }
                 self.app.push_notice("info", "Plan approved");
+            }
+            AppAction::ConfigurePip {
+                id,
+                model,
+                thinking_level,
+            } => {
+                self.apply_local_fallback(&AppAction::Configure {
+                    id: *id,
+                    model: model.clone(),
+                    thinking_level: thinking_level.clone(),
+                    cwd: None,
+                });
             }
             AppAction::Configure {
                 id,
@@ -3057,6 +3101,7 @@ pub(crate) struct PipFloatState {
     pub board_return_active: bool,
     /// Waiting for server `PipUpdated`/`PipView` id so we can open PiP Board once it arrives.
     pub pending_board_open: bool,
+    pending_questions: Vec<(history::PersonScope, String)>,
     /// Request focus on PiP's composer input after floating PiP opens.
     pub focus_wanted: bool,
     /// Request focus return to the workspace composer after floating PiP closes.
@@ -3066,13 +3111,28 @@ pub(crate) struct PipFloatState {
 impl DesktopState {
     /// PiP's conversation id, if known from `pip_status` or `pip_room`.
     pub(crate) fn pip_conversation_id(&self) -> Option<ConversationId> {
-        self.app.pip_status.as_ref().map(|p| p.id).or_else(|| {
-            self.app
-                .pip_room
-                .as_ref()
-                .map(|r| r.header.id)
-                .filter(|&id| id > 0)
-        })
+        self.app
+            .pip_status
+            .as_ref()
+            .map(|p| p.id)
+            .filter(|id| *id > 0)
+            .or_else(|| {
+                self.app
+                    .pip_room
+                    .as_ref()
+                    .map(|r| r.header.id)
+                    .filter(|&id| id > 0)
+            })
+            .or_else(|| {
+                self.app.active_session.filter(|id| {
+                    *id > 0
+                        && self
+                            .app
+                            .rooms
+                            .get(id)
+                            .is_some_and(|room| room.header.pip == Some(true))
+                })
+            })
     }
 
     /// True when PiP's own conversation is open in the main session pane (Board / full view)
@@ -3084,11 +3144,15 @@ impl DesktopState {
         let Some(active) = self.app.active_session else {
             return false;
         };
+        self.is_pip_target(active)
+    }
+
+    pub(crate) fn is_pip_target(&self, id: ConversationId) -> bool {
         self.app
             .rooms
-            .get(&active)
+            .get(&id)
             .is_some_and(|r| r.header.pip == Some(true))
-            || self.pip_conversation_id() == Some(active)
+            || self.pip_conversation_id() == Some(id)
     }
 
     /// True when PiP is visible in any placement: floating window, docked inspector tab, or Board.
@@ -3119,6 +3183,26 @@ impl DesktopState {
         }
         self.workspace_board = None;
         self.select_session(pip_id);
+        if self.app.active_session == Some(pip_id) && !self.pip_edit.text.is_empty() {
+            let existing = &self.composer_edit.text;
+            let merged = if existing.is_empty() {
+                self.pip_edit.text.clone()
+            } else {
+                format!("{existing}\n\n{}", self.pip_edit.text)
+            };
+            self.pip_edit.clear();
+            self.composer_edit.replace_text(&merged);
+            self.save_current_draft();
+        }
+    }
+
+    fn take_board_draft(&mut self, id: ConversationId) {
+        if self.app.active_session != Some(id) && !self.draft_for(id).is_empty() {
+            let words = self.composer_input.expand(id, self.draft_for(id));
+            self.append_pip_words(&words);
+            self.composer_input.clear_pastes(id);
+            self.set_draft_for(id, String::new());
+        }
     }
 
     /// Opens PiP as the floating overlay window over the workspace (`web/pip.js` `"floating"`).
@@ -3134,6 +3218,9 @@ impl DesktopState {
         self.pip_float.return_focus_wanted = false;
         let was_open = self.pip_float.open;
         self.pip_float.open = true;
+        if let Some(id) = self.pip_conversation_id() {
+            self.take_board_draft(id);
+        }
         self.pip_float.focus_wanted = true;
         if !was_open {
             self.dispatch(AppAction::TogglePip(true));
@@ -3175,6 +3262,76 @@ impl DesktopState {
         }
     }
 
+    fn run_pip_command(&mut self, arg: &str) {
+        let shown = self.is_pip_shown();
+        if !shown {
+            self.open_pip();
+        }
+        if arg.is_empty() {
+            return;
+        }
+        let scope = self.current_person_scope();
+        self.pip_float
+            .pending_questions
+            .push((scope, arg.to_owned()));
+        if !self.app.demo_mode && self.cmd_tx.as_ref().is_none_or(|tx| tx.is_closed()) {
+            self.restore_pending_pip();
+        } else if let Some(id) = self.pip_conversation_id() {
+            self.flush_pending_pip(id);
+        } else if self.app.demo_mode {
+            self.restore_pending_pip();
+        } else if shown {
+            self.dispatch(AppAction::TogglePip(true));
+        }
+    }
+
+    fn flush_pending_pip(&mut self, id: ConversationId) {
+        let scope = self.current_person_scope();
+        for (owner, question) in std::mem::take(&mut self.pip_float.pending_questions) {
+            if owner == scope {
+                crate::ui::sheets_tools::send_pip_message(
+                    self,
+                    id,
+                    question,
+                    false,
+                    pp_state::SendMode::Steer,
+                );
+            }
+        }
+    }
+
+    fn restore_pending_pip(&mut self) {
+        let scope = self.current_person_scope();
+        let mut restored = false;
+        for (owner, question) in std::mem::take(&mut self.pip_float.pending_questions) {
+            if owner == scope {
+                if self.is_pip_board_open()
+                    && let Some(id) = self.app.active_session
+                {
+                    self.restore_words(id, true, &question);
+                    self.save_prefs();
+                } else {
+                    self.append_pip_words(&question);
+                }
+                restored = true;
+            }
+        }
+        if restored {
+            self.app
+                .push_notice("error", "PiP is not ready. Your message is in PiP’s box.");
+        }
+    }
+
+    fn append_pip_words(&mut self, words: &str) {
+        let previous = &self.pip_edit.text;
+        let next = if previous.is_empty() {
+            words.to_owned()
+        } else {
+            format!("{previous}\n\n{words}")
+        };
+        self.pip_edit.replace_text(&next);
+    }
+
     /// Opens PiP according to `Appearance → PiP` (`Floating` or `Board`).
     pub(crate) fn open_pip(&mut self) {
         match self.app.pip_mode {
@@ -3185,6 +3342,7 @@ impl DesktopState {
 
     /// Closes PiP from whichever placement it currently occupies (floating, docked, or Board).
     pub(crate) fn close_pip(&mut self) {
+        self.restore_pending_pip();
         self.pip_float.pending_board_open = false;
         self.pip_float.drag_origin = None;
         self.pip_float.focus_wanted = false;
@@ -3219,7 +3377,7 @@ impl DesktopState {
         }
     }
 
-    /// Toggles PiP open or closed according to `Appearance → PiP` (`Alt+A`, rail button, `/pip`).
+    /// Toggles PiP open or closed according to `Appearance → PiP` (`Alt+A`, rail button).
     pub(crate) fn toggle_pip(&mut self) {
         if self.is_pip_shown() {
             self.close_pip();
@@ -3252,7 +3410,11 @@ impl DesktopState {
                 self.open_pip_board(true);
             }
             pp_state::PipMode::Floating if self.is_pip_board_open() => {
+                let board = self.app.active_session;
                 self.close_pip();
+                if let Some(id) = board {
+                    self.take_board_draft(id);
+                }
                 self.open_pip_floating();
             }
             _ => {}
@@ -3263,11 +3425,18 @@ impl DesktopState {
     /// server disabled PiP in Extensions (`web/pip.js:225-282`).
     pub(crate) fn sync_pip_after_server_event(&mut self, is_hello: bool) {
         if is_hello && !self.app.demo_mode && !self.app.server_meta.pip {
+            self.restore_pending_pip();
             if self.pip_float.open || self.is_pip_board_open() || self.pip_float.pending_board_open
             {
                 self.close_pip();
             }
             return;
+        }
+        if let Some(id) = self.pip_conversation_id() {
+            if self.is_pip_panel_open() {
+                self.take_board_draft(id);
+            }
+            self.flush_pending_pip(id);
         }
         if self.pip_float.pending_board_open
             && self.app.pip_mode == pp_state::PipMode::Board

@@ -91,6 +91,15 @@ pub(super) async fn handle_action(
         // ── lane: conversation ────────────────────────────────────────────
         //    conversation: add new items at the end of this lane.
         // ── end of conversation lane header ──
+        AppAction::ConfigurePip {
+            id,
+            model,
+            thinking_level,
+        } => {
+            client
+                .configure_pip(id, model.as_ref(), thinking_level.as_deref())
+                .await?;
+        }
         AppAction::Configure {
             id,
             model,
@@ -873,8 +882,13 @@ pub(super) async fn handle_action(
         // nothing: the next `hello` turns the PiP view on again (TR-04).
         AppAction::TogglePip(on) => {
             if let Some(cid) = conn_id {
-                let pip = client.toggle_pip(&cid, on, seq).await?;
-                emit(ServerEvent::PipUpdated(pip));
+                let result = client.toggle_pip(&cid, on, seq).await;
+                if on && !matches!(&result, Ok(Some(pip)) if pip.id > 0) {
+                    emit_ev(BackendEvent::PipOpenFailed);
+                }
+                emit(ServerEvent::PipUpdated(result?));
+            } else if on {
+                emit_ev(BackendEvent::PipOpenFailed);
             }
         }
         // ── lane: notify ──────────────────────────────────────────────────

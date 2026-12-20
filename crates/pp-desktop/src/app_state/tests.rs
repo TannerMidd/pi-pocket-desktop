@@ -418,7 +418,6 @@ fn open_design_studio_widens_inspector_loads_data_and_handles_slash_and_sse() {
     assert!(st.inspector_pane.width() >= 620.0);
     assert_eq!(st.design.selected_artifact.as_deref(), Some("landing-hero"));
     assert_eq!(st.design.selected_version, Some(2));
-    assert!(st.design.preview_loading);
 
     let mut cmds = Vec::new();
     while let Ok(c) = rx.try_recv() {
@@ -436,29 +435,19 @@ fn open_design_studio_widens_inspector_loads_data_and_handles_slash_and_sse() {
         c,
         BackendCommand::LoadDesignDetail { conv_id: 88, artifact_id } if artifact_id == "landing-hero"
     )));
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        BackendCommand::RenderDesignPreview { conv_id: 88, artifact_id, version: Some(2), viewport, .. }
-            if artifact_id == "landing-hero" && viewport == "desktop"
-    )));
-
-    // Preview ready caches image and clears loading
-    st.apply_backend_event(BackendEvent::DesignPreviewReady {
-        conv_id: 88,
-        artifact_id: "landing-hero".into(),
-        version: 2,
-        viewport: "desktop".into(),
-        key: "design:88:landing-hero:2:desktop".into(),
-        bytes: vec![0x89, 0x50, 0x4E, 0x47],
-    });
-    assert!(!st.design.preview_loading);
-    assert_eq!(
-        st.design.preview_key.as_deref(),
-        Some("design:88:landing-hero:2:desktop")
-    );
+    assert!(cmds.iter().any(|c| matches!(c, BackendCommand::LoadDesignSource { conv_id: 88, artifact_id, version: 2 } if artifact_id == "landing-hero")));
+    st.swap_design_viewport();
+    st.select_design_slide(2);
+    st.open_design_compare(1, 2);
+    st.swap_design_compare();
+    st.close_design_compare();
+    while let Ok(c) = rx.try_recv() {
+        cmds.push(c);
+    }
     assert!(
-        st.decoded_images
-            .contains_key("design:88:landing-hero:2:desktop")
+        !cmds
+            .iter()
+            .any(|c| matches!(c, BackendCommand::ExportDesign { .. }))
     );
 
     // SSE ext event `comments` auto-refreshes detail when Design Studio is open

@@ -15,6 +15,7 @@ pub(super) fn render_versions_tab(
     conv_id: ConversationId,
     selected_art: Option<&DesignArtifactSummary>,
     active_version: Option<u32>,
+    can_edit: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -162,7 +163,7 @@ pub(super) fn render_versions_tab(
                 .child(small_action_btn(
                     format!("design-ver-preview-{ver_num}"),
                     &icons::EYE,
-                    "Preview",
+                    "Select",
                     is_active,
                     k,
                     t,
@@ -173,36 +174,40 @@ pub(super) fn render_versions_tab(
                 ));
 
         if !is_latest {
-            actions = actions
-                .child(small_action_btn(
-                    format!("design-ver-compare-{ver_num}"),
-                    &icons::SPLIT,
-                    "Compare",
+            actions = actions.child(small_action_btn(
+                format!("design-ver-compare-{ver_num}"),
+                &icons::SPLIT,
+                "Compare",
+                false,
+                k,
+                t,
+                move |st: &mut DesktopState| {
+                    st.open_design_compare(ver_num, latest);
+                },
+            ));
+        }
+        if !is_latest && can_edit {
+            actions = actions.child(
+                small_action_btn(
+                    format!("design-ver-restore-{ver_num}"),
+                    &icons::HISTORY,
+                    "Restore",
                     false,
                     k,
                     t,
                     move |st: &mut DesktopState| {
-                        st.open_design_compare(ver_num, latest);
+                        if !st.design_system_can_edit() || st.app.active_session != Some(conv_id) {
+                            return;
+                        }
+                        st.send_command(BackendCommand::RestoreDesignVersion {
+                            conv_id,
+                            artifact_id: art_id_restore.clone(),
+                            version: ver_num,
+                        });
                     },
-                ))
-                .child(
-                    small_action_btn(
-                        format!("design-ver-restore-{ver_num}"),
-                        &icons::HISTORY,
-                        "Restore",
-                        false,
-                        k,
-                        t,
-                        move |st: &mut DesktopState| {
-                            st.send_command(BackendCommand::RestoreDesignVersion {
-                                conv_id,
-                                artifact_id: art_id_restore.clone(),
-                                version: ver_num,
-                            });
-                        },
-                    )
-                    .help("Restore as a new version"),
-                );
+                )
+                .help("Restore as a new version"),
+            );
         }
 
         inner = inner.child(

@@ -1,6 +1,4 @@
-use pp_protocol::types::{
-    ConversationId, DesignArtifactSummary, DesignCheckFinding, DesignCheckResponse,
-};
+use pp_protocol::types::{ConversationId, DesignArtifactSummary, DesignCheckFinding};
 use rune::{Align, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
@@ -18,7 +16,7 @@ pub(super) fn render_check_tab(
     conv_id: ConversationId,
     selected_art: Option<&DesignArtifactSummary>,
     active_version: Option<u32>,
-    check_resp: Option<&DesignCheckResponse>,
+    check: Option<&crate::app_state::DesignCheck>,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -62,8 +60,60 @@ pub(super) fn render_check_tab(
     };
 
     let ver = active_version.unwrap_or_else(|| art.latest_version());
-    let vp_str = s.design.check_viewport_api_str().to_string();
-    let scheme_opt = s.design.backdrop.color_scheme_arg().map(str::to_string);
+    if !s.design_system_can_edit() {
+        return inner.child(
+            text("Design checks require permission to steer this session.")
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        );
+    }
+    let target = s.design_check_target(conv_id, &art.id, ver);
+    let vp_str = target.viewport.clone();
+    let loading = check.is_some_and(|c| c.result.is_none());
+    let result = check.and_then(|c| c.result.as_ref());
+    let check_resp = result.and_then(|r| r.as_ref().ok());
+    let mode = target.mode.as_ref().unwrap_or(&target.color_scheme);
+    let mut options = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0)
+        .items_center()
+        .flex_wrap()
+        .child(
+            text(format!("Check v{ver} · {vp_str} · {mode}"))
+                .font(k.ty.small_medium)
+                .color(t.muted)
+                .flow(),
+        );
+    if let Some(sys) = s.design_system_of(conv_id)
+        && sys.modes.len() > 1
+    {
+        for name in &sys.modes {
+            let selected = name.clone();
+            options = options.child(super::widgets::seg_btn(
+                format!("design-check-mode-{name}"),
+                name,
+                name == mode,
+                k,
+                t,
+                move |st: &mut DesktopState| {
+                    st.design.check_mode = Some(selected.clone());
+                },
+            ));
+        }
+        if s.design.check_mode.is_some() {
+            options = options.child(super::widgets::seg_btn(
+                "design-check-follow",
+                "Follow backdrop",
+                false,
+                k,
+                t,
+                |st: &mut DesktopState| st.design.check_mode = None,
+            ));
+        }
+    }
+    inner = inner.child(options);
 
     let mut actions = row()
         .key("design-check-actions")
@@ -75,7 +125,7 @@ pub(super) fn render_check_tab(
         .child(small_action_btn(
             "design-run-check",
             &icons::SHIELD,
-            if s.design.check_loading {
+            if loading {
                 "Checking…"
             } else {
                 "Run Design Check"
@@ -93,7 +143,7 @@ pub(super) fn render_check_tab(
         if fixable_count > 0 {
             let aid_fix = art.id.clone();
             let vp_fix = vp_str.clone();
-            let sc_fix = scheme_opt.clone();
+            let sc_fix = Some(target.color_scheme.clone());
             actions = actions.child(small_action_btn(
                 "design-check-autofix",
                 &icons::SPARKLE,
@@ -102,12 +152,19 @@ pub(super) fn render_check_tab(
                 k,
                 t,
                 move |st: &mut DesktopState| {
+                    if !st.design_system_can_edit()
+                        || st.app.active_session != Some(conv_id)
+                        || st.design_check_target(conv_id, &aid_fix, ver) != target
+                    {
+                        return;
+                    }
                     st.send_command(BackendCommand::FixDesignExact {
                         conv_id,
                         artifact_id: aid_fix.clone(),
                         version: Some(ver),
                         viewport: vp_fix.clone(),
                         color_scheme: sc_fix.clone(),
+                        mode: target.mode.clone(),
                     });
                 },
             ));
@@ -159,7 +216,7 @@ pub(super) fn render_check_tab(
 
     inner = inner.child(actions);
 
-    if let Some(err) = s.design.check_error.as_deref() {
+    if let Some(Err(err)) = result {
         inner = inner.child(
             row()
                 .w_full()
@@ -330,7 +387,7 @@ pub(super) fn render_check_tab(
                 ));
             }
         }
-    } else if !s.design.check_loading {
+    } else if !loading {
         inner = inner.child(
             col()
                 .key("design-check-empty")
