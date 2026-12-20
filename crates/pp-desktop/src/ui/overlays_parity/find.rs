@@ -495,7 +495,7 @@ fn push_find_pinned(
         "Pinned messages",
         Some(&subtitle),
         vec![back_btn],
-        t,
+        k,
     );
 
     let mut list_inner = col()
@@ -663,7 +663,7 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
         "Find in Session",
         Some(&subtitle),
         header_actions,
-        t,
+        k,
     );
 
     let fallback_edit = TextEdit::new(&s.find_query);

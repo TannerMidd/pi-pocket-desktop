@@ -20,7 +20,7 @@ use crate::ui::overlays::{
     badge_pill, path_basename, push_modal,
 };
 
-use super::widgets::{truncate_chars, empty_state_box, modal_close_button, parity_modal_header_with_actions, icon_primary_button, trailing_icon_primary_button, icon_secondary_button, icon_danger_button};
+use super::widgets::{truncate_chars, empty_state_box, parity_modal_header_with_actions, icon_primary_button, trailing_icon_primary_button, icon_secondary_button, icon_danger_button};
 use crate::ui::sheets_extensions::render_agy_defaults_sheet;
 use super::{EDIT_PREFIX, close_parity_overlay};
 
@@ -49,7 +49,7 @@ pub(super) fn push_agy_defaults(
         "Antigravity defaults",
         Some("Owner-wide model, agent & guardrails"),
         Vec::new(),
-        t,
+        k,
     );
     let card = col()
         .w_full()
@@ -85,7 +85,7 @@ pub(super) fn push_agy_runs(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         })
         .into_iter()
         .collect(),
-        t,
+        k,
     );
 
     let running: Vec<&AgyRunSummary> = runs.iter().filter(|r| is_agy_running(r)).collect();
@@ -557,7 +557,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
                 st.send_command(BackendCommand::LoadAgyRuns { conv_id });
             },
         ))
-        .child(modal_close_button("agy-view-close", t));
+        .child(crate::ui::modal::close_button("agy-view-close", "Close", k, close_parity_overlay));
 
     // ── Scrollable Virtual TUI Feed (`h(460.0)`, dark surface `t.desk`) ─────
     let mut feed = col().w_full().min_w(0.0).padding(14.0).gap(8.0);

@@ -73,7 +73,7 @@ pub(super) fn push_session_actions(
         } else {
             cwd.as_str()
         }),
-        t,
+        k,
     );
 
     let mut body = col().w_full().padding(16.0).gap(14.0);

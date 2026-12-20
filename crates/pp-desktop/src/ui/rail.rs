@@ -565,7 +565,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         let active = match id.as_str() {
             "core:running" => s.workspace_board == Some(WorkspaceBoard::Running),
             "core:subagents" => s.workspace_board == Some(WorkspaceBoard::Subagents),
-            "core:pip" => s.app.inspector == InspectorTab::Pip,
+            "core:pip" => s.is_pip_shown(),
             "core:peeks" => s.app.inspector == InspectorTab::Peeks,
             "core:extensions" => s.app.active_modal == Some(pp_state::ActiveModal::Extensions),
             "core:all-artifacts" => s.app.active_modal == Some(pp_state::ActiveModal::Artifacts),

@@ -3,7 +3,7 @@ use pp_state::family::FamilyIndex;
 use pp_state::{InspectorTab, RoomState, SessionMark, folder_color_hex};
 use rune::{
     Align, Color, Cursor, El, Icon, IntoPressHandler, Side,
-    TextStyle, Tx, col, el, row, text,
+    TextStyle, col, el, row, text,
 };
 use rune_kit::{Kit, headless};
 
@@ -826,7 +826,7 @@ fn render_more_menu(
         .role("menuitem");
         menu = menu.child(line);
     }
-    menu
+    super::motion::menu(menu, -5.0)
 }
 
 /// Renders the compact conversation header topbar for the active room.
@@ -1574,7 +1574,12 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         items.insert(at, (Slot::Subagents, w));
     }
 
-    let menu_w = 16.0 + 15.0 + 5.0 + text_w("Menu", 13.0, false);
+    let pip_board = s.is_pip_board_open();
+    let menu_w = 16.0
+        + 15.0
+        + 5.0
+        + text_w("Menu", 13.0, false)
+        + if pip_board { 28.0 + RIGHT_GAP } else { 0.0 };
     let fit = fit_buttons(bar_w, &items, changes_widths, menu_w);
 
     let mut right = row()
@@ -1661,14 +1666,11 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 badge: None,
                 dot: attention.then_some(if waiting_subagents > 0 { t.warn } else { t.brand }),
             }
-            .render(k, &t, move |s: &mut DesktopState, tx: &mut Tx| {
+            .render(k, &t, move |s: &mut DesktopState| {
                 let open = s
                     .topbar_more_menu
                     .as_ref()
                     .is_some_and(|m| m.room_id == room_id);
-                if !open {
-                    tx.instant();
-                }
                 s.topbar_more_menu = (!open).then(|| TopbarMoreMenu {
                     room_id,
                     anchor_key: more_key_click.clone(),
@@ -1714,6 +1716,27 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     );
 
     right = right.child(menu_btn);
+
+    // PiP opened as a board (Appearance → PiP → Board): its × closes it, returning to the prior
+    // session (`web/app.js` `core:pip-close`).
+    if pip_board {
+        let close_pip_btn = crate::ui::sheets_settings::widgets::sheet_button(
+            row()
+                .key(format!("topbar-pip-close-{room_id}"))
+                .size(28.0, 28.0)
+                .center()
+                .radius(7.0)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.card_raised)
+                .help("Close PiP")
+                .child(icons::svg(&icons::CLOSE, 15.0, t.muted).a11y_hidden()),
+            "Close PiP",
+            false,
+            k,
+            |s: &mut DesktopState| s.close_pip(),
+        );
+        right = right.child(close_pip_btn);
+    }
 
     let mut bar = row()
         .key(row_key)
@@ -3890,6 +3913,7 @@ mod t118_tests {
     #[inline(never)]
     fn check_x28_topbar_more_menu_opens_instantly() {
         let mut st = connected_chat_state();
+        st.app.motion = pp_state::MotionPref::Reduced;
         st.open_inspector(InspectorTab::Changes);
         let mut rt = root_runtime(st, (900.0, 800.0));
         assert!(
@@ -3925,6 +3949,7 @@ mod t118_tests {
     #[inline(never)]
     fn check_x28_send_mode_menu_opens_instantly() {
         let mut st = connected_chat_state();
+        st.app.motion = pp_state::MotionPref::Reduced;
         if let Some(room) = st.app.rooms.get_mut(&101) {
             room.live.busy = true;
         }
@@ -3962,6 +3987,21 @@ mod t118_tests {
             live(&rt, "composer-send-mode-menu").is_none(),
             "X-28: selecting an option must still close composer-send-mode-menu"
         );
+    }
+
+    #[test]
+    fn more_menu_fades_from_anchor_with_full_motion() {
+        let mut st = connected_chat_state();
+        st.app.motion = pp_state::MotionPref::Full;
+        st.open_inspector(InspectorTab::Changes);
+        let mut rt = root_runtime(st, (900.0, 800.0));
+        rt.click("topbar-more-101");
+        rt.frame(0.04);
+        let menu = live(&rt, "topbar-more-menu-101").unwrap();
+        assert!(menu.opacity > 0.0 && menu.opacity < 1.0);
+        assert!(menu.rect[1] < menu.target[1]);
+        rt.frame(0.11);
+        assert_eq!(live(&rt, "topbar-more-menu-101").unwrap().opacity, 1.0);
     }
 
     #[test]

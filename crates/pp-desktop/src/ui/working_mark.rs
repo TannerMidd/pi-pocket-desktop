@@ -217,7 +217,10 @@ fn animate(e: El, dots: &'static [DotCycleDot; 1], color: Color, fps: f32) -> El
         if STILL.get() || motion == MotionPref::Reduced {
             (still_dots(dots), false)
         } else {
-            (dots, motion == MotionPref::Full)
+            (
+                dots,
+                matches!(motion, MotionPref::Full | MotionPref::Fluid),
+            )
         };
     e.dot_cycle(DotCycle {
         view: 1.0,

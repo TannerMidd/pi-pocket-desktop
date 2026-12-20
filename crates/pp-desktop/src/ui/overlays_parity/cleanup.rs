@@ -2030,7 +2030,7 @@ pub(super) fn push_session_cleanup(
         t.err,
         "Clean up Archived Sessions",
         Some("Reclaim disk space and remove stale git worktrees."),
-        t,
+        k,
     );
 
     let age_days = s.cleanup_age_days;

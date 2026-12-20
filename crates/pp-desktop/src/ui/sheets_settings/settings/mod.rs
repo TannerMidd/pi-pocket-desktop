@@ -93,5 +93,5 @@ pub fn render_settings_modal(s: &DesktopState, k: &Kit) -> El {
     if default_picker_open {
         stack = stack.child(render_default_model_picker(s, k, &t));
     }
-    stack
+    crate::ui::motion::layer(stack)
 }

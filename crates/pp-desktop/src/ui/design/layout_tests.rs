@@ -224,6 +224,81 @@ fn seeded_design_state(long_strings: bool) -> DesktopState {
 }
 
 #[test]
+fn design_picker_uses_only_one_row_for_one_artifact() {
+    let mut s = seeded_design_state(false);
+    let conv_id = s.app.active_session.unwrap();
+    s.app.rooms.get_mut(&conv_id).unwrap().artifacts.clear();
+    s.design
+        .artifacts_by_room
+        .get_mut(&conv_id)
+        .unwrap()
+        .truncate(1);
+    let rt = run_studio_at(s, INSPECTOR_W, 600.0);
+    let picker = rect_of(&rt, "design-artifact-picker");
+    let pill = rect_of(&rt, "design-pick-landing");
+    assert!(picker[3] >= pill[3] && picker[3] < 2.0 * pill[3]);
+}
+
+#[test]
+fn design_picker_shows_two_rows_and_scrolls_to_keyboard_focus_at_both_scales() {
+    const PICKER: &str = "design-artifact-picker";
+    for font_size in [14.0, 28.0] {
+        let mut s = seeded_design_state(true);
+        s.app.font_size = font_size;
+        let k = build_kit_cached_for_state(&s);
+        let ring = k
+            .metrics
+            .focus_ring
+            .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(&k));
+        let margin = ring.width + ring.offset;
+        let mut rt = run_studio_at(s, 320.0, 600.0);
+        assert_no_horizontal_overflow(&rt, PICKER, "long artifact labels");
+        let picker = rect_of(&rt, PICKER);
+        let mut rows = Vec::new();
+        for id in ["landing", "pitch", "hero-a", "hero-b", "hero-c"] {
+            let rect = rect_of(&rt, &format!("design-pick-{id}"));
+            assert!(rect[3] >= k.caption().line_height, "{font_size}pt: {id} {rect:?}");
+            if rows.last() != Some(&rect[1]) {
+                rows.push(rect[1]);
+            }
+        }
+        let bottom = picker[1] + picker[3];
+        let pill_h = rect_of(&rt, "design-pick-landing")[3];
+        assert!(
+            rows.len() >= 3 && rows[1] + pill_h <= bottom + TOL && rows[2] >= bottom - TOL,
+            "{font_size}pt: expected 2 full rows in {picker:?}, got {rows:?} with height {pill_h}"
+        );
+        assert!(rt.scroll_max_f64(PICKER).unwrap().1 > 0.0);
+
+        let mut clock = 2.0;
+        assert!(t138_tab_until_focused(
+            &mut rt,
+            "design-pick-landing",
+            &mut clock
+        ));
+        for id in ["pitch", "hero-a", "hero-b", "hero-c"] {
+            a11y9_press_key(&mut rt, rune::Key::Tab, &mut clock);
+            let key = format!("design-pick-{id}");
+            assert_eq!(rt.presented_focus_key(), Some(key.as_str()));
+        }
+        for _ in 0..16 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+        let last = rect_of(&rt, "design-pick-hero-c");
+        assert!(rt.scroll_offset_f64(PICKER).unwrap().1 > 0.0);
+        assert!(
+            last[1] - margin >= picker[1] - TOL && last[1] + last[3] + margin <= bottom + TOL,
+            "{font_size}pt: picker {picker:?} clips the focused pill {last:?} or its ring"
+        );
+        assert!(t138_has_kit_focus_ring(&mut rt, clock, k.c.border_focus));
+        a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(rt.state.design.selected_artifact.as_deref(), Some("hero-c"));
+        assert_eq!(rt.presented_focus_key(), Some("design-pick-hero-c"));
+    }
+}
+
+#[test]
 fn design_studio_all_tabs_fit_420pt_pane_for_empty_and_seeded_states() {
     // 1. No active session
     {
@@ -694,6 +769,64 @@ fn t138_check_preview_caption_narrow_pane(width: f32) {
         .into_iter()
         .any(|e| !e.exiting && e.text.as_deref() == Some(CAPTION));
     assert!(found, "{label}: caption must render in narrow pane too");
+}
+
+#[test]
+fn design_starters_wait_for_a_successful_empty_response() {
+    use crate::worker::BackendEvent;
+
+    let mut st = seeded_design_state(false);
+    let conv_id = st.app.active_session.unwrap();
+    st.app.rooms.get_mut(&conv_id).unwrap().artifacts.clear();
+    st.design.artifacts_by_room.clear();
+    st.design.artifacts_loading = true;
+    let mut rt = run_studio_at(st, 320.0, 900.0);
+    let has = |rt: &Runtime<DesktopState>, key: &str| {
+        rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    };
+    assert!(has(&rt, "design-artifacts-spinner"));
+    assert!(!has(&rt, "design-starter-page"));
+    rt.update(|s, _| {
+        s.apply_backend_event(BackendEvent::DesignArtifactsFailed {
+            conv_id,
+            error: LONG_TOKEN.into(),
+        });
+    });
+    rt.frame(2.0);
+    assert!(has(&rt, "design-artifacts-error"));
+    assert!(!has(&rt, "design-starter-page"));
+    assert_fits_pane(&rt, PANE_KEY, "design list error");
+    a11y9_assert_button(&rt, "design-hdr-refresh", "Retry");
+    let mut clock = 2.0;
+    assert!(t138_tab_until_focused(&mut rt, "design-hdr-refresh", &mut clock));
+    a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+    assert!(rt.state.design.artifacts_loading && rt.state.design.artifacts_error.is_none());
+    rt.update(|s, _| {
+        s.apply_backend_event(BackendEvent::DesignArtifactsLoaded { conv_id, artifacts: vec![] });
+    });
+    rt.frame(clock + 0.5);
+    assert!(has(&rt, "design-starter-page"));
+}
+
+#[test]
+fn design_preview_reserves_the_bezel_and_contrasts_with_the_backdrop() {
+    let (mut st, _, key) = t138_seeded_preview_state();
+    let image = st.decoded_images.remove(&key).unwrap();
+    st.design.backdrop = crate::app_state::DesignBackdrop::Light;
+    st.design.preview_loading = true;
+    let mut rt = run_studio_at(st, 320.0, 1000.0);
+    let height = rect_of(&rt, "design-device-bezel")[3];
+    let surface = a11y9_find_el(&rt, "design-preview-loading").fill;
+    let heading = rt.elements().into_iter()
+        .find(|e| e.text.as_deref() == Some("Rendering Chromium preview…"))
+        .unwrap();
+    assert!(crate::theme_kit::contrast_ratio(heading.text_color.unwrap(), surface) >= 4.5);
+    rt.update(|s, _| {
+        s.design.preview_loading = false;
+        s.decoded_images.insert(key, image);
+    });
+    rt.frame(2.0);
+    assert!((rect_of(&rt, "design-device-bezel")[3] - height).abs() < TOL);
 }
 
 #[test]

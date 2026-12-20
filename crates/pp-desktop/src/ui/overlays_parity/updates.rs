@@ -491,7 +491,7 @@ fn push_app_only_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
         "Update Pi Pocket Desktop",
         Some("This app on this computer"),
         vec![check_now_btn(s, false, k, t)],
-        t,
+        k,
     );
     let body = col()
         .w_full()
@@ -572,7 +572,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         "Update Pi Pocket",
         Some(&subtitle),
         vec![check_btn],
-        t,
+        k,
     );
 
     let out_of_range = status.is_some_and(is_target_outside_supported_range);

@@ -15,7 +15,7 @@ use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{BADGE, KEYCAP, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
@@ -511,8 +511,8 @@ fn text_w(s: &str, style: TextStyle) -> f32 {
 }
 
 /// The width of a subagent or background chip that shows `count`.
-fn chip_w(count: u32) -> f32 {
-    12.0 + 10.0 + 3.0 + text_w(&count.to_string(), CHIP_FONT)
+fn chip_w(count: u32, k: &Kit) -> f32 {
+    12.0 + 10.0 + 3.0 + text_w(&count.to_string(), k.text(CHIP_FONT))
 }
 
 /// Which of a row's title-line items show (CB-01). The web drops only the time beside a state
@@ -708,7 +708,7 @@ fn render_family_pill(
         .child(
             text(kids.to_string())
                 .key(format!("sess-fam-count-{section_tag}-{sess_id}"))
-                .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                .font(k.text(TextStyle::new(10.5, 520.0).mono().lh(13.0)))
                 .color(pill_fg),
         );
     if inline {
@@ -882,7 +882,7 @@ pub(super) fn render_family_more_row(
         .hover_fill(t.card)
         .child(
             text(format!("+{count} more"))
-                .font(TextStyle::new(11.0, 450.0).mono().lh(14.0))
+                .font(k.text(KEYCAP))
                 .color(t.muted)
                 .truncate()
                 .fluid(),
@@ -1149,16 +1149,16 @@ pub(super) fn render_session_row(
                 + 13.5
                 + text_w(
                     &linked_count.to_string(),
-                    TextStyle::new(10.5, 520.0).mono().lh(13.0),
+                    k.text(TextStyle::new(10.5, 520.0).mono().lh(13.0)),
                 )
                 + if inline { 13.5 } else { 0.0 })
             .max(MIN_HIT),
         );
     }
     if s.alt_held {
-        right_items.push(16.0);
+        right_items.push((10.0 + text_w("9", k.text(BADGE.mono()))).max(16.0));
     } else if let Some(age) = age.as_deref().filter(|_| show_age) {
-        right_items.push(text_w(age, TextStyle::new(10.5, 450.0).mono().lh(13.0)));
+        right_items.push(text_w(age, k.text(TextStyle::new(10.5, 450.0).mono().lh(13.0))));
     }
     right_items.push(if show_unarchive {
         16.0 + text_w("Unarchive", k.ty.small_medium)
@@ -1187,9 +1187,9 @@ pub(super) fn render_session_row(
     let fork_count = if live > 0 { live } else { failed_agents };
     let [status_on, bg_on, fork_on] = side_fits(
         line_room,
-        status_word.map(|st| text_w(st.text, STATUS_FONT)),
-        (background > 0).then(|| chip_w(background)),
-        fork.then(|| chip_w(fork_count)),
+        status_word.map(|st| text_w(st.text, k.text(STATUS_FONT))),
+        (background > 0).then(|| chip_w(background, k)),
+        fork.then(|| chip_w(fork_count, k)),
     );
 
     // Title row
@@ -1258,7 +1258,7 @@ pub(super) fn render_session_row(
                 .help("Unsent draft")
                 .child(
                     text(draft_text)
-                        .font(TextStyle::new(9.5, 600.0).lh(12.0))
+                        .font(k.text(BADGE))
                         .color(t.brand)
                         .truncate()
                         .fluid(),
@@ -1285,7 +1285,7 @@ pub(super) fn render_session_row(
                 text(branch)
                     .key(format!("sess-branch-{section_tag}-{sess_id}"))
                     .font(k.ty.small)
-                    .color(t.faint)
+                    .color(t.muted)
                     .truncate()
                     .w(0.0)
                     .grow(1.0)
@@ -1305,7 +1305,7 @@ pub(super) fn render_session_row(
                 .help("Worktree released, read-only")
                 .child(
                     text("Released")
-                        .font(TextStyle::new(9.5, 560.0).lh(12.0))
+                        .font(k.text(BADGE))
                         .color(t.muted)
                         .truncate()
                         .fluid(),
@@ -1325,7 +1325,7 @@ pub(super) fn render_session_row(
                 .help("New chat messages")
                 .child(
                     text("New chat")
-                        .font(TextStyle::new(9.5, 580.0).lh(12.0))
+                        .font(k.text(BADGE))
                         .color(t.brand)
                         .truncate()
                         .fluid(),
@@ -1372,8 +1372,8 @@ pub(super) fn render_session_row(
                 .group_fill(t.card_raised)
                 .child(
                     text(tag)
-                        .font(TextStyle::new(9.5, 520.0).lh(12.0))
-                        .color(if active_tag { t.brand } else { t.faint })
+                        .font(k.text(BADGE))
+                        .color(if active_tag { t.brand } else { t.muted })
                         .truncate()
                         .fluid(),
                 );
@@ -1411,7 +1411,7 @@ pub(super) fn render_session_row(
         title_row = title_row.child(
             row()
                 .key(format!("sess-fork-{section_tag}-{sess_id}"))
-                .h(18.0)
+                .min_h(18.0)
                 .px(6.0)
                 .gap(3.0)
                 .items_center()
@@ -1422,7 +1422,7 @@ pub(super) fn render_session_row(
                 .child(
                     text(shown.to_string())
                         .key(format!("sess-fork-count-{section_tag}-{sess_id}"))
-                        .font(CHIP_FONT)
+                        .font(k.text(CHIP_FONT))
                         .color(fg),
                 ),
         );
@@ -1437,7 +1437,7 @@ pub(super) fn render_session_row(
         title_row = title_row.child(
             row()
                 .key(format!("sess-bg-{section_tag}-{sess_id}"))
-                .h(18.0)
+                .min_h(18.0)
                 .px(6.0)
                 .gap(3.0)
                 .items_center()
@@ -1448,7 +1448,7 @@ pub(super) fn render_session_row(
                 .child(
                     text(background.to_string())
                         .key(format!("sess-bg-count-{section_tag}-{sess_id}"))
-                        .font(CHIP_FONT)
+                        .font(k.text(CHIP_FONT))
                         .color(t.muted),
                 ),
         );
@@ -1470,7 +1470,7 @@ pub(super) fn render_session_row(
         title_row = title_row.child(
             text(st.text)
                 .key(format!("sess-status-{section_tag}-{sess_id}"))
-                .font(STATUS_FONT)
+                .font(k.text(STATUS_FONT))
                 .color(color),
         );
     }
@@ -1490,8 +1490,8 @@ pub(super) fn render_session_row(
         text_col = text_col.child(
             text(&step.text)
                 .key(format!("sess-step-{section_tag}-{sess_id}"))
-                .font(TextStyle::new(10.5, 440.0).mono().lh(13.0))
-                .color(t.faint)
+                .font(k.text(TextStyle::new(10.5, 440.0).mono().lh(13.0)))
+                .color(t.muted)
                 .truncate()
                 .shrink()
                 .min_w(0.0),
@@ -1551,7 +1551,7 @@ pub(super) fn render_session_row(
         right_cluster = right_cluster.child(
             el().key(format!("sess-alt-num-{section_tag}-{sess_id}"))
                 .min_w(16.0)
-                .h(16.0)
+                .min_h(16.0)
                 .px(4.0)
                 .center()
                 .radius(4.0)
@@ -1559,7 +1559,7 @@ pub(super) fn render_session_row(
                 .border(1.0, t.hair_strong)
                 .child(
                     text(num.to_string())
-                        .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                        .font(k.text(BADGE.mono()))
                         .color(t.text),
                 ),
         );
@@ -1567,8 +1567,8 @@ pub(super) fn render_session_row(
         right_cluster = right_cluster.child(
             text(age)
                 .key(format!("sess-age-{section_tag}-{sess_id}"))
-                .font(TextStyle::new(10.5, 450.0).mono().lh(13.0))
-                .color(t.faint),
+                .font(k.text(TextStyle::new(10.5, 450.0).mono().lh(13.0)))
+                .color(t.muted),
         );
     }
 
@@ -1768,6 +1768,7 @@ pub(super) fn render_session_row(
         .gap(5.0)
         .radius(8.0)
         .fill(base_fill)
+        .motion(crate::ui::motion::control())
         .border(1.0, border_col)
         .hover_fill(hover_fill)
         .hover_group()
@@ -1806,7 +1807,7 @@ pub(super) fn render_session_row(
                 .key(format!("sess-decline-{section_tag}-{sess_id}-{}", approval.id))
                 .grow(1.0)
                 .fluid()
-                .h(24.0)
+                .min_h(24.0)
                 .center()
                 .radius(t.r_row)
                 .fill(t.err_soft)
@@ -1845,7 +1846,7 @@ pub(super) fn render_session_row(
             ))
             .grow(1.0)
             .fluid()
-            .h(24.0)
+            .min_h(24.0)
             .center()
             .radius(t.r_row)
             .fill(t.card)
@@ -1879,7 +1880,7 @@ pub(super) fn render_session_row(
             .border(1.0, t.warn.alpha(0.32))
             .child(
                 text(summary)
-                    .font(TextStyle::new(11.0, 500.0).mono().lh(14.0))
+                    .font(k.text(KEYCAP))
                     .color(t.warn)
                     .truncate()
                     .shrink()
@@ -1942,7 +1943,7 @@ pub(super) fn render_session_row(
         if can_dismiss {
             let dismiss_visual = el()
                 .key(format!("sess-dismiss-{section_tag}-{sess_id}"))
-                .h(24.0)
+                .min_h(24.0)
                 .px(7.0)
                 .center()
                 .radius(t.r_row)
@@ -2793,6 +2794,42 @@ mod tests {
         *clock += 0.05;
         rt.frame(*clock);
         rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    }
+
+    #[test]
+    fn large_sidebar_shortcuts_grow_with_their_text() {
+        let mut st = make_selection_test_state(&[(824, "working")]);
+        st.app.font_size = 28.0;
+        st.alt_held = true;
+        let rt = run(st, (1280.0, 800.0));
+        let keycap = find_el(&rt, "sess-alt-num-working-824");
+        assert!(keycap.rect[3] >= 24.0, "{:?}", keycap.rect);
+    }
+
+    #[test]
+    fn active_session_metadata_contrasts_with_the_raised_row() {
+        let mut st = make_selection_test_state(&[(824, "working")]);
+        st.app.active_session = Some(824);
+        let session = &mut st.app.sessions[0];
+        session.worktree = Some(SessionWorktree {
+            path: None,
+            branch: "pocket/w-824".into(),
+            source: session.cwd.clone(),
+        });
+        session.step = Some(pp_protocol::types::SessionStep {
+            text: "Checking files".into(),
+            at: session.updated_at,
+            eta: None,
+        });
+        let rt = run(st, (1280.0, 800.0));
+        let fill = find_el(&rt, "sess-row-working-824").fill;
+        for part in ["branch", "step", "age"] {
+            let text = find_el(&rt, &format!("sess-{part}-working-824"));
+            assert!(
+                crate::theme_kit::contrast_ratio(text.text_color.unwrap(), fill) >= 4.5,
+                "{part}"
+            );
+        }
     }
 
     #[inline(never)]

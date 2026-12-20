@@ -124,7 +124,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
                 t.brand,
                 "Artifact Viewer",
                 None,
-                t,
+                k,
             ))
             .child(empty_state_box(
                 "No artifact selected",
@@ -294,7 +294,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         &viewer.title,
         Some(&format!("v{version} of {versions} · session #{conv_id}")),
         header_actions,
-        t,
+        k,
     )
     .key("artifact-viewer-header");
 

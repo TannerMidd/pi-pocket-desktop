@@ -261,41 +261,36 @@ fn render_compare_pane(
         .child(picker);
 
     let aid_render = art.id.clone();
+    let frame = col().w_full().min_w(0.0).h(300.0).fill(canvas_bg);
     let content = if let Some(img) = s.decoded_images.get(&cache_key) {
-        el().w_full().h(300.0).padding(8.0).fill(canvas_bg).child(
-            el().w_full()
-                .h_full()
-                .radius(t.r_row)
-                .border(1.0, t.hair_strong)
-                .pixels_fit(img.pixels(), SurfaceFit::Fit),
+        crate::ui::motion::loaded(
+            frame.key(format!("design-compare-img-{side_key}-{cache_key}")).padding(8.0).child(
+                el().w_full()
+                    .h_full()
+                    .radius(t.r_row)
+                    .border(1.0, t.hair_strong)
+                    .pixels_fit(img.pixels(), SurfaceFit::Fit),
+            ),
         )
     } else if s.design.preview_loading_keys.contains(&cache_key) {
-        col()
-            .w_full()
-            .min_w(0.0)
-            .h(240.0)
+        frame
             .padding(16.0)
             .center()
             .gap(6.0)
-            .fill(canvas_bg)
             .child(icons::svg(&icons::SPARKLE, 20.0, t.brand))
             .child(
                 text(format!("Rendering v{version}…"))
                     .font(k.ty.small_medium)
-                    .color(t.text)
+                    .color(t.ink_on(canvas_bg))
                     .w_full()
                     .align(Align::Center)
                     .flow(),
             )
     } else if let Some(err) = s.design.preview_errors_by_key.get(&cache_key) {
-        col()
-            .w_full()
-            .min_w(0.0)
-            .h(240.0)
+        frame
             .padding(16.0)
             .center()
             .gap(8.0)
-            .fill(canvas_bg)
             .child(
                 text(err)
                     .font(k.ty.small)
@@ -316,14 +311,10 @@ fn render_compare_pane(
                 },
             ))
     } else {
-        col()
-            .w_full()
-            .min_w(0.0)
-            .h(240.0)
+        frame
             .padding(16.0)
             .center()
             .gap(8.0)
-            .fill(canvas_bg)
             .child(small_action_btn(
                 format!("design-compare-render-{side_key}"),
                 &icons::EYE,

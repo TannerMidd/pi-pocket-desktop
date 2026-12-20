@@ -801,6 +801,8 @@ pub struct DesktopState {
     pub(crate) theme_ui: Box<crate::ui::overlays::appearance::ThemeUiState>,
     /// Kept-room update snapshots and hold state for Appearance's "Wait for updates" (P-055).
     pub(crate) session_hold: Box<SessionHoldState>,
+    /// Floating PiP window & Board mode runtime + persisted geometry state (`web/pip.js`).
+    pub(crate) pip_float: Box<PipFloatState>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -1213,6 +1215,7 @@ impl DesktopState {
             // ── end of appearance lane header ──
             theme_ui: Box::default(),
             session_hold: Box::default(),
+            pip_float: Box::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1435,6 +1438,10 @@ impl DesktopState {
         self.app.tool_calls = prefs.tool_calls;
         self.app.folded_lessons = prefs.folded_lessons;
         self.app.wait_for_updates = prefs.wait_for_updates;
+        self.app.pip_mode = prefs.pip_mode;
+        self.app.code_ligatures = prefs.code_ligatures;
+        self.pip_float.size = prefs.pip_floating_size;
+        self.pip_float.offset = prefs.pip_floating_offset;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -1707,6 +1714,10 @@ impl DesktopState {
             tool_calls: self.app.tool_calls,
             folded_lessons: self.app.folded_lessons,
             wait_for_updates: self.app.wait_for_updates,
+            pip_mode: self.app.pip_mode,
+            code_ligatures: self.app.code_ligatures,
+            pip_floating_size: self.pip_float.size,
+            pip_floating_offset: self.pip_float.offset,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1990,6 +2001,13 @@ impl DesktopState {
         self.composer_edit.replace_text("");
         self.pip_edit.clear();
         self.pip_quote = None;
+        self.pip_float.open = false;
+        self.pip_float.drag_origin = None;
+        self.pip_float.board_return_session = None;
+        self.pip_float.board_return_active = false;
+        self.pip_float.pending_board_open = false;
+        self.pip_float.focus_wanted = false;
+        self.pip_float.return_focus_wanted = false;
         self.notes_drafts.clear();
         self.notes_saving = None;
         self.view_cache.stale.clear();
@@ -2211,6 +2229,13 @@ impl DesktopState {
                     } else {
                         Some(normalized_peek_ids(ids))
                     };
+            }
+            AppAction::LoadChanges(id) => {
+                if let Some(room) = self.app.rooms.get_mut(id)
+                    && room.changes_error.take().is_some()
+                {
+                    self.bump_changes_ui();
+                }
             }
             AppAction::ViewFile { id, .. } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
@@ -2989,4 +3014,247 @@ pub(crate) const RAIL_PIN_IDS: &[&str] = &[
 
 fn is_rail_pin_id(id: &str) -> bool {
     RAIL_PIN_IDS.contains(&id)
+}
+
+/// Runtime + persisted geometry state for Floating PiP and Board mode (`web/pip.js`, `web/pip-window.js`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct PipFloatState {
+    /// Whether the floating corner/sheet PiP window is currently open over the workspace.
+    pub open: bool,
+    /// Remembered floating PiP `(width, height)` in points (persisted in `LocalPrefs`).
+    /// Never overwritten when a smaller viewport clamps the rendered size.
+    pub size: Option<(f32, f32)>,
+    /// Remembered drag offset `(dx, dy)` from the bottom-right corner anchor in points.
+    /// Clamped into the viewport at render time without clobbering the saved preference.
+    pub offset: Option<(f32, f32)>,
+    /// Live in-progress drag/resize origin `(width, height, dx, dy)` so cancelled drags restore.
+    pub drag_origin: Option<(f32, f32, f32, f32)>,
+    /// Session open before PiP Board took the main pane (`None` means Home).
+    pub board_return_session: Option<ConversationId>,
+    /// True when PiP Board was opened via PiP controls so closing restores `board_return_session`.
+    pub board_return_active: bool,
+    /// Waiting for server `PipUpdated`/`PipView` id so we can open PiP Board once it arrives.
+    pub pending_board_open: bool,
+    /// Request focus on PiP's composer input after floating PiP opens.
+    pub focus_wanted: bool,
+    /// Request focus return to the workspace composer after floating PiP closes.
+    pub return_focus_wanted: bool,
+}
+
+impl DesktopState {
+    /// PiP's conversation id, if known from `pip_status` or `pip_room`.
+    pub(crate) fn pip_conversation_id(&self) -> Option<ConversationId> {
+        self.app.pip_status.as_ref().map(|p| p.id).or_else(|| {
+            self.app
+                .pip_room
+                .as_ref()
+                .map(|r| r.header.id)
+                .filter(|&id| id > 0)
+        })
+    }
+
+    /// True when PiP's own conversation is open in the main session pane (Board / full view)
+    /// with no workspace board over it (`web/pip.js` `pipBoard`).
+    pub(crate) fn is_pip_board_open(&self) -> bool {
+        if self.workspace_board.is_some() {
+            return false;
+        }
+        let Some(active) = self.app.active_session else {
+            return false;
+        };
+        self.app
+            .rooms
+            .get(&active)
+            .is_some_and(|r| r.header.pip == Some(true))
+            || self.pip_conversation_id() == Some(active)
+    }
+
+    /// True when PiP is visible in any placement: floating window, docked inspector tab, or Board.
+    pub(crate) fn is_pip_shown(&self) -> bool {
+        self.pip_float.open
+            || self.app.inspector == pp_state::InspectorTab::Pip
+            || self.is_pip_board_open()
+    }
+
+    /// True when PiP's compact panel is open (either floating overlay or docked inspector tab).
+    pub(crate) fn is_pip_panel_open(&self) -> bool {
+        self.pip_float.open || self.app.inspector == pp_state::InspectorTab::Pip
+    }
+
+    /// Ensures `pip_id` exists in `self.app.rooms` marked `header.pip = Some(true)` and selects it
+    /// in the main session pane.
+    pub(crate) fn open_pip_conversation_in_main(&mut self, pip_id: ConversationId) {
+        if !self.app.rooms.contains_key(&pip_id) {
+            let mut room = self.app.pip_room.as_deref().cloned().unwrap_or_default();
+            room.header.id = pip_id;
+            if room.header.title.trim().is_empty() {
+                room.header.title = "PiP".to_string();
+            }
+            room.header.pip = Some(true);
+            self.app.rooms.insert(pip_id, room);
+        } else if let Some(room) = self.app.rooms.get_mut(&pip_id) {
+            room.header.pip = Some(true);
+        }
+        self.workspace_board = None;
+        self.select_session(pip_id);
+    }
+
+    /// Opens PiP as the floating overlay window over the workspace (`web/pip.js` `"floating"`).
+    pub(crate) fn open_pip_floating(&mut self) {
+        if self.app.launcher_open {
+            self.close_launcher(false);
+        }
+        // Never show PiP in both floating overlay and docked inspector at once.
+        if self.app.inspector == pp_state::InspectorTab::Pip {
+            self.app.inspector = pp_state::InspectorTab::None;
+        }
+        self.pip_float.pending_board_open = false;
+        self.pip_float.return_focus_wanted = false;
+        let was_open = self.pip_float.open;
+        self.pip_float.open = true;
+        self.pip_float.focus_wanted = true;
+        if !was_open {
+            self.dispatch(AppAction::TogglePip(true));
+        }
+    }
+
+    /// Opens PiP as a full conversation in the main session pane (`web/pip.js` `"board"`).
+    /// When `keep_modal` is true (switching modes from Appearance), keeps the open modal above it.
+    pub(crate) fn open_pip_board(&mut self, keep_modal: bool) {
+        if self.app.launcher_open {
+            self.close_launcher(false);
+        }
+        if !keep_modal {
+            self.app.active_modal = None;
+            self.overlay = None;
+        }
+        if !self.is_pip_board_open() {
+            self.pip_float.board_return_session = self.app.active_session;
+            self.pip_float.board_return_active = true;
+        }
+        let had_panel = self.pip_float.open || self.app.inspector == pp_state::InspectorTab::Pip;
+        self.pip_float.open = false;
+        self.pip_float.drag_origin = None;
+        if self.app.inspector == pp_state::InspectorTab::Pip {
+            self.app.inspector = pp_state::InspectorTab::None;
+        }
+        self.stop_pip_dictation_if_closed();
+        if let Some(pip_id) = self.pip_conversation_id() {
+            self.pip_float.pending_board_open = false;
+            if had_panel {
+                self.dispatch(AppAction::TogglePip(false));
+            }
+            self.open_pip_conversation_in_main(pip_id);
+        } else {
+            // Ask server to create/report PiP id; `sync_pip_after_server_event` finishes opening.
+            self.pip_float.pending_board_open = true;
+            self.dispatch(AppAction::TogglePip(true));
+        }
+    }
+
+    /// Opens PiP according to `Appearance → PiP` (`Floating` or `Board`).
+    pub(crate) fn open_pip(&mut self) {
+        match self.app.pip_mode {
+            pp_state::PipMode::Floating => self.open_pip_floating(),
+            pp_state::PipMode::Board => self.open_pip_board(false),
+        }
+    }
+
+    /// Closes PiP from whichever placement it currently occupies (floating, docked, or Board).
+    pub(crate) fn close_pip(&mut self) {
+        self.pip_float.pending_board_open = false;
+        self.pip_float.drag_origin = None;
+        self.pip_float.focus_wanted = false;
+
+        if self.is_pip_board_open() {
+            let return_to = self.pip_float.board_return_session.take();
+            let active_return = self.pip_float.board_return_active;
+            self.pip_float.board_return_active = false;
+            let cur = self.app.active_session;
+            if let Some(prev_id) = return_to
+                && Some(prev_id) != cur
+            {
+                self.select_session(prev_id);
+            } else if active_return || cur.is_some() {
+                self.close_workspace_board();
+                self.dispatch(AppAction::SwitchSession(None));
+            }
+        }
+
+        if self.pip_float.open {
+            self.pip_float.open = false;
+            self.pip_float.return_focus_wanted = true;
+            self.surface_pending.remove("__pip__:panel");
+            self.stop_pip_dictation_if_closed();
+            if self.app.inspector != pp_state::InspectorTab::Pip {
+                self.dispatch(AppAction::TogglePip(false));
+            }
+        }
+
+        if self.app.inspector == pp_state::InspectorTab::Pip {
+            self.open_inspector(pp_state::InspectorTab::Pip);
+        }
+    }
+
+    /// Toggles PiP open or closed according to `Appearance → PiP` (`Alt+A`, rail button, `/pip`).
+    pub(crate) fn toggle_pip(&mut self) {
+        if self.is_pip_shown() {
+            self.close_pip();
+        } else {
+            self.open_pip();
+        }
+    }
+
+    /// Moves an open floating PiP panel into the docked inspector tab (`InspectorTab::Pip`).
+    pub(crate) fn dock_pip_in_inspector(&mut self) {
+        self.pip_float.open = false;
+        self.pip_float.drag_origin = None;
+        self.pip_float.focus_wanted = false;
+        if self.app.inspector != pp_state::InspectorTab::Pip {
+            self.open_inspector(pp_state::InspectorTab::Pip);
+        }
+    }
+
+    /// Updates `Appearance → PiP` (`Floating` or `Board`) and moves an open PiP to the new place,
+    /// matching `web/pip.js:244-270`.
+    pub(crate) fn set_pip_mode(&mut self, mode: pp_state::PipMode) {
+        if self.app.pip_mode == mode {
+            return;
+        }
+        self.app.pip_mode = mode;
+        self.save_prefs();
+
+        match mode {
+            pp_state::PipMode::Board if self.pip_float.open => {
+                self.open_pip_board(true);
+            }
+            pp_state::PipMode::Floating if self.is_pip_board_open() => {
+                self.close_pip();
+                self.open_pip_floating();
+            }
+            _ => {}
+        }
+    }
+
+    /// Completes a pending Board open once the server reports PiP's id, and closes PiP if the
+    /// server disabled PiP in Extensions (`web/pip.js:225-282`).
+    pub(crate) fn sync_pip_after_server_event(&mut self, is_hello: bool) {
+        if is_hello && !self.app.demo_mode && !self.app.server_meta.pip {
+            if self.pip_float.open || self.is_pip_board_open() || self.pip_float.pending_board_open
+            {
+                self.close_pip();
+            }
+            return;
+        }
+        if self.pip_float.pending_board_open
+            && self.app.pip_mode == pp_state::PipMode::Board
+            && let Some(pip_id) = self.pip_conversation_id()
+        {
+            self.pip_float.pending_board_open = false;
+            self.open_pip_conversation_in_main(pip_id);
+            if !self.is_pip_panel_open() {
+                self.dispatch(AppAction::TogglePip(false));
+            }
+        }
+    }
 }

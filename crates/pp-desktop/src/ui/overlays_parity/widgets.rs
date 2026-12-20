@@ -1,14 +1,11 @@
 
 use pp_protocol::types::WorktreePreview;
-use rune::{
-    Color, Cursor, El, Icon, TextStyle, col,
-    el, row, text,
-};
-use rune_kit::{Kit, headless};
+use rune::{Color, El, Icon, col, el, row, text};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
+use crate::ui::{icons, modal, motion};
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
 
@@ -114,45 +111,14 @@ pub(super) fn empty_state_box(title: &str, subtitle: &str, k: &Kit, t: &PocketTo
 // Shared Parity Primitives
 // ===========================================================================
 
-pub(super) fn header_icon_badge(icon: &'static Icon, color: Color, t: &PocketTokens) -> El {
-    row()
-        .size(28.0, 28.0)
-        .center()
-        .radius(t.r_control)
-        .fill(t.well)
-        .border(1.0, t.hair)
-        .child(icons::svg(icon, 16.0, color))
-}
-
-pub(super) fn modal_close_button(key: &str, t: &PocketTokens) -> El {
-    // X-200: named keyboard button with kit focus ring (Tab stop, Return and Space), matching
-    // `sheet_button` (`ui/sheets_settings/widgets.rs`) without changing callers' `(key, t)` API.
-    let content = row()
-        .key(key)
-        .size(28.0, 28.0)
-        .center()
-        .radius(t.r_control)
-        .hover_fill(t.card_raised)
-        .help("Close")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .focus_ring(2.0, 2.0, t.focus_ring)
-        .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden());
-    headless::Button::new(content)
-        .label("Close")
-        .press_on_return(true)
-        .on_press(close_parity_overlay)
-        .build()
-}
-
 pub(super) fn parity_modal_header(
     icon: &'static Icon,
     icon_color: Color,
     title: &str,
     subtitle: Option<&str>,
-    t: &PocketTokens,
+    k: &Kit,
 ) -> El {
-    parity_modal_header_with_actions(icon, icon_color, title, subtitle, Vec::new(), t)
+    parity_modal_header_with_actions(icon, icon_color, title, subtitle, Vec::new(), k)
 }
 
 pub(super) fn parity_modal_header_with_actions(
@@ -161,42 +127,10 @@ pub(super) fn parity_modal_header_with_actions(
     title: &str,
     subtitle: Option<&str>,
     actions: Vec<El>,
-    t: &PocketTokens,
+    k: &Kit,
 ) -> El {
-    let mut title_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            text(title)
-                .font(TextStyle::new(15.0, 620.0).lh(19.0))
-                .color(t.text)
-                .truncate(),
-        );
-    if let Some(sub) = subtitle {
-        title_col = title_col.child(
-            text(sub)
-                .font(TextStyle::new(12.0, 420.0).lh(16.0))
-                .color(t.muted)
-                .truncate(),
-        );
-    }
-
-    let mut hdr = row()
-        .w_full()
-        .px(18.0)
-        .py(14.0)
-        .gap(10.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(header_icon_badge(icon, icon_color, t))
-        .child(title_col);
-
-    for act in actions {
-        hdr = hdr.child(act);
-    }
-
-    hdr.child(modal_close_button(&format!("modal-close-{title}"), t))
+    let close = modal::close_button(format!("modal-close-{title}"), "Close", k, close_parity_overlay);
+    modal::header(icon, icon_color, title, subtitle, actions, close, k)
 }
 
 pub(super) fn icon_primary_button(
@@ -214,6 +148,8 @@ pub(super) fn icon_primary_button(
         .radius(t.r_control)
         .fill(t.brand_fill)
         .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed)
+        .motion(motion::control())
         .child(icons::svg(icon, 13.0, t.brand_fill_ink).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
@@ -234,6 +170,8 @@ pub(super) fn trailing_icon_primary_button(
         .radius(t.r_control)
         .fill(t.brand_fill)
         .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed)
+        .motion(motion::control())
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
         .child(icons::svg(icon, 13.0, t.brand_fill_ink).a11y_hidden());
     sheet_button(body, label, false, k, on_press)
@@ -254,7 +192,9 @@ pub(super) fn icon_secondary_button(
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
-        .hover_fill(t.card_raised)
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .motion(motion::control())
         .child(icons::svg(icon, 13.0, t.muted).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
@@ -276,6 +216,8 @@ pub(super) fn icon_danger_button(
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.45))
         .hover_fill(t.err.alpha(0.22))
+        .press_fill(t.err.alpha(0.32))
+        .motion(motion::control())
         .child(icons::svg(icon, 13.0, t.err).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.err));
     sheet_button(body, label, false, k, on_press)
@@ -293,11 +235,11 @@ pub(super) fn kbd_hint(key_label: &str, desc: &str, k: &Kit, t: &PocketTokens) -
                 .border(1.0, t.hair)
                 .child(
                     text(key_label)
-                        .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
+                        .font(k.text(crate::theme_kit::BADGE.mono()))
                         .color(t.muted),
                 ),
         )
-        .child(text(desc).font(k.ty.small).color(t.faint))
+        .child(text(desc).font(k.ty.small).color(t.muted))
 }
 
 #[allow(clippy::too_many_arguments)]

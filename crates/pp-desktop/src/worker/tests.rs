@@ -149,6 +149,10 @@ async fn passive_commands_never_emit_action_error_while_user_actions_do() {
     )));
     assert!(captured.iter().any(|e| matches!(
         e,
+        BackendEvent::ChangesLoadFailed { conv_id: 77, error } if error == "Not found"
+    )));
+    assert!(captured.iter().any(|e| matches!(
+        e,
         BackendEvent::BrowserLoadFailed { conv_id: 77, error }
             if error == "The browser is off."
     )));
@@ -5640,6 +5644,215 @@ async fn subscription_usage_worker_load_refresh_and_error_events() {
         evs3.iter()
             .any(|e| matches!(e, BackendEvent::UsageRefreshFailed { .. })),
         "Failed RefreshUsage must emit UsageRefreshFailed, got {evs3:?}"
+    );
+
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn pocket_models_worker_local_classifier_and_hush_roundtrip() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_srv = fail_next.clone();
+
+    let server = tokio::spawn(async move {
+        for _ in 0..6 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let fail = fail_srv.load(std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if fail {
+                    (
+                        "503 Service Unavailable",
+                        r#"{"error":"Pulse Nano download temporarily unavailable."}"#,
+                    )
+                } else if first_line.starts_with("GET /api/classifier/local ") {
+                    (
+                        "200 OK",
+                        r#"{"spec":"local/pulse-nano","available":false,"runtimeAvailable":true,"state":"missing","detail":"Pulse Nano is not set up yet (installs local ONNX runtime + ~123 MB model on demand)."}"#,
+                    )
+                } else if first_line.starts_with("POST /api/classifier/local/setup ") {
+                    (
+                        "200 OK",
+                        r#"{"spec":"local/pulse-nano","available":false,"runtimeAvailable":true,"state":"downloading","detail":"Downloading backbone.int8.onnx (118.4 MB, 1/5)…"}"#,
+                    )
+                } else if first_line.starts_with("DELETE /api/classifier/local ") {
+                    (
+                        "200 OK",
+                        r#"{"spec":"local/pulse-nano","available":false,"runtimeAvailable":true,"state":"missing","detail":"Pulse Nano is not set up yet (installs local ONNX runtime + ~123 MB model on demand)."}"#,
+                    )
+                } else if first_line.starts_with("POST /api/x/hush/setup ") {
+                    (
+                        "200 OK",
+                        r#"{"state":"installing","detail":"Downloading the model: 31 of 74 MB…","model":"moonshine-base-int8","sizeMb":74,"latestVersion":"0.3.1","tier":"lite","tiers":[]}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":"not found"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    // 1) LoadLocalClassifier -> LocalClassifierLoaded (missing)
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        BackendCommand::LoadLocalClassifier,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs1: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::LocalClassifierLoaded(s)
+                if s.spec == "local/pulse-nano" && s.state == "missing" && s.runtime_available
+        )),
+        "LoadLocalClassifier must emit LocalClassifierLoaded, got {evs1:?}"
+    );
+
+    // 2) SetupLocalClassifier -> LocalClassifierLoaded (downloading with server step detail)
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        BackendCommand::SetupLocalClassifier,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs2: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::LocalClassifierLoaded(s)
+                if s.state == "downloading" && s.detail.contains("backbone.int8.onnx")
+        )),
+        "SetupLocalClassifier must emit LocalClassifierLoaded downloading, got {evs2:?}"
+    );
+
+    // 3) RemoveLocalClassifier -> LocalClassifierLoaded (missing)
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        3,
+        bg_map.clone(),
+        BackendCommand::RemoveLocalClassifier,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs3: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs3.iter().any(|e| matches!(
+            e,
+            BackendEvent::LocalClassifierLoaded(s) if s.state == "missing"
+        )),
+        "RemoveLocalClassifier must emit LocalClassifierLoaded missing, got {evs3:?}"
+    );
+
+    // 4) HushSetup -> HushStatusLoaded with real "31 of 74 MB" progress detail
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        4,
+        bg_map.clone(),
+        BackendCommand::HushSetup,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs4: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs4.iter().any(|e| matches!(
+            e,
+            BackendEvent::HushStatusLoaded(s)
+                if s.model.state == "installing" && s.model.detail.contains("31 of 74 MB")
+        )),
+        "HushSetup must emit HushStatusLoaded installing, got {evs4:?}"
+    );
+
+    // 5) Passive LoadLocalClassifier failure emits LocalClassifierFailed without ActionError
+    fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        5,
+        bg_map.clone(),
+        BackendCommand::LoadLocalClassifier,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs5: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs5.iter().any(|e| matches!(
+            e,
+            BackendEvent::LocalClassifierFailed { error }
+                if error.contains("Pulse Nano download temporarily unavailable.")
+                    && !error.contains("http://")
+        )),
+        "Failed LoadLocalClassifier must emit readable LocalClassifierFailed, got {evs5:?}"
+    );
+    assert!(
+        !evs5
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "Passive LoadLocalClassifier must not emit ActionError toast, got {evs5:?}"
+    );
+
+    // 6) Active SetupLocalClassifier failure emits LocalClassifierFailed + ActionError
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        6,
+        bg_map.clone(),
+        BackendCommand::SetupLocalClassifier,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs6: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs6.iter()
+            .any(|e| matches!(e, BackendEvent::LocalClassifierFailed { .. })),
+        "Failed SetupLocalClassifier must emit LocalClassifierFailed, got {evs6:?}"
+    );
+    assert!(
+        evs6.iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "Active SetupLocalClassifier failure must also emit ActionError, got {evs6:?}"
     );
 
     let _ = server.await;

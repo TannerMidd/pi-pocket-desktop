@@ -630,7 +630,7 @@ pub(crate) fn render_tool_card(
         .border(1.0, border_col)
         .clip_rounded(t.r_card);
     if animate_height {
-        card = card.growth(motion::tool_card_growth());
+        card = card.growth(motion::tool_card_growth_for(s));
     }
     card = card.child(header_line);
 
@@ -657,7 +657,7 @@ pub(crate) fn render_tool_card(
         body_slot = if is_running {
             body_slot.streaming(true)
         } else {
-            body_slot.fold_glide(motion::TOOL_BODY_SPRING)
+            body_slot.fold_glide(motion::tool_body_spring_for(s))
         };
         if is_open {
             body_slot = body_slot.child(
@@ -960,7 +960,7 @@ pub(crate) fn render_standalone_tool_result(
         )
         .clip_rounded(t.r_card);
     if animate_height {
-        card = card.growth(motion::tool_card_growth());
+        card = card.growth(motion::tool_card_growth_for(s));
     }
     card = card.child(header_btn.build());
 
@@ -1053,7 +1053,7 @@ pub(crate) fn render_standalone_tool_result(
                     .key(format!("{pane_key}-tr-{stable_id}-body-slot"))
                     .w_full()
                     .min_w(0.0)
-                    .fold_glide(motion::TOOL_BODY_SPRING)
+                    .fold_glide(motion::tool_body_spring_for(s))
                     .child(inner),
             );
         } else {
@@ -1066,7 +1066,7 @@ pub(crate) fn render_standalone_tool_result(
                 .w_full()
                 .min_w(0.0)
                 .h(0.0)
-                .fold_glide(motion::TOOL_BODY_SPRING),
+                .fold_glide(motion::tool_body_spring_for(s)),
         );
     }
 

@@ -149,7 +149,7 @@ fn render_pi_session_row(
 
     let path_import = item.path.clone();
     let import_btn = primary_icon_button(
-        &format!("pi-sess-import-{idx}"),
+        format!("pi-sess-import-{idx}"),
         &icons::ARROW_UP_RIGHT,
         13.0,
         "Import & Continue",

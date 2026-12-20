@@ -1,6 +1,6 @@
 use pp_state::{
-    ColumnWidth, Density, FoldedLessons, InspectorTab, MotionPref, QuoteStyle, ThinkingMode,
-    ToolCallsPref,
+    CodeLigaturesPref, ColumnWidth, Density, FoldedLessons, InspectorTab, MotionPref, PipMode,
+    QuoteStyle, ThinkingMode, ToolCallsPref,
 };
 use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::{Kit, headless};
@@ -122,10 +122,35 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
         ],
     ));
 
+    if s.app.server_meta.pip && server_feature_available(s, ServerFeature::AssistantMode) {
+        rows.push(keyed_segmented_setting_row(
+            "appearance-pip-mode",
+            "PiP",
+            Some("Corner window or full conversation view"),
+            k,
+            t,
+            PipMode::ALL.iter().copied().map(|mode| {
+                let active = s.app.pip_mode == mode;
+                let key = match mode {
+                    PipMode::Floating => "appearance-pip-floating",
+                    PipMode::Board => "appearance-pip-board",
+                };
+                (
+                    key,
+                    mode.label(),
+                    active,
+                    Box::new(move |st: &mut DesktopState| {
+                        st.set_pip_mode(mode);
+                    }) as Box<dyn Fn(&mut DesktopState)>,
+                )
+            }),
+        ));
+    }
+
     rows.push(keyed_segmented_setting_row(
         "appearance-motion",
         "Motion",
-        Some("Auto follows your system setting"),
+        Some("Auto follows your system setting; Fluid adds spring motion"),
         k,
         t,
         MotionPref::ALL.iter().copied().map(|mode| {
@@ -133,6 +158,7 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
             let key = match mode {
                 MotionPref::Auto => "appearance-motion-auto",
                 MotionPref::Full => "appearance-motion-full",
+                MotionPref::Fluid => "appearance-motion-fluid",
                 MotionPref::Reduced => "appearance-motion-reduced",
             };
             (
@@ -141,6 +167,31 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
                 active,
                 Box::new(move |st: &mut DesktopState| {
                     st.app.motion = mode;
+                    st.save_prefs();
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            )
+        }),
+    ));
+
+    rows.push(keyed_segmented_setting_row(
+        "appearance-code-ligatures",
+        "Code ligatures",
+        Some("Joined glyphs in code (=>, !=). Theme follows the active theme; off by default"),
+        k,
+        t,
+        CodeLigaturesPref::ALL.iter().copied().map(|mode| {
+            let active = s.app.code_ligatures == mode;
+            let key = match mode {
+                CodeLigaturesPref::Theme => "appearance-code-ligatures-theme",
+                CodeLigaturesPref::On => "appearance-code-ligatures-on",
+                CodeLigaturesPref::Off => "appearance-code-ligatures-off",
+            };
+            (
+                key,
+                mode.label(),
+                active,
+                Box::new(move |st: &mut DesktopState| {
+                    st.app.code_ligatures = mode;
                     st.save_prefs();
                 }) as Box<dyn Fn(&mut DesktopState)>,
             )
@@ -480,12 +531,11 @@ fn keyed_toggle_setting_row(
         .radius(t.r_pill)
         .fill(if on { t.brand_fill } else { t.well })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(if on { el().grow(1.0) } else { el() })
-        .child(el().size(14.0, 14.0).radius(t.r_pill).fill(if on {
-            t.brand_fill_ink
-        } else {
-            t.muted
-        }));
+        .child(
+            crate::ui::motion::switch_thumb(el(), on)
+                .radius(t.r_pill)
+                .fill(if on { t.brand_fill_ink } else { t.muted }),
+        );
 
     let mut content = row()
         .key(key)
@@ -1048,5 +1098,188 @@ mod a11y19_tests {
         assert_eq!(saved.tool_calls, ToolCallsPref::FoldWhenFinished);
         assert_eq!(saved.folded_lessons, FoldedLessons::Badge);
         assert!(saved.wait_for_updates);
+    }
+
+    #[test]
+    fn alpha7_appearance_pip_fluid_ligatures_and_composer_editor_audit_and_interactions() {
+        use pp_state::{CodeLigaturesPref, MotionPref, PipMode};
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.server_meta.pip = true;
+        st.app.active_modal = Some(ActiveModal::Appearance);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..3 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        assert_no_horizontal_overflow(&rt, "appearance-scroll", "alpha7 appearance scroll");
+
+        let controls = [
+            ("appearance-pip-floating", "Floating"),
+            ("appearance-pip-board", "Board"),
+            ("appearance-motion-fluid", "Fluid"),
+            ("appearance-code-ligatures-theme", "Theme"),
+            ("appearance-code-ligatures-on", "On"),
+            ("appearance-code-ligatures-off", "Off"),
+            ("appearance-composer-up-core-plan", "Move Plan earlier"),
+            ("appearance-composer-down-core-plan", "Move Plan later"),
+            (
+                "appearance-composer-toggle-core-plan",
+                "Plan in the message box",
+            ),
+        ];
+        for (key, prefix) in controls {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("alpha7: missing `{key}`"));
+            assert_eq!(el.role, "button", "alpha7: `{key}` must expose role button");
+            assert!(el.focusable, "alpha7: `{key}` must be focusable");
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "alpha7: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+                el.target[2],
+                el.target[3]
+            );
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert!(
+                name.starts_with(prefix),
+                "alpha7: `{key}` name {name:?} must start with {prefix:?}"
+            );
+            let bad: Vec<String> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| {
+                    i.key.as_deref() == Some(key)
+                        && matches!(
+                            i.rule,
+                            A11yAuditRule::UnnamedControl
+                                | A11yAuditRule::LabelInNameMismatch
+                                | A11yAuditRule::SmallTarget
+                                | A11yAuditRule::FocusRoleMismatch
+                                | A11yAuditRule::DuplicateSiblingName
+                        )
+                })
+                .map(|i| format!("{i:?}"))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "alpha7: `{key}` must have zero a11y audit issues, got {bad:#?}"
+            );
+        }
+
+        // Fixed item `core:model` must be listed without move arrows or hide toggle.
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting
+                    && e.key.as_deref() == Some("appearance-composer-row-core-model"))
+        );
+        assert!(!rt.elements().iter().any(
+            |e| !e.exiting && e.key.as_deref() == Some("appearance-composer-toggle-core-model")
+        ));
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("appearance-composer-reset")),
+            "Reset button must stay hidden before any composer customization"
+        );
+
+        let scroll_to = |rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64| {
+            let scroller = crate::text_flow::check::rect_of(rt, "appearance-scroll");
+            let cx = scroller[0] + scroller[2] * 0.5;
+            let cy = scroller[1] + scroller[3] * 0.5;
+            for _ in 0..50 {
+                let target = crate::text_flow::check::rect_of(rt, key);
+                if target[1] >= scroller[1] + 4.0
+                    && target[1] + target[3] <= scroller[1] + scroller[3] - 4.0
+                {
+                    break;
+                }
+                let dy = if target[1] < scroller[1] + 4.0 {
+                    180.0
+                } else {
+                    -180.0
+                };
+                rt.wheel(cx, cy, dy);
+                *clock += 0.25;
+                rt.frame(*clock);
+            }
+        };
+
+        // 1. Toggle PiP mode to Board.
+        scroll_to(&mut rt, "appearance-pip-board", &mut clock);
+        rt.click("appearance-pip-board");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.pip_mode, PipMode::Board);
+
+        // 2. Toggle Motion to Fluid.
+        scroll_to(&mut rt, "appearance-motion-fluid", &mut clock);
+        rt.click("appearance-motion-fluid");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.motion, MotionPref::Fluid);
+
+        // 3. Toggle Code ligatures to On.
+        scroll_to(&mut rt, "appearance-code-ligatures-on", &mut clock);
+        rt.click("appearance-code-ligatures-on");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.code_ligatures, CodeLigaturesPref::On);
+
+        // 4. Reorder & hide composer buttons, verify Reset appears and works.
+        scroll_to(&mut rt, "appearance-composer-up-core-plan", &mut clock);
+        rt.click("appearance-composer-up-core-plan");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.composer_order.first().map(String::as_str),
+            Some("core:plan"),
+            "moving Plan earlier must place it before Attach files"
+        );
+
+        scroll_to(
+            &mut rt,
+            "appearance-composer-toggle-core-history",
+            &mut clock,
+        );
+        rt.click("appearance-composer-toggle-core-history");
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(rt.state.app.composer_hidden.contains("core:history"));
+
+        let saved = rt.state.to_local_prefs();
+        assert_eq!(saved.pip_mode, PipMode::Board);
+        assert_eq!(saved.motion, MotionPref::Fluid);
+        assert_eq!(saved.code_ligatures, CodeLigaturesPref::On);
+        assert_eq!(
+            saved.composer_order.first().map(String::as_str),
+            Some("core:plan")
+        );
+        assert!(saved.composer_hidden.contains("core:history"));
+
+        // Reset restores default composer order & visibility.
+        scroll_to(&mut rt, "appearance-composer-reset", &mut clock);
+        rt.click("appearance-composer-reset");
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(rt.state.app.composer_order.is_empty());
+        assert!(rt.state.app.composer_hidden.is_empty());
     }
 }

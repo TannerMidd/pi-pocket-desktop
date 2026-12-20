@@ -18,7 +18,9 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::motion::loaded;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
 use super::widgets::{badge_pill, primary_icon_button, secondary_button, secondary_icon_button};
@@ -714,15 +716,21 @@ fn render_browser_live_stage(
 ) -> El {
     let frame_key = format!("browser:{cid}");
     let frame_meta = s.browser_frame_meta.get(&cid).copied();
-    let (frame_seq, frame_w, frame_h) = frame_meta
+    let (_, frame_w, frame_h) = frame_meta
         .or_else(|| {
             s.decoded_images
                 .get(&frame_key)
                 .and_then(|img| img.size())
                 .map(|[w, h]| (0, w.max(1), h.max(1)))
         })
-        .unwrap_or((0, 1280, 800));
+        .unwrap_or_else(|| match bstate.and_then(|b| b.preset.as_deref()) {
+            Some("mobile") => (0, 390, 844),
+            Some("tablet") => (0, 820, 1180),
+            _ => (0, 1280, 800),
+        });
     let is_open = bstate.is_some_and(|b| b.open);
+    let unavailable = bstate.is_some_and(|b| !b.available);
+    let pending = !unavailable && browser_error.is_none() && bstate.is_none_or(|b| b.open || b.loading);
 
     let meta_badge = if let Some((_seq, w, h)) = frame_meta {
         row()
@@ -736,10 +744,10 @@ fn render_browser_live_stage(
             .fluid()
             .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.ok))
             .child(text(format!("{w}×{h}")).font(k.ty.mono).color(t.ok).truncate())
-    } else if is_open {
+    } else if pending {
         badge_pill("Waiting…", t.warn, t.warn_soft, k, t)
     } else {
-        badge_pill("1280×800 · Offline", t.muted, t.card_raised, k, t)
+        badge_pill("Offline", t.muted, t.card_raised, k, t)
     };
 
     let cx = (frame_w / 2) as i32;
@@ -827,10 +835,22 @@ fn render_browser_live_stage(
         .child(stage_title)
         .child(stage_actions);
 
+    let aspect = frame_w.max(1) as f32 / frame_h.max(1) as f32;
+    let container = col()
+        .key("browser-stage-scroll")
+        .w_full()
+        .min_h(0.0)
+        .radius(10.0)
+        .fill(t.desk)
+        .border(1.0, t.hair_strong)
+        .clip_rounded(10.0);
+    let container = if s.browser_fit {
+        container.max_h(440.0).scroll(ScrollSpec::default())
+    } else {
+        container.h(300.0).scroll_xy()
+    };
     let viewport_box = if let Some(img) = s.decoded_images.get(&frame_key) {
-        let _ = frame_seq;
         let base = if s.browser_fit {
-            let aspect = frame_w.max(1) as f32 / frame_h.max(1) as f32;
             el().key("browser-live-frame")
                 .w_full()
                 .aspect_ratio(aspect)
@@ -998,42 +1018,31 @@ fn render_browser_live_stage(
             true
         });
 
-        let container = col()
-            .key("browser-stage-scroll")
-            .w_full()
-            .min_h(0.0)
-            .radius(10.0)
-            .fill(t.desk)
-            .border(1.0, t.hair_strong)
-            .clip_rounded(10.0);
-        if s.browser_fit {
-            container
-                .max_h(440.0)
-                .scroll(ScrollSpec::default())
-                .child(interactive_stage)
-        } else {
-            container
-                .h(300.0)
-                .scroll_xy()
-                .child(interactive_stage)
-        }
+        // Keep the entrance on the stable stage key, never on a frame sequence number.
+        container.child(loaded(interactive_stage))
     } else {
-        col()
-            .key("browser-live-placeholder")
-            .w_full()
-            .h(220.0)
-            .padding(16.0)
-            .gap(10.0)
+        let placeholder = col().key("browser-live-placeholder").w_full();
+        let placeholder = if s.browser_fit {
+            placeholder.aspect_ratio(aspect).max_h(440.0)
+        } else {
+            placeholder.h_full()
+        };
+        let placeholder = placeholder
+            .padding(12.0)
+            .gap(8.0)
             .center()
-            .radius(10.0)
-            .fill(t.desk)
-            .border(1.0, t.hair_strong)
-            .child(icons::svg(&icons::GLOBE, 22.0, t.faint))
+            .child(if pending {
+                working_mark(WorkingKind::Spinner, 16.0, t.brand, "browser-spinner", t)
+            } else {
+                icons::svg(&icons::GLOBE, 22.0, t.muted)
+            })
             .child(
-                text(if let Some(err) = browser_error {
-                    err
-                } else if is_open {
-                    "Waiting for live JPEG frame…"
+                text(if browser_error.is_some() {
+                    "Reconnect to the server browser."
+                } else if unavailable {
+                    "Browser unavailable"
+                } else if pending {
+                    "Waiting for the first frame…"
                 } else {
                     "Start the server browser to view and click live frames"
                 })
@@ -1042,7 +1051,9 @@ fn render_browser_live_stage(
                 .wrap()
                 .wrap_anywhere(),
             )
-            .child(if is_open {
+            .child(if unavailable || (pending && !is_open) {
+                el()
+            } else if is_open {
                 secondary_icon_button(
                     "browser-retry-stream",
                     &icons::RELOAD,
@@ -1071,7 +1082,8 @@ fn render_browser_live_stage(
                         st.send_command(BackendCommand::StartBrowserFrames { conv_id: cid });
                     },
                 )
-            })
+            });
+        container.child(placeholder)
     };
 
     // Quick text-type & key forwarding bar
@@ -1215,7 +1227,7 @@ fn render_browser_status_banner(
             .items_center()
             .justify_between()
             .child(
-                text("Browser session not loaded")
+                text("Loading browser session…")
                     .font(k.ty.small)
                     .color(t.muted)
                     .grow(1.0)
@@ -1264,7 +1276,9 @@ fn render_browser_status_banner(
         .fill(t.well);
 
     let title_str = if b.title.trim().is_empty() {
-        if b.open {
+        if b.loading && !b.open {
+            "Opening browser…"
+        } else if b.open {
             "Untitled page"
         } else {
             "Browser closed"
@@ -1545,6 +1559,32 @@ mod b213c_tests {
         rt.elements()
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn browser_reserves_the_frame_and_does_not_fade_replacements() {
+        let (mut rt, _rx) = build_browser_runtime(460.0, None, None);
+        assert!(find_el(&rt, "browser-spinner").is_some());
+        let height = rect_of(&rt, "browser-stage-scroll")[3];
+        for seq in 1..=2 {
+            rt.update(|s, _| {
+                s.apply_backend_event(BackendEvent::BrowserFrame {
+                    conv_id: 101,
+                    seq,
+                    width: 1280,
+                    height: 800,
+                    jpeg: make_solid_png(16, 10),
+                });
+                let _ = s.decoded_images["browser:101"].wait();
+            });
+            rt.frame(seq as f64);
+            assert!(find_el(&rt, "browser-spinner").is_none());
+            assert!((rect_of(&rt, "browser-stage-scroll")[3] - height).abs() <= 1.0);
+            if seq == 2 {
+                assert!(find_el(&rt, "browser-live-frame").unwrap().opacity > 0.99);
+            }
+            rt.frame(seq as f64 + 0.5);
+        }
     }
 
     #[test]
@@ -2669,7 +2709,7 @@ mod t143_tests {
                 .focused
         );
 
-        // Option+A ("å") must bubble out of the browser stage and switch inspector to PiP.
+        // Option+A ("å") must bubble out of the browser stage and open PiP.
         rt.key_with(
             KeyEvent {
                 key: Key::Text("å".into()),
@@ -2679,9 +2719,8 @@ mod t143_tests {
             Some('a'),
         );
         rt.frame(1.6);
-        assert_eq!(
-            rt.state.app.inspector,
-            InspectorTab::Pip,
+        assert!(
+            rt.state.is_pip_shown() && rt.state.pip_float.open,
             "X-344: macOS Option+A from focused browser stage must bubble and open PiP"
         );
     }

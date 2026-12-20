@@ -279,7 +279,7 @@ pub(crate) fn render_pending_shells_rows(
             .border(1.0, mix(t.hair, t.brand, 0.45))
             .clip_rounded(t.r_card);
         if animate_height {
-            card = card.growth(motion::tool_card_growth());
+            card = card.growth(motion::tool_card_growth_for(s));
         }
         card = card.child(hdr);
 

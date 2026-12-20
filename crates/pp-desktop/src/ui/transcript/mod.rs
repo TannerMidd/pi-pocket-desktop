@@ -456,7 +456,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                     s.app.server_meta.reactions.len(),
                     artifacts_sig,
                     theme_key,
-                    motion::is_reduced(s),
+                    motion::motion_mode_key(s),
                     s.app.tool_calls,
                 ),
                 outside_sig,
@@ -810,7 +810,7 @@ fn render_transcript_segments_col(
         scroll_ratio,
         s.app.tool_calls,
     );
-    let reduced_motion = motion::is_reduced(s);
+    let motion_mode = motion::motion_mode_key(s);
     let context_anchor = earlier_anchor(room);
     let first_id = room.order.first().copied();
     let first_is_boundary = first_id
@@ -920,7 +920,7 @@ fn render_transcript_segments_col(
                     is_collab,
                     theme_key,
                     arrival,
-                    reduced_motion,
+                    motion_mode,
                 ),
             );
             seg_col = push_seg(
@@ -1057,7 +1057,7 @@ fn render_transcript_segments_col(
                         user_sig,
                         theme_key,
                         arrival,
-                        reduced_motion,
+                        motion_mode,
                         s.app.tool_calls,
                         stay_open_shell,
                     ),
@@ -1177,7 +1177,7 @@ fn render_transcript_segments_col(
                         subagents_len,
                         theme_key,
                         arrival,
-                        reduced_motion,
+                        motion_mode,
                     ),
                 );
                 let slice = blocks.get(range.clone()).unwrap_or(&[]);
@@ -1325,7 +1325,7 @@ fn render_transcript_segments_col(
                             theme_key,
                             group_second,
                             group_arrival,
-                            reduced_motion,
+                            motion_mode,
                             s.app.tool_calls,
                             stay_open_group,
                             visible_item_count,
@@ -2201,7 +2201,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                 .child(
                     text("Ask a question, describe a change, type / for slash commands, or !cmd to run a shell command.")
                         .font(k.ty.ui)
-                        .color(t.faint)
+                        .color(t.muted)
                         .wrap(),
                 ),
         )
@@ -3176,6 +3176,18 @@ mod tests {
         room.history_entries = history;
         room.entries_rev = room.entries_rev.wrapping_add(1);
         st
+    }
+
+    #[test]
+    fn empty_transcript_instructions_contrast_with_the_card() {
+        let rt = run(t77_clean_room(vec![], vec![]), (1280.0, 800.0));
+        let elements = rt.elements();
+        let hint = elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref().is_some_and(|s| s.starts_with("Ask a question,")))
+            .expect("empty transcript instructions");
+        let card = &elements[hint.parent.unwrap()];
+        assert!(crate::theme_kit::contrast_ratio(hint.text_color.unwrap(), card.fill) >= 4.5);
     }
 
     #[test]

@@ -76,21 +76,21 @@ fn pending_when(item: &InboxItem, busy: bool) -> &'static str {
 
 fn open_pip_full_view(st: &mut DesktopState, pip_id: ConversationId) {
     clear_pip_ui(st);
-    if !st.app.rooms.contains_key(&pip_id) {
-        let mut room = st.app.pip_room.as_deref().cloned().unwrap_or_default();
-        room.header.id = pip_id;
-        if room.header.title.trim().is_empty() {
-            room.header.title = "PiP".to_string();
-        }
-        room.header.pip = Some(true);
-        st.app.rooms.insert(pip_id, room);
-    } else if let Some(room) = st.app.rooms.get_mut(&pip_id) {
-        room.header.pip = Some(true);
+    if !st.is_pip_board_open() {
+        st.pip_float.board_return_session = st.app.active_session;
+        st.pip_float.board_return_active = true;
     }
+    let was_floating = st.pip_float.open;
+    st.pip_float.open = false;
+    st.pip_float.drag_origin = None;
+    st.pip_float.focus_wanted = false;
     if st.app.inspector == InspectorTab::Pip {
         st.open_inspector(InspectorTab::Pip);
+    } else if was_floating {
+        st.stop_pip_dictation_if_closed();
+        st.dispatch(AppAction::TogglePip(false));
     }
-    st.select_session(pip_id);
+    st.open_pip_conversation_in_main(pip_id);
 }
 
 fn resolve_pip_thinking_levels(s: &DesktopState, pip_room: Option<&RoomState>) -> Option<Vec<String>> {
@@ -238,10 +238,10 @@ fn render_pip_model_bar(
     let unavailable = agent.is_some_and(|a| a.model.is_some() && !a.available);
 
     let a11y_label = match (thinking, unavailable) {
-        (Some(lvl), false) => format!("PiP model: {model_label}, thinking {lvl}"),
-        (None, true) => format!("PiP model: {model_label}, unavailable"),
-        (Some(lvl), true) => format!("PiP model: {model_label}, thinking {lvl}, unavailable"),
-        (None, false) => format!("PiP model: {model_label}"),
+        (Some(lvl), false) => format!("{model_label} {lvl}, PiP model"),
+        (None, true) => format!("{model_label} unavailable, PiP model"),
+        (Some(lvl), true) => format!("{model_label} unavailable, PiP model, thinking {lvl}"),
+        (None, false) => format!("{model_label}, PiP model"),
     };
 
     let mut chip_body = row()
@@ -676,7 +676,317 @@ fn render_pip_waiting_strip(
     strip
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipSurface {
+    Docked,
+    Floating { narrow: bool },
+}
+
+/// Resolved floating PiP geometry for the current viewport (`web/style.css` `.pip-panel` & `web/pip-window.js`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FloatingPipLayout {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub min_w: f32,
+    pub max_w: f32,
+    pub min_h: f32,
+    pub max_h: f32,
+    pub base_left: f32,
+    pub base_top: f32,
+    pub min_left: f32,
+    pub max_left: f32,
+    pub min_top: f32,
+    pub max_top: f32,
+    pub narrow: bool,
+}
+
+const PIP_NARROW_BREAKPOINT: f32 = 700.0;
+const PIP_NARROW_MIN_H: f32 = 420.0;
+const PIP_DEFAULT_W: f32 = 420.0;
+const PIP_DEFAULT_H: f32 = 560.0;
+const PIP_MIN_W: f32 = 340.0;
+const PIP_MAX_W: f32 = 800.0;
+const PIP_MIN_H: f32 = 320.0;
+const PIP_MAX_H: f32 = 900.0;
+const PIP_EDGE_MARGIN: f32 = 16.0;
+
+/// Computes the clamped floating PiP rectangle inside `(window_w, window_h)` without modifying
+/// saved preferences (`web/pip-window.js`: a smaller viewport never overwrites the preference).
+pub(crate) fn compute_floating_pip_rect(
+    window_w: f32,
+    window_h: f32,
+    top_inset: f32,
+    saved_size: Option<(f32, f32)>,
+    saved_offset: Option<(f32, f32)>,
+) -> FloatingPipLayout {
+    let top_inset = top_inset.max(0.0);
+    if window_w < PIP_NARROW_BREAKPOINT || window_h < PIP_NARROW_MIN_H {
+        let width = (window_w - 16.0).max(240.0).min(window_w.max(240.0));
+        let avail_h = (window_h - top_inset - 24.0).max(200.0);
+        let height = avail_h.min(620.0);
+        let left = ((window_w - width) * 0.5).max(8.0);
+        let top = (window_h - height - 8.0).max(top_inset + 8.0);
+        return FloatingPipLayout {
+            left: left.round(),
+            top: top.round(),
+            width: width.round(),
+            height: height.round(),
+            min_w: width.round(),
+            max_w: width.round(),
+            min_h: height.round(),
+            max_h: height.round(),
+            base_left: left.round(),
+            base_top: top.round(),
+            min_left: left.round(),
+            max_left: left.round(),
+            min_top: top.round(),
+            max_top: top.round(),
+            narrow: true,
+        };
+    }
+
+    let avail_w = (window_w - 2.0 * PIP_EDGE_MARGIN).max(240.0);
+    let avail_h = (window_h - top_inset - 2.0 * PIP_EDGE_MARGIN).max(240.0);
+    let max_w = PIP_MAX_W.min(avail_w);
+    let max_h = PIP_MAX_H.min(avail_h);
+    let min_w = PIP_MIN_W.min(max_w);
+    let min_h = PIP_MIN_H.min(max_h);
+
+    let width = saved_size
+        .map_or(PIP_DEFAULT_W, |(w, _)| w)
+        .clamp(min_w, max_w)
+        .round();
+    let height = saved_size
+        .map_or(PIP_DEFAULT_H.min(avail_h), |(_, h)| h)
+        .clamp(min_h, max_h)
+        .round();
+
+    let min_left = PIP_EDGE_MARGIN;
+    let max_left = (window_w - PIP_EDGE_MARGIN - width).max(min_left);
+    let min_top = top_inset + PIP_EDGE_MARGIN;
+    let max_top = (window_h - PIP_EDGE_MARGIN - height).max(min_top);
+
+    let base_left = max_left;
+    let base_top = max_top;
+    let (dx, dy) = saved_offset.unwrap_or((0.0, 0.0));
+    let left = (base_left + dx).clamp(min_left, max_left).round();
+    let top = (base_top + dy).clamp(min_top, max_top).round();
+
+    FloatingPipLayout {
+        left,
+        top,
+        width,
+        height,
+        min_w,
+        max_w,
+        min_h,
+        max_h,
+        base_left,
+        base_top,
+        min_left,
+        max_left,
+        min_top,
+        max_top,
+        narrow: false,
+    }
+}
+
+/// Renders the floating PiP corner window (or narrow-viewport bottom sheet with scrim) over the
+/// workspace (`web/pip.js` `PipHost` / `PipPanel`, `web/pip-window.js`).
+pub fn render_floating_pip_overlay(
+    s: &DesktopState,
+    k: &Kit,
+    window_w: f32,
+    window_h: f32,
+    top_inset: f32,
+) -> Vec<El> {
+    let t = k.ext::<PocketTokens>();
+    let layout = compute_floating_pip_rect(
+        window_w,
+        window_h,
+        top_inset,
+        s.pip_float.size,
+        s.pip_float.offset,
+    );
+    let mut out = Vec::with_capacity(2);
+
+    if layout.narrow {
+        out.push(crate::ui::motion::backdrop(
+            el().key("pip-float-scrim")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(t.desk.alpha(0.55))
+                .a11y_hidden(),
+        ));
+    }
+
+    let body = render_pip_panel(
+        s,
+        k,
+        PipSurface::Floating {
+            narrow: layout.narrow,
+        },
+        Some(layout),
+    );
+
+    let mut panel = col()
+        .key("pip-floating-panel")
+        .role("dialog")
+        .label("PiP, your assistant")
+        .absolute(layout.left, layout.top)
+        .w(layout.width)
+        .h(layout.height)
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(t.panel)
+        .radius(t.r_window)
+        .border(1.0, t.hair_strong)
+        .shadow(
+            14.0,
+            36.0,
+            Color::BLACK.alpha(if t.is_light { 0.18 } else { 0.48 }),
+        )
+        .clip_rounded(t.r_window)
+        .transition(crate::ui::transcript::motion::floating_pip_transition(s))
+        .child(body);
+
+    if layout.narrow {
+        panel = panel.modal(true, |st: &mut DesktopState| st.close_pip());
+    } else {
+        // Resize handles on left edge, top edge, and top-left corner (`web/pip-window.js`).
+        let left_handle = el()
+            .key("pip-float-resize-left")
+            .pin(Some(14.0), None, Some(0.0), Some(0.0))
+            .w(6.0)
+            .cursor(Cursor::ResizeEw)
+            .a11y_hidden()
+            .on_drag(move |st: &mut DesktopState, drag, tx| {
+                tx.instant();
+                apply_pip_resize_drag(st, drag.phase, drag.cancelled, -drag.dx, 0.0, layout);
+            });
+        let top_handle = el()
+            .key("pip-float-resize-top")
+            .pin(Some(0.0), Some(0.0), None, Some(14.0))
+            .h(6.0)
+            .cursor(Cursor::ResizeNs)
+            .a11y_hidden()
+            .on_drag(move |st: &mut DesktopState, drag, tx| {
+                tx.instant();
+                apply_pip_resize_drag(st, drag.phase, drag.cancelled, 0.0, -drag.dy, layout);
+            });
+        let corner_handle = el()
+            .key("pip-float-resize-corner")
+            .pin(Some(0.0), None, None, Some(0.0))
+            .size(14.0, 14.0)
+            .cursor(Cursor::ResizeNwse)
+            .a11y_hidden()
+            .on_drag(move |st: &mut DesktopState, drag, tx| {
+                tx.instant();
+                apply_pip_resize_drag(st, drag.phase, drag.cancelled, -drag.dx, -drag.dy, layout);
+            });
+        panel = panel
+            .child(left_handle)
+            .child(top_handle)
+            .child(corner_handle);
+    }
+
+    out.push(panel);
+    out
+}
+
+fn apply_pip_resize_drag(
+    st: &mut DesktopState,
+    phase: rune::Phase,
+    cancelled: bool,
+    dw: f32,
+    dh: f32,
+    layout: FloatingPipLayout,
+) {
+    match phase {
+        rune::Phase::Down => {
+            let (ox, oy) = st.pip_float.offset.unwrap_or((0.0, 0.0));
+            st.pip_float.drag_origin = Some((layout.width, layout.height, ox, oy));
+        }
+        rune::Phase::Move => {
+            if let Some((sw, sh, _, _)) = st.pip_float.drag_origin {
+                let nw = (sw + dw).clamp(layout.min_w, layout.max_w).round();
+                let nh = (sh + dh).clamp(layout.min_h, layout.max_h).round();
+                st.pip_float.size = Some((nw, nh));
+            }
+        }
+        rune::Phase::Up => {
+            if let Some((sw, sh, ox, oy)) = st.pip_float.drag_origin.take() {
+                if cancelled {
+                    st.pip_float.size = Some((sw, sh));
+                    st.pip_float.offset = Some((ox, oy));
+                } else {
+                    let nw = (sw + dw).clamp(layout.min_w, layout.max_w).round();
+                    let nh = (sh + dh).clamp(layout.min_h, layout.max_h).round();
+                    st.pip_float.size = Some((nw, nh));
+                    st.save_prefs();
+                }
+            }
+        }
+    }
+}
+
+fn apply_pip_move_drag(
+    st: &mut DesktopState,
+    phase: rune::Phase,
+    cancelled: bool,
+    dx: f32,
+    dy: f32,
+    layout: FloatingPipLayout,
+) {
+    match phase {
+        rune::Phase::Down => {
+            let cur_ox = layout.left - layout.base_left;
+            let cur_oy = layout.top - layout.base_top;
+            st.pip_float.drag_origin = Some((layout.width, layout.height, cur_ox, cur_oy));
+        }
+        rune::Phase::Move => {
+            if let Some((_, _, ox, oy)) = st.pip_float.drag_origin {
+                let next_left = (layout.base_left + ox + dx).clamp(layout.min_left, layout.max_left);
+                let next_top = (layout.base_top + oy + dy).clamp(layout.min_top, layout.max_top);
+                st.pip_float.offset = Some((
+                    (next_left - layout.base_left).round(),
+                    (next_top - layout.base_top).round(),
+                ));
+            }
+        }
+        rune::Phase::Up => {
+            if let Some((_, _, ox, oy)) = st.pip_float.drag_origin.take() {
+                if cancelled {
+                    st.pip_float.offset = Some((ox, oy));
+                } else {
+                    let next_left =
+                        (layout.base_left + ox + dx).clamp(layout.min_left, layout.max_left);
+                    let next_top =
+                        (layout.base_top + oy + dy).clamp(layout.min_top, layout.max_top);
+                    st.pip_float.offset = Some((
+                        (next_left - layout.base_left).round(),
+                        (next_top - layout.base_top).round(),
+                    ));
+                    st.save_prefs();
+                }
+            }
+        }
+    }
+}
+
 pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
+    render_pip_panel(s, k, PipSurface::Docked, None)
+}
+
+fn render_pip_panel(
+    s: &DesktopState,
+    k: &Kit,
+    surface: PipSurface,
+    float_layout: Option<FloatingPipLayout>,
+) -> El {
     let t = k.ext::<PocketTokens>();
     let status = s.app.pip_status.as_ref();
     let pip_room = s.app.pip_room.as_deref();
@@ -702,16 +1012,12 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         (t.faint, "Offline", t.muted, t.card_raised)
     };
 
-    let mut status_bar = row()
-        .key("pip-status-bar")
-        .w_full()
+    let mut title_grip = row()
+        .key("pip-header-title")
+        .grow(1.0)
         .min_w(0.0)
-        .px(8.0)
-        .py(7.0)
         .gap(5.0)
         .items_center()
-        .fill(t.card)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(icons::svg(&icons::PIP, 14.5, dot_color).a11y_hidden())
         .child(
             text("PiP")
@@ -722,6 +1028,30 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
                 .truncate(),
         )
         .child(badge_pill(state_label, state_fg, state_bg, k, &t));
+
+    if let Some(layout) = float_layout
+        && !layout.narrow
+    {
+        title_grip = title_grip
+            .cursor(Cursor::Grab)
+            .help("Drag to move PiP")
+            .on_drag(move |st: &mut DesktopState, drag, tx| {
+                tx.instant();
+                apply_pip_move_drag(st, drag.phase, drag.cancelled, drag.dx, drag.dy, layout);
+            });
+    }
+
+    let mut status_bar = row()
+        .key("pip-status-bar")
+        .w_full()
+        .min_w(0.0)
+        .px(8.0)
+        .py(7.0)
+        .gap(5.0)
+        .items_center()
+        .fill(t.card)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(title_grip);
 
     if let Some(id) = pip_id {
         if pip_busy {
@@ -803,6 +1133,56 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         ));
     }
 
+    match surface {
+        PipSurface::Docked => {
+            status_bar = status_bar.child(pip_header_icon_btn(
+                "pip-float-btn",
+                &icons::TILES,
+                13.0,
+                "Float PiP",
+                "Pop PiP out as a floating window",
+                false,
+                false,
+                k,
+                &t,
+                |st| {
+                    st.open_pip_floating();
+                },
+            ));
+        }
+        PipSurface::Floating { .. } => {
+            status_bar = status_bar
+                .child(pip_header_icon_btn(
+                    "pip-dock-btn",
+                    &icons::SPLIT,
+                    13.0,
+                    "Dock PiP in inspector",
+                    "Dock PiP in inspector",
+                    false,
+                    false,
+                    k,
+                    &t,
+                    |st| {
+                        st.dock_pip_in_inspector();
+                    },
+                ))
+                .child(pip_header_icon_btn(
+                    "pip-close-btn",
+                    &icons::CLOSE,
+                    13.5,
+                    "Close PiP",
+                    "Close PiP (Esc)",
+                    false,
+                    false,
+                    k,
+                    &t,
+                    |st| {
+                        st.close_pip();
+                    },
+                ));
+        }
+    }
+
     let model_open = pip_flag(s, KEY_MODEL_OPEN);
     let confirm_fresh = pip_flag(s, KEY_CONFIRM_FRESH);
     let model_disabled = pip_busy || pip_compacting;
@@ -872,7 +1252,7 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
+        .scroll(ScrollSpec::stick_bottom())
         .child(feed_inner)
         .pocket_scroll_bar(k);
 
@@ -900,14 +1280,21 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
     } else {
         "Ask PiP anything…"
     };
-    let pip_input = TextInput::new(&s.pip_edit)
+    let mut pip_input_builder = TextInput::new(&s.pip_edit)
         .placeholder(pip_placeholder)
         .width(None)
         .on_edit(|st: &mut DesktopState| &mut st.pip_edit)
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
             submit_pip_prompt(st);
-        })
-        .build(k);
+        });
+    if matches!(surface, PipSurface::Floating { narrow: false })
+        && s.app.active_modal.is_none()
+        && s.overlay.is_none()
+        && !s.app.launcher_open
+    {
+        pip_input_builder = pip_input_builder.autofocus();
+    }
+    let pip_input = pip_input_builder.build(k);
 
     let ask_btn = primary_icon_btn("pip-ask-btn", &icons::SEND, 13.0, "Ask PiP", k, &t, |st| {
         submit_pip_prompt(st);
@@ -1432,7 +1819,12 @@ mod tests {
 
     use crate::app_state::DesktopState;
     use crate::text_flow::check::assert_no_horizontal_overflow;
-    use crate::worker::BackendCommand;
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    use super::{
+        PIP_DEFAULT_H, PIP_DEFAULT_W, PIP_EDGE_MARGIN, apply_pip_move_drag, apply_pip_resize_drag,
+        compute_floating_pip_rect,
+    };
 
     const PIP_ID: u64 = 77;
     const SESSION_ID: u64 = 101;
@@ -1584,6 +1976,77 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn pip_follows_streaming_text_only_while_pinned() {
+        const FEED: &str = "pip-feed-scroll";
+        for floating in [false, true] {
+            let (mut st, _rx) = pip_state();
+            if floating {
+                st.app.inspector = InspectorTab::None;
+                st.open_pip_floating();
+            }
+            let room = st.app.pip_room.as_mut().unwrap();
+            for id in 3..30 {
+                room.order.push(id);
+                room.entries.insert(id, ClientEntry::User {
+                    id,
+                    text: format!("Question {id}"),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: None,
+                    presentation: None,
+                });
+            }
+            let mut rt = run(st, VIEW);
+            let offset = |rt: &Runtime<DesktopState>| rt.scroll_offset_f64(FEED).unwrap().1;
+            let max = |rt: &Runtime<DesktopState>| rt.scroll_max_f64(FEED).unwrap().1;
+            let initial = max(&rt);
+            assert!(initial > 100.0 && (offset(&rt) - initial).abs() < 1.0);
+            let stream = |s: &mut DesktopState, lines| {
+                s.app.pip_room.as_mut().unwrap().live_blocks = vec![ClientBlock::Text {
+                    text: "A longer reply.\n\n".repeat(lines),
+                }];
+            };
+            rt.update(|s, _| stream(s, 6));
+            settle(&mut rt, 2.0);
+            let grown = max(&rt);
+            assert!(grown > initial && (offset(&rt) - grown).abs() < 1.0);
+
+            rt.update(|_, tx| {
+                tx.release_stick_bottom(FEED);
+                tx.scroll_to_instant(FEED, 0.0, 60.0);
+            });
+            settle(&mut rt, 2.5);
+            rt.update(|s, _| stream(s, 12));
+            settle(&mut rt, 3.0);
+            assert!(max(&rt) > grown);
+            assert!((offset(&rt) - 60.0).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn narrow_pip_scrim_uses_the_dialog_fade_unless_motion_is_reduced() {
+        for reduced in [false, true] {
+            let (mut st, _rx) = pip_state();
+            st.app.inspector = InspectorTab::None;
+            st.app.motion = pp_state::MotionPref::Auto;
+            let mut rt = run(st, (600.0, 720.0));
+            rt.set_system_reduced_motion(reduced);
+            rt.update(|s, tx| {
+                s.open_pip_floating();
+                tx.animated();
+            });
+            rt.frame(0.0);
+            let opacity = |rt: &Runtime<DesktopState>| rt.presented("pip-float-scrim").unwrap().1;
+            assert_eq!(opacity(&rt) > 0.99, reduced);
+            rt.frame(0.17);
+            assert_eq!(opacity(&rt), 1.0);
+            rt.frame(0.6);
+            assert_eq!(rt.next_wake(), None);
+        }
     }
 
     #[test]
@@ -2526,5 +2989,344 @@ mod tests {
         assert!(has_key(&rt, "pending-att-remove-1"));
     }
 
+    #[test]
+    fn alpha7_floating_pip_geometry_clamps_small_viewport_without_overwriting_saved() {
+        let wide = compute_floating_pip_rect(1280.0, 800.0, 0.0, None, None);
+        assert!(!wide.narrow);
+        assert_eq!(wide.width, PIP_DEFAULT_W);
+        assert_eq!(wide.height, PIP_DEFAULT_H);
+        assert_eq!(wide.left, 1280.0 - PIP_EDGE_MARGIN - PIP_DEFAULT_W);
+        assert_eq!(wide.top, 800.0 - PIP_EDGE_MARGIN - PIP_DEFAULT_H);
+
+        // Saved size + drag offset respected on wide viewport.
+        let custom = compute_floating_pip_rect(
+            1440.0,
+            900.0,
+            28.0,
+            Some((620.0, 680.0)),
+            Some((-120.0, -40.0)),
+        );
+        assert!(!custom.narrow);
+        assert_eq!(custom.width, 620.0);
+        assert_eq!(custom.height, 680.0);
+        assert_eq!(custom.left, custom.base_left - 120.0);
+        assert_eq!(custom.top, custom.base_top - 40.0);
+        assert!(custom.top >= 28.0 + PIP_EDGE_MARGIN);
+
+        // Oversized saved dimensions & out-of-bounds offset clamp strictly inside a smaller window.
+        let compact = compute_floating_pip_rect(
+            760.0,
+            520.0,
+            28.0,
+            Some((780.0, 800.0)),
+            Some((-2000.0, -2000.0)),
+        );
+        assert!(!compact.narrow);
+        assert!(compact.width <= 760.0 - 2.0 * PIP_EDGE_MARGIN);
+        assert!(compact.height <= 520.0 - 28.0 - 2.0 * PIP_EDGE_MARGIN);
+        assert_eq!(compact.left, PIP_EDGE_MARGIN);
+        assert_eq!(compact.top, 28.0 + PIP_EDGE_MARGIN);
+
+        // Narrow viewport (< 700 pt) switches to bottom-anchored sheet.
+        let narrow = compute_floating_pip_rect(
+            600.0,
+            720.0,
+            0.0,
+            Some((620.0, 680.0)),
+            Some((-100.0, -80.0)),
+        );
+        assert!(narrow.narrow);
+        assert!(narrow.width <= 600.0 - 16.0);
+        assert!(narrow.left >= 8.0);
+        assert!(narrow.top + narrow.height <= 720.0);
+
+        // Short viewport (< 420 pt) also uses narrow bottom sheet layout.
+        let short = compute_floating_pip_rect(1280.0, 380.0, 0.0, None, None);
+        assert!(short.narrow);
+        assert!(short.top + short.height <= 380.0);
+    }
+
+    #[test]
+    fn alpha7_floating_pip_open_drag_resize_close_dock_and_a11y() {
+        let (mut st, mut rx) = pip_state();
+        st.app.inspector = InspectorTab::None;
+        st.app.pip_mode = pp_state::PipMode::Floating;
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        settle(&mut rt, 0.25);
+        drain(&mut rx);
+
+        // Open floating PiP via toggle_pip (same path as Alt+A, rail button, /pip).
+        rt.update(|s, _| s.toggle_pip());
+        settle(&mut rt, 1.0);
+        assert!(rt.state.pip_float.open);
+        assert!(rt.state.is_pip_shown());
+        assert_eq!(rt.state.app.inspector, InspectorTab::None);
+        assert!(has_key(&rt, "pip-floating-panel"));
+        assert!(!has_key(&rt, "pip-float-scrim"), "wide floating PiP has no modal scrim");
+        assert!(has_key(&rt, "pip-dock-btn"));
+        assert!(has_key(&rt, "pip-close-btn"));
+        assert!(has_key(&rt, "pip-float-resize-left"));
+        assert!(has_key(&rt, "pip-float-resize-top"));
+        assert!(has_key(&rt, "pip-float-resize-corner"));
+
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::TogglePip(true)))),
+            "opening floating PiP must dispatch TogglePip(true): {cmds:?}"
+        );
+
+        // Verify dialog role, label, no horizontal overflow, and zero a11y audit issues on PiP controls.
+        let dialog = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("pip-floating-panel"))
+            .expect("floating PiP panel element");
+        assert_eq!(dialog.role, "dialog");
+        assert_eq!(dialog.label.as_deref(), Some("PiP, your assistant"));
+        assert_no_horizontal_overflow(&rt, "pip-floating-panel", "floating PiP panel");
+        let pip_a11y: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("pip-"))
+            })
+            .collect();
+        assert!(
+            pip_a11y.is_empty(),
+            "floating PiP must have zero a11y audit issues, got {pip_a11y:#?}"
+        );
+
+        // Exercise resize + move drag helpers (including cancelled drag restoring origin) and persistence.
+        let layout = compute_floating_pip_rect(1280.0, 800.0, 0.0, None, None);
+        rt.update(|s, _| {
+            apply_pip_resize_drag(s, rune::Phase::Down, false, 0.0, 0.0, layout);
+            apply_pip_resize_drag(s, rune::Phase::Move, false, 120.0, 80.0, layout);
+            apply_pip_resize_drag(s, rune::Phase::Up, false, 120.0, 80.0, layout);
+        });
+        assert_eq!(
+            rt.state.pip_float.size,
+            Some((PIP_DEFAULT_W + 120.0, PIP_DEFAULT_H + 80.0))
+        );
+        // Cancelled resize restores prior size.
+        let layout2 = compute_floating_pip_rect(1280.0, 800.0, 0.0, rt.state.pip_float.size, None);
+        rt.update(|s, _| {
+            apply_pip_resize_drag(s, rune::Phase::Down, false, 0.0, 0.0, layout2);
+            apply_pip_resize_drag(s, rune::Phase::Move, false, -100.0, -50.0, layout2);
+            apply_pip_resize_drag(s, rune::Phase::Up, true, -100.0, -50.0, layout2);
+        });
+        assert_eq!(
+            rt.state.pip_float.size,
+            Some((PIP_DEFAULT_W + 120.0, PIP_DEFAULT_H + 80.0))
+        );
+
+        // Move drag updates offset and persists into LocalPrefs.
+        rt.update(|s, _| {
+            apply_pip_move_drag(s, rune::Phase::Down, false, 0.0, 0.0, layout2);
+            apply_pip_move_drag(s, rune::Phase::Move, false, -60.0, -30.0, layout2);
+            apply_pip_move_drag(s, rune::Phase::Up, false, -60.0, -30.0, layout2);
+        });
+        assert_eq!(rt.state.pip_float.offset, Some((-60.0, -30.0)));
+        let saved = rt.state.to_local_prefs();
+        assert_eq!(
+            saved.pip_floating_size,
+            Some((PIP_DEFAULT_W + 120.0, PIP_DEFAULT_H + 80.0))
+        );
+        assert_eq!(saved.pip_floating_offset, Some((-60.0, -30.0)));
+
+        // Dock into inspector -> closes floating overlay and opens InspectorTab::Pip.
+        rt.click("pip-dock-btn");
+        settle(&mut rt, 1.8);
+        assert!(!rt.state.pip_float.open);
+        assert_eq!(rt.state.app.inspector, InspectorTab::Pip);
+        assert!(!has_key(&rt, "pip-floating-panel"));
+        assert!(has_key(&rt, "pip-float-btn"));
+
+        // Float back out from docked inspector -> closes InspectorTab::Pip and opens floating panel.
+        rt.click("pip-float-btn");
+        settle(&mut rt, 2.5);
+        assert!(rt.state.pip_float.open);
+        assert_eq!(rt.state.app.inspector, InspectorTab::None);
+        assert!(has_key(&rt, "pip-floating-panel"));
+
+        // Close button closes floating PiP and sends TogglePip(false).
+        drain(&mut rx);
+        rt.click("pip-close-btn");
+        settle(&mut rt, 3.2);
+        assert!(!rt.state.pip_float.open);
+        assert!(!rt.state.is_pip_shown());
+        assert!(!has_key(&rt, "pip-floating-panel"));
+        assert!(rt.state.pip_float.return_focus_wanted);
+        let close_cmds = drain(&mut rx);
+        assert!(
+            close_cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::TogglePip(false)))),
+            "closing floating PiP must dispatch TogglePip(false): {close_cmds:?}"
+        );
+    }
+
+    #[test]
+    fn alpha7_floating_pip_narrow_viewport_scrim_and_reduced_motion_zero_wakes() {
+        let (mut st, _rx) = pip_state();
+        st.app.inspector = InspectorTab::None;
+        st.app.motion = pp_state::MotionPref::Reduced;
+        st.pip_float.size = Some((640.0, 700.0));
+        st.open_pip_floating();
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (600.0, 720.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(
+            rt.next_wake().is_none(),
+            "Reduced motion floating PiP must land immediately with zero wakes"
+        );
+        assert!(has_key(&rt, "pip-float-scrim"));
+        assert!(has_key(&rt, "pip-floating-panel"));
+        assert_no_horizontal_overflow(&rt, "pip-floating-panel", "narrow floating PiP sheet");
+        assert_eq!(
+            rt.state.pip_float.size,
+            Some((640.0, 700.0)),
+            "narrow viewport clamping must never overwrite remembered floating PiP size"
+        );
+
+        let pip_a11y: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("pip-"))
+            })
+            .collect();
+        assert!(
+            pip_a11y.is_empty(),
+            "narrow floating PiP must have zero a11y audit issues, got {pip_a11y:#?}"
+        );
+
+        // Clicking the exposed backdrop scrim above the bottom sheet closes narrow floating PiP.
+        let panel_rect = crate::text_flow::check::rect_of(&rt, "pip-floating-panel");
+        assert!(
+            panel_rect[1] > 24.0,
+            "narrow bottom sheet must leave visible scrim above it, got top={}",
+            panel_rect[1]
+        );
+        rt.pointer_down(300.0, panel_rect[1] * 0.5);
+        rt.pointer_up(300.0, panel_rect[1] * 0.5);
+        rt.frame(0.05);
+        assert!(!rt.state.pip_float.open);
+        assert!(!has_key(&rt, "pip-floating-panel"));
+    }
+
+    #[test]
+    fn alpha7_pip_board_mode_open_return_pending_id_and_live_mode_switch() {
+        let (mut st, mut rx) = pip_state();
+        st.app.inspector = InspectorTab::None;
+        st.app.active_session = Some(101);
+        st.app.pip_mode = pp_state::PipMode::Board;
+        drain(&mut rx);
+
+        // 1. Opening PiP in Board mode opens PiP's conversation in the main pane and remembers 101.
+        st.toggle_pip();
+        assert!(st.is_pip_board_open());
+        assert_eq!(st.app.active_session, Some(PIP_ID));
+        assert!(!st.pip_float.open);
+
+        // 2. Closing PiP in Board mode returns to the prior session (101).
+        st.toggle_pip();
+        assert!(!st.is_pip_board_open());
+        assert_eq!(st.app.active_session, Some(101));
+
+        // 3. Pending PiP id: when pip_status and pip_room are not known yet, Board mode asks the
+        // server via TogglePip(true) and completes opening as soon as PipUpdated arrives.
+        st.app.pip_status = None;
+        st.app.pip_room = None;
+        st.app.rooms.remove(&PIP_ID);
+        drain(&mut rx);
+        st.open_pip();
+        assert!(st.pip_float.pending_board_open);
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::TogglePip(true))))
+        );
+        st.apply_backend_event(BackendEvent::Server(pp_protocol::types::ServerEvent::PipUpdated(
+            Some(PipStatus {
+                id: PIP_ID,
+                busy: false,
+                ended_at: None,
+            }),
+        )));
+        assert!(!st.pip_float.pending_board_open);
+        assert!(st.is_pip_board_open());
+        assert_eq!(st.app.active_session, Some(PIP_ID));
+
+        // 4. Live mode switch from Appearance: Board -> Floating closes Board (restoring 101) and
+        // opens the floating PiP window.
+        st.app.active_modal = Some(pp_state::ActiveModal::Appearance);
+        st.set_pip_mode(pp_state::PipMode::Floating);
+        assert_eq!(st.app.pip_mode, pp_state::PipMode::Floating);
+        assert!(st.pip_float.open);
+        assert!(!st.is_pip_board_open());
+        assert_eq!(st.app.active_session, Some(101));
+
+        // 5. Live mode switch Floating -> Board moves floating PiP into Board while keeping the
+        // Appearance modal open (`web/pip.js` `openBoard(true)`).
+        st.set_pip_mode(pp_state::PipMode::Board);
+        assert_eq!(st.app.pip_mode, pp_state::PipMode::Board);
+        assert!(!st.pip_float.open);
+        assert!(st.is_pip_board_open());
+        assert_eq!(st.app.active_session, Some(PIP_ID));
+        assert_eq!(
+            st.app.active_modal,
+            Some(pp_state::ActiveModal::Appearance),
+            "switching Floating -> Board from Appearance must keep the Appearance modal open"
+        );
+
+        // 6. Topbar Close PiP (`×`) button renders while PiP Board is open, passes a11y, and
+        // closes Board back to the prior session (`web/app.js` `core:pip-close`).
+        st.app.active_modal = None;
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        settle(&mut rt, 0.5);
+        let close_key = format!("topbar-pip-close-{PIP_ID}");
+        assert!(
+            has_key(&rt, &close_key),
+            "PiP Board topbar must render Close PiP button `{close_key}`"
+        );
+        let close_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(close_key.as_str()))
+            .expect("topbar Close PiP element");
+        assert_eq!(close_el.role, "button");
+        assert_eq!(
+            close_el
+                .accessible_name
+                .as_deref()
+                .or(close_el.label.as_deref()),
+            Some("Close PiP")
+        );
+        rt.click(&close_key);
+        settle(&mut rt, 1.2);
+        assert!(!rt.state.is_pip_board_open());
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(101),
+            "clicking topbar Close PiP must restore the previous session"
+        );
+    }
 }
 

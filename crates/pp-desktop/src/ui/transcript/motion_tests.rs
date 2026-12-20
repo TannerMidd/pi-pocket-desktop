@@ -2234,3 +2234,89 @@ fn transcript_motion_pending_shells_follow_tool_calls_pref() {
         "OnlyWhenFinished finished shell must appear in its folded state"
     );
 }
+
+/// Alpha.7: Fluid spring motion uses Rune springs with gentle 2 % overshoot (`damping 0.78`),
+/// animates even when OS reduced motion is active (`web/theme.js` `motionLevel() === "fluid"`),
+/// settles cleanly with ZERO idle wakes, and Reduced motion still lands immediately with zero wakes.
+#[test]
+fn alpha7_fluid_spring_motion_animates_with_overshoot_and_zero_idle_wakes() {
+    use super::motion;
+
+    // 1. Verify Fluid spring parameters match web damping 0.78 (bounce = 1 - 0.78 = 0.22).
+    const {
+        assert!(crate::ui::motion::FLUID_SPRING.bounce > 0.0);
+        assert!(motion::FLUID_TOOL_BODY_SPRING.bounce > 0.0);
+    }
+    assert!(
+        (crate::ui::motion::FLUID_SPRING.bounce - 0.22).abs() < 1e-4,
+        "FLUID_SPRING must carry web damping 0.78 (~2% overshoot), got {:?}",
+        crate::ui::motion::FLUID_SPRING
+    );
+    assert_eq!(
+        motion::TOOL_BODY_SPRING.bounce,
+        0.0,
+        "Full/Auto TOOL_BODY_SPRING must remain critically damped"
+    );
+
+    // 2. Fluid animates even when OS reduced motion is ON, and reaches zero idle wakes once settled.
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    st.app.motion = MotionPref::Fluid;
+    assert!(motion::is_fluid(&st));
+    assert!(!motion::is_reduced(&st));
+    assert_eq!(motion::motion_mode_key(&st), 2);
+    assert_eq!(
+        motion::tool_body_spring_for(&st),
+        motion::FLUID_TOOL_BODY_SPRING
+    );
+
+    let mut rt = Runtime::new(
+        st,
+        crate::ui::render_root,
+        (1280.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.0);
+    rt.frame(DT_60HZ);
+
+    // Fluid should have active motion wakes right after opening the session.
+    assert!(
+        rt.next_wake().is_some(),
+        "MotionPref::Fluid must animate session entrance even when OS reduced motion is ON"
+    );
+
+    // Advance past the finite Fluid sequence duration + max stagger (~0.46s + 5 * 0.024s = 0.58s).
+    for _ in 0..80 {
+        rt.frame(DT_60HZ);
+    }
+    assert!(
+        rt.next_wake().is_none(),
+        "MotionPref::Fluid must arm ZERO idle wakes once its finite sequences settle"
+    );
+
+    // 3. Switching to Reduced motion keeps everything still with zero wakes on fresh open.
+    let mut st_red = DesktopState::new_with_demo(None, None, true);
+    st_red.apply_scene("chat");
+    st_red.app.motion = MotionPref::Reduced;
+    assert!(!motion::is_fluid(&st_red));
+    assert!(motion::is_reduced(&st_red));
+    assert_eq!(motion::motion_mode_key(&st_red), 0);
+    assert_eq!(
+        motion::tool_body_spring_for(&st_red),
+        motion::TOOL_BODY_SPRING
+    );
+
+    let mut rt_red = Runtime::new(
+        st_red,
+        crate::ui::render_root,
+        (1280.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt_red.frame(0.0);
+    rt_red.frame(DT_60HZ);
+    assert!(
+        rt_red.next_wake().is_none(),
+        "MotionPref::Reduced must still land immediately with zero wakes"
+    );
+}

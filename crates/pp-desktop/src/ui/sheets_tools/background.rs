@@ -454,7 +454,7 @@ impl DesktopState {
         }
 
         // Auto-select the first task if none is selected (or the selected one disappeared).
-        let (selected_tid, selected_attempt, selected_live, has_output) = {
+        let (selected_tid, selected_attempt, selected_live, has_output, any_live) = {
             let room = self.app.rooms.get_mut(&cid).expect("active room exists");
             let valid = room
                 .selected_bg_task
@@ -473,7 +473,7 @@ impl DesktopState {
                 .filter(|s| !s.is_empty());
             let live = selected.is_some_and(is_live_task);
             let has_out = room.selected_bg_output.is_some();
-            (tid, attempt, live, has_out)
+            (tid, attempt, live, has_out, room.background.iter().any(is_live_task))
         };
 
         if let Some(tid) = selected_tid {
@@ -536,20 +536,19 @@ impl DesktopState {
             }
         }
 
-        // 2. Task list refresh (every 3 s while open, matching web LIST_EVERY_MS).
-        match self.background_ui.last_list_poll_secs {
-            None => {
-                self.background_ui.last_list_poll_secs = Some(now);
+        // Session updates announce new tasks. An idle list needs no timer of its own.
+        let reported_live = self.app.session_by_id(cid).and_then(|s| s.background).unwrap_or(0);
+        if any_live || reported_live > 0 {
+            let last = self.background_ui.last_list_poll_secs.get_or_insert(now);
+            if now - *last + POLL_CLOCK_EPS >= LIST_POLL_INTERVAL_SECS {
+                *last = now;
                 schedule(now + LIST_POLL_INTERVAL_SECS);
-            }
-            Some(last) if now - last + POLL_CLOCK_EPS >= LIST_POLL_INTERVAL_SECS => {
-                self.background_ui.last_list_poll_secs = Some(now);
                 self.dispatch(AppAction::LoadBackground(cid));
-                schedule(now + LIST_POLL_INTERVAL_SECS);
+            } else {
+                schedule(*last + LIST_POLL_INTERVAL_SECS);
             }
-            Some(last) => {
-                schedule(last + LIST_POLL_INTERVAL_SECS);
-            }
+        } else {
+            self.background_ui.last_list_poll_secs = None;
         }
 
         // 3. Job status refresh (every 3 s while the Job status disclosure is open).
@@ -1663,6 +1662,31 @@ mod tests {
             "skipped note must report '4096 bytes skipped'"
         );
         assert_no_horizontal_overflow(&rt, "bg-modal-card", "b228b_skipped_note");
+    }
+
+    #[test]
+    fn idle_background_list_sleeps_until_the_session_reports_work() {
+        let (mut st, mut rx) = make_bg_state();
+        let cid = st.app.active_session.unwrap();
+        let room = st.app.rooms.get_mut(&cid).unwrap();
+        room.background.remove(0);
+        room.selected_bg_task = Some(2);
+        st.app.sessions.iter_mut().find(|s| s.id == cid).unwrap().background = None;
+        let mut rt = Runtime::new(st, |_, _| rune::el(), (240.0, 160.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|st, tx| { st.tick_background_poll(1.0, tx); });
+        rt.frame(0.0);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(rt.next_wake(), None);
+
+        rt.update(|st, tx| {
+            st.app.sessions.iter_mut().find(|s| s.id == cid).unwrap().background = Some(1);
+            st.tick_background_poll(2.0, tx);
+        });
+        rt.frame(0.0);
+        assert!(rt.next_wake().is_some());
+        rt.update(|st, tx| { st.tick_background_poll(5.0, tx); });
+        assert!(matches!(rx.try_recv(), Ok(BackendCommand::App(AppAction::LoadBackground(id))) if id == cid));
     }
 
     #[test]

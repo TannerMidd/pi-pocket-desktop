@@ -37,7 +37,7 @@ pub(super) fn push_image_lightbox(overlays: &mut Vec<El>, s: &DesktopState, k: &
         .and_then(|key| s.image_display_size(key))
         .map(|[w, h]| format!("{w} x {h} px"));
 
-    let header = parity_modal_header(&icons::EYE, t.brand, title, dims.as_deref(), t);
+    let header = parity_modal_header(&icons::EYE, t.brand, title, dims.as_deref(), k);
 
     let viewport = if let Some(image) = img {
         el().key("lightbox-canvas")

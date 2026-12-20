@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use pp_state::SendMode;
-use rune::{Align, Color, Cursor, El, HasPopup, Side, Tx, col, row, text};
+use rune::{Align, Color, Cursor, El, HasPopup, Side, col, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -45,13 +45,12 @@ fn set_mode_menu_open(open: bool) {
     }
 }
 
-fn toggle_mode_menu(s: &DesktopState) -> bool {
+fn toggle_mode_menu(s: &DesktopState) {
     let next = !MODE_MENU_OPEN.get();
     if next {
         MODE_MENU_FALLBACK.set(!s.workspace_had_focus && s.app.active_session.is_some());
     }
     set_mode_menu_open(next);
-    next
 }
 
 #[cfg(test)]
@@ -105,6 +104,7 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
         .gap(4.0)
         .px(9.0)
         .radius(t.r_pill)
+        .motion(crate::ui::motion::control())
         .fill(trigger_fill)
         .hover_fill(trigger_hover)
         .border(1.0, trigger_border)
@@ -120,11 +120,7 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
     ))
     .label(format!("{active_label} — Send as"))
     .press_on_return(true)
-    .on_press(|s: &mut DesktopState, tx: &mut Tx| {
-        if toggle_mode_menu(s) {
-            tx.instant();
-        }
-    })
+    .on_press(|s: &mut DesktopState| toggle_mode_menu(s))
     .expanded(open)
     .has_popup(HasPopup::Menu)
     .build();
@@ -235,7 +231,7 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
             menu = menu.child(item);
         }
 
-        wrap = wrap.child(menu);
+        wrap = wrap.child(crate::ui::motion::menu(menu, 5.0));
     }
 
     wrap

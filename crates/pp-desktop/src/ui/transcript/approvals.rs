@@ -6,7 +6,7 @@ use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, mix};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
@@ -199,18 +199,11 @@ pub(super) fn render_approval_card(
             .disabled(true)
             .build()
     } else {
-        let brand_hover = if t.is_light {
-            mix(t.brand_fill, t.text, 0.12)
-        } else {
-            mix(t.brand_fill, t.text, 0.10)
-        };
-        let brand_press = if t.is_light {
-            mix(t.brand_fill, t.text, 0.22)
-        } else {
-            mix(t.brand_fill, t.desk, 0.14)
-        };
         sheet_button(
-            allow_visual.hover_fill(brand_hover).press_fill(brand_press),
+            allow_visual
+                .hover_fill(t.brand_fill_hover)
+                .press_fill(t.brand_fill_pressed)
+                .motion(crate::ui::motion::control()),
             "Allow",
             false,
             k,

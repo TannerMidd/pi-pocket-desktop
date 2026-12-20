@@ -555,6 +555,7 @@ fn long_variants() -> Vec<(String, DesktopState)> {
         ActiveModal::Notifications,
         ActiveModal::Relay,
         ActiveModal::Sandbox,
+        ActiveModal::Hush,
         ActiveModal::PiSessions,
         ActiveModal::SessionInstructions,
         ActiveModal::CompactCustom,

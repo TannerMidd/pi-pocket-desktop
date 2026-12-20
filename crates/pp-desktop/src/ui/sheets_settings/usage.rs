@@ -15,8 +15,8 @@ use crate::ui::icons;
 use crate::ui::usage_view::{
     ProviderUsageState, ProviderUsageView, WindowState, ago_words, in_words, model_hold_words,
     provider_display_name, provider_kind_label, provider_view, refresh_error_fallback,
-    silent_provider_note, sort_provider_views, usage_server_now_ms, window_percent_used,
-    window_state, window_used_share,
+    silent_provider_note, sort_provider_views, usage_server_now_ms, window_detail_short,
+    window_percent_used, window_state, window_used_share,
 };
 use crate::worker::BackendCommand;
 
@@ -57,6 +57,8 @@ pub struct UsageSpendUiState {
     pub saving: bool,
     pub error: Option<String>,
     pub expanded_teams: HashSet<ConversationId>,
+    /// GET requests can also be manual retries, which must not arm auto-refresh.
+    loading_snapshot: bool,
     /// True while a `POST /api/usage/refresh` call is in flight.
     pub refreshing: bool,
     /// Set when the Usage modal opens; triggers a single auto-refresh once `GET /api/usage` lands
@@ -141,12 +143,16 @@ impl DesktopState {
     /// a one-shot auto-refresh of refreshable subscription providers once the snapshot lands.
     pub fn open_usage_spend_modal(&mut self) {
         self.app.active_modal = Some(ActiveModal::UsageSpend);
-        self.usage_spend_ui.pending_auto_refresh = true;
-        if !matches!(self.usage_spend_ui.refresh_note, UsageRefreshNote::None) {
-            self.usage_spend_ui.refresh_note = UsageRefreshNote::None;
-        }
-        self.dispatch(AppAction::LoadUsage);
+        self.load_usage_snapshot(true);
         self.dispatch(AppAction::LoadSpend);
+    }
+
+    fn load_usage_snapshot(&mut self, auto_refresh: bool) {
+        let has_worker = !self.app.demo_mode && self.cmd_tx.is_some();
+        self.usage_spend_ui.loading_snapshot = has_worker;
+        self.usage_spend_ui.pending_auto_refresh = has_worker && auto_refresh;
+        self.usage_spend_ui.refresh_note = UsageRefreshNote::None;
+        self.dispatch(AppAction::LoadUsage);
     }
 
     /// Requests an on-demand refresh of refreshable subscription providers (`POST /api/usage/refresh`),
@@ -198,6 +204,7 @@ impl DesktopState {
 
     /// Safety net when `BackendEvent::UsageLoaded` arrives right after `UsageSnapshotLoaded`.
     pub(crate) fn on_usage_loaded(&mut self) {
+        self.usage_spend_ui.loading_snapshot = false;
         if self.app.active_modal == Some(ActiveModal::UsageSpend) {
             if std::mem::take(&mut self.usage_spend_ui.pending_auto_refresh) {
                 let _ = self.request_usage_refresh(None, false);
@@ -209,6 +216,7 @@ impl DesktopState {
 
     /// Surfaces a `GET /api/usage` transport/HTTP failure without leaving auto-refresh pending.
     pub(crate) fn on_usage_load_failed(&mut self, _error: &str) {
+        self.usage_spend_ui.loading_snapshot = false;
         self.usage_spend_ui.pending_auto_refresh = false;
         self.usage_spend_ui.refreshing = false;
         let providers = self
@@ -388,6 +396,15 @@ fn spend_amount_color(spent: f64, budget: Option<f64>, t: &PocketTokens) -> rune
     }
 }
 
+fn spend_amount(spent: f64, color: rune::Color, k: &Kit) -> El {
+    text(format!("${spent:.2}"))
+        .key("amount")
+        .font(k.ty.mono)
+        .min_w(rune::text::measure("$99.99", &[], k.ty.mono, None).0)
+        .align(rune::Align::End)
+        .color(color)
+}
+
 fn spend_usage_bar(spent: f64, budget: Option<f64>, group_max: f64, t: &PocketTokens) -> El {
     let denom = budget
         .filter(|b| *b > 0.0)
@@ -418,6 +435,7 @@ fn edit_limit_btn(
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
         .child(text("Edit").font(k.ty.small_medium).color(t.text));
     sheet_button(body, a11y_label, false, k, on_press)
 }
@@ -430,7 +448,7 @@ fn inline_primary_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
+    let mut body = row()
         .key(key)
         .px(10.0)
         .py(4.0)
@@ -438,6 +456,11 @@ fn inline_primary_btn(
         .radius(t.r_control)
         .fill(t.brand_fill)
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+    if !disabled {
+        body = body
+            .hover_fill(t.brand_fill_hover)
+            .press_fill(t.brand_fill_pressed);
+    }
     sheet_button(body, label, disabled, k, on_press)
 }
 
@@ -484,7 +507,7 @@ fn inline_secondary_btn(
         .border(1.0, t.hair_strong)
         .child(text(label).font(k.ty.small_medium).color(t.text));
     if !disabled {
-        body = body.hover_fill(k.c.hover);
+        body = body.hover_fill(k.c.hover).press_fill(k.c.pressed);
     }
     sheet_button(body, label, disabled, k, on_press)
 }
@@ -610,20 +633,15 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
         .usage_snapshot
         .as_ref()
         .is_some_and(|snap| snap.providers.iter().any(|p| p.refreshable == Some(true)));
-    let refreshing = s.usage_spend_ui.refreshing;
+    let refreshing = s.usage_spend_ui.loading_snapshot || s.usage_spend_ui.refreshing;
     let cooldown_left_ms = s.usage_spend_ui.cooldown_left_ms(s.now_secs);
-    let refresh_disabled = can_refresh && (refreshing || cooldown_left_ms > 0);
-    let refresh_label = if refreshing {
-        "Checking…"
-    } else {
-        "Refresh Usage"
-    };
+    let refresh_disabled = refreshing || (can_refresh && cooldown_left_ms > 0);
 
     let header_actions = compact_icon_btn_disabled(
         "usage-refresh-all",
         &icons::RELOAD,
         13.5,
-        refresh_label,
+        "Refresh Usage",
         refresh_disabled,
         k,
         &t,
@@ -631,7 +649,7 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
             if can_refresh {
                 st.request_usage_refresh(None, true);
             } else {
-                st.dispatch(AppAction::LoadUsage);
+                st.load_usage_snapshot(false);
             }
             st.dispatch(AppAction::LoadSpend);
         },
@@ -695,7 +713,7 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
 
     if let Some(snap) = &s.app.usage_snapshot {
         let now_ms = usage_server_now_ms(s, snap);
-        if snap.providers.is_empty() {
+        if snap.providers.is_empty() && !refreshing {
             usage_col = usage_col.child(
                 col().w_full().min_w(0.0).padding(10.0).child(
                     text("No provider rate-limit windows reported yet.")
@@ -745,16 +763,7 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
                 ));
             }
         }
-    } else if refreshing {
-        usage_col = usage_col.child(
-            col().w_full().min_w(0.0).padding(10.0).child(
-                text("Checking latest usage…")
-                    .font(k.ty.small)
-                    .color(t.muted)
-                    .wrap(),
-            ),
-        );
-    } else {
+    } else if !refreshing {
         usage_col = usage_col.child(
             col().w_full().min_w(0.0).padding(10.0).child(
                 text("Usage snapshot not loaded yet. Click Refresh Usage above to query configured providers.")
@@ -777,6 +786,8 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
     // --- Section 2: Spend & Budgets ---
     let spend_body = if let Some(spend) = &s.app.spend_summary {
         render_spend_section(s, spend, k, &t)
+    } else if refreshing {
+        el()
     } else {
         col().w_full().min_w(0.0).padding(10.0).child(
             text("Spend summary not loaded yet. Click Refresh Usage above to load spend and budgets.")
@@ -1070,12 +1081,7 @@ fn render_person_spend_row(
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(
-            text(format!("${:.2}", person.spent))
-                .key("amount")
-                .font(k.ty.mono)
-                .color(amount_color),
-        );
+        .child(spend_amount(person.spent, amount_color, k));
 
     if !is_editing {
         top_row = top_row.child(
@@ -1184,6 +1190,7 @@ fn render_team_spend_card(
         .items_center()
         .radius(t.r_row)
         .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
         .child(
             icons::svg(
                 if is_open {
@@ -1228,12 +1235,7 @@ fn render_team_spend_card(
         .gap(8.0)
         .items_center()
         .child(toggle_btn)
-        .child(
-            text(format!("${:.2}", team.spent))
-                .key("amount")
-                .font(k.ty.mono)
-                .color(amount_color),
-        );
+        .child(spend_amount(team.spent, amount_color, k));
 
     if !is_editing {
         header_row = header_row.child(
@@ -1359,12 +1361,7 @@ fn render_session_spend_row(
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(
-            text(format!("${spent:.2}"))
-                .key("amount")
-                .font(k.ty.mono)
-                .color(amount_color),
-        );
+        .child(spend_amount(spent, amount_color, k));
 
     if is_team_lead {
         top_row = top_row.child(text("Team lead").key("lead-tag").font(k.ty.small).color(t.muted));
@@ -1506,7 +1503,7 @@ fn render_usage_provider_card(
             format!("usage-prov-refresh-{}", prov.id),
             &icons::RELOAD,
             13.0,
-            if refreshing { "Checking…" } else { "Refresh" },
+            "Refresh",
             disabled,
             k,
             t,
@@ -1622,10 +1619,15 @@ fn render_usage_window_row(
         WindowState::Ok => (t.text, t.brand),
     };
 
+    let pct = window_percent_used(win);
+    let has_percent = pct.is_some();
+
     let right_text = if stale {
         "—".to_string()
-    } else if let Some(pct) = window_percent_used(win) {
+    } else if let Some(pct) = pct {
         format!("{pct} used")
+    } else if let Some(short) = window_detail_short(win) {
+        short.to_string()
     } else {
         "—".to_string()
     };
@@ -1644,7 +1646,7 @@ fn render_usage_window_row(
                 .truncate(),
         );
 
-    if !win.tag.trim().is_empty() && win.tag != title {
+    if has_percent && !win.tag.trim().is_empty() && win.tag != title {
         label_row = label_row.child(badge_pill(&win.tag, t.muted, t.card, k, t));
     }
     if let Some(model) = win.model.as_deref()
@@ -1665,6 +1667,12 @@ fn render_usage_window_row(
         WindowState::Ok => {}
     }
 
+    let mut value = text(right_text).font(k.ty.mono).color(state_color);
+    if has_percent {
+        value = value
+            .min_w(rune::text::measure("100% used", &[], k.ty.mono, None).0)
+            .align(rune::Align::End);
+    }
     let mut item = col()
         .key(format!("usage-win-{prov_id}-{idx}-{}", win.id))
         .w_full()
@@ -1678,12 +1686,20 @@ fn render_usage_window_row(
                 .justify_between()
                 .gap(8.0)
                 .child(label_row)
-                .child(text(right_text).font(k.ty.mono).color(state_color)),
+                .child(value),
         );
 
     if let Some(used_share) = window_used_share(win) {
         let frac = if stale { 0.0 } else { used_share };
-        item = item.child(progress_bar(frac, 6.0, bar_color, t));
+        item = item.child(
+            progress_bar(frac, 6.0, bar_color, t)
+                .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id)),
+        );
+    } else if stale {
+        item = item.child(
+            progress_bar(0.0, 6.0, bar_color, t)
+                .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id)),
+        );
     }
 
     let detail = win.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
@@ -1879,6 +1895,42 @@ mod b212e_tests {
             rt.frame(step as f64 * 0.25);
         }
         (rt, rx)
+    }
+
+    #[test]
+    fn inline_budget_buttons_only_respond_when_enabled() {
+        let mut rt = Runtime::new(
+            DesktopState::default(),
+            |s, _| {
+                let k = build_kit_cached_for_state(s);
+                let t = k.ext::<PocketTokens>();
+                row()
+                    .child(inline_primary_btn("save".into(), "Save", false, &k, &t, |_| {}))
+                    .child(inline_secondary_btn("cancel".into(), "Cancel", false, &k, &t, |_| {}))
+                    .child(inline_primary_btn("off".into(), "Save", true, &k, &t, |_| {}))
+            },
+            (400.0, 80.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let k = build_kit_cached_for_state(&rt.state);
+        let t = k.ext::<PocketTokens>();
+        for (key, hover, press) in [
+            ("save", t.brand_fill_hover, t.brand_fill_pressed),
+            ("cancel", k.c.hover, k.c.pressed),
+            ("off", t.brand_fill, t.brand_fill),
+        ] {
+            let [x, y, w, h] = find_el(&rt, key).rect;
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            rt.pointer_move(x, y);
+            rt.frame(0.5);
+            assert!(color_close(find_el(&rt, key).effective_fill.unwrap(), hover));
+            rt.pointer_down(x, y);
+            rt.frame(0.5);
+            assert!(color_close(find_el(&rt, key).effective_fill.unwrap(), press));
+            rt.pointer_up(x, y);
+            rt.frame(0.5);
+        }
     }
 
     #[test]
@@ -2434,6 +2486,14 @@ mod b212e_tests {
 
         let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
         rt.frame(10.0);
+        let assert_busy = |rt: &Runtime<DesktopState>| {
+            let texts = collect_texts(rt);
+            assert_eq!(texts.iter().filter(|t| t.starts_with("Checking")).count(), 1);
+            assert!(texts.iter().any(|t| t == "Checking latest usage…"));
+            assert!(!texts.iter().any(|t| t.contains("Click Refresh Usage")));
+            assert!(find_el(rt, "usage-refresh-all").disabled);
+        };
+        assert_busy(&rt);
 
         // Snapshot arrives with a refreshable subscription provider -> auto-refreshes once.
         rt.update(|s, _| {
@@ -2455,11 +2515,8 @@ mod b212e_tests {
             "refreshable provider must trigger exactly one RefreshUsage(None); got {cmds_after_load:?}"
         );
         assert!(rt.state.usage_spend_ui.refreshing);
-        let checking_texts = collect_texts(&rt);
-        assert!(
-            checking_texts.iter().any(|t| t == "Checking latest usage…"),
-            "refreshing state must show 'Checking latest usage…'; got {checking_texts:?}"
-        );
+        assert_busy(&rt);
+        assert!(find_el(&rt, "usage-prov-refresh-anthropic").disabled);
         let refresh_btn = find_el(&rt, "usage-refresh-all");
         assert!(
             !refresh_btn.focusable,
@@ -2515,6 +2572,8 @@ mod b212e_tests {
                 "populated subscription modal must contain {expected:?}; got {texts:?}"
             );
         }
+        assert!(!texts.iter().any(|t| t.starts_with("Checking")));
+        assert!(texts.iter().any(|t| t.contains("Click Refresh Usage")));
         assert_no_horizontal_overflow(&rt, "usage-spend-panel", "subscription windows 1280x800");
         let bad_a11y: Vec<_> = rt
             .a11y_audit()
@@ -2533,6 +2592,16 @@ mod b212e_tests {
             bad_a11y.is_empty(),
             "subscription usage controls must have zero a11y issues: {bad_a11y:#?}"
         );
+
+        rt.update(|s, _| {
+            s.app.spend_summary = Some(seeded_spend_summary());
+            assert!(s.request_usage_refresh(None, true));
+        });
+        rt.frame(0.5);
+        assert_busy(&rt);
+        let texts = collect_texts(&rt);
+        assert!(texts.iter().any(|t| t == "41% used"));
+        assert!(texts.iter().any(|t| t == "limit $12.00"));
     }
 
     #[test]
@@ -2748,6 +2817,187 @@ mod b212e_tests {
                 .iter()
                 .any(|t| t == "Couldn’t check right now · showing last known usage"),
             "transport error must surface inline; got {texts3:?}"
+        );
+    }
+
+    #[test]
+    fn detail_only_deepseek_and_percent_windows_render_in_usage_sheet() {
+        let now = 1_797_500_000_000u64;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.id = "u-owner".into();
+        st.app.user.role = "owner".into();
+        st.now_secs = 10.0;
+        st.app.active_session = Some(101);
+        st.app.rooms.entry(101).or_default().agent.model = Some(pp_protocol::types::ModelRef {
+            provider: "deepseek".into(),
+            model_id: "deepseek-chat".into(),
+        });
+        st.app.active_modal = Some(ActiveModal::UsageSpend);
+
+        let snap_ok: pp_protocol::types::UsageSnapshot = serde_json::from_value(json!({
+            "at": now,
+            "providers": [
+                {
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "kind": "key",
+                    "status": "reported",
+                    "asOf": now,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "balance",
+                            "tag": "bal",
+                            "label": "Prepaid balance",
+                            "detail": "$9.25 left · available",
+                            "state": "ok"
+                        }
+                    ]
+                },
+                {
+                    "id": "xai",
+                    "name": "xAI",
+                    "kind": "subscription",
+                    "status": "reported",
+                    "asOf": now,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "7d",
+                            "tag": "7d",
+                            "label": "Weekly window",
+                            "left": 82,
+                            "detail": "SuperGrok · Grok Build 0%",
+                            "resetAt": now + 5 * 86_400_000,
+                            "state": "ok"
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("deepseek ok + xai percent snapshot");
+        st.app.usage_snapshot = Some(snap_ok);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(10.0);
+
+        let texts = collect_texts(&rt);
+        for expected in [
+            "DeepSeek",
+            "Prepaid balance",
+            "$9.25 left",
+            "$9.25 left · available",
+            "xAI",
+            "Weekly window",
+            "7d",
+            "18% used",
+            "SuperGrok · Grok Build 0% · Resets in 5 d",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == expected),
+                "usage sheet must show {expected:?}; got {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|t| t == "—"),
+            "detail-only balance window must not print em-dash fallback; got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "bal"),
+            "detail-only window must not render a tag badge; got {texts:?}"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("usage-win-bar-deepseek-0-balance")),
+            "detail-only balance window must not render a progress bar"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("usage-win-bar-xai-0-7d")),
+            "normal percent window must still render its progress bar"
+        );
+        assert_no_horizontal_overflow(&rt, "usage-spend-panel", "deepseek ok usage sheet 1280x800");
+
+        // Now update DeepSeek to depleted (limited) prepaid balance.
+        let snap_limited: pp_protocol::types::UsageSnapshot = serde_json::from_value(json!({
+            "at": now + 1_000,
+            "providers": [
+                {
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "kind": "key",
+                    "status": "reported",
+                    "asOf": now + 1_000,
+                    "refreshable": true,
+                    "windows": [
+                        {
+                            "id": "balance",
+                            "tag": "",
+                            "label": "Prepaid balance",
+                            "detail": "$0.00 left · not enough for calls",
+                            "state": "limited"
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("deepseek limited snapshot");
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::UsageSnapshotLoaded(
+                snap_limited,
+            )));
+        });
+        rt.frame(11.0);
+
+        let limited_texts = collect_texts(&rt);
+        for expected in [
+            "DeepSeek",
+            "Limited",
+            "Prepaid balance",
+            "$0.00 left",
+            "$0.00 left · not enough for calls",
+        ] {
+            assert!(
+                limited_texts.iter().any(|t| t == expected),
+                "limited DeepSeek sheet must show {expected:?}; got {limited_texts:?}"
+            );
+        }
+        assert!(
+            !limited_texts
+                .iter()
+                .any(|t| t == "—" || t.contains("% used")),
+            "limited DeepSeek row must not show em-dash or percent; got {limited_texts:?}"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("usage-win-bar-deepseek-0-balance")),
+            "limited detail-only window must not render a progress bar"
+        );
+        let bad_a11y: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::LabelInNameMismatch
+                )
+            })
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("usage-")))
+            .collect();
+        assert!(
+            bad_a11y.is_empty(),
+            "DeepSeek usage controls must have zero a11y issues: {bad_a11y:#?}"
         );
     }
 }

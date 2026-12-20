@@ -1,7 +1,6 @@
 //! Dictation state machine and draft reconciliation (`web/voice.js` parity).
 
 use pp_protocol::types::{ConversationId, HushStatus};
-use pp_state::InspectorTab;
 use rune::TextEdit;
 use serde_json::Value;
 
@@ -397,7 +396,7 @@ impl DesktopState {
         if self.app.launcher_open || self.overlay.is_some() || self.app.active_modal.is_some() {
             return false;
         }
-        let target = if self.app.inspector == InspectorTab::Pip {
+        let target = if self.is_pip_panel_open() {
             DictationTarget::Pip
         } else if self.workspace_board.is_none()
             && let Some(cid) = self.app.active_session
@@ -517,10 +516,10 @@ impl DesktopState {
         }
     }
 
-    /// Stops PiP dictation if the inspector left PiP.
+    /// Stops PiP dictation if both the floating PiP overlay and docked PiP inspector are closed.
     pub fn stop_pip_dictation_if_closed(&mut self) {
         if self.dictation.active_target() == Some(DictationTarget::Pip)
-            && self.app.inspector != InspectorTab::Pip
+            && !self.is_pip_panel_open()
         {
             self.stop_dictation(true);
         }

@@ -1,14 +1,15 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::InspectorTab;
-use rune::{Color, Cursor, El, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Kit, headless};
+use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune_kit::{FocusRingMetrics, Kit, headless};
 
 use crate::app_state::{DesignTab, DesktopState};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens, scroll_bar_style};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::ui::tab_list::{TabNav, tab_list};
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
 use super::widgets::{pill_badge, small_action_btn};
@@ -47,21 +48,27 @@ pub(super) fn render_studio_header(
 ) -> El {
     let browser_url = design_browser_url(&s.app.server_url, conv_id, selected_art, active_version);
 
+    let error = s.design.artifacts_error.as_ref().filter(|_| !s.design.artifacts_loading);
+    let retry = error.is_some();
     let refresh_btn = small_action_btn(
         "design-hdr-refresh",
         &icons::RELOAD,
-        "Refresh",
+        if retry { "Retry" } else { "Refresh" },
         false,
         k,
         t,
         move |st: &mut DesktopState| {
             st.design.artifacts_loading = true;
-            st.design.system_loading = true;
+            st.design.artifacts_error = None;
             st.send_command(BackendCommand::LoadDesignArtifacts { conv_id });
+            if retry {
+                return;
+            }
             if crate::ui::server_compat::server_feature_available(
                 st,
                 crate::ui::server_compat::ServerFeature::DesignSystem,
             ) {
+                st.design.system_loading = true;
                 st.send_command(BackendCommand::LoadDesignSystem {
                     conv_id,
                     revision: None,
@@ -104,7 +111,7 @@ pub(super) fn render_studio_header(
 
     let open_browser_body = row()
         .key("design-hdr-browser")
-        .h(26.0)
+        .min_h(26.0)
         .px(8.5)
         .gap(5.0)
         .items_center()
@@ -165,19 +172,18 @@ pub(super) fn render_studio_header(
         .child(icons::svg(&icons::SPARKLE, 15.0, t.brand))
         .child(
             text("Design Studio")
-                .font(TextStyle::new(13.0, 640.0).lh(16.0))
+                .font(k.text(TextStyle::new(13.0, 640.0).lh(16.0)))
                 .color(t.text)
                 .truncate()
                 .fluid(),
         )
-        .child(pill_badge(
-            format!("{}", artifacts.len()),
-            t.muted,
-            t.well,
-            t.hair,
-            k,
-            t,
-        ));
+        .child(if s.design.artifacts_loading {
+            working_mark(WorkingKind::Spinner, 14.0, t.brand, "design-artifacts-spinner", t)
+        } else if artifacts.is_empty() && (retry || !s.design.artifacts_by_room.contains_key(&conv_id)) {
+            el()
+        } else {
+            pill_badge(artifacts.len().to_string(), t.muted, t.well, t.hair, k, t)
+        });
 
     let mut actions_group = row()
         .key("design-hdr-actions")
@@ -213,15 +219,33 @@ pub(super) fn render_studio_header(
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(title_row);
 
-    // Artifact picker pills row
+    if let Some(error) = error {
+        header = header.child(
+            text(error)
+                .key("design-artifacts-error")
+                .font(k.ty.small)
+                .color(t.err)
+                .w_full()
+                .truncate()
+                .help(error.clone()),
+        );
+    }
+
     if !artifacts.is_empty() {
+        const GAP: f32 = 5.0;
+        let pill_h = (k.caption().line_height.ceil() + 9.0).max(25.0);
+        let ring = k
+            .metrics
+            .focus_ring
+            .unwrap_or_else(|| FocusRingMetrics::kit(k));
+        // Tab reveals the pill's bounds, not the outer focus ring.
+        let inset = ring.width + ring.offset.max(0.0);
         let mut picker = row()
-            .key("design-artifact-picker")
-            .role("group")
-            .label("Design artifacts")
             .w_full()
             .min_w(0.0)
-            .gap(5.0)
+            .padding(inset)
+            .pr(inset + scroll_bar_style(k).strip())
+            .gap(GAP)
             .flex_wrap()
             .items_center();
 
@@ -246,7 +270,7 @@ pub(super) fn render_studio_header(
             let mut pill = row()
                 .key(format!("design-pick-{}", art.id))
                 .min_w(24.0)
-                .h(25.0)
+                .h(pill_h)
                 .px(8.0)
                 .gap(5.0)
                 .items_center()
@@ -283,8 +307,8 @@ pub(super) fn render_studio_header(
 
             pill = pill.child(
                 text(format!("v{latest}"))
-                    .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
-                    .color(if is_sel { t.brand } else { t.faint }),
+                    .font(k.text(crate::theme_kit::BADGE.mono()))
+                    .color(if is_sel { t.brand } else { t.muted }),
             );
 
             picker = picker.child(sheet_toggle(
@@ -299,7 +323,19 @@ pub(super) fn render_studio_header(
             ));
         }
 
-        header = header.child(picker);
+        header = header.child(
+            col()
+                .key("design-artifact-picker")
+                .role("group")
+                .label("Design artifacts")
+                .w_full()
+                .min_w(0.0)
+                .max_h(2.0 * pill_h + GAP + 2.0 * inset)
+                .scroll(ScrollSpec::default())
+                .scroll_margin(inset)
+                .child(picker)
+                .pocket_scroll_bar(k),
+        );
     }
 
     header
@@ -375,7 +411,7 @@ pub(super) fn render_mode_tabs(
         let mut item = row()
             .key(format!("design-tab-{tab:?}"))
             .min_w(24.0)
-            .h(26.0)
+            .min_h(26.0)
             .px(9.0)
             .gap(5.0)
             .items_center()

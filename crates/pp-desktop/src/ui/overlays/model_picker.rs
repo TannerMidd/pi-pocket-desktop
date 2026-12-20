@@ -11,7 +11,7 @@ use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::apply_default_model;
 use crate::ui::sheets_settings::widgets::{
-    badge_pill, progress_bar, segmented_container, sheet_button, sheet_toggle,
+    badge_pill, progress_bar, segmented_container, sheet_button, sheet_toggle, sheet_toggle_tx,
 };
 
 use super::THINKING_LEVELS;
@@ -464,7 +464,10 @@ fn picker_segment_toggle(
             .font(k.ty.small_medium)
             .color(if active { t.brand } else { t.muted }),
     );
-    sheet_toggle(body, label, None, active, k, on_toggle)
+    sheet_toggle_tx(body, label, None, active, k, move |st, tx| {
+        on_toggle(st);
+        tx.scroll_to_instant("model-picker-scroll", 0.0, 0.0);
+    })
 }
 
 pub(crate) fn push_model_picker(
@@ -602,19 +605,6 @@ pub(crate) fn push_model_picker(
         .child(refresh_btn)
         .child(close_btn);
 
-    let usage_row = crate::ui::server_compat::server_feature_available(
-        s,
-        crate::ui::server_compat::ServerFeature::Usage,
-    )
-    .then(|| {
-        let snap = s.app.usage_snapshot.as_ref()?;
-        let cm = current_model?;
-        let now_ms = usage_server_now_ms(s, snap);
-        let view = resolve_provider_usage_at(snap, &cm.provider, Some(&cm.model_id), now_ms)?;
-        Some(render_usage_row(&view, k, t))
-    })
-    .flatten();
-
     let list = build_picker_list(s);
     let active_idx = if list.entries.is_empty() {
         0
@@ -721,7 +711,7 @@ pub(crate) fn push_model_picker(
                             .child(scoped_btn)
                             .child(all_btn),
                     )
-                    .child(text("Tab").font(k.ty.small.mono()).color(t.faint)),
+                    .child(text("Tab").font(k.ty.small.mono()).color(t.muted)),
             );
         }
 
@@ -963,7 +953,7 @@ pub(crate) fn push_model_picker(
                 .child(
                     text(provider.to_uppercase())
                         .font(k.ty.small_medium)
-                        .color(t.faint)
+                        .color(t.muted)
                         .px(6.0)
                         .truncate(),
                 );
@@ -996,12 +986,28 @@ pub(crate) fn push_model_picker(
         .min_w(0.0)
         .min_h(0.0)
         .child(header);
-    if let Some(usage_el) = usage_row {
-        card = card.child(usage_el);
+    if let Some(cm) = current_model
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::Usage,
+        )
+    {
+        // Reserve one scaled line and the row padding before the provider snapshot arrives.
+        let line = k.ty.small.line_px().max(k.ty.small_medium.line_px()).max(12.0).ceil();
+        let view = s.app.usage_snapshot.as_ref().and_then(|snap| {
+            let now_ms = usage_server_now_ms(s, snap);
+            resolve_provider_usage_at(snap, &cm.provider, Some(&cm.model_id), now_ms)
+        });
+        let slot = match view {
+            Some(view) => render_usage_row(&view, k, t),
+            None => el().w_full().a11y_hidden(),
+        };
+        card = card.child(slot.min_h(line + 16.0));
     }
     card = card.child(controls).child(
         col()
             .key("model-picker-scroll")
+            .instant_changes()
             .w_full()
             .h(380.0)
             .shrink()
@@ -1104,20 +1110,25 @@ fn render_model_row(
         m.id.clone()
     };
 
+    let mut description = format!("Model ID: {}", m.id);
+    if is_default {
+        description.push_str(", default");
+    }
+    if is_active {
+        description.push_str(", active");
+    }
     let mut badges = row().gap(5.0).items_center();
     if m.context_window > 0 {
-        badges = badges.child(badge_pill(
-            &format_context_window(m.context_window),
-            t.muted,
-            t.card,
-            k,
-            t,
-        ));
+        let context = format_context_window(m.context_window);
+        description.push_str(&format!(", {context} context window"));
+        badges = badges.child(badge_pill(&context, t.muted, t.card, k, t));
     }
     if m.reasoning {
+        description.push_str(", Reasoning");
         badges = badges.child(badge_pill("Reasoning", t.spark, t.card, k, t));
     }
     if m.images {
+        description.push_str(", Images");
         badges = badges.child(badge_pill("Images", t.link, t.card, k, t));
     }
     if is_active {
@@ -1173,7 +1184,7 @@ fn render_model_row(
         .child(
             text(sub_label)
                 .font(k.ty.mono)
-                .color(if is_default { t.muted } else { t.faint })
+                .color(t.muted)
                 .fluid()
                 .truncate(),
         );
@@ -1224,7 +1235,8 @@ fn render_model_row(
         move |st: &mut DesktopState| {
             select_model(st, prov_cl.clone(), id_cl.clone());
         },
-    );
+    )
+    .description(description);
 
     let (row_fill, row_border) = if is_active {
         (t.brand_soft, t.brand.alpha(0.42))
@@ -1360,6 +1372,36 @@ mod t55_tests {
             out.push(cmd);
         }
         out
+    }
+
+    #[test]
+    fn model_buttons_describe_ids_status_and_visible_capabilities() {
+        let (mut st, _rx) = model_picker_state(
+            "owner",
+            ("faux", "faux-1"),
+            "medium",
+            Some(("faux", "faux-2", Some("medium"))),
+        );
+        st.app.models[0].name = "First".into();
+        let rt = run(st, VIEW);
+        let tree = rt.accessibility_tree();
+        for (label, description) in [
+            (
+                "First, faux",
+                "Model ID: faux-1, active, 128k context window, Reasoning, Images",
+            ),
+            (
+                "faux-2, faux",
+                "Model ID: faux-2, default, 128k context window, Reasoning",
+            ),
+        ] {
+            assert!(
+                tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(label) && node.description() == Some(description)
+                }),
+                "missing description for {label}"
+            );
+        }
     }
 
     #[test]
@@ -1876,6 +1918,15 @@ mod b225a_tests {
             "P-155: unscoped model m3 must be hidden in scoped view"
         );
 
+        let k = crate::theme_kit::build_kit_cached_for_state(&rt.state);
+        let bg = k.ext::<crate::theme_kit::PocketTokens>().card_raised;
+        for label in ["Tab", "FAUX"] {
+            let fg = rt.elements().into_iter()
+                .find(|e| e.text.as_deref() == Some(label))
+                .unwrap().text_color.unwrap();
+            assert!(crate::theme_kit::contrast_ratio(fg, bg) >= 4.5, "{label}");
+        }
+
         // Tab switches from scoped -> all.
         press_key(&mut rt, Key::Tab, Mods::NONE, &mut clock);
         assert!(
@@ -1977,6 +2028,20 @@ mod b225a_tests {
         );
 
         assert_no_horizontal_overflow(&rt, "model-picker-panel", "P-157 100 models");
+
+        // Favorites can still fill several screens. Reset the viewport with the selection.
+        rt.update(|st, _| {
+            for m in st.app.models.iter().take(40) {
+                st.app.favorite_models.insert(format!("{}/{}", m.provider, m.id));
+            }
+        });
+        rt.frame(3.5);
+        rt.click("model-picker-filter-favorites");
+        rt.frame(3.6);
+        assert!(rt.scroll_max_f64("model-picker-scroll").unwrap().1 > 100.0);
+        assert_eq!(rt.scroll_offset_f64("model-picker-scroll").unwrap().1, 0.0);
+        assert!(!rt.elements().iter().any(|e| e.exiting
+            && e.key.as_deref().is_some_and(|key| key.starts_with("model-group-"))));
     }
 
     #[test]
@@ -2048,7 +2113,7 @@ mod b225a_tests {
 
     #[test]
     fn b225a_p159_usage_row_shows_provider_window_and_opens_usage_modal() {
-        let (mut st, mut rx) = base_picker_state(
+        let (st, mut rx) = base_picker_state(
             vec![model(
                 "faux",
                 "m1",
@@ -2061,7 +2126,7 @@ mod b225a_tests {
             ("faux", "m1"),
             "off",
         );
-        st.app.usage_snapshot = Some(UsageSnapshot {
+        let snapshot = UsageSnapshot {
             at: 1_797_500_000_000,
             providers: vec![UsageProvider {
                 id: "faux".into(),
@@ -2096,9 +2161,15 @@ mod b225a_tests {
                 ],
                 ..Default::default()
             }],
-        });
+        };
 
         let mut rt = run(st, VIEW);
+        assert!(find_by_key(&rt, "model-picker-usage-row").is_none());
+        let controls = find_by_key(&rt, "model-picker-controls").unwrap().rect;
+        rt.update(|s, _| s.app.usage_snapshot = Some(snapshot));
+        rt.frame(0.0);
+        rt.frame(0.6);
+        assert_eq!(controls, find_by_key(&rt, "model-picker-controls").unwrap().rect);
         let row_btn = find_by_key(&rt, "model-picker-usage-row")
             .expect("P-159: usage row must render for session provider");
         assert_eq!(row_btn.role, "button", "P-159: usage row must have button role");
@@ -2227,6 +2298,148 @@ mod b225a_tests {
             cmds.iter()
                 .any(|c| matches!(c, BackendCommand::App(AppAction::LoadUsage))),
             "P-159: opening Usage modal must dispatch LoadUsage, got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn detail_only_deepseek_ok_limited_and_percent_usage_row_in_picker() {
+        let now = 1_797_500_000_000u64;
+        let (mut st, _rx) = base_picker_state(
+            vec![
+                model(
+                    "deepseek",
+                    "deepseek-chat",
+                    "DeepSeek Chat",
+                    false,
+                    &["off"],
+                    Some(false),
+                    None,
+                ),
+                model(
+                    "xai",
+                    "grok-4",
+                    "Grok 4",
+                    true,
+                    &["off", "high"],
+                    Some(false),
+                    None,
+                ),
+            ],
+            ("deepseek", "deepseek-chat"),
+            "off",
+        );
+
+        // 1) DeepSeek ok (detail-only): shows "$9.25 left" without a progress meter.
+        st.app.usage_snapshot = Some(UsageSnapshot {
+            at: now,
+            providers: vec![
+                UsageProvider {
+                    id: "deepseek".into(),
+                    name: "DeepSeek".into(),
+                    kind: "key".into(),
+                    status: "reported".into(),
+                    as_of: Some(now),
+                    refreshable: Some(true),
+                    windows: vec![UsageWindow {
+                        id: "balance".into(),
+                        tag: "".into(),
+                        label: "Prepaid balance".into(),
+                        left: None,
+                        tiny: None,
+                        detail: Some("$9.25 left · available".into()),
+                        reset_at: None,
+                        model: None,
+                        state: "ok".into(),
+                    }],
+                    ..Default::default()
+                },
+                UsageProvider {
+                    id: "xai".into(),
+                    name: "xAI".into(),
+                    kind: "subscription".into(),
+                    status: "reported".into(),
+                    as_of: Some(now),
+                    refreshable: Some(true),
+                    windows: vec![UsageWindow {
+                        id: "7d".into(),
+                        tag: "7d".into(),
+                        label: "Weekly window".into(),
+                        left: Some(82),
+                        tiny: None,
+                        detail: Some("SuperGrok".into()),
+                        reset_at: Some(now + 5 * 86_400_000),
+                        model: None,
+                        state: "ok".into(),
+                    }],
+                    ..Default::default()
+                },
+            ],
+        });
+
+        let mut rt = run(st, VIEW);
+        let ok_texts = texts_under_key(&rt, "model-picker-usage-row");
+        assert!(
+            ok_texts.iter().any(|t| t == "DeepSeek"),
+            "picker usage row must show DeepSeek; got {ok_texts:?}"
+        );
+        assert!(
+            ok_texts.iter().any(|t| t == "$9.25 left"),
+            "picker usage row must show '$9.25 left'; got {ok_texts:?}"
+        );
+        assert!(
+            find_by_key(&rt, "model-picker-usage-meter").is_none(),
+            "detail-only usage row must not render a meter bar"
+        );
+        assert_no_horizontal_overflow(&rt, "model-picker-panel", "deepseek ok picker usage row");
+        let a11y_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("model-picker-usage-row"))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "DeepSeek ok picker usage row a11y: {a11y_issues:#?}"
+        );
+
+        // 2) DeepSeek limited (detail-only): shows "Limited" without a meter bar.
+        rt.update(|s, _| {
+            if let Some(snap) = s.app.usage_snapshot.as_mut()
+                && let Some(ds) = snap.providers.iter_mut().find(|p| p.id == "deepseek")
+            {
+                ds.windows[0].detail = Some("$0.00 left · not enough for calls".into());
+                ds.windows[0].state = "limited".into();
+            }
+        });
+        rt.frame(2.0);
+        let limited_texts = texts_under_key(&rt, "model-picker-usage-row");
+        assert!(
+            limited_texts.iter().any(|t| t == "Limited"),
+            "limited DeepSeek picker row must show 'Limited'; got {limited_texts:?}"
+        );
+        assert!(
+            find_by_key(&rt, "model-picker-usage-meter").is_none(),
+            "limited DeepSeek picker row must not render a meter bar"
+        );
+
+        // 3) Switching active session model to xAI (normal percent window + plan detail) shows
+        //    "7d 18% used" AND renders the meter bar.
+        rt.update(|s, _| {
+            if let Some(room) = s.app.active_room_mut() {
+                room.agent.model = Some(ModelRef {
+                    provider: "xai".into(),
+                    model_id: "grok-4".into(),
+                });
+            }
+        });
+        rt.frame(3.0);
+        let xai_texts = texts_under_key(&rt, "model-picker-usage-row");
+        assert!(
+            xai_texts.iter().any(|t| t == "7d 18% used"),
+            "percent picker row must show '7d 18% used'; got {xai_texts:?}"
+        );
+        assert!(
+            find_by_key(&rt, "model-picker-usage-meter").is_some(),
+            "normal percent picker row must render a meter bar"
         );
     }
 

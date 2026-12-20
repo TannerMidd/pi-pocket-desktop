@@ -1,13 +1,14 @@
 use pp_state::AppAction;
-use rune::{El, row};
+use rune::{El, col, row, text};
 use rune_kit::Kit;
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
-use super::super::widgets::{choice_pill, section_card};
+use super::super::widgets::{choice_pill, section_card, sheet_button};
 
 // --- Section 6: Classifier Model ---
 
@@ -15,8 +16,13 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
     let cur_classifier = s.app.server_meta.classifier_model.as_deref();
     let none_active = cur_classifier.is_none_or(|v| v.trim().is_empty());
 
-    let mut clf_pills = row().w_full().gap(6.0).flex_wrap().items_center().child(
-        choice_pill(
+    let mut clf_pills = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .flex_wrap()
+        .items_center()
+        .child(choice_pill(
             "settings-clf-none",
             "Default / None",
             none_active,
@@ -29,8 +35,7 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
                     value: Value::Null,
                 });
             },
-        ),
-    );
+        ));
 
     for (idx, opt) in s.app.classifier_models.iter().take(12).enumerate() {
         let spec = opt.spec.clone();
@@ -56,11 +61,66 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
         ));
     }
 
+    let local_state = s
+        .hush_ui
+        .pulse_status
+        .as_ref()
+        .or(s.app.server_meta.local_classifier.as_ref())
+        .map(|l| l.state.as_str());
+    let local_hint = match local_state {
+        Some("ready") => "Pulse Nano (local CPU) is ready on this server.",
+        Some("downloading") => "Setting up local Pulse Nano in Pocket Models…",
+        _ => "Set up local Pulse Nano (English text only for now) in Pocket Models.",
+    };
+
+    let pocket_models_btn = sheet_button(
+        row()
+            .key("settings-clf-pocket-models")
+            .min_h(24.0)
+            .px(10.0)
+            .py(5.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card_raised)
+            .border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover)
+            .child(text("Pocket Models").font(k.ty.small_medium).color(t.brand)),
+        "Pocket Models",
+        false,
+        k,
+        |st: &mut DesktopState| {
+            crate::ui::sheets_extensions::open_pocket_models_sheet(st);
+        },
+    );
+
+    let local_row = row()
+        .key("settings-clf-local-row")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .child(
+            text(local_hint)
+                .font(k.ty.small)
+                .color(t.muted)
+                .grow(1.0)
+                .flow(),
+        )
+        .child(pocket_models_btn);
+
+    let body = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(clf_pills)
+        .child(local_row);
+
     section_card(
         &icons::SPARKLE,
         "Classifier Model",
         "Fast model used for session titles, summaries, and lightweight classification.",
-        clf_pills,
+        body,
         k,
         t,
     )

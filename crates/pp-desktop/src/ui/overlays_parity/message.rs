@@ -262,7 +262,7 @@ pub(super) fn push_message_actions(
                 t.brand,
                 "Message Actions",
                 None,
-                t,
+                k,
             ))
             .child(empty_state_box(
                 "No active session",
@@ -297,7 +297,7 @@ pub(super) fn push_message_actions(
                 t.brand,
                 "Message Actions",
                 Some(&format!("Entry #{entry_id}")),
-                t,
+                k,
             ))
             .child(empty_state_box(
                 "Entry not loaded",
@@ -376,7 +376,7 @@ pub(super) fn push_message_actions(
         t.brand,
         "Message Actions",
         Some(&format!("#{entry_id} · {presentation}")),
-        t,
+        k,
     );
 
     let mut body = col().w_full().padding(16.0).gap(12.0);

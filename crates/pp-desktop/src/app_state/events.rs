@@ -139,6 +139,8 @@ impl DesktopState {
                     crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
                 let files_event = crate::ui::composer::capture_files_event(&self.app, &sev);
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
+                let pip_event = is_hello
+                    || matches!(sev, ServerEvent::PipUpdated(_) | ServerEvent::PipView(_));
                 let usage_arrived = matches!(sev, ServerEvent::UsageSnapshotLoaded(_))
                     || matches!(&sev, ServerEvent::Usage(val) if val.get("providers").is_some());
                 let auth_succeeded = matches!(
@@ -165,6 +167,9 @@ impl DesktopState {
                 }
                 if themes_listed {
                     self.request_theme_stylesheets();
+                }
+                if pip_event {
+                    self.sync_pip_after_server_event(is_hello);
                 }
                 if self.app.memory_rev != memory_rev_before {
                     crate::ui::sheets_tools::on_memory_changed(self);
@@ -343,6 +348,15 @@ impl DesktopState {
                 }
                 if view_conv_id.is_some() {
                     self.prune_surface_pending();
+                }
+                if is_hello {
+                    if let Some(local) = self.app.server_meta.local_classifier.clone() {
+                        self.hush_ui.sync_pulse_from_hello(local);
+                    } else if !self.app.user.role.eq_ignore_ascii_case("owner") {
+                        self.hush_ui.pulse_status = None;
+                        self.hush_ui.pulse_loading = false;
+                        self.hush_ui.pulse_busy = false;
+                    }
                 }
                 if is_hello && self.app.rooms.is_empty() {
                     self.find.reset();
@@ -1158,6 +1172,13 @@ impl DesktopState {
             } => {
                 self.apply_diff_context_text(conv_id, &path, file_idx, text);
             }
+            BackendEvent::ChangesLoadFailed { conv_id, error } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                if room.changes.is_none() {
+                    room.changes_error = Some(error);
+                    self.bump_changes_ui();
+                }
+            }
             // ── lane: panels.files_browser ────────────────────────────────────
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──
@@ -1507,6 +1528,20 @@ impl DesktopState {
             }
             BackendEvent::HushFailed { error } => {
                 self.hush_ui.failed(error);
+            }
+            BackendEvent::LocalClassifierLoaded(status) => {
+                let status = *status;
+                if status.state != "ready"
+                    && self.app.server_meta.classifier_model.as_deref()
+                        == Some(crate::ui::sheets_extensions::LOCAL_CLASSIFIER_SPEC)
+                {
+                    self.app.server_meta.classifier_model = None;
+                }
+                self.app.server_meta.local_classifier = Some(status.clone());
+                self.hush_ui.pulse_status_updated(status);
+            }
+            BackendEvent::LocalClassifierFailed { error } => {
+                self.hush_ui.pulse_failed(error);
             }
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.

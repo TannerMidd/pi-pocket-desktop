@@ -84,7 +84,7 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         })
         .into_iter()
         .collect(),
-        t,
+        k,
     );
 
     let mut answered = Vec::new();

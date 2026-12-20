@@ -51,7 +51,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
         t.brand,
         "Edit Session Tags",
         Some(&subtitle),
-        t,
+        k,
     );
 
     let mut current_tags: Vec<String> = Vec::new();
@@ -326,7 +326,7 @@ pub(super) fn push_filter_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         t.brand,
         "Filter Sessions by Tags",
         Some(&format!("{} active filter(s)", s.app.tag_filter.len())),
-        t,
+        k,
     );
 
     let mut list_inner = col().w_full().padding(14.0).gap(6.0);
