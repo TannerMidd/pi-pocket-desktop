@@ -10,7 +10,7 @@ pub(crate) const FLUID_SPRING: Spring = Spring::new(0.36, 0.22);
 pub(crate) const WEB_EASE_OUT: Easing = Easing::cubic(0.16, 0.72, 0.30, 1.0);
 const CONTROL: f32 = 0.12;
 const POPUP: f32 = 0.16;
-const PANEL: f32 = 0.22;
+const PANEL: f32 = 0.24;
 const EXIT: f32 = 0.14;
 
 thread_local! {
@@ -72,8 +72,14 @@ fn presence(el: El, transition: Transition, enter: f32, exit: f32) -> El {
 
 // The outermost removed node owns the exit. Do not add a second entrance to its children.
 pub(super) fn layer(el: El) -> El {
-    el.transition(Transition::opacity())
-        .transition_motion(Anim::INSTANT, ease(EXIT))
+    if reduced() {
+        return el.transition(Transition::none()).mount_whole();
+    }
+    el.transition(Transition::asymmetric(
+        Transition::identity(),
+        Transition::scale(0.97).combined(Transition::offset(0.0, 8.0)),
+    ))
+    .transition_motion(Anim::INSTANT, Curve::tween(EXIT, Easing::EASE_IN))
 }
 
 pub(super) fn backdrop(el: El) -> El {
@@ -81,22 +87,18 @@ pub(super) fn backdrop(el: El) -> El {
 }
 
 pub(super) fn panel(el: El) -> El {
-    if CURRENT_MOTION.get() == MotionPref::Fluid {
-        el.transition(Transition::offset(0.0, 12.0).combined(Transition::scale(0.97)))
-            .transition_motion(FLUID_SPRING, ease(EXIT))
-            .transition_opacity_motion(ease(PANEL), ease(EXIT))
-    } else {
-        presence(el, Transition::scale(0.98), PANEL, EXIT)
+    if reduced() {
+        return el.transition(Transition::none()).mount_whole();
     }
-}
-
-pub(super) fn launcher(el: El) -> El {
-    presence(
-        el,
-        Transition::offset(0.0, -5.0).combined(Transition::opacity()),
-        0.18,
-        EXIT,
-    )
+    let rise = if CURRENT_MOTION.get() == MotionPref::Fluid {
+        FLUID_SPRING.into()
+    } else {
+        ease(PANEL)
+    };
+    el.transition(Transition::scale(0.94).combined(Transition::offset(0.0, 12.0)))
+        .transition_motion(rise, ease(EXIT))
+        .transition_opacity_motion(ease(POPUP), ease(EXIT))
+        .enter_in_instant()
 }
 
 pub(super) fn menu(el: El, from_y: f32) -> El {
@@ -189,6 +191,8 @@ mod tests {
                 let opacity = rt.presented(key).unwrap().1;
                 assert_eq!(opacity > 0.99, instant, "{pref:?} {key}: {opacity}");
             }
+            let initial_scale = rt.presented_pose("appearance-panel").unwrap().scale();
+            assert!((initial_scale - if instant { 1.0 } else { 0.94 }).abs() < 0.001);
             rt.frame(0.05);
             let panel = rt
                 .elements()
@@ -218,7 +222,21 @@ mod tests {
                     .any(|el| el.exiting && el.key.as_deref() == Some("appearance-layer"))
             };
             assert_eq!(exiting(&rt), !instant);
-            rt.frame(0.16);
+            if !instant {
+                rt.frame(0.08);
+                let layer = rt
+                    .elements()
+                    .into_iter()
+                    .find(|el| el.exiting && el.key.as_deref() == Some("appearance-layer"))
+                    .unwrap();
+                assert!(
+                    (0.97..1.0).contains(&layer.scale),
+                    "{pref:?} {}",
+                    layer.scale
+                );
+                assert!(layer.opacity > 0.0 && layer.opacity < 1.0);
+            }
+            rt.frame(0.08);
             assert!(!exiting(&rt));
         }
     }
@@ -243,7 +261,7 @@ mod tests {
                     }
                     let item = |key| el().key(key).size(100.0, 20.0);
                     root.child(menu(item("menu"), 5.0))
-                        .child(launcher(item("launcher")))
+                        .child(panel(item("launcher")))
                         .child(glyph(item("glyph")))
                         .child(loaded(item("preview")))
                         .child(notice(item("toast"), false))
@@ -266,7 +284,7 @@ mod tests {
             assert_eq!(rt.presented("meter").unwrap().0[2] > 119.9, instant);
             assert_eq!(rt.presented("thumb").unwrap().0[0] > 15.9, instant);
             assert_eq!(rt.animating(), !instant);
-            rt.frame(0.22);
+            rt.frame(0.26);
             rt.frame(0.02);
             assert!(
                 !rt.animating(),

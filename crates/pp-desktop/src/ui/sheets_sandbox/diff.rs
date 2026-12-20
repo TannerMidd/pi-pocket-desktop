@@ -13,6 +13,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, scroll_bar_style};
 use crate::ui::icons;
+use crate::ui::modal;
 use crate::ui::sheets_settings::widgets::{
     badge_pill, compact_btn, compact_icon_btn, compact_icon_btn_disabled, kit_focus_ring,
     modal_header, segment_item, segmented_container, sheet_button, sheet_toggle,
@@ -842,12 +843,7 @@ pub(super) fn render_sandbox_diff_modal(sandbox_id: &str, s: &DesktopState, k: &
         &t,
     );
 
-    let mut body_inner = col()
-        .key("sandbox-diff-body-inner")
-        .w_full()
-        .min_w(0.0)
-        .padding(14.0)
-        .gap(12.0);
+    let mut body_inner = modal::body("sandbox-diff-body-inner");
 
     if s.sandbox_ui.diff_loading {
         body_inner = body_inner.child(
@@ -954,24 +950,7 @@ pub(super) fn render_sandbox_diff_modal(sandbox_id: &str, s: &DesktopState, k: &
         }
     }
 
-    col()
-        .key("sandbox-diff-modal-card")
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(header)
-        .child(
-            col()
-                .key("sandbox-diff-scroll")
-                .w_full()
-                .min_w(0.0)
-                .h(540.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body_inner)
-                .pocket_scroll_bar(k),
-        )
+    modal::sheet("sandbox-diff", header, body_inner, None, k)
 }
 
 #[cfg(test)]

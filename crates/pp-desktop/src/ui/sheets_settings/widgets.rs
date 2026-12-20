@@ -110,8 +110,9 @@ pub(crate) fn section_card(
     col()
         .w_full()
         .min_w(0.0)
-        .padding(13.0)
-        .gap(10.0)
+        .px(13.0)
+        .py(18.0)
+        .gap(16.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, t.hair_strong)
@@ -126,30 +127,48 @@ pub(crate) fn section_card(
                         .gap(7.0)
                         .items_center()
                         .child(
-                            el().size(22.0, 22.0)
+                            el().size(28.0, 28.0)
                                 .center()
                                 .radius(6.0)
                                 .fill(t.brand_soft)
                                 .child(icons::svg(icon, 13.5, t.brand)),
                         )
-                        .child(text(title).font(k.ty.ui_medium).color(t.text)),
+                        .child(
+                            text(title)
+                                .font(k.ty.body_medium)
+                                .color(t.text)
+                                .min_w(0.0)
+                                .shrink()
+                                .wrap(),
+                        ),
                 )
-                .child(text(subtitle).font(k.ty.small).color(t.muted).wrap()),
+                .child(text(subtitle).font(k.ty.ui).color(t.muted).wrap()),
         )
         .child(body)
 }
 
-pub(crate) fn metric_tile(label: &str, value: &str, value_color: Color, k: &Kit, t: &PocketTokens) -> El {
+pub(crate) fn metric_tile(
+    label: &str,
+    value: &str,
+    value_color: Color,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     col()
         .grow(1.0)
         .min_w(0.0)
-        .padding(10.0)
-        .gap(3.0)
+        .padding(16.0)
+        .gap(6.0)
         .radius(10.0)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(text(label).font(k.ty.small).color(t.muted).truncate())
-        .child(text(value).font(k.ty.ui_medium).color(value_color).truncate())
+        .child(
+            text(value)
+                .font(k.ty.body_medium)
+                .color(value_color)
+                .truncate(),
+        )
 }
 
 pub(crate) fn progress_bar(frac: f32, height: f32, color: Color, t: &PocketTokens) -> El {
@@ -186,8 +205,11 @@ pub(crate) fn segment_item(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
+        .items_center()
+        .press_fill(k.c.pressed)
         .radius(t.r_row)
         .fill(if active {
             t.brand_soft
@@ -221,18 +243,14 @@ pub(crate) fn choice_pill(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
+        .items_center()
+        .press_fill(k.c.pressed)
         .radius(t.r_pill)
         .fill(if active { t.brand_soft } else { t.well })
-        .border(
-            1.0,
-            if active {
-                t.brand.alpha(0.45)
-            } else {
-                t.hair
-            },
-        )
+        .border(1.0, if active { t.brand.alpha(0.45) } else { t.hair })
         .hover_fill(if active { t.brand_soft } else { k.c.hover })
         .child(
             text(label)
@@ -269,8 +287,9 @@ pub(crate) fn toggle_row(
     let body = row()
         .key(key.into())
         .w_full()
-        .px(11.0)
-        .py(9.0)
+        .px(14.0)
+        .py(12.0)
+        .press_fill(k.c.pressed)
         .gap(12.0)
         .items_center()
         .radius(8.0)
@@ -281,8 +300,8 @@ pub(crate) fn toggle_row(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
-                .child(text(title).font(k.ty.ui_medium).color(t.text))
+                .gap(4.0)
+                .child(text(title).font(k.ty.ui_medium).color(t.text).wrap())
                 .child(
                     text(desc)
                         .font(k.ty.small)
@@ -334,17 +353,16 @@ pub(crate) fn primary_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(12.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
         .motion(motion::control())
         .hover_fill(t.brand_fill_hover)
         .press_fill(t.brand_fill_pressed)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -359,10 +377,9 @@ pub(crate) fn primary_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(12.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .gap(6.0)
         .items_center()
         .radius(t.r_control)
@@ -371,7 +388,7 @@ pub(crate) fn primary_icon_btn(
         .hover_fill(t.brand_fill_hover)
         .press_fill(t.brand_fill_pressed)
         .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -384,10 +401,9 @@ pub(crate) fn secondary_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(11.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
@@ -395,7 +411,7 @@ pub(crate) fn secondary_btn(
         .motion(motion::control())
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -410,10 +426,9 @@ pub(crate) fn secondary_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(11.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .gap(6.0)
         .items_center()
         .radius(t.r_control)
@@ -423,7 +438,7 @@ pub(crate) fn secondary_icon_btn(
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
         .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -438,10 +453,9 @@ pub(crate) fn danger_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(11.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
         .gap(6.0)
         .items_center()
         .radius(t.r_control)
@@ -451,7 +465,7 @@ pub(crate) fn danger_icon_btn(
         .press_fill(t.err.alpha(0.32))
         .motion(motion::control())
         .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.err));
+        .child(text(label).font(k.ty.ui_medium).color(t.err));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -464,8 +478,9 @@ pub(crate) fn compact_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
@@ -502,8 +517,9 @@ pub(crate) fn compact_icon_btn_disabled(
 ) -> El {
     let mut body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
         .gap(5.0)
         .items_center()
         .radius(t.r_control)
@@ -528,8 +544,9 @@ pub(crate) fn danger_compact_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .px(9.0)
-        .py(4.0)
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
         .gap(5.0)
         .items_center()
         .radius(t.r_control)
@@ -1073,8 +1090,8 @@ mod t46_tests {
         assert_eq!(find_el(&rt, "w-secondary").fill, t_ref.card);
         assert_eq!(find_el(&rt, "w-danger-icon").fill, t_ref.err_soft);
         assert_eq!(find_el(&rt, "w-compact-icon").fill, t_ref.card);
-        assert_eq!(find_el(&rt, "hdr-close").rect[2], 28.0);
-        assert_eq!(find_el(&rt, "hdr-close").rect[3], 28.0);
+        assert_eq!(find_el(&rt, "hdr-close").rect[2], 36.0);
+        assert_eq!(find_el(&rt, "hdr-close").rect[3], 36.0);
         assert_eq!(find_el(&rt, "hdr-close").help.as_deref(), Some("Close"));
         assert!(
             !has_kit_focus_ring(&mut rt, 0.75, focus_ring_color),

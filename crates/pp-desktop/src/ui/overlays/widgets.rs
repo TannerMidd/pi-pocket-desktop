@@ -80,14 +80,16 @@ pub(crate) fn primary_button(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let content = row()
-        .px(12.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
+        .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
         .hover_fill(t.brand_fill_hover)
         .press_fill(t.brand_fill_pressed)
         .motion(motion::control())
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     sheet_button(content, label, false, k, on_press)
 }
 
@@ -100,17 +102,19 @@ pub(crate) fn secondary_icon_button(
 ) -> El {
     let content = row()
         .items_center()
-        .gap(5.5)
-        .px(11.0)
-        .py(6.0)
+        .gap(7.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
+        .items_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
         .motion(motion::control())
-        .child(icons::svg(icon, 13.0, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(icons::svg(icon, 15.0, t.muted).a11y_hidden())
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
     sheet_button(content, label, false, k, on_press)
 }
 
@@ -121,15 +125,17 @@ pub(crate) fn secondary_button(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let content = row()
-        .px(11.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(14.0)
+        .py(8.0)
+        .items_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
         .motion(motion::control())
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
     sheet_button(content, label, false, k, on_press)
 }
 

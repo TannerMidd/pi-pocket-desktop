@@ -12,14 +12,15 @@ use pp_protocol::types::{
     RelayConnectorField, RelayConnectorInput, RelayConnectorKind, RelayConnectorView,
     RelayConnectorsResponse, RelaySecretChange, RelaySessionRef,
 };
-use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextArea, TextInput};
 use serde_json::{Number, Value};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::modal;
 use crate::ui::sheets_settings::widgets::{
     badge_pill, choice_pill, compact_btn, compact_icon_btn, danger_compact_icon_btn,
     danger_icon_btn, modal_header, secondary_btn, sheet_button, sheet_toggle,
@@ -1302,12 +1303,15 @@ fn render_primary_save_btn(saving: bool, k: &Kit, t: &PocketTokens) -> El {
     let label = if saving { "Saving…" } else { "Save" };
     let body = row()
         .key("relay-form-save")
-        .px(14.0)
-        .py(6.0)
+        .min_h(modal::ACTION_HEIGHT)
+        .px(16.0)
+        .py(8.0)
+        .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     sheet_button(body, label, saving, k, submit_relay_form)
 }
 
@@ -1391,12 +1395,7 @@ pub(super) fn render_kind_picker_modal(s: &DesktopState, k: &Kit) -> El {
         &t,
     );
 
-    let mut body_inner = col()
-        .key("relay-kind-body-inner")
-        .w_full()
-        .min_w(0.0)
-        .padding(14.0)
-        .gap(10.0);
+    let mut body_inner = modal::body("relay-kind-body-inner");
 
     match s.relay_ui.data.as_ref() {
         None => {
@@ -1517,23 +1516,7 @@ pub(super) fn render_kind_picker_modal(s: &DesktopState, k: &Kit) -> El {
         }
     }
 
-    col()
-        .key("relay-modal-card")
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(header)
-        .child(
-            col()
-                .key("relay-scroll")
-                .w_full()
-                .h(500.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body_inner)
-                .pocket_scroll_bar(k),
-        )
+    modal::sheet("relay", header, body_inner, None, k)
 }
 
 /// Renders the Add or Edit connector form (`RelaySheetView::Form`, matching `pocket-relay/index.js:698-1015`).
@@ -1590,12 +1573,8 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
         &t,
     );
 
-    let mut body_inner = col()
-        .key("relay-form-body-inner")
-        .w_full()
-        .min_w(0.0)
-        .padding(14.0)
-        .gap(12.0);
+    let mut body_inner = modal::body("relay-form-body-inner");
+    let mut actions = None;
 
     match resp_opt {
         None => {
@@ -1657,19 +1636,10 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
                 );
             }
             if let Some(err) = form.save_error.as_deref() {
-                body_inner = body_inner.child(render_error_box(
-                    "relay-form-error".into(),
-                    err,
-                    k,
-                    &t,
-                ));
+                body_inner =
+                    body_inner.child(render_error_box("relay-form-error".into(), err, k, &t));
             }
-            let mut footer = row()
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .justify_end()
-                .items_center();
+            let mut footer = modal::footer(&t);
             if connector.is_some() {
                 footer = footer.child(danger_icon_btn(
                     "relay-form-remove",
@@ -1692,12 +1662,7 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
                 &t,
                 |st: &mut DesktopState| st.relay_ui.close_form(),
             ));
-            body_inner = body_inner.child(footer);
-            if form.confirm_delete
-                && let Some(conn) = connector
-            {
-                body_inner = body_inner.child(render_form_remove_confirm(conn, k, &t));
-            }
+            actions = Some(footer);
         }
         Some(resp) => {
             let kind = kind_opt.expect("checked above");
@@ -1997,22 +1962,12 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
             );
 
             if let Some(err) = form.save_error.as_deref() {
-                body_inner = body_inner.child(render_error_box(
-                    "relay-form-error".into(),
-                    err,
-                    k,
-                    &t,
-                ));
+                body_inner =
+                    body_inner.child(render_error_box("relay-form-error".into(), err, k, &t));
             }
 
             // Action bar
-            let mut footer = row()
-                .key("relay-form-footer")
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .flex_wrap()
-                .items_center();
+            let mut footer = modal::footer(&t).key("relay-form-footer");
 
             if connector.is_some() {
                 footer = footer.child(danger_icon_btn(
@@ -2041,33 +1996,16 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
                 ))
                 .child(render_primary_save_btn(form.saving, k, &t));
 
-            body_inner = body_inner.child(footer);
-
-            if form.confirm_delete
-                && let Some(conn) = connector
-            {
-                body_inner = body_inner.child(render_form_remove_confirm(conn, k, &t));
-            }
+            actions = Some(footer);
         }
     }
 
-    col()
-        .key("relay-modal-card")
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(header)
-        .child(
-            col()
-                .key("relay-scroll")
-                .w_full()
-                .h(500.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body_inner)
-                .pocket_scroll_bar(k),
-        )
+    if form.confirm_delete
+        && let Some(conn) = connector
+    {
+        actions = Some(modal::footer(&t).child(render_form_remove_confirm(conn, k, &t)));
+    }
+    modal::sheet("relay", header, body_inner, actions, k)
 }
 
 #[cfg(test)]
