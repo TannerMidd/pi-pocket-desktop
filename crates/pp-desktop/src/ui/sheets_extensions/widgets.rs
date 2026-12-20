@@ -5,8 +5,8 @@ use rune_kit::Kit;
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::{icons, motion};
 
 // ---------------------------------------------------------------------------
 // Helpers & Shared Primitives
@@ -102,16 +102,22 @@ pub(super) fn primary_button_disabled(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
+    let mut body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(12.0)
-        .py(6.0)
+        .min_w(38.0)
+        .min_h(38.0)
+        .px(16.0)
+        .py(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
+    if !disabled {
+        body = body
+            .motion(motion::control())
+            .hover_fill(t.brand_fill_hover)
+            .press_fill(t.brand_fill_pressed);
+    }
     sheet_button(body, label, disabled, k, on_press)
 }
 
@@ -126,16 +132,19 @@ pub(super) fn primary_icon_button(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(12.0)
-        .py(6.0)
-        .gap(6.0)
+        .min_w(38.0)
+        .min_h(38.0)
+        .px(16.0)
+        .py(8.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
+        .motion(motion::control())
+        .hover_fill(t.brand_fill_hover)
+        .press_fill(t.brand_fill_pressed)
         .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -157,18 +166,23 @@ pub(super) fn secondary_button_disabled(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
+    let mut body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(11.0)
-        .py(6.0)
+        .min_w(38.0)
+        .min_h(38.0)
+        .px(15.0)
+        .py(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
+    if !disabled {
+        body = body
+            .motion(motion::control())
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed);
+    }
     sheet_button(body, label, disabled, k, on_press)
 }
 
@@ -195,20 +209,25 @@ pub(super) fn secondary_icon_button_disabled(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
+    let mut body = row()
         .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .px(11.0)
-        .py(6.0)
-        .gap(6.0)
+        .min_w(38.0)
+        .min_h(38.0)
+        .px(15.0)
+        .py(8.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
         .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.text));
+        .child(text(label).font(k.ty.ui_medium).color(t.text));
+    if !disabled {
+        body = body
+            .motion(motion::control())
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed);
+    }
     sheet_button(body, label, disabled, k, on_press)
 }
 
@@ -223,16 +242,19 @@ pub(super) fn danger_icon_button(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_h(24.0)
-        .px(10.0)
-        .py(5.0)
-        .gap(5.0)
+        .min_w(38.0)
+        .min_h(38.0)
+        .px(15.0)
+        .py(8.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.45))
+        .motion(motion::control())
         .hover_fill(t.err.alpha(0.22))
+        .press_fill(t.err.alpha(0.32))
         .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.err));
+        .child(text(label).font(k.ty.ui_medium).color(t.err));
     sheet_button(body, label, false, k, on_press)
 }

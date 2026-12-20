@@ -29,7 +29,7 @@ pub(super) fn render_updates_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
         })
         .unwrap_or_default();
 
-    let mut inner = col().w_full().padding(14.0).gap(12.0);
+    let mut inner = col().w_full().px(28.0).py(24.0).gap(16.0);
 
     if updatable.is_empty() {
         inner = inner.child(
@@ -81,10 +81,9 @@ pub(super) fn render_updates_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
     col()
         .key("ext-updates-tab")
         .w_full()
-        .h(540.0)
+        .h(700.0)
         .shrink()
         .min_h(0.0)
-        .py(10.0)
         .child(
             col()
                 .key("ext-updates-scroll")
@@ -150,9 +149,9 @@ fn render_update_item_card(
         .key(format!("gal-update-card-{}", item.name))
         .w_full()
         .min_w(0.0)
-        .padding(13.0)
-        .gap(10.0)
-        .radius(10.0)
+        .padding(18.0)
+        .gap(12.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -391,7 +390,7 @@ fn render_update_diff_panel(
             col()
                 .key(format!("gal-diff-scroll-{}", preview.name))
                 .w_full()
-                .h(220.0)
+                .h(180.0)
                 .min_h(0.0)
                 .radius(t.r_row)
                 .fill(t.desk)

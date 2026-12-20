@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
+use crate::ui::{icons, motion};
 
 use super::super::widgets::{choice_pill, section_card, sheet_button};
 
@@ -19,7 +19,7 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
     let mut clf_pills = row()
         .w_full()
         .min_w(0.0)
-        .gap(6.0)
+        .gap(8.0)
         .flex_wrap()
         .items_center()
         .child(choice_pill(
@@ -76,15 +76,17 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
     let pocket_models_btn = sheet_button(
         row()
             .key("settings-clf-pocket-models")
-            .min_h(24.0)
-            .px(10.0)
-            .py(5.0)
+            .min_h(36.0)
+            .px(14.0)
+            .py(7.0)
             .items_center()
             .radius(t.r_control)
             .fill(t.card_raised)
             .border(1.0, t.hair_strong)
+            .motion(motion::control())
             .hover_fill(k.c.hover)
-            .child(text("Pocket Models").font(k.ty.small_medium).color(t.brand)),
+            .press_fill(k.c.pressed)
+            .child(text("Pocket Models").font(k.ty.ui_medium).color(t.brand)),
         "Pocket Models",
         false,
         k,
@@ -97,12 +99,12 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
         .key("settings-clf-local-row")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(12.0)
         .items_center()
         .flex_wrap()
         .child(
             text(local_hint)
-                .font(k.ty.small)
+                .font(k.ty.caption())
                 .color(t.muted)
                 .grow(1.0)
                 .flow(),
@@ -112,7 +114,7 @@ pub(super) fn render_classifier(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
     let body = col()
         .w_full()
         .min_w(0.0)
-        .gap(10.0)
+        .gap(12.0)
         .child(clf_pills)
         .child(local_row);
 

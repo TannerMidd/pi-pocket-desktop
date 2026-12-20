@@ -62,7 +62,7 @@ pub(super) fn append_builtin_providers_section(
         .key("providers-builtin-list")
         .w_full()
         .min_w(0.0)
-        .gap(12.0);
+        .gap(16.0);
     if s.app.providers.is_empty() {
         providers_col = providers_col.child(
             col()
@@ -206,7 +206,7 @@ pub(super) fn append_builtin_providers_section(
                     .key(format!("providers-group-{slug}"))
                     .w_full()
                     .min_w(0.0)
-                    .gap(8.0)
+                    .gap(10.0)
                     .child(head);
 
                 for p in rows {
@@ -367,11 +367,12 @@ fn render_provider_row(p: &ProviderRow, owner: bool, k: &Kit, t: &PocketTokens) 
         .key(format!("prov-row-{}", p.id))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(9.0)
-        .gap(10.0)
+        .min_h(52.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(12.0)
         .items_center()
-        .radius(t.r_row)
+        .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair)
         .child(left_col);
@@ -379,7 +380,7 @@ fn render_provider_row(p: &ProviderRow, owner: bool, k: &Kit, t: &PocketTokens) 
     if owner {
         let mut actions = row()
             .key(format!("prov-actions-{}", p.id))
-            .gap(6.0)
+            .gap(8.0)
             .items_center();
         if p.api_key || p.oauth.is_none() {
             let pid = p.id.clone();

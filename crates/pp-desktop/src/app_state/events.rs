@@ -72,6 +72,14 @@ impl DesktopState {
             }
             BackendEvent::Server(sev) => {
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
+                let check_codex_access = matches!(
+                    sev,
+                    ServerEvent::Hello(_)
+                        | ServerEvent::ExtensionsLoaded(_)
+                        | ServerEvent::Reconnecting { .. }
+                        | ServerEvent::Disconnected { .. }
+                        | ServerEvent::Closing
+                );
                 let is_users = matches!(sev, ServerEvent::Users(_));
                 let history_loaded = match &sev {
                     ServerEvent::HistoryLoaded {
@@ -174,6 +182,11 @@ impl DesktopState {
                 );
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                if check_codex_access {
+                    self.recheck_codex_usage(
+                        is_hello && self.app.connection_id != prev_connection_id,
+                    );
+                }
                 if auth_succeeded {
                     self.usage_spend_ui.clear_cooldown();
                 }
@@ -1011,6 +1024,9 @@ impl DesktopState {
             }
             BackendEvent::SpendBudgetFailed { error } => {
                 self.usage_spend_ui.on_save_failed(error);
+            }
+            BackendEvent::CodexUsageLoaded { request_id, result } => {
+                self.on_codex_usage(request_id, result);
             }
             BackendEvent::UsageLoaded => {
                 self.on_usage_loaded();

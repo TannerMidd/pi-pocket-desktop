@@ -28,7 +28,7 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
         .and_then(|r| r.agent.model.as_ref())
         .map(|m| format!("{}/{}", m.provider, m.model_id));
 
-    let mut ac_body = col().w_full().min_w(0.0).gap(10.0);
+    let mut ac_body = col().w_full().min_w(0.0).gap(14.0);
 
     if show_model_ac {
         ac_body = ac_body.child(render_active_model_auto_compact_box(
@@ -48,16 +48,16 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
             .collect();
         overrides.sort_by_key(|(a, _)| *a);
 
-        let mut overrides_col = col().w_full().min_w(0.0).gap(6.0).child(
+        let mut overrides_col = col().w_full().min_w(0.0).gap(8.0).child(
             text("Configured Model Overrides")
-                .font(k.ty.small_medium)
-                .color(t.muted),
+                .font(k.ty.ui_medium)
+                .color(t.text),
         );
         if overrides.is_empty() {
             overrides_col = overrides_col.child(
                 col().w_full().min_w(0.0).child(
                     text("No custom per-model auto-compact overrides configured.")
-                        .font(k.ty.small)
+                        .font(k.ty.caption())
                         .color(t.faint)
                         .wrap(),
                 ),
@@ -69,11 +69,12 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
                     row()
                         .key(format!("settings-ac-ov-{model_id}"))
                         .w_full()
-                        .px(10.0)
-                        .py(6.0)
-                        .gap(8.0)
+                        .min_h(44.0)
+                        .px(14.0)
+                        .py(10.0)
+                        .gap(10.0)
                         .items_center()
-                        .radius(t.r_row)
+                        .radius(t.r_control)
                         .fill(t.well)
                         .border(1.0, t.hair)
                         .child(
@@ -140,18 +141,19 @@ pub(super) fn render_auto_compact(s: &DesktopState, k: &Kit, t: &PocketTokens) -
         ac_body = ac_body.child(
             row()
                 .w_full()
+                .min_h(42.0)
                 .items_center()
                 .justify_between()
-                .gap(10.0)
+                .gap(12.0)
                 .flex_wrap()
                 .child(
                     col()
                         .min_w(0.0)
-                        .gap(1.0)
+                        .gap(3.0)
                         .child(text("PiP Auto-Compact").font(k.ty.ui_medium).color(t.text))
                         .child(
                             text("Context threshold for the PiP assistant.")
-                                .font(k.ty.small)
+                                .font(k.ty.caption())
                                 .color(t.muted),
                         ),
                 )

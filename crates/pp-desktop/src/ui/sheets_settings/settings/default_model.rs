@@ -163,22 +163,23 @@ pub(super) fn render_default_model(s: &DesktopState, k: &Kit, t: &PocketTokens) 
 
     let dm_body = row()
         .w_full()
+        .min_h(42.0)
         .items_center()
         .justify_between()
-        .gap(10.0)
+        .gap(12.0)
         .flex_wrap()
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(3.0)
                 .child(text("Current Default").font(k.ty.small_medium).color(t.muted))
                 .child(
                     text(default_model_desc)
                         .font(if has_default_model {
                             k.ty.ui_medium
                         } else {
-                            k.ty.small
+                            k.ty.caption()
                         })
                         .color(if has_default_model { t.text } else { t.muted })
                         .truncate(),
@@ -265,9 +266,9 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
     let mut controls = col()
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(10.0)
+        .px(28.0)
+        .py(14.0)
+        .gap(12.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(filter_input);
 
@@ -288,7 +289,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
             model.levels.clone()
         };
 
-        let mut thinking_row = row().w_full().gap(5.0).flex_wrap().items_center().child(
+        let mut thinking_row = row().w_full().gap(8.0).flex_wrap().items_center().child(
             text("Thinking")
                 .font(k.ty.small_medium)
                 .color(t.muted)
@@ -330,7 +331,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         }
     }
 
-    let mut list_inner = col().w_full().min_w(0.0).padding(12.0).gap(12.0);
+    let mut list_inner = col().w_full().min_w(0.0).px(24.0).py(18.0).gap(16.0);
     if filtered_models.is_empty() {
         let empty_msg = if s.app.models.is_empty() {
             "No models are available. Add a provider first.".to_string()
@@ -347,7 +348,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         );
     } else {
         if !favorite_matches.is_empty() {
-            let mut fav_group = col().w_full().min_w(0.0).gap(4.0).child(
+            let mut fav_group = col().w_full().min_w(0.0).gap(6.0).child(
                 row()
                     .w_full()
                     .min_w(0.0)
@@ -378,7 +379,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         }
 
         for provider in providers {
-            let mut group = col().w_full().min_w(0.0).gap(4.0).child(
+            let mut group = col().w_full().min_w(0.0).gap(6.0).child(
                 text(provider.to_uppercase())
                     .font(k.ty.small_medium)
                     .color(t.muted)
@@ -429,9 +430,9 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
     let footer = row()
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(10.0)
+        .px(28.0)
+        .py(16.0)
+        .gap(12.0)
         .items_center()
         .justify_between()
         .flex_wrap()
@@ -440,7 +441,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(footer_note).font(k.ty.small).color(t.muted).flow()),
+                .child(text(footer_note).font(k.ty.caption()).color(t.muted).flow()),
         )
         .child(footer_actions);
 
@@ -449,7 +450,6 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         .instant_changes()
         .w_full()
         .min_w(0.0)
-        .h(360.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -479,8 +479,8 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
 
     modal::shell(
         "settings-default-model-modal",
-        600.0,
-        620.0,
+        680.0,
+        740.0,
         false,
         t,
         card,
@@ -533,9 +533,10 @@ fn render_default_model_row(
         ))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(7.0)
-        .gap(10.0)
+        .min_h(56.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(12.0)
         .items_center()
         .radius(t.r_row)
         .fill(if is_current {

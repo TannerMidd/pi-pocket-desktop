@@ -8,7 +8,7 @@ use rune_kit::{Kit, TextInput};
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
+use crate::ui::{icons, motion};
 use crate::worker::BackendCommand;
 
 use super::super::widgets::{
@@ -279,7 +279,7 @@ pub(super) fn append_custom_providers_section(
         .key("custom-providers-list")
         .w_full()
         .min_w(0.0)
-        .gap(8.0);
+        .gap(12.0);
 
     if s.app.custom_providers.is_empty() {
         custom_col = custom_col.child(
@@ -344,13 +344,13 @@ fn render_custom_provider_item(
             .key(format!("custom-prov-confirm-{}", cp.id))
             .w_full()
             .min_w(0.0)
-            .px(10.0)
-            .py(8.0)
-            .gap(10.0)
+            .px(16.0)
+            .py(12.0)
+            .gap(12.0)
             .flex_wrap()
             .items_center()
             .justify_between()
-            .radius(t.r_row)
+            .radius(t.r_control)
             .fill(t.err_soft)
             .border(1.0, t.err.alpha(0.35))
             .child(
@@ -480,11 +480,12 @@ fn render_custom_provider_row(
         .key(format!("custom-prov-row-{}", cp.id))
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(8.0)
-        .gap(10.0)
+        .min_h(52.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(12.0)
         .items_center()
-        .radius(t.r_row)
+        .radius(t.r_control)
         .fill(if is_editing { t.brand_soft } else { t.well })
         .border(
             1.0,
@@ -790,8 +791,8 @@ fn render_custom_provider_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         .key("custom-prov-form")
         .w_full()
         .min_w(0.0)
-        .padding(10.0)
-        .gap(8.0)
+        .padding(18.0)
+        .gap(12.0)
         .radius(t.r_card)
         .fill(t.well)
         .border(1.0, if is_editing { t.brand.alpha(0.4) } else { t.hair })
@@ -801,7 +802,7 @@ fn render_custom_provider_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
                 .key("custom-prov-name-url-row")
                 .w_full()
                 .min_w(0.0)
-                .gap(8.0)
+                .gap(10.0)
                 .items_center()
                 .child(name_input)
                 .child(url_input),
@@ -811,7 +812,7 @@ fn render_custom_provider_form(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
                 .key("custom-prov-key-row")
                 .w_full()
                 .min_w(0.0)
-                .gap(8.0)
+                .gap(10.0)
                 .items_center()
                 .child(key_input)
                 .child(no_key_toggle),
@@ -856,10 +857,10 @@ fn render_model_checkbox_row(
         .key(format!("custom-prov-model-{id}"))
         .w_full()
         .min_w(0.0)
-        .min_h(28.0)
-        .px(8.0)
-        .py(5.0)
-        .gap(8.0)
+        .min_h(40.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
         .items_center()
         .radius(t.r_row)
         .fill(if checked { t.brand_soft } else { t.card })
@@ -917,21 +918,28 @@ fn checkbox_toggle(
 
     let body = row()
         .key(key.into())
-        .min_h(26.0)
-        .px(9.0)
-        .py(5.0)
-        .gap(6.0)
+        .min_h(36.0)
+        .px(12.0)
+        .py(7.0)
+        .gap(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(if checked { t.brand_soft } else { t.card })
-        .border(1.0, if checked { t.brand.alpha(0.45) } else { t.hair_strong })
+        .border(
+            1.0,
+            if checked {
+                t.brand.alpha(0.45)
+            } else {
+                t.hair_strong
+            },
+        )
         .hover_fill(if checked { t.brand_soft } else { k.c.hover })
         .child(box_el)
-        .child(
-            text(visible_label)
-                .font(k.ty.small_medium)
-                .color(if checked { t.brand } else { t.text }),
-        );
+        .child(text(visible_label).font(k.ty.ui_medium).color(if checked {
+            t.brand
+        } else {
+            t.text
+        }));
 
     sheet_toggle(body, a11y_label, None, checked, k, on_toggle)
 }
@@ -948,20 +956,23 @@ fn action_btn(
 ) -> El {
     let mut body = row()
         .key(key.into())
-        .min_h(26.0)
-        .px(10.0)
-        .py(5.0)
-        .gap(5.0)
+        .min_h(36.0)
+        .px(14.0)
+        .py(7.0)
+        .gap(6.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong);
     if let Some(ic) = icon {
-        body = body.child(icons::svg(ic, 13.0, t.muted).a11y_hidden());
+        body = body.child(icons::svg(ic, 13.5, t.muted).a11y_hidden());
     }
-    body = body.child(text(label).font(k.ty.small_medium).color(t.text));
+    body = body.child(text(label).font(k.ty.ui_medium).color(t.text));
     if !disabled {
-        body = body.hover_fill(k.c.hover);
+        body = body
+            .motion(motion::control())
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed);
     }
     sheet_button(body, label, disabled, k, on_press)
 }
@@ -975,17 +986,23 @@ fn primary_action_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
+    let mut body = row()
         .key(key.into())
-        .min_h(26.0)
-        .px(12.0)
-        .py(6.0)
-        .gap(6.0)
+        .min_h(38.0)
+        .px(16.0)
+        .py(8.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
-        .child(icons::svg(icon, 13.5, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(icons::svg(icon, 14.0, t.brand_fill_ink).a11y_hidden())
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
+    if !disabled {
+        body = body
+            .motion(motion::control())
+            .hover_fill(t.brand_fill_hover)
+            .press_fill(t.brand_fill_pressed);
+    }
     sheet_button(body, label, disabled, k, on_press)
 }
 
@@ -999,17 +1016,19 @@ fn danger_action_btn(
 ) -> El {
     let body = row()
         .key(key.into())
-        .min_h(26.0)
-        .px(10.0)
-        .py(5.0)
-        .gap(5.0)
+        .min_h(36.0)
+        .px(14.0)
+        .py(7.0)
+        .gap(6.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.45))
+        .motion(motion::control())
         .hover_fill(t.err.alpha(0.22))
-        .child(icons::svg(icon, 13.0, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.err));
+        .press_fill(t.err.alpha(0.32))
+        .child(icons::svg(icon, 13.5, t.err).a11y_hidden())
+        .child(text(label).font(k.ty.ui_medium).color(t.err));
     sheet_button(body, label, false, k, on_press)
 }
 
@@ -1413,6 +1432,10 @@ mod b212b_tests {
         scroll_to_bottom(&mut rt, 2.0);
 
         // Enter Edit mode so all form buttons and model checkboxes are mounted.
+        rt.update(|_, tx| {
+            tx.scroll_into_view_in("providers-modal-scroll", "custom-prov-edit-lab");
+        });
+        settle(&mut rt, 3.0);
         rt.click("custom-prov-edit-lab");
         settle(&mut rt, 4.0);
         scroll_to_bottom(&mut rt, 5.0);

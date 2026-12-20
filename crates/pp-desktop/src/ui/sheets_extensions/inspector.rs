@@ -9,8 +9,8 @@ use serde_json::json;
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use crate::ui::{icons, motion};
 use crate::worker::BackendCommand;
 
 use super::capabilities::render_capabilities_card;
@@ -148,10 +148,9 @@ fn render_module_inspector(
         .key(format!("ext-inspector-body-{}", m.file))
         .w_full()
         .min_w(0.0)
-        .px(14.0)
-        .pt(10.0)
-        .pb(16.0)
-        .gap(12.0)
+        .px(28.0)
+        .py(24.0)
+        .gap(18.0)
         .child(header_col);
 
     // Error callout
@@ -161,9 +160,9 @@ fn render_module_inspector(
                 .key(format!("ext-err-callout-{}", m.file))
                 .w_full()
                 .min_w(0.0)
-                .padding(11.0)
-                .gap(5.0)
-                .radius(10.0)
+                .padding(16.0)
+                .gap(8.0)
+                .radius(t.r_card)
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.45))
                 .child(
@@ -215,17 +214,23 @@ fn render_module_inspector(
         };
         let visual = row()
             .key(format!("ext-toggle-{}", m.file))
-            .min_h(24.0)
-            .px(12.0)
-            .py(6.0)
-            .gap(7.0)
+            .min_h(38.0)
+            .px(16.0)
+            .py(8.0)
+            .gap(8.0)
             .items_center()
             .radius(t.r_control)
             .fill(if is_on { t.card } else { t.brand_fill })
             .border(1.0, if is_on { t.hair_strong } else { t.brand_fill })
+            .motion(motion::control())
             .hover_fill(if is_on { k.c.hover } else { t.brand_fill_hover })
+            .press_fill(if is_on {
+                k.c.pressed
+            } else {
+                t.brand_fill_pressed
+            })
             .child(indicator)
-            .child(text(label).font(k.ty.small_medium).color(if is_on {
+            .child(text(label).font(k.ty.ui_medium).color(if is_on {
                 t.text
             } else {
                 t.brand_fill_ink
@@ -339,18 +344,21 @@ fn render_module_inspector(
     if crate::ext_ui::unsupported_module_for(&s.app.server_meta.ui, m.slug()).is_some() {
         let open_visual = row()
             .key(format!("ext-inspector-open-web-{}", m.file))
-            .min_h(26.0)
-            .px(12.0)
-            .py(5.0)
-            .gap(6.0)
+            .min_h(38.0)
+            .px(16.0)
+            .py(8.0)
+            .gap(7.0)
             .items_center()
             .radius(t.r_control)
             .fill(t.brand_fill)
+            .motion(motion::control())
+            .hover_fill(t.brand_fill_hover)
+            .press_fill(t.brand_fill_pressed)
             .help("Open Pi Pocket in your browser to use this extension's screens")
-            .child(icons::svg(&icons::EXTERNAL, 13.0, t.brand_fill_ink).a11y_hidden())
+            .child(icons::svg(&icons::EXTERNAL, 13.5, t.brand_fill_ink).a11y_hidden())
             .child(
                 text(crate::ext_ui::OPEN_IN_WEB_LABEL)
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.brand_fill_ink),
             );
         let open_btn =
@@ -367,9 +375,9 @@ fn render_module_inspector(
                 .key(format!("ext-web-only-card-{}", m.file))
                 .w_full()
                 .min_w(0.0)
-                .padding(12.0)
-                .gap(8.0)
-                .radius(10.0)
+                .padding(18.0)
+                .gap(10.0)
+                .radius(t.r_card)
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.45))
                 .child(
@@ -423,11 +431,11 @@ fn render_module_inspector(
             .key(format!("ext-native-port-{}", m.file))
             .w_full()
             .min_w(0.0)
-            .px(10.0)
-            .py(7.0)
-            .gap(6.0)
+            .px(16.0)
+            .py(12.0)
+            .gap(10.0)
             .items_center()
-            .radius(t.r_row)
+            .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair)
             .child(icons::svg(&icons::CHECK, 12.5, t.ok))

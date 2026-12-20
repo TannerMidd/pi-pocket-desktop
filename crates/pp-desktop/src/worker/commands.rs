@@ -351,6 +351,11 @@ pub enum BackendCommand {
         person: String,
         budget: Option<f64>,
     },
+    LoadCodexUsage {
+        connection: String,
+        request_id: uuid::Uuid,
+        fresh: bool,
+    },
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
@@ -1116,6 +1121,7 @@ impl BackendCommand {
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
             Self::SetPersonBudget { .. } => false,
+            Self::LoadCodexUsage { .. } => true,
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
@@ -1608,6 +1614,10 @@ pub enum BackendEvent {
     /// `POST /api/usage/refresh` failed with a user-facing message.
     UsageRefreshFailed {
         error: String,
+    },
+    CodexUsageLoaded {
+        request_id: uuid::Uuid,
+        result: Result<pp_protocol::types::CodexUsage, &'static str>,
     },
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.

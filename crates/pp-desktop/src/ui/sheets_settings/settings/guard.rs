@@ -71,22 +71,23 @@ pub(super) fn render_guard(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let guard_body = col()
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(12.0)
         .child(
             row()
                 .w_full()
+                .min_h(42.0)
                 .items_center()
                 .justify_between()
-                .gap(10.0)
+                .gap(12.0)
                 .flex_wrap()
                 .child(
                     col()
                         .min_w(0.0)
-                        .gap(1.0)
+                        .gap(3.0)
                         .child(text("Approval Rule").font(k.ty.ui_medium).color(t.text))
                         .child(
                             text("Who may approve gated tool requests.")
-                                .font(k.ty.small)
+                                .font(k.ty.caption())
                                 .color(t.muted),
                         ),
                 )

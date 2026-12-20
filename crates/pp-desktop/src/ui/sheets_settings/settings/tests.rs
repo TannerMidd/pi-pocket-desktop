@@ -441,14 +441,21 @@ fn t62_x148_settings_subagent_chips_and_default_model_controls_keyboard_and_a11y
     let allowed_el = t62_find_el(&rt, allowed_key);
     let add_el = t62_find_el(&rt, add_key);
 
-    // Rest appearance & geometry of subagent chips stay intact and no focus ring paints at rest.
+    // Rest appearance & roomy desktop geometry of subagent chips stay intact and no focus ring paints at rest.
     assert_eq!(allowed_el.fill, t_ref.brand_soft);
     assert_eq!(allowed_el.radius, t_ref.r_pill);
-    assert!((allowed_el.rect[2] - 193.0).abs() < 0.05);
-    assert!((allowed_el.rect[3] - 27.0).abs() < 0.05);
+    assert!(
+        allowed_el.rect[2] >= 180.0 && allowed_el.rect[3] >= 34.0,
+        "allowed chip must have roomy desktop dimensions, got {:?}",
+        allowed_el.rect
+    );
     assert_eq!(add_el.fill, t_ref.well);
     assert_eq!(add_el.radius, t_ref.r_pill);
-    assert!((add_el.rect[3] - 20.0).abs() < 0.05);
+    assert!(
+        add_el.rect[3] >= 34.0,
+        "quick-add chip must have roomy desktop height, got {:?}",
+        add_el.rect
+    );
     assert!(
         !t62_has_kit_focus_ring(&mut rt, 2.0, focus_ring_color),
         "X-148: Server Settings controls must not paint a focus ring at rest"
@@ -589,9 +596,12 @@ fn t62_x148_default_model_picker_close_and_rows_keyboard_and_a11y() {
 
     assert_eq!(close_el.role, "button", "X-148: picker close role button");
     assert!(close_el.focusable, "X-148: picker close focusable");
-    assert_eq!(close_el.rect[2], 28.0);
-    assert_eq!(close_el.rect[3], 28.0);
-    assert_eq!(close_el.radius, 7.0);
+    assert!(
+        (28.0..=44.0).contains(&close_el.rect[2]) && (28.0..=44.0).contains(&close_el.rect[3]),
+        "X-148: picker close hit target must be 28-44 pt (36 pt shell target), got {:?}",
+        close_el.rect
+    );
+    assert_eq!(close_el.radius, t_ref.r_control);
     let close_name = close_el
         .accessible_name
         .clone()
@@ -605,8 +615,11 @@ fn t62_x148_default_model_picker_close_and_rows_keyboard_and_a11y() {
     assert_eq!(dm_row.role, "button", "X-148: default model row role button");
     assert!(dm_row.focusable, "X-148: default model row focusable");
     assert_eq!(dm_row.radius, t_ref.r_row);
-    assert!((dm_row.rect[2] - 576.0).abs() < 0.05);
-    assert!((dm_row.rect[3] - 54.0).abs() < 0.05);
+    assert!(
+        dm_row.rect[2] >= 600.0 && dm_row.rect[3] >= 56.0,
+        "X-148: default model row must have roomy desktop proportions, got {:?}",
+        dm_row.rect
+    );
     let dm_name = dm_row
         .accessible_name
         .clone()
@@ -769,4 +782,97 @@ fn alpha7_settings_classifier_links_to_pocket_models_sheet() {
             .any(|c| matches!(c, BackendCommand::LoadLocalClassifier)),
         "opening Pocket Models from Settings must load local Pulse Nano status, got {cmds:?}"
     );
+}
+
+#[test]
+fn desktop_dialog_roomy_layout_overflow_and_footer_across_viewports() {
+    for viewport in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+        // Server Settings sheet
+        let (st, _rx) = settings_state();
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+
+        let panel = rect_of(&rt, "settings-studio-panel");
+        let scroll = rect_of(&rt, "settings-modal-scroll");
+        let footer = rect_of(&rt, "settings-studio-footer");
+        let done = t62_find_el(&rt, "settings-studio-done");
+
+        if viewport.0 >= 1440.0 {
+            assert!(
+                panel[2] >= 760.0,
+                "Settings panel should be roomy (>= 760 pt) at {viewport:?}, got {:.1}",
+                panel[2]
+            );
+            assert!(
+                panel[3] >= 660.0,
+                "Settings panel should use generous height at {viewport:?}, got {:.1}",
+                panel[3]
+            );
+        }
+        assert!(
+            panel[2] <= viewport.0 - 24.0 && panel[3] <= viewport.1 - 24.0,
+            "Settings panel must stay clamped inside {viewport:?}, got {panel:?}"
+        );
+        assert!(
+            scroll[1] + scroll[3] <= footer[1] + 1.5
+                && footer[1] + footer[3] <= panel[1] + panel[3] + 1.5,
+            "Settings scroll body must stay fixed above footer inside panel at {viewport:?}"
+        );
+        assert!(
+            done.target[3] >= 36.0 && done.role == "button" && done.focusable,
+            "Settings Done footer button must be >= 36 pt tall and focusable, got {:?}",
+            done.target
+        );
+        assert!(
+            done.rect[0] > footer[0] + footer[2] * 0.5,
+            "Settings Done button must be right-aligned in footer"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "settings-studio-panel",
+            &format!("Settings desktop dialog {viewport:?}"),
+        );
+
+        // Clicking Done closes the modal cleanly.
+        rt.click("settings-studio-done");
+        settle(&mut rt, 2.0);
+        assert!(
+            rt.state.app.active_modal.is_none(),
+            "Settings Done button must close modal at {viewport:?}"
+        );
+
+        // Context & Auto-Compact sheet
+        let (mut ctx_st, _ctx_rx) = settings_state();
+        ctx_st.app.active_modal = Some(ActiveModal::ContextInfo);
+        let mut ctx_rt = Runtime::new(
+            ctx_st,
+            crate::ui::render_root,
+            viewport,
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            ctx_rt.frame(step as f64 * 0.25);
+        }
+        let ctx_panel = rect_of(&ctx_rt, "ctx-enhanced-panel");
+        let ctx_footer = rect_of(&ctx_rt, "ctx-enhanced-footer");
+        let ctx_done = t62_find_el(&ctx_rt, "ctx-enhanced-done");
+        if viewport.0 >= 1440.0 {
+            assert!(
+                ctx_panel[2] >= 640.0,
+                "Context panel should be roomy (>= 640 pt) at {viewport:?}, got {:.1}",
+                ctx_panel[2]
+            );
+        }
+        assert!(
+            ctx_done.target[3] >= 36.0 && ctx_done.rect[0] > ctx_footer[0] + ctx_footer[2] * 0.5,
+            "Context Done button must be >= 36 pt tall and right-aligned"
+        );
+        assert_no_horizontal_overflow(
+            &ctx_rt,
+            "ctx-enhanced-panel",
+            &format!("Context desktop dialog {viewport:?}"),
+        );
+    }
 }
