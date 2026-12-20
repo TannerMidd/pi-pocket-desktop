@@ -336,6 +336,8 @@ fn render_pip_model_picker(
         .key("pip-model-picker")
         .w_full()
         .min_w(0.0)
+        .shrink()
+        .min_h(0.0)
         .px(10.0)
         .py(8.0)
         .gap(8.0)
@@ -540,6 +542,8 @@ fn render_pip_model_picker(
         .w_full()
         .min_w(0.0)
         .max_h(190.0)
+        .shrink()
+        .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list_col)
         .pocket_scroll_bar(k);
@@ -1188,7 +1192,12 @@ fn render_pip_panel(
     let model_disabled = pip_busy || pip_compacting;
 
     // Conversation feed from `s.app.pip_room` (bounded scroll)
-    let mut feed_inner = col().w_full().min_w(0.0).padding(10.0).gap(10.0);
+    let inset = if float_layout.is_some_and(|layout| layout.width >= 400.0) {
+        24.0
+    } else {
+        10.0
+    };
+    let mut feed_inner = col().w_full().min_w(0.0).padding(inset).gap(14.0);
     if let Some(room) = pip_room {
         if entries.is_empty() && room.live_blocks.is_empty() {
             feed_inner = feed_inner.child(
@@ -1251,6 +1260,7 @@ fn render_pip_panel(
         .w_full()
         .min_w(0.0)
         .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
         .child(feed_inner)
@@ -1283,6 +1293,7 @@ fn render_pip_panel(
     let mut pip_input_builder = TextInput::new(&s.pip_edit)
         .placeholder(pip_placeholder)
         .width(None)
+        .height(40.0)
         .on_edit(|st: &mut DesktopState| &mut st.pip_edit)
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
             submit_pip_prompt(st);
@@ -1306,7 +1317,8 @@ fn render_pip_panel(
         .key("pip-composer")
         .w_full()
         .min_w(0.0)
-        .padding(10.0)
+        .px(inset)
+        .py(12.0)
         .gap(8.0)
         .items_center()
         .fill(t.card)

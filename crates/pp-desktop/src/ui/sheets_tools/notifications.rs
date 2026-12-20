@@ -65,9 +65,9 @@ fn toggle_setting_row(
         .key(key)
         .w_full()
         .min_w(24.0)
-        .min_h(24.0)
-        .px(10.0)
-        .py(8.0)
+        .min_h(44.0)
+        .px(16.0)
+        .py(14.0)
         .gap(12.0)
         .items_center()
         .radius(t.r_card)
@@ -78,7 +78,7 @@ fn toggle_setting_row(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(4.0)
                 .child(text(title).font(k.ty.ui_medium).color(title_color).flow())
                 .child(
                     text(desc)
@@ -129,7 +129,7 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
         .key("notifications-kinds-list")
         .w_full()
         .min_w(0.0)
-        .gap(6.0)
+        .gap(12.0)
         .child(toggle_setting_row(
             ToggleRowSpec {
                 key: "notifications-kind-done",
@@ -223,15 +223,13 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
 
     let test_btn_body = row()
         .key("notifications-send-test")
-        .w_full()
-        .min_w(24.0)
-        .min_h(34.0)
-        .px(12.0)
+        .min_h(38.0)
+        .px(16.0)
         .py(8.0)
         .center()
         .radius(t.r_control)
         .fill(t.brand_fill)
-        .hover_fill(t.brand_fill)
+        .hover_fill(t.brand_fill_hover)
         .child(
             text("Send a test notification")
                 .font(k.ty.ui_medium)
@@ -258,8 +256,8 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
         .key("notifications-body")
         .w_full()
         .min_w(0.0)
-        .padding(14.0)
-        .gap(12.0)
+        .padding(28.0)
+        .gap(18.0)
         .child(master_row)
         .child(
             text("Notify me about")
@@ -278,7 +276,7 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
-    body_inner = body_inner.child(kinds_list).child(test_btn);
+    body_inner = body_inner.child(kinds_list);
 
     let scroll_body = col()
         .key("notifications-scroll")
@@ -299,6 +297,17 @@ pub fn render_notifications_modal(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .child(header)
         .child(scroll_body)
+        .child(
+            row()
+                .key("notifications-footer")
+                .w_full()
+                .px(28.0)
+                .py(16.0)
+                .justify_end()
+                .fill(t.card)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .child(test_btn),
+        )
 }
 
 #[cfg(test)]
@@ -643,6 +652,37 @@ mod b221c_tests {
         let mut hydrated = DesktopState::default();
         hydrated.hydrate_from_prefs(parsed);
         assert_eq!(hydrated.app.notify_prefs, saved.notify);
+    }
+
+    #[test]
+    fn notifications_scroll_between_fixed_header_and_footer() {
+        for size in [(860.0, 560.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+            let mut st = live_state(false);
+            st.app.active_modal = Some(ActiveModal::Notifications);
+            let mut rt = Runtime::new(st, crate::ui::render_root, size, Env::new(true, 1.0));
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.25);
+            }
+            let rect = |rt: &Runtime<DesktopState>, key: &str| rt.presented(key).unwrap().0;
+            let close = rect(&rt, "notifications-close");
+            let scroll = rect(&rt, "notifications-scroll");
+            let master = rect(&rt, "notifications-enabled");
+            let send = rect(&rt, "notifications-send-test");
+            assert!(close[1] + close[3] <= scroll[1]);
+            assert!(master[0] - scroll[0] >= 24.0 && master[3] >= 44.0);
+            assert!(scroll[3] > 0.0 && scroll[1] + scroll[3] <= send[1]);
+            assert!(send[3] >= 38.0 && send[1] + send[3] < size.1);
+            assert_no_horizontal_overflow(&rt, "notifications-panel", "Notifications");
+
+            if size.1 == 560.0 {
+                rt.update(|_, tx| tx.scroll_to_bottom_instant("notifications-scroll"));
+                rt.frame(1.0);
+                rt.frame(1.25);
+                assert!(rt.scroll_offset_f64("notifications-scroll").unwrap().1 > 0.0);
+                assert_eq!(rect(&rt, "notifications-close"), close);
+                assert_eq!(rect(&rt, "notifications-send-test"), send);
+            }
+        }
     }
 
     #[test]

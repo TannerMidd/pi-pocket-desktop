@@ -1,17 +1,10 @@
-
-use pp_protocol::types::{
-    ACCESS_MODES, PersonSummary, access_mode_description,
-    access_mode_label,
-};
-use rune::{
-    Color, Cursor, El, ScrollSpec, SurfaceFit, Tx, col,
-    el, row, text,
-};
+use pp_protocol::types::{ACCESS_MODES, PersonSummary, access_mode_description, access_mode_label};
+use rune::{Color, Cursor, El, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 use serde_json::{Value, json};
 
 use crate::app_state::{DesktopState, Overlay};
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::account::render_avatar_circle;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
@@ -68,37 +61,38 @@ pub(crate) fn render_access_mode_panel(
     for &(mode_id, short_label, _desc) in ACCESS_MODES {
         let is_selected = active_mode == mode_id;
         let id_owned = mode_id.to_string();
-        mode_pills = mode_pills.child(pill_choice(
-            &format!("{key_prefix}-mode-{mode_id}"),
-            short_label,
-            is_selected,
-            k,
-            t,
-            move |st: &mut DesktopState| {
-                if st.access_switching {
-                    return;
-                }
-                if st.effective_access_mode() == id_owned && st.access_switch_error.is_none() {
-                    return;
-                }
-                if in_connect {
-                    st.request_access_mode_switch_in_connect(id_owned.clone());
-                    return;
-                }
-                let regen = regenerate_invite_on_switch && st.app.active_invite.is_some();
-                st.request_access_mode_switch(id_owned.clone(), regen);
-            },
-        )
-        // AY-15: a hit area of at least 24x24 pt.
-        .min_h(24.0)
-        .items_center());
+        mode_pills = mode_pills.child(
+            pill_choice(
+                &format!("{key_prefix}-mode-{mode_id}"),
+                short_label,
+                is_selected,
+                k,
+                t,
+                move |st: &mut DesktopState| {
+                    if st.access_switching {
+                        return;
+                    }
+                    if st.effective_access_mode() == id_owned && st.access_switch_error.is_none() {
+                        return;
+                    }
+                    if in_connect {
+                        st.request_access_mode_switch_in_connect(id_owned.clone());
+                        return;
+                    }
+                    let regen = regenerate_invite_on_switch && st.app.active_invite.is_some();
+                    st.request_access_mode_switch(id_owned.clone(), regen);
+                },
+            )
+            .min_h(38.0)
+            .items_center(),
+        );
     }
 
     let mut panel = col()
         .key(format!("{key_prefix}-panel"))
         .w_full()
-        .padding(12.0)
-        .gap(8.0)
+        .padding(16.0)
+        .gap(12.0)
         .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair)
@@ -115,7 +109,7 @@ pub(crate) fn render_access_mode_panel(
                         .child(icons::svg(&icons::SMARTPHONE, 14.0, t.brand))
                         .child(
                             text("Phone & Remote Access")
-                                .font(k.ty.ui_medium)
+                                .font(k.ty.body_medium)
                                 .color(t.text),
                         ),
                 )
@@ -124,7 +118,7 @@ pub(crate) fn render_access_mode_panel(
         .child(mode_pills)
         .child(
             text(access_mode_description(active_mode))
-                .font(k.ty.small)
+                .font(k.ty.ui)
                 .color(t.muted)
                 .wrap(),
         );
@@ -154,10 +148,10 @@ pub(crate) fn render_access_mode_panel(
                         row()
                             .key(format!("{key_prefix}-copy-url"))
                             .min_w(24.0)
-                            .min_h(24.0)
-                            .px(8.0)
-                            .py(4.0)
-                            .gap(4.0)
+                            .min_h(38.0)
+                            .px(12.0)
+                            .py(6.0)
+                            .gap(6.0)
                             .items_center()
                             .justify_center()
                             .radius(t.r_control)
@@ -167,8 +161,8 @@ pub(crate) fn render_access_mode_panel(
                             .help("Copy server access URL")
                             .cursor(Cursor::Pointer)
                             .hit()
-                            .child(icons::svg(&icons::COPY, 11.0, t.muted).a11y_hidden())
-                            .child(text("Copy").font(k.ty.small).color(t.text)),
+                            .child(icons::svg(&icons::COPY, 12.0, t.muted).a11y_hidden())
+                            .child(text("Copy").font(k.ty.ui_medium).color(t.text)),
                         k,
                     );
                     headless::Button::new(copy_body)
@@ -229,10 +223,10 @@ pub(crate) fn render_access_mode_panel(
                             row()
                                 .key(format!("{key_prefix}-copy-cmd"))
                                 .min_w(24.0)
-                                .min_h(24.0)
-                                .px(8.0)
-                                .py(4.0)
-                                .gap(4.0)
+                                .min_h(38.0)
+                                .px(12.0)
+                                .py(6.0)
+                                .gap(6.0)
                                 .items_center()
                                 .justify_center()
                                 .radius(t.r_control)
@@ -242,8 +236,8 @@ pub(crate) fn render_access_mode_panel(
                                 .help("Copy CLI command")
                                 .cursor(Cursor::Pointer)
                                 .hit()
-                                .child(icons::svg(&icons::COPY, 11.5, t.muted).a11y_hidden())
-                                .child(text("Copy cmd").font(k.ty.small).color(t.text)),
+                                .child(icons::svg(&icons::COPY, 12.0, t.muted).a11y_hidden())
+                                .child(text("Copy cmd").font(k.ty.ui_medium).color(t.text)),
                             k,
                         );
                         headless::Button::new(copy_cmd_body)
@@ -276,18 +270,20 @@ fn invite_switch_button(
     let mut body = if primary {
         row()
             .key(key)
-            .px(11.0)
+            .min_h(38.0)
+            .px(14.0)
             .py(6.0)
             .gap(5.5)
             .items_center()
             .radius(t.r_control)
             .fill(t.brand_fill)
             .child(icons::svg(&icons::GLOBE, 13.0, t.brand_fill_ink).a11y_hidden())
-            .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
+            .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink))
     } else {
         row()
             .key(key)
-            .px(10.0)
+            .min_h(38.0)
+            .px(14.0)
             .py(5.5)
             .gap(5.5)
             .items_center()
@@ -337,213 +333,10 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
     let active_cid = s.app.active_session;
     let minutes = s.invite_minutes;
 
-    let mut body = col().w_full().padding(16.0).gap(12.0);
+    let mut body = super::sections();
 
-    // Phone / Remote Access mode switcher
-    body = body.child(render_access_mode_panel("invite-access", true, s, k, t));
-
-    // Owner checkbox + warning (owners only, matching web/sheets/people.js)
-    if is_owner {
-        let owner_toggle = sheet_toggle(
-            row()
-                .key("invite-owner-toggle")
-                .w_full()
-                .px(10.0)
-                .py(8.0)
-                .gap(10.0)
-                .items_center()
-                .radius(t.r_card)
-                .fill(if as_owner { t.err_soft } else { t.card })
-                .border(1.0, if as_owner { t.err.alpha(0.55) } else { t.hair })
-                .hover_fill(if as_owner { t.err_soft } else { k.c.hover })
-                .child(checkbox_box(as_owner, k, t))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text("Sign in as me (owner)")
-                                .font(k.ty.ui_medium)
-                                .color(if as_owner { t.err } else { t.text }),
-                        )
-                        .child(
-                            text("Pair your own phone, tablet, or secondary desktop with full owner access.")
-                                .font(k.ty.small)
-                                .color(t.muted)
-                                .wrap()
-                                .a11y_hidden(),
-                        ),
-                ),
-            "Sign in as me (owner)",
-            Some("Pair your own phone, tablet, or secondary desktop with full owner access."),
-            as_owner,
-            k,
-            |st: &mut DesktopState| {
-                st.invite_as_owner = !st.invite_as_owner;
-            },
-        );
-        body = body.child(owner_toggle);
-    }
-
-    if as_owner {
-        body = body.child(
-            col()
-                .key("invite-owner-warning")
-                .w_full()
-                .min_w(0.0)
-                .padding(10.0)
-                .gap(4.0)
-                .radius(t.r_card)
-                .fill(t.err_soft)
-                .border(1.0, t.err.alpha(0.65))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .items_center()
-                        .child(icons::svg(&icons::ALERT, 13.5, t.err))
-                        .child(
-                            text("OWNER ACCESS WARNING")
-                                .font(k.ty.small_medium)
-                                .color(t.err),
-                        ),
-                )
-                .child(
-                    text("Anyone who redeems this code receives full owner privileges: all sessions, approvals, settings, providers, and user management. Only use this for your own devices.")
-                        .font(k.ty.small)
-                        .color(t.text)
-                        .wrap(),
-                ),
-        );
-    } else if collab {
-        // Role selector (collaboration mode only, matching web/sheets/people.js, X-15)
-        let role_row = row()
-            .key("invite-role-row")
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(10.0)
-            .child(text("Role").font(k.ty.ui_medium).color(t.text))
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(
-                        pill_choice("invite-role-steer", "Can steer", !role_is_viewer, k, t, |st| {
-                            st.invite_role = "guest".to_string();
-                        })
-                        .min_h(24.0)
-                        .items_center(),
-                    )
-                    .child(
-                        pill_choice("invite-role-view", "View only", role_is_viewer, k, t, |st| {
-                            st.invite_role = "viewer".to_string();
-                        })
-                        .min_h(24.0)
-                        .items_center(),
-                    ),
-            );
-
-        // Scope selector
-        let scope_label = match active_cid {
-            Some(cid) => format!("Only this session (#{cid})"),
-            None => "Only this session (none active)".to_string(),
-        };
-        let scope_row = row()
-            .key("invite-scope-row")
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(10.0)
-            .child(text("Scope").font(k.ty.ui_medium).color(t.text))
-            .child(
-                row()
-                    .gap(6.0)
-                    .child(
-                        pill_choice(
-                            "invite-scope-all",
-                            "Every session",
-                            !scope_session,
-                            k,
-                            t,
-                            |st| {
-                                st.invite_scope_session = false;
-                            },
-                        )
-                        .min_h(24.0)
-                        .items_center(),
-                    )
-                    .child(
-                        pill_choice(
-                            "invite-scope-one",
-                            &scope_label,
-                            scope_session,
-                            k,
-                            t,
-                            move |st| {
-                                if active_cid.is_some() {
-                                    st.invite_scope_session = true;
-                                } else {
-                                    st.app.push_notice("info", "Open a session first to scope an invite");
-                                }
-                            },
-                        )
-                        .min_h(24.0)
-                        .items_center(),
-                    ),
-            );
-
-        body = body.child(role_row).child(scope_row);
-    }
-
-    // Duration selector (hidden for owner pairing, matching web/sheets/people.js)
-    if !as_owner {
-        let durations: &[(&str, u32)] = &[("15m", 15), ("1h", 60), ("1d", 1440), ("1w", 10080)];
-        let mut dur_pills = row().gap(6.0);
-        for &(lbl, mins) in durations {
-            dur_pills = dur_pills.child(
-                pill_choice(
-                    &format!("invite-dur-{mins}"),
-                    lbl,
-                    minutes == mins,
-                    k,
-                    t,
-                    move |st| {
-                        st.invite_minutes = mins;
-                    },
-                )
-                .min_h(24.0)
-                .items_center(),
-            );
-        }
-        body = body.child(
-            row()
-                .key("invite-duration-row")
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(10.0)
-                .child(text("Duration").font(k.ty.ui_medium).color(t.text))
-                .child(dur_pills),
-        );
-    }
-
-    body = body.child(
-        row()
-            .key("invite-actions-row")
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .justify_between()
-            .child(icon_secondary_button(&icons::USERS, "Manage People", k, t, |st| {
-                st.open_overlay(Overlay::People);
-                st.send_command(BackendCommand::ListUsers);
-            }))
-            .child(icon_primary_button(&icons::QR_CODE, "Generate invite & QR", k, t, |st| {
-                st.create_current_invite();
-            })),
-    );
-
-    // Active invite display with crisp native QR code
+    // Active invite display with crisp native QR code (shown first when active so QR & local-only
+    // warnings are immediately visible without scrolling past options).
     if let Some(inv) = s.app.active_invite.as_ref() {
         let code_formatted = format_invite_code(&inv.code);
         let code_copy = inv.code.clone();
@@ -597,7 +390,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             .child(
                 row()
                     .w_full()
-                    .gap(6.0)
+                    .gap(8.0)
                     .flex_wrap()
                     .items_center()
                     .child({
@@ -605,10 +398,10 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                             row()
                                 .key("invite-copy-code")
                                 .min_w(24.0)
-                                .min_h(24.0)
-                                .px(10.0)
-                                .py(5.5)
-                                .gap(5.0)
+                                .min_h(38.0)
+                                .px(12.0)
+                                .py(6.0)
+                                .gap(6.0)
                                 .items_center()
                                 .justify_center()
                                 .radius(t.r_control)
@@ -616,8 +409,14 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                                 .hover_fill(t.brand_fill_hover)
                                 .cursor(Cursor::Pointer)
                                 .hit()
-                                .child(icons::svg(&icons::COPY, 12.5, t.brand_fill_ink).a11y_hidden())
-                                .child(text("Copy code").font(k.ty.small_medium).color(t.brand_fill_ink)),
+                                .child(
+                                    icons::svg(&icons::COPY, 12.5, t.brand_fill_ink).a11y_hidden(),
+                                )
+                                .child(
+                                    text("Copy code")
+                                        .font(k.ty.ui_medium)
+                                        .color(t.brand_fill_ink),
+                                ),
                             k,
                         );
                         headless::Button::new(copy_code_body)
@@ -634,10 +433,10 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                             row()
                                 .key("invite-copy-url")
                                 .min_w(24.0)
-                                .min_h(24.0)
-                                .px(10.0)
-                                .py(5.5)
-                                .gap(5.0)
+                                .min_h(38.0)
+                                .px(12.0)
+                                .py(6.0)
+                                .gap(6.0)
                                 .items_center()
                                 .justify_center()
                                 .radius(t.r_control)
@@ -647,7 +446,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                                 .cursor(Cursor::Pointer)
                                 .hit()
                                 .child(icons::svg(&icons::COPY, 12.5, t.muted).a11y_hidden())
-                                .child(text("Copy link").font(k.ty.small_medium).color(t.text)),
+                                .child(text("Copy link").font(k.ty.ui_medium).color(t.text)),
                             k,
                         );
                         headless::Button::new(copy_url_body)
@@ -664,8 +463,8 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                 col()
                     .w_full()
                     .min_w(0.0)
-                    .px(8.0)
-                    .py(6.0)
+                    .px(10.0)
+                    .py(8.0)
                     .radius(t.r_row)
                     .fill(t.well)
                     .border(1.0, t.hair)
@@ -704,7 +503,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
         let mut inv_card = col()
             .key("active-invite-card")
             .w_full()
-            .padding(14.0)
+            .padding(18.0)
             .gap(12.0)
             .radius(t.r_card)
             .fill(t.card)
@@ -717,23 +516,23 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                 col()
                     .key("invite-local-warning")
                     .w_full()
-                    .padding(10.0)
-                    .gap(8.0)
+                    .padding(12.0)
+                    .gap(10.0)
                     .radius(t.r_row)
                     .fill(t.warn_soft)
                     .border(1.0, t.warn.alpha(0.5))
                     .child(
                         row()
                             .w_full()
-                            .gap(6.0)
+                            .gap(8.0)
                             .items_start()
-                            .child(icons::svg(&icons::ALERT, 14.0, t.warn))
+                            .child(icons::svg(&icons::ALERT, 14.0, t.warn).a11y_hidden())
                             .child(
                                 col()
                                     .grow(1.0)
                                     .min_w(0.0)
                                     .child(
-                                        text("Local-only mode (127.0.0.1) — phones can't reach this link yet. Switch access to LAN, Cloudflare Tunnel, or Tailscale above to connect from your phone.")
+                                        text("Local-only mode (127.0.0.1) — phones can't reach this link yet. Switch access to LAN, Cloudflare Tunnel, or Tailscale below to connect from your phone.")
                                             .font(k.ty.small)
                                             .color(t.text)
                                             .wrap(),
@@ -743,7 +542,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                     .child(
                         row()
                             .w_full()
-                            .gap(8.0)
+                            .gap(10.0)
                             .flex_wrap()
                             .items_center()
                             .child(invite_switch_button(
@@ -779,10 +578,11 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
         }
 
         if !inv.alternatives.is_empty() {
-            let mut alts = col()
-                .w_full()
-                .gap(4.0)
-                .child(text("LAN ALTERNATIVES").font(k.ty.small_medium).color(t.faint));
+            let mut alts = col().w_full().gap(6.0).child(
+                text("LAN ALTERNATIVES")
+                    .font(k.ty.small_medium)
+                    .color(t.muted),
+            );
             for (idx, alt) in inv.alternatives.iter().enumerate() {
                 let alt_copy = alt.clone();
                 alts = alts.child(
@@ -803,10 +603,10 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                                 row()
                                     .key(format!("invite-alt-copy-{idx}"))
                                     .min_w(24.0)
-                                    .min_h(24.0)
-                                    .px(8.0)
-                                    .py(4.0)
-                                    .gap(4.0)
+                                    .min_h(38.0)
+                                    .px(12.0)
+                                    .py(6.0)
+                                    .gap(6.0)
                                     .items_center()
                                     .justify_center()
                                     .radius(t.r_control)
@@ -816,8 +616,8 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                                     .help(alt_label.clone())
                                     .cursor(Cursor::Pointer)
                                     .hit()
-                                    .child(icons::svg(&icons::COPY, 11.5, t.muted).a11y_hidden())
-                                    .child(text("Copy").font(k.ty.small).color(t.text)),
+                                    .child(icons::svg(&icons::COPY, 12.0, t.muted).a11y_hidden())
+                                    .child(text("Copy").font(k.ty.ui_medium).color(t.text)),
                                 k,
                             );
                             headless::Button::new(copy_alt_body)
@@ -850,22 +650,250 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
         body = body.child(inv_card);
     }
 
-    let card = col().w_full().child(header).child(
-        col()
-            .key("invite-scroll")
+    // Phone / Remote Access mode switcher
+    body = body.child(render_access_mode_panel("invite-access", true, s, k, t));
+
+    // Owner checkbox + warning (owners only, matching web/sheets/people.js)
+    if is_owner {
+        let owner_toggle = sheet_toggle(
+            row()
+                .key("invite-owner-toggle")
+                .w_full()
+                .min_h(44.0)
+                .px(16.0)
+                .py(12.0)
+                .gap(10.0)
+                .items_center()
+                .radius(t.r_card)
+                .fill(if as_owner { t.err_soft } else { t.card })
+                .border(1.0, if as_owner { t.err.alpha(0.55) } else { t.hair })
+                .hover_fill(if as_owner { t.err_soft } else { k.c.hover })
+                .child(checkbox_box(as_owner, k, t))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(
+                            text("Sign in as me (owner)")
+                                .font(k.ty.ui_medium)
+                                .color(if as_owner { t.err } else { t.text }),
+                        )
+                        .child(
+                            text("Pair your own phone, tablet, or secondary desktop with full owner access.")
+                                .font(k.ty.ui)
+                                .color(t.muted)
+                                .wrap()
+                                .a11y_hidden(),
+                        ),
+                ),
+            "Sign in as me (owner)",
+            Some("Pair your own phone, tablet, or secondary desktop with full owner access."),
+            as_owner,
+            k,
+            |st: &mut DesktopState| {
+                st.invite_as_owner = !st.invite_as_owner;
+            },
+        );
+        body = body.child(owner_toggle);
+    }
+
+    if as_owner {
+        body = body.child(
+            col()
+                .key("invite-owner-warning")
+                .w_full()
+                .min_w(0.0)
+                .padding(16.0)
+                .gap(4.0)
+                .radius(t.r_card)
+                .fill(t.err_soft)
+                .border(1.0, t.err.alpha(0.65))
+                .child(
+                    row()
+                        .gap(10.0)
+                        .items_center()
+                        .child(icons::svg(&icons::ALERT, 13.5, t.err))
+                        .child(
+                            text("OWNER ACCESS WARNING")
+                                .font(k.ty.small_medium)
+                                .color(t.err),
+                        ),
+                )
+                .child(
+                    text("Anyone who redeems this code receives full owner privileges: all sessions, approvals, settings, providers, and user management. Only use this for your own devices.")
+                        .font(k.ty.ui)
+                        .color(t.text)
+                        .wrap(),
+                ),
+        );
+    } else if collab {
+        // Role selector (collaboration mode only, matching web/sheets/people.js, X-15)
+        let role_row = row()
+            .key("invite-role-row")
             .w_full()
-            .h(540.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body)
-            .pocket_scroll_bar(k),
-    );
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(10.0)
+            .child(text("Role").font(k.ty.ui_medium).color(t.text))
+            .child(
+                row()
+                    .gap(10.0)
+                    .flex_wrap()
+                    .child(
+                        pill_choice(
+                            "invite-role-steer",
+                            "Can steer",
+                            !role_is_viewer,
+                            k,
+                            t,
+                            |st| {
+                                st.invite_role = "guest".to_string();
+                            },
+                        )
+                        .min_h(38.0)
+                        .items_center(),
+                    )
+                    .child(
+                        pill_choice(
+                            "invite-role-view",
+                            "View only",
+                            role_is_viewer,
+                            k,
+                            t,
+                            |st| {
+                                st.invite_role = "viewer".to_string();
+                            },
+                        )
+                        .min_h(38.0)
+                        .items_center(),
+                    ),
+            );
+
+        // Scope selector
+        let scope_label = match active_cid {
+            Some(cid) => format!("Only this session (#{cid})"),
+            None => "Only this session (none active)".to_string(),
+        };
+        let scope_row = row()
+            .key("invite-scope-row")
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(10.0)
+            .child(text("Scope").font(k.ty.ui_medium).color(t.text))
+            .child(
+                row()
+                    .gap(10.0)
+                    .flex_wrap()
+                    .child(
+                        pill_choice(
+                            "invite-scope-all",
+                            "Every session",
+                            !scope_session,
+                            k,
+                            t,
+                            |st| {
+                                st.invite_scope_session = false;
+                            },
+                        )
+                        .min_h(38.0)
+                        .items_center(),
+                    )
+                    .child(
+                        pill_choice(
+                            "invite-scope-one",
+                            &scope_label,
+                            scope_session,
+                            k,
+                            t,
+                            move |st| {
+                                if active_cid.is_some() {
+                                    st.invite_scope_session = true;
+                                } else {
+                                    st.app.push_notice(
+                                        "info",
+                                        "Open a session first to scope an invite",
+                                    );
+                                }
+                            },
+                        )
+                        .min_h(38.0)
+                        .items_center(),
+                    ),
+            );
+
+        body = body.child(role_row).child(scope_row);
+    }
+
+    // Duration selector (hidden for owner pairing, matching web/sheets/people.js)
+    if !as_owner {
+        let durations: &[(&str, u32)] = &[("15m", 15), ("1h", 60), ("1d", 1440), ("1w", 10080)];
+        let mut dur_pills = row().gap(10.0).flex_wrap();
+        for &(lbl, mins) in durations {
+            dur_pills = dur_pills.child(
+                pill_choice(
+                    &format!("invite-dur-{mins}"),
+                    lbl,
+                    minutes == mins,
+                    k,
+                    t,
+                    move |st| {
+                        st.invite_minutes = mins;
+                    },
+                )
+                .min_h(38.0)
+                .items_center(),
+            );
+        }
+        body = body.child(
+            row()
+                .key("invite-duration-row")
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(10.0)
+                .child(text("Duration").font(k.ty.ui_medium).color(t.text))
+                .child(dur_pills),
+        );
+    }
+
+    let footer = super::action_footer(t)
+        .key("invite-actions-row")
+        .child(icon_secondary_button(
+            &icons::USERS,
+            "Manage People",
+            k,
+            t,
+            |st| {
+                st.open_overlay(Overlay::People);
+                st.send_command(BackendCommand::ListUsers);
+            },
+        ))
+        .child(icon_primary_button(
+            &icons::QR_CODE,
+            "Generate invite & QR",
+            k,
+            t,
+            |st| {
+                st.create_current_invite();
+            },
+        ));
+
+    let card = col()
+        .w_full()
+        .child(header)
+        .child(super::scroll_body("invite-scroll", 650.0, body, k))
+        .child(footer);
 
     push_modal(
         overlays,
         "invite-modal",
-        680.0,
-        680.0,
+        800.0,
+        820.0,
         false,
         t,
         card,
@@ -899,7 +927,7 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
     });
 
     let is_owner = s.app.user.role.eq_ignore_ascii_case("owner") || s.app.user.role.is_empty();
-    let mut list_inner = col().w_full().padding(14.0).gap(8.0);
+    let mut list_inner = super::sections();
 
     if sorted.is_empty() {
         list_inner = list_inner.child(empty_state_box(
@@ -948,8 +976,8 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             let mut card_row = col()
                 .key(format!("person-row-{}", person.id))
                 .w_full()
-                .padding(11.0)
-                .gap(8.0)
+                .padding(16.0)
+                .gap(12.0)
                 .radius(t.r_card)
                 .fill(t.card)
                 .border(1.0, t.hair)
@@ -963,18 +991,18 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                             col()
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .gap(1.0)
+                                .gap(3.0)
                                 .child(
                                     text(if is_self {
                                         format!("{} (you)", person.name)
                                     } else {
                                         person.name.clone()
                                     })
-                                    .font(k.ty.ui_medium)
+                                    .font(k.ty.body_medium)
                                     .color(t.text)
                                     .truncate(),
                                 )
-                                .child(text(scope_text).font(k.ty.small).color(t.muted)),
+                                .child(text(scope_text).font(k.ty.ui).color(t.muted)),
                         )
                         .child(badge_pill(&person.role, role_fg, role_bg, k, t)),
                 );
@@ -988,14 +1016,18 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                     "Make view only"
                 };
 
-                let mut actions = row().w_full().gap(6.0).flex_wrap().items_center().child(
-                    secondary_button(role_btn_label, k, t, move |st| {
-                        st.send_command(BackendCommand::UpdateUser {
-                            user_id: uid_role.clone(),
-                            patch: json!({ "role": next_role }),
-                        });
-                    }),
-                );
+                let mut actions =
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .flex_wrap()
+                        .items_center()
+                        .child(secondary_button(role_btn_label, k, t, move |st| {
+                            st.send_command(BackendCommand::UpdateUser {
+                                user_id: uid_role.clone(),
+                                patch: json!({ "role": next_role }),
+                            });
+                        }));
 
                 if person.sessions.is_some() {
                     let uid_all = person.id.clone();
@@ -1027,22 +1059,18 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
         }
     }
 
-    let card = col().w_full().child(header).child(
-        col()
-            .key("people-scroll")
-            .w_full()
-            .h(420.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(list_inner)
-            .pocket_scroll_bar(k),
-    );
+    let card = col().w_full().child(header).child(super::scroll_body(
+        "people-scroll",
+        600.0,
+        list_inner,
+        k,
+    ));
 
     push_modal(
         overlays,
         "people-modal",
-        600.0,
-        560.0,
+        800.0,
+        740.0,
         false,
         t,
         card,

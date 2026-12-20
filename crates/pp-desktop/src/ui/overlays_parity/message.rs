@@ -273,8 +273,8 @@ pub(super) fn push_message_actions(
         push_modal(
             overlays,
             "message-actions",
-            560.0,
-            420.0,
+            680.0,
+            520.0,
             false,
             t,
             card,
@@ -305,28 +305,20 @@ pub(super) fn push_message_actions(
                 k,
                 t,
             ))
-            .child(
-                row()
-                    .w_full()
-                    .px(18.0)
-                    .py(12.0)
-                    .justify_end()
-                    .gap(8.0)
-                    .child(icon_primary_button(
-                        &icons::RELOAD,
-                        "Load full entry",
-                        k,
-                        t,
-                        move |st| {
-                            st.send_command(BackendCommand::LoadFullEntry { id: cid, entry_id });
-                        },
-                    )),
-            );
+            .child(super::action_footer(t).child(icon_primary_button(
+                &icons::RELOAD,
+                "Load full entry",
+                k,
+                t,
+                move |st| {
+                    st.send_command(BackendCommand::LoadFullEntry { id: cid, entry_id });
+                },
+            )));
         push_modal(
             overlays,
             "message-actions",
-            560.0,
-            420.0,
+            680.0,
+            520.0,
             false,
             t,
             card,
@@ -379,7 +371,7 @@ pub(super) fn push_message_actions(
         k,
     );
 
-    let mut body = col().w_full().padding(16.0).gap(12.0);
+    let mut body = super::sections();
 
     // Preview box
     let preview_text = if full_md.trim().is_empty() {
@@ -392,7 +384,7 @@ pub(super) fn push_message_actions(
             .key("msg-sheet-preview")
             .w_full()
             .min_w(0.0)
-            .padding(10.0)
+            .padding(16.0)
             .gap(6.0)
             .radius(t.r_card)
             .fill(t.well)
@@ -457,8 +449,8 @@ pub(super) fn push_message_actions(
                 .key("msg-sheet-presentation-choice")
                 .w_full()
                 .min_w(0.0)
-                .px(10.0)
-                .py(8.0)
+                .px(14.0)
+                .py(12.0)
                 .gap(10.0)
                 .items_center()
                 .radius(t.r_card)
@@ -486,8 +478,8 @@ pub(super) fn push_message_actions(
             row()
                 .key("msg-sheet-wt-released")
                 .w_full()
-                .px(10.0)
-                .py(8.0)
+                .px(14.0)
+                .py(12.0)
                 .radius(t.r_card)
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.35))
@@ -506,8 +498,8 @@ pub(super) fn push_message_actions(
         let wt_row = row()
             .key("msg-sheet-wt-toggle")
             .w_full()
-            .px(10.0)
-            .py(8.0)
+            .px(14.0)
+            .py(12.0)
             .gap(10.0)
             .items_center()
             .radius(t.r_card)
@@ -519,7 +511,7 @@ pub(super) fn push_message_actions(
                     .key("msg-sheet-wt-toggle-switch")
                     .grow(1.0)
                     .min_w(0.0)
-                    .min_h(24.0)
+                    .min_h(40.0)
                     .gap(10.0)
                     .items_center()
                     .radius(t.r_row)
@@ -601,7 +593,7 @@ pub(super) fn push_message_actions(
 
         let area = TextArea::new(edit_ref)
             .placeholder("Edit message text before resending…")
-            .max_height(140.0)
+            .max_height(200.0)
             .autofocus()
             .on_edit(move |st: &mut DesktopState| {
                 st.surface_text_edits
@@ -626,8 +618,8 @@ pub(super) fn push_message_actions(
                         .gap(6.0)
                         .child(
                             text("EDIT & SEND IN NEW SESSION")
-                                .font(k.ty.small_medium)
-                                .color(t.faint),
+                                .font(k.ty.ui_medium)
+                                .color(t.muted),
                         )
                         .child(area),
                 )
@@ -722,6 +714,7 @@ pub(super) fn push_message_actions(
         let search = TextInput::new(edit_ref)
             .placeholder("Filter models to resend with…")
             .width(None)
+            .height(40.0)
             .autofocus()
             .auto_complete(AutoComplete::List)
             .active_descendant(active_option)
@@ -794,8 +787,8 @@ pub(super) fn push_message_actions(
             .role("listbox")
             .label("Models to resend with")
             .w_full()
-            .padding(6.0)
-            .gap(3.0);
+            .padding(12.0)
+            .gap(6.0);
         if matching.is_empty() {
             model_rows = model_rows.child(empty_state_box(
                 "No matching models",
@@ -816,8 +809,8 @@ pub(super) fn push_message_actions(
                     row()
                         .key(resend_model_row_key(&m.provider, &m.id))
                         .w_full()
-                        .px(10.0)
-                        .py(7.0)
+                        .px(14.0)
+                        .py(12.0)
                         .gap(8.0)
                         .items_center()
                         .radius(t.r_row)
@@ -917,7 +910,7 @@ pub(super) fn push_message_actions(
         let full_md_lesson = full_md.clone();
         let full_md_copy = full_md.clone();
 
-        let mut actions = col().key("msg-sheet-mode-actions").w_full().gap(2.0);
+        let mut actions = col().key("msg-sheet-mode-actions").w_full().gap(6.0);
 
         if can_fork {
             actions = actions.child(sheet_action_row(
@@ -1023,8 +1016,9 @@ pub(super) fn push_message_actions(
         let copy_visual = row()
             .key("msg-act-copy")
             .w_full()
+            .min_h(44.0)
             .px(12.0)
-            .py(8.0)
+            .py(12.0)
             .gap(10.0)
             .items_center()
             .radius(8.0)
@@ -1079,22 +1073,17 @@ pub(super) fn push_message_actions(
         body = body.child(actions);
     }
 
-    let card = col().w_full().child(header).child(
+    let card =
         col()
-            .key("msg-sheet-scroll")
             .w_full()
-            .h(480.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body)
-            .pocket_scroll_bar(k),
-    );
+            .child(header)
+            .child(super::scroll_body("msg-sheet-scroll", 600.0, body, k));
 
     push_modal(
         overlays,
         "message-actions",
-        580.0,
-        620.0,
+        680.0,
+        740.0,
         false,
         t,
         card,

@@ -1,15 +1,13 @@
 
 use pp_protocol::types::AskSomeoneQuestion;
-use rune::{
-    Cursor, El, ScrollSpec, Tx, col,
-    el, row, text,
-};
-use rune_kit::Kit;
+use rune::{Cursor, El, Tx, col, el, row, text};
+use rune_kit::{Kit, headless};
 use serde_json::{Value, json};
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
@@ -101,7 +99,7 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         }
     }
 
-    let mut body = col().w_full().padding(14.0).gap(14.0);
+    let mut body = super::sections();
     if cid.is_none() {
         body = body.child(empty_state_box(
             "No active session",
@@ -127,9 +125,9 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         ));
     } else if let Some(conv_id) = cid {
         if !answered.is_empty() {
-            let mut grp = col().w_full().gap(8.0).child(
+            let mut grp = col().w_full().gap(12.0).child(
                 text(format!("ANSWERED ({})", answered.len()))
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.ok),
             );
             for q in answered {
@@ -142,8 +140,8 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                         .key(format!("ask-ans-{}", q.id))
                         .w_full()
                         .min_w(0.0)
-                        .padding(11.0)
-                        .gap(8.0)
+                        .padding(16.0)
+                        .gap(12.0)
                         .radius(t.r_card)
                         .fill(t.card)
                         .border(1.0, t.ok.alpha(0.4))
@@ -171,16 +169,16 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                             col()
                                 .w_full()
                                 .min_w(0.0)
-                                .child(text(&q.text).font(k.ty.small).color(t.muted).wrap()),
+                                .child(text(&q.text).font(k.ty.ui).color(t.muted).wrap()),
                         )
                         .child(
                             col()
                                 .w_full()
                                 .min_w(0.0)
-                                .padding(9.0)
+                                .padding(12.0)
                                 .radius(t.r_row)
                                 .fill(t.ok_soft)
-                                .child(text(&ans).font(k.ty.small).color(t.text).wrap()),
+                                .child(text(&ans).font(k.ty.ui).color(t.text).wrap()),
                         )
                         .child(
                             row()
@@ -212,9 +210,9 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         }
 
         if !sent.is_empty() {
-            let mut grp = col().w_full().gap(8.0).child(
+            let mut grp = col().w_full().gap(12.0).child(
                 text(format!("SENT ({})", sent.len()))
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.link),
             );
             for q in sent {
@@ -226,8 +224,8 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                         .key(format!("ask-sent-{}", q.id))
                         .w_full()
                         .min_w(0.0)
-                        .padding(11.0)
-                        .gap(8.0)
+                        .padding(16.0)
+                        .gap(12.0)
                         .radius(t.r_card)
                         .fill(t.card)
                         .border(1.0, t.link.alpha(0.38))
@@ -251,42 +249,50 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                             col()
                                 .w_full()
                                 .min_w(0.0)
-                                .child(text(&q.text).font(k.ty.small).color(t.body).wrap()),
+                                .child(text(&q.text).font(k.ty.ui).color(t.body).wrap()),
                         )
                         .child(
                             row()
                                 .w_full()
-                                .gap(8.0)
+                                .flex_wrap()
+                                .gap(12.0)
                                 .items_center()
                                 .child(
-                                    col()
-                                        .grow(1.0)
-                                        .min_w(0.0)
-                                        .child(text(&url).font(k.ty.mono).color(t.muted).truncate()),
+                                    col().grow(1.0).min_w(160.0).child(
+                                        text(&url).font(k.ty.mono).color(t.muted).truncate(),
+                                    ),
                                 )
                                 .child(
-                                    row()
-                                        .key(format!("ask-copy-{}", q.id))
-                                        .px(9.0)
-                                        .py(5.0)
-                                        .gap(5.0)
-                                        .items_center()
-                                        .radius(t.r_control)
-                                        .fill(t.well)
-                                        .border(1.0, t.hair_strong)
-                                        .hover_fill(k.c.hover)
-                                        .cursor(Cursor::Pointer)
-                                        .hit()
-                                        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                                            tx.copy(url_copy.clone());
-                                            st.app.push_notice("info", "Copied question URL");
-                                        })
-                                        .child(icons::svg(&icons::COPY, 12.5, t.muted))
-                                        .child(
-                                            text("Copy URL")
-                                                .font(k.ty.small_medium)
-                                                .color(t.text),
-                                        ),
+                                    headless::Button::new(kit_focus_ring(
+                                        row()
+                                            .key(format!("ask-copy-{}", q.id))
+                                            .min_h(38.0)
+                                            .px(14.0)
+                                            .py(6.0)
+                                            .gap(6.0)
+                                            .items_center()
+                                            .radius(t.r_control)
+                                            .fill(t.well)
+                                            .border(1.0, t.hair_strong)
+                                            .hover_fill(k.c.hover)
+                                            .cursor(Cursor::Pointer)
+                                            .hit()
+                                            .child(
+                                                icons::svg(&icons::COPY, 12.5, t.muted)
+                                                    .a11y_hidden(),
+                                            )
+                                            .child(
+                                                text("Copy URL").font(k.ty.ui_medium).color(t.text),
+                                            ),
+                                        k,
+                                    ))
+                                    .label("Copy URL")
+                                    .press_on_return(true)
+                                    .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                                        tx.copy(url_copy.clone());
+                                        st.app.push_notice("info", "Copied question URL");
+                                    })
+                                    .build(),
                                 )
                                 .child(icon_danger_button(&icons::CLOSE, "End link", k, t, move |st| {
                                     st.send_command(BackendCommand::DeleteAskSomeoneLink {
@@ -301,9 +307,9 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         }
 
         if !draft.is_empty() {
-            let mut grp = col().w_full().gap(8.0).child(
+            let mut grp = col().w_full().gap(12.0).child(
                 text(format!("DRAFT ({})", draft.len()))
-                    .font(k.ty.small_medium)
+                    .font(k.ty.ui_medium)
                     .color(t.faint),
             );
             for q in draft {
@@ -311,22 +317,26 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                 let qid_create = q.id.clone();
                 let qid_del = q.id.clone();
 
-                let mut life_row = row().gap(5.0).items_center();
+                let mut life_row = row().gap(8.0).flex_wrap().items_center();
                 for &(lbl, hval) in &[("24h", 24u32), ("7d", 168), ("30d", 720)] {
                     let qid_h = q.id.clone();
-                    life_row = life_row.child(pill_choice(
-                        &format!("ask-h-{}-{hval}", q.id),
-                        lbl,
-                        hrs == hval,
-                        k,
-                        t,
-                        move |st| {
-                            st.surface_pending
-                                .entry("__ask_someone_hours__".to_string())
-                                .or_default()
-                                .insert(qid_h.clone(), json!(hval));
-                        },
-                    ));
+                    life_row = life_row.child(
+                        pill_choice(
+                            &format!("ask-h-{}-{hval}", q.id),
+                            lbl,
+                            hrs == hval,
+                            k,
+                            t,
+                            move |st| {
+                                st.surface_pending
+                                    .entry("__ask_someone_hours__".to_string())
+                                    .or_default()
+                                    .insert(qid_h.clone(), json!(hval));
+                            },
+                        )
+                        .min_h(38.0)
+                        .items_center(),
+                    );
                 }
 
                 grp = grp.child(
@@ -334,8 +344,8 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                         .key(format!("ask-draft-{}", q.id))
                         .w_full()
                         .min_w(0.0)
-                        .padding(11.0)
-                        .gap(8.0)
+                        .padding(16.0)
+                        .gap(12.0)
                         .radius(t.r_card)
                         .fill(t.card)
                         .border(1.0, t.hair)
@@ -348,12 +358,13 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                             col()
                                 .w_full()
                                 .min_w(0.0)
-                                .child(text(&q.text).font(k.ty.small).color(t.body).wrap()),
+                                .child(text(&q.text).font(k.ty.ui).color(t.body).wrap()),
                         )
                         .child(
                             row()
                                 .w_full()
-                                .gap(8.0)
+                                .flex_wrap()
+                                .gap(12.0)
                                 .items_center()
                                 .child(life_row)
                                 .child(el().grow(1.0))
@@ -384,22 +395,18 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         }
     }
 
-    let card = col().w_full().child(header).child(
-        col()
-            .key("ask-someone-scroll")
-            .w_full()
-            .h(440.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body)
-            .pocket_scroll_bar(k),
-    );
+    let card = col().w_full().child(header).child(super::scroll_body(
+        "ask-someone-scroll",
+        620.0,
+        body,
+        k,
+    ));
 
     push_modal(
         overlays,
         "ask-someone",
-        640.0,
-        580.0,
+        800.0,
+        740.0,
         false,
         t,
         card,

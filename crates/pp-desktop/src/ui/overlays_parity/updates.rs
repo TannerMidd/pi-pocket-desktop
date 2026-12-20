@@ -1,12 +1,12 @@
 use pp_protocol::compat::{self, ServerCompat};
 use pp_protocol::types::UpdatesStatus;
-use rune::{Cursor, El, Icon, ScrollSpec, Tx, WakeKey, col, el, row, text};
+use rune::{Cursor, El, Icon, Tx, WakeKey, col, el, row, text};
 use rune_kit::{FocusRingMetrics, Kit, headless};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
 use crate::ui::overlays::{checkbox_box, push_modal};
@@ -329,15 +329,16 @@ fn updates_primary_btn(
 ) -> El {
     let content = row()
         .key(key)
-        .px(12.0)
+        .min_h(38.0)
+        .px(14.0)
         .py(6.0)
-        .gap(5.5)
+        .gap(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
         .hover_fill(t.brand_fill_hover)
         .child(icons::svg(icon, 13.0, t.brand_fill_ink))
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
     updates_button(content, label, false, k, on_press)
 }
 
@@ -351,16 +352,17 @@ fn updates_warning_btn(
 ) -> El {
     let content = row()
         .key(key)
-        .px(11.0)
+        .min_h(38.0)
+        .px(14.0)
         .py(6.0)
-        .gap(5.5)
+        .gap(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.warn_soft)
         .border(1.0, t.warn.alpha(0.55))
         .hover_fill(t.warn.alpha(0.24))
         .child(icons::svg(icon, 13.0, t.warn))
-        .child(text(label).font(k.ty.small_medium).color(t.warn));
+        .child(text(label).font(k.ty.ui_medium).color(t.warn));
     updates_button(content, label, false, k, on_press)
 }
 
@@ -374,9 +376,10 @@ fn updates_secondary_btn(
 ) -> El {
     let mut content = row()
         .key(key)
-        .px(10.0)
+        .min_h(38.0)
+        .px(14.0)
         .py(5.5)
-        .gap(5.5)
+        .gap(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.card)
@@ -385,7 +388,7 @@ fn updates_secondary_btn(
     if let Some(ic) = icon {
         content = content.child(icons::svg(ic, 13.0, t.muted));
     }
-    let content = content.child(text(label).font(k.ty.small_medium).color(t.text));
+    let content = content.child(text(label).font(k.ty.ui_medium).color(t.text));
     updates_button(content, label, false, k, on_press)
 }
 
@@ -398,9 +401,10 @@ fn updates_disabled_btn(
 ) -> El {
     let mut content = row()
         .key(key)
-        .px(12.0)
+        .min_h(38.0)
+        .px(14.0)
         .py(6.0)
-        .gap(5.5)
+        .gap(8.0)
         .items_center()
         .radius(t.r_control)
         .fill(t.well)
@@ -409,7 +413,7 @@ fn updates_disabled_btn(
     if let Some(ic) = icon {
         content = content.child(icons::svg(ic, 12.5, t.faint));
     }
-    let content = content.child(text(label).font(k.ty.small_medium).color(t.faint));
+    let content = content.child(text(label).font(k.ty.ui_medium).color(t.faint));
     updates_button(content, label, true, k, |_| {})
 }
 
@@ -493,47 +497,25 @@ fn push_app_only_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
         vec![check_now_btn(s, false, k, t)],
         k,
     );
-    let body = col()
-        .w_full()
-        .min_w(0.0)
-        .padding(16.0)
-        .gap(12.0)
-        .child(super::updates_app::app_update_section(s, k, t));
-    let footer = row()
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .justify_start()
-        .items_center()
-        .fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
-        .child(updates_secondary_btn(
-            "updates-close",
-            None,
-            "Close",
-            k,
-            t,
-            close_parity_overlay,
-        ));
+    let body = super::sections().child(super::updates_app::app_update_section(s, k, t));
+    let footer = super::action_footer(t).child(updates_secondary_btn(
+        "updates-close",
+        None,
+        "Close",
+        k,
+        t,
+        close_parity_overlay,
+    ));
     let card = col()
         .w_full()
         .child(header)
-        .child(
-            col()
-                .key("updates-scroll")
-                .w_full()
-                .h(320.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body)
-                .pocket_scroll_bar(k),
-        )
+        .child(super::scroll_body("updates-scroll", 550.0, body, k))
         .child(footer);
     push_modal(
         overlays,
         "updates-modal",
-        620.0,
-        480.0,
+        760.0,
+        740.0,
         false,
         t,
         card,
@@ -599,14 +581,14 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         s.updates.warning_confirmed_version.as_deref() == Some(version_key.as_str());
     let confirm_warning_flag = needs_care && warning_confirmed;
 
-    let mut body = col().w_full().min_w(0.0).padding(16.0).gap(12.0);
+    let mut body = super::sections();
     body = body.child(super::updates_app::app_update_section(s, k, t));
     if let Some(st) = status {
         // Current installation summary
         let mut summary = col()
             .w_full()
             .min_w(0.0)
-            .padding(12.0)
+            .padding(16.0)
             .gap(6.0)
             .radius(t.r_card)
             .fill(t.card)
@@ -681,7 +663,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 row()
                     .key("updates-step-banner")
                     .w_full()
-                    .padding(10.0)
+                    .padding(14.0)
                     .gap(8.0)
                     .items_center()
                     .radius(t.r_card)
@@ -697,7 +679,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     .key("updates-poll-timeout")
                     .w_full()
                     .min_w(0.0)
-                    .padding(10.0)
+                    .padding(14.0)
                     .gap(4.0)
                     .radius(t.r_card)
                     .fill(t.warn_soft)
@@ -725,7 +707,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     .key("updates-busy-card")
                     .w_full()
                     .min_w(0.0)
-                    .padding(12.0)
+                    .padding(16.0)
                     .gap(8.0)
                     .radius(t.r_card)
                     .fill(t.warn_soft)
@@ -786,7 +768,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 col()
                     .w_full()
                     .min_w(0.0)
-                    .padding(10.0)
+                    .padding(14.0)
                     .radius(t.r_card)
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.45))
@@ -800,7 +782,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     .key("updates-apply-error")
                     .w_full()
                     .min_w(0.0)
-                    .padding(10.0)
+                    .padding(14.0)
                     .radius(t.r_card)
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.45))
@@ -819,7 +801,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     .key("updates-managed-success")
                     .w_full()
                     .min_w(0.0)
-                    .padding(10.0)
+                    .padding(14.0)
                     .gap(4.0)
                     .radius(t.r_card)
                     .fill(t.ok_soft)
@@ -845,7 +827,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     .key("updates-managed-error")
                     .w_full()
                     .min_w(0.0)
-                    .padding(10.0)
+                    .padding(14.0)
                     .radius(t.r_card)
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.45))
@@ -863,7 +845,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     .key("updates-out-of-range-card")
                     .w_full()
                     .min_w(0.0)
-                    .padding(12.0)
+                    .padding(16.0)
                     .gap(6.0)
                     .radius(t.r_card)
                     .fill(t.warn_soft)
@@ -901,7 +883,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
             let mut rel_box = col()
                 .w_full()
                 .min_w(0.0)
-                .padding(12.0)
+                .padding(16.0)
                 .gap(8.0)
                 .radius(t.r_card)
                 .fill(t.well)
@@ -1034,7 +1016,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
             let mut blk = col()
                 .w_full()
                 .min_w(0.0)
-                .padding(10.0)
+                .padding(14.0)
                 .gap(5.0)
                 .radius(t.r_card)
                 .fill(t.err_soft)
@@ -1073,7 +1055,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
             let mut caut = col()
                 .w_full()
                 .min_w(0.0)
-                .padding(10.0)
+                .padding(14.0)
                 .gap(5.0)
                 .radius(t.r_card)
                 .fill(t.warn_soft)
@@ -1114,7 +1096,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     .key("updates-status-error")
                     .w_full()
                     .min_w(0.0)
-                    .padding(10.0)
+                    .padding(14.0)
                     .radius(t.r_card)
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.45))
@@ -1238,14 +1220,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         )
     };
 
-    let footer = row()
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .justify_between()
-        .items_center()
-        .fill(t.card)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+    let footer = super::action_footer(t)
         .child(updates_secondary_btn(
             "updates-close",
             None,
@@ -1259,23 +1234,14 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     let card = col()
         .w_full()
         .child(header)
-        .child(
-            col()
-                .key("updates-scroll")
-                .w_full()
-                .h(420.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body)
-                .pocket_scroll_bar(k),
-        )
+        .child(super::scroll_body("updates-scroll", 550.0, body, k))
         .child(footer);
 
     push_modal(
         overlays,
         "updates-modal",
-        620.0,
-        580.0,
+        760.0,
+        740.0,
         false,
         t,
         card,
