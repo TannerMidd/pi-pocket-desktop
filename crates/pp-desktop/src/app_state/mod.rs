@@ -2607,6 +2607,9 @@ impl DesktopState {
                 self.app.active_modal = Some(ActiveModal::ModelPicker);
                 if !picker_already_open {
                     crate::ui::overlays::init_model_picker_state(self);
+                } else if let Some(picker) = self.model_picker.as_mut() {
+                    // Ctrl+M expands an open menu without losing the search or staged choice.
+                    picker.quick = None;
                 }
             }
             Overlay::Shortcuts => {

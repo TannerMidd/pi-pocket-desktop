@@ -23,7 +23,7 @@ use self::connect::push_connect;
 use self::launcher::push_launcher;
 pub(crate) use self::launcher::handle_launcher_key;
 pub(crate) use self::model_picker::{
-    ModelPickerState, clear_model_picker_state, handle_model_picker_escape,
+    ModelPickerState, QuickAnchor, clear_model_picker_state, handle_model_picker_escape,
     init_model_picker_state, push_model_picker,
 };
 use self::new_session::push_new_session;
