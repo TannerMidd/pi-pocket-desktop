@@ -669,6 +669,13 @@ impl DesktopState {
     /// window forgets the old server now, and the dialog stays open until the new server says
     /// `connected` (SF-01).
     pub(crate) fn on_connection_started(&mut self, url: String, token: String) {
+        // The old worker can no longer deliver reads, even on the same server.
+        for room in self.app.rooms.values_mut() {
+            if room.file_view_request.take().is_some() && room.selected_file_view.is_none() {
+                room.file_view_error = Some("Connection changed while opening this file.".into());
+            }
+        }
+        self.bump_file_viewer_ui();
         self.awaiting_switch = false;
         // X-161: the server of a local start names its address only when it answers.
         let is_try = self.local_start_try

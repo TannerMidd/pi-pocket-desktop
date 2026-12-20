@@ -679,6 +679,30 @@ fn started(url: &str, token: &str) -> BackendEvent {
     }
 }
 
+#[test]
+fn file_preview_replacement_keeps_the_target_for_retry() {
+    let (mut st, _rx) = on_server_a_with_a_session();
+    st.open_file_in_viewer(7, "slow.rs", Some(42));
+    st.try_connect(SERVER_A.into(), String::new());
+    assert!(st.app.rooms[&7].file_view_request.is_some());
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    connected_to(&mut rt, SERVER_A, "");
+    let room = &rt.state.app.rooms[&7];
+    assert!(room.file_view_request.is_none() && room.file_view_error.is_some());
+    assert_eq!(room.selected_file_path.as_deref(), Some("slow.rs"));
+    assert_eq!(room.selected_file_line, Some(42));
+    assert!(rt.find("file-viewer-retry").is_some());
+}
+
+#[test]
+fn file_preview_preserves_the_server_filename() {
+    let (mut st, mut rx) = on_server_a_with_a_session();
+    st.open_file_in_viewer(7, " notes.txt ", None);
+    assert!(drain(&mut rx).iter().any(|cmd| matches!(cmd,
+        BackendCommand::App(pp_state::AppAction::ViewFile { path, .. }) if path == " notes.txt "
+    )));
+}
+
 /// Fails unless the window still shows server A as it was: connected, session 7 listed and open.
 fn assert_still_on_a(rt: &Runtime<DesktopState>, label: &str) {
     let app = &rt.state.app;

@@ -10,7 +10,6 @@ impl DesktopState {
     /// does (`web/ui.js` `openFile`). A session that is not the open one opens first. When `line`
     /// is `Some(n)` (`n >= 1`), the file viewer scrolls to and marks that line (X-58).
     pub fn open_file_in_viewer(&mut self, conv_id: ConversationId, path: &str, line: Option<u32>) {
-        let path = path.trim();
         if path.is_empty() {
             return;
         }

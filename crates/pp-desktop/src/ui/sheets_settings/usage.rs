@@ -2709,6 +2709,27 @@ mod b212e_tests {
     }
 
     #[test]
+    fn codex_usage_reconnect_rechecks_conflicting_extension_metadata() {
+        let (mut rt, mut rx) = run_usage("owner", "u-owner", (900.0, 700.0));
+        rt.update(|s, _| {
+            let url = "https://remote.example".into();
+            s.app.connection = pp_state::ConnectionStatus::Connected { url };
+            s.app.connection_id = Some("old".into());
+            s.app.extensions = Some(Default::default());
+            s.take_backend_event(codex_hello("owner", "subscription-usage"));
+        });
+        rt.frame(1.0);
+        assert!(rt.find("usage-codex-check").is_none());
+        let mut cmds = drain_cmds(&mut rx).into_iter();
+        assert!(cmds.any(|c| matches!(c, BackendCommand::App(AppAction::LoadExtensions))));
+        let ext = json!({"modules":[{"file":"subscription-usage.ts", "enabled":true}]});
+        let event = ServerEvent::ExtensionsLoaded(serde_json::from_value(ext).unwrap());
+        rt.update(|s, _| s.take_backend_event(BackendEvent::Server(event)));
+        rt.frame(2.0);
+        assert!(rt.find("usage-codex-check").is_some());
+    }
+
+    #[test]
     fn codex_usage_drops_late_replies_on_removal_switch_and_sign_out() {
         for change in ["remove", "switch", "sign out"] {
             let (mut rt, mut rx) = run_usage("owner", "u-owner", (900.0, 700.0));
