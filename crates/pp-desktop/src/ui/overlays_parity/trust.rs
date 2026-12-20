@@ -204,7 +204,7 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
         t.brand,
         "Project trust",
         subtitle.as_deref(),
-        t,
+        k,
     );
 
     let mut body = col().w_full().padding(16.0).gap(12.0);

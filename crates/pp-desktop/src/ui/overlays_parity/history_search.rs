@@ -62,7 +62,7 @@ pub(super) fn push_history_search(overlays: &mut Vec<El>, s: &DesktopState, k: &
             matches.len(),
             icons::mod_chord("R")
         )),
-        t,
+        k,
     );
 
     let fallback_edit = TextEdit::new(&s.history_search_query);

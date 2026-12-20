@@ -9,6 +9,7 @@ pub mod icons;
 pub mod inspector;
 pub mod markdown;
 mod memo_versions;
+mod modal;
 pub(crate) mod motion;
 pub mod overlays;
 pub mod overlays_parity;

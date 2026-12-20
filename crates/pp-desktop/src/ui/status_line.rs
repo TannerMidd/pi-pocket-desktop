@@ -40,7 +40,8 @@ pub fn render_status_line(s: &DesktopState, room: Option<&RoomState>, k: &Kit) -
     row()
         .key(BAR_KEY)
         .w_full()
-        .h(28.0)
+        .min_h(28.0)
+        .py(1.0)
         .items_center()
         .gap(gap)
         .px(BAR_PAD_X)
@@ -676,7 +677,7 @@ impl Pill {
             Some(side) => out.center().size(side, side),
             None => {
                 let row = out
-                    .h(if self.keyboard_button || is_button {
+                    .min_h(if self.keyboard_button || is_button {
                         MIN_HIT
                     } else {
                         20.0
@@ -1908,17 +1909,30 @@ mod tests {
     }
 
     #[test]
+    fn enlarged_status_pills_fit_their_line_height() {
+        let mut st = busy_state();
+        st.app.font_size = 28.0;
+        let rt = run(st, line_only, (3200.0, 120.0));
+        let k = crate::theme_kit::build_kit_cached_for_state(&rt.state);
+        let pill = rect(&rt, "status-perf").unwrap();
+        let bar = rect(&rt, BAR_KEY).unwrap();
+        assert!(pill[3] >= k.ty.small.line_height);
+        assert!(bar[3] >= pill[3]);
+    }
+
+    #[test]
     fn numeric_reservations_never_cost_a_form_or_pill() {
-        let st = busy_state();
-        let k = crate::theme_kit::build_kit_cached_for_state(&st);
+        let rt = run(busy_state(), line_only, (1800.0, 120.0));
+        let st = &rt.state;
+        let k = crate::theme_kit::build_kit_cached_for_state(st);
         let t = k.ext::<PocketTokens>();
         let room = st.app.active_room();
-        let natural = build_items(&st, room, &k, &t, Form::FULL);
+        let natural = build_items(st, room, &k, &t, Form::FULL);
         let available = line_width(&natural, Form::FULL);
-        let (form, items) = fit(&st, room, &k, &t, available);
+        let (form, items) = fit(st, room, &k, &t, available);
         assert_eq!(form, Form::FULL);
         assert_eq!(line_width(&items, form), available);
-        let (_, wide) = fit(&st, room, &k, &t, available + 200.0);
+        let (_, wide) = fit(st, room, &k, &t, available + 200.0);
         assert!(line_width(&wide, form) > available);
     }
 

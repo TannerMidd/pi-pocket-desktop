@@ -1,5 +1,5 @@
 use pp_protocol::types::DesignResolvedToken;
-use rune::{Color, El, Icon, TextStyle, el, row, text};
+use rune::{Color, El, Icon, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
@@ -81,12 +81,11 @@ pub(super) fn pill_badge(
         .fluid()
         .child(
             text(label.into())
-                .font(TextStyle::new(10.0, 600.0).lh(12.0))
+                .font(k.text(crate::theme_kit::BADGE))
                 .color(fg)
                 .truncate()
                 .fluid(),
         )
-        .font(k.ty.small)
 }
 
 pub(super) fn small_action_btn(
@@ -106,7 +105,8 @@ pub(super) fn small_action_btn(
     let body = row()
         .key(key.into())
         .min_w(24.0)
-        .h(26.0)
+        .min_h(26.0)
+        .py(2.0)
         .px(8.5)
         .gap(5.0)
         .items_center()
@@ -115,6 +115,8 @@ pub(super) fn small_action_btn(
         .fill(fill)
         .border(1.0, border)
         .hover_fill(hover)
+        .press_fill(if primary { t.brand_fill_pressed } else { k.c.pressed })
+        .motion(crate::ui::motion::control())
         .child(icons::svg(icon, 12.5, icon_fg).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(fg).truncate().fluid());
     sheet_button(body, label, false, k, on_click)
@@ -131,7 +133,8 @@ pub(super) fn seg_btn(
     let body = el()
         .key(key.into())
         .min_w(24.0)
-        .h(24.0)
+        .min_h(24.0)
+        .py(2.0)
         .px(8.0)
         .center()
         .radius(t.r_control)

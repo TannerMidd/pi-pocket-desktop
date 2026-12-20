@@ -6,7 +6,7 @@ use rune_kit::{Kit, TextInput};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens, ensure_contrast};
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
@@ -284,9 +284,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         s.app.launcher_selected.min(total_visible - 1)
     };
 
-    let muted = ensure_contrast(t.muted, t.card_raised, 4.5, t.is_light);
-    let card_muted = ensure_contrast(t.muted, t.card, 4.5, t.is_light);
-    let prefix_pill = |prefix: &'static str, label: &'static str| -> El {
+ let prefix_pill = |prefix: &'static str, label: &'static str| -> El {
         let active = !prefix.is_empty() && s.app.launcher_query.trim_start().starts_with(prefix);
         let pill_body = row()
             .key(format!("launcher-prefix-{label}"))
@@ -309,7 +307,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             .child(
                 text(label)
                     .font(k.ty.small_medium)
-                    .color(if active { t.brand } else { card_muted }),
+                    .color(if active { t.brand } else { t.muted }),
             );
         sheet_toggle(pill_body, label, None, active, k, move |st: &mut DesktopState| {
             let next = if active { "" } else { prefix };
@@ -330,7 +328,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .child(prefix_pill("@", "@ Sessions"))
         .child(prefix_pill("#", "# Themes"))
         .child(el().grow(1.0))
-        .child(text(icons::mod_chord("K")).font(k.ty.small.mono()).color(muted));
+        .child(text(icons::mod_chord("K")).font(k.ty.small.mono()).color(t.muted));
 
     let search_input = TextInput::new(&s.launcher_edit)
         .placeholder("Search actions (>), sessions (@), or themes (#)…")
@@ -376,14 +374,14 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             col().w_full().min_w(0.0).py(26.0).center().child(
                 text("No matching actions, sessions, or themes")
                     .font(k.ty.small)
-                    .color(muted)
+                    .color(t.muted)
                     .flow(),
             ),
         );
     } else {
         for (idx, item) in visible.iter().enumerate() {
             let is_selected = idx == selected;
-            list_inner = list_inner.child(render_launcher_row(idx, item, is_selected, k, t, muted));
+            list_inner = list_inner.child(render_launcher_row(idx, item, is_selected, k, t));
         }
     }
 
@@ -413,7 +411,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .child(
             text("↑↓ · Ctrl N/P · PgUp/PgDn navigate · ↵ select · Esc close")
                 .font(k.ty.small)
-                .color(card_muted)
+                .color(t.muted)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -421,7 +419,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .child(
             text(format!("{total_visible} shown"))
                 .font(k.ty.small)
-                .color(card_muted),
+                .color(t.muted),
         );
 
     let card = col()
@@ -454,7 +452,6 @@ fn render_launcher_row(
     selected: bool,
     k: &Kit,
     t: &PocketTokens,
-    muted: Color,
 ) -> El {
     let leading = match item.kind {
         LauncherItemKind::Theme(palette_idx) => {
@@ -511,7 +508,7 @@ fn render_launcher_row(
         text_col = text_col.child(
             text(&item.subtitle)
                 .font(k.ty.small)
-                .color(muted)
+                .color(t.muted)
                 .truncate()
                 .a11y_hidden(),
         );
@@ -525,6 +522,7 @@ fn render_launcher_row(
         .label(accessible_name)
         .a11y_selected(selected)
         .focusable(true)
+        .tab_index(if selected { 0 } else { -1 })
         .w_full()
         .min_w(0.0)
         .px(10.0)
@@ -1490,6 +1488,42 @@ mod a11y14_tests {
                 item.title.trim()
             );
         }
+    }
+
+    #[test]
+    fn launcher_results_have_one_roving_tab_stop() {
+        let st = demo_launcher_state(">");
+        let items = query_launcher_augmented(&st, ">");
+        let second = launcher_row_key(1, &items[1]);
+        let third = launcher_row_key(2, &items[2]);
+        let mut rt = run_launcher(st, WIDE);
+        let mut clock = 1.5;
+        let mut press = |key, shift| {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods {
+                    shift,
+                    ..Mods::NONE
+                },
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.focused)
+                .and_then(|e| e.key)
+        };
+
+        // Down in search changes the Tab target without moving focus out of search.
+        press(Key::Down, false);
+        assert_eq!(press(Key::Tab, false).as_deref(), Some(second.as_str()));
+        assert_eq!(press(Key::Down, false).as_deref(), Some(third.as_str()));
+
+        // Tab wraps to the first prefix. Shift+Tab returns through just the selected row.
+        assert_eq!(press(Key::Tab, false).as_deref(), Some(PREFIX_CHIPS[0].0));
+        assert_eq!(press(Key::Tab, true).as_deref(), Some(third.as_str()));
+        press(Key::Tab, true);
+        assert!(rt.state.launcher_edit.focused);
     }
 
     #[inline(never)]

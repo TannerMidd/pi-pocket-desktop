@@ -33,7 +33,7 @@ use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32, ensure_contrast, mix};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32, mix};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -2112,7 +2112,6 @@ fn render_holding_updates_state(
 
 fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
     let folder = folder_basename(&room.header.cwd);
-    let muted = ensure_contrast(t.muted, t.card, 4.5, t.is_light);
     let dot_color = color_u32(folder_color_hex(&room.header.cwd));
     let branch_label = room
         .branch
@@ -2138,7 +2137,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                 room.header.cwd.as_str()
             })
             .font(k.ty.mono)
-            .color(muted)
+            .color(t.muted)
             .flow(),
         );
 
@@ -2202,7 +2201,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                 .child(
                     text("Ask a question, describe a change, type / for slash commands, or !cmd to run a shell command.")
                         .font(k.ty.ui)
-                        .color(muted)
+                        .color(t.muted)
                         .wrap(),
                 ),
         )

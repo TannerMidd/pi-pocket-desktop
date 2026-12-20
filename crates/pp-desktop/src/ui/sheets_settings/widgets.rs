@@ -4,7 +4,7 @@ use rune_kit::{FocusRingMetrics, Kit, headless};
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::{icons, motion};
+use crate::ui::{icons, modal, motion};
 
 pub(crate) fn kit_focus_ring(el: El, k: &Kit) -> El {
     let fr = k
@@ -72,44 +72,7 @@ pub(crate) fn close_modal(st: &mut DesktopState) {
 }
 
 pub(crate) fn modal_shell(key: &str, width: f32, max_h: f32, t: &PocketTokens, card: El) -> El {
-    let panel = card
-        .key(format!("{key}-panel"))
-        .role("dialog")
-        .w_full()
-        .max_h(max_h)
-        .min_h(0.0)
-        .shrink()
-        .fill(t.card_raised)
-        .radius(14.0)
-        .border(1.0, t.hair_strong)
-        .shadow(
-            18.0,
-            48.0,
-            Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.52 }),
-        )
-        .clip_rounded(14.0)
-        .modal(true, close_modal);
-
-    let frame = col()
-        .key(format!("{key}-frame"))
-        .transition(rune::Transition::none())
-        .w(width)
-        .max_w_frac(0.92)
-        .max_h_frac(0.90)
-        .min_h(0.0)
-        .shrink()
-        .child(motion::panel(panel));
-
-    let backdrop = col()
-        .key(format!("{key}-backdrop"))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .padding(24.0)
-        .center()
-        .fill(t.desk.alpha(0.62))
-        .child(frame);
-    motion::backdrop(backdrop)
+    modal::shell(key, width, max_h, false, t, card, close_modal)
 }
 
 pub(crate) fn modal_header(
@@ -121,53 +84,8 @@ pub(crate) fn modal_header(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let icon_badge = el()
-        .size(28.0, 28.0)
-        .center()
-        .radius(8.0)
-        .fill(t.brand_soft)
-        .border(1.0, t.brand.alpha(0.28))
-        .child(icons::svg(icon, 14.0, t.brand));
-
-    let mut title_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(title).font(k.ty.body_medium).color(t.text));
-    if let Some(sub) = subtitle {
-        title_col = title_col.child(text(sub).font(k.ty.small).color(t.muted).truncate());
-    }
-
-    let close_btn = sheet_button(
-        row()
-            .key(format!("{key_prefix}-close"))
-            .size(28.0, 28.0)
-            .center()
-            .radius(7.0)
-            .hover_fill(k.c.hover)
-            .help("Close")
-            .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden()),
-        "Close",
-        false,
-        k,
-        close_modal,
-    );
-
-    let mut header_row = row()
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(10.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(icon_badge)
-        .child(title_col);
-
-    if let Some(extra_el) = extra {
-        header_row = header_row.child(extra_el);
-    }
-
-    header_row.child(close_btn)
+    let close = modal::close_button(format!("{key_prefix}-close"), "Close", k, close_modal);
+    modal::header(icon, t.brand, title, subtitle, extra, close, k)
 }
 
 pub(crate) fn section_card(
@@ -405,6 +323,8 @@ pub(crate) fn primary_btn(
 ) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(12.0)
         .py(6.0)
         .items_center()
@@ -412,7 +332,7 @@ pub(crate) fn primary_btn(
         .fill(t.brand_fill)
         .motion(motion::control())
         .hover_fill(t.brand_fill_hover)
-        .press_fill(t.brand_fill_pressed())
+        .press_fill(t.brand_fill_pressed)
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
 }
@@ -428,6 +348,8 @@ pub(crate) fn primary_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(12.0)
         .py(6.0)
         .gap(6.0)
@@ -436,7 +358,7 @@ pub(crate) fn primary_icon_btn(
         .fill(t.brand_fill)
         .motion(motion::control())
         .hover_fill(t.brand_fill_hover)
-        .press_fill(t.brand_fill_pressed())
+        .press_fill(t.brand_fill_pressed)
         .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
     sheet_button(body, label, false, k, on_press)
@@ -451,6 +373,8 @@ pub(crate) fn secondary_btn(
 ) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(11.0)
         .py(6.0)
         .items_center()
@@ -475,6 +399,8 @@ pub(crate) fn secondary_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(11.0)
         .py(6.0)
         .gap(6.0)
@@ -501,6 +427,8 @@ pub(crate) fn danger_icon_btn(
 ) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(11.0)
         .py(6.0)
         .gap(6.0)
@@ -509,6 +437,8 @@ pub(crate) fn danger_icon_btn(
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.45))
         .hover_fill(t.err.alpha(0.22))
+        .press_fill(t.err.alpha(0.32))
+        .motion(motion::control())
         .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.err));
     sheet_button(body, label, false, k, on_press)
@@ -595,6 +525,8 @@ pub(crate) fn danger_compact_icon_btn(
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.42))
         .hover_fill(t.err.alpha(0.22))
+        .press_fill(t.err.alpha(0.32))
+        .motion(motion::control())
         .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(t.err));
     sheet_button(body, label, false, k, on_press)
@@ -1001,7 +933,7 @@ mod t46_tests {
         }, (300.0, 120.0), Env::new(true, 1.0));
         rt.frame(0.0);
         for (key, hover, press) in [
-            ("primary", t.brand_fill_hover, t.brand_fill_pressed()),
+            ("primary", t.brand_fill_hover, t.brand_fill_pressed),
             ("secondary", k.c.hover, k.c.pressed),
         ] {
             let rect = find_el(&rt, key).rect;

@@ -329,7 +329,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
         t.brand,
         title,
         Some("Scan a QR code, share a one-time join code, or switch phone access mode."),
-        t,
+        k,
     );
 
     let role_is_viewer = s.invite_role.eq_ignore_ascii_case("viewer");
@@ -888,7 +888,7 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                 st.open_overlay(Overlay::Invite);
             }),
         ],
-        t,
+        k,
     );
 
     let mut sorted: Vec<&PersonSummary> = s.app.users.iter().collect();

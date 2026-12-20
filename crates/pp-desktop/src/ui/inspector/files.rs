@@ -625,7 +625,6 @@ pub(super) fn render_files_tab(
 
             // Session Artifacts quick-open strip
             if !room.artifacts.is_empty() {
-                let version_color = ensure_contrast(t.muted, t.card_raised, 4.5, t.is_light);
                 let all_artifacts_btn = sheet_button(
                     row()
                         .key("files-all-artifacts")
@@ -717,7 +716,7 @@ pub(super) fn render_files_tab(
                                 .child(
                                     text(format!("v{ver}"))
                                         .font(k.ty.mono)
-                                        .color(version_color)
+                                        .color(t.muted)
                                         .a11y_hidden(),
                                 ),
                             title,

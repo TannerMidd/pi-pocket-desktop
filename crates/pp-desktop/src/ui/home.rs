@@ -9,7 +9,7 @@ use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
+use crate::theme_kit::{KEYCAP, METADATA, PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::ui::motion::loaded;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
@@ -240,7 +240,7 @@ fn home_recent_sessions(s: &DesktopState) -> Vec<&SessionListItem> {
     ordered
 }
 
-fn render_keycap(label: &str, t: &PocketTokens) -> El {
+fn render_keycap(label: &str, t: &PocketTokens, k: &Kit) -> El {
     el().min_w(24.0)
         .px(6.0)
         .py(2.0)
@@ -251,7 +251,7 @@ fn render_keycap(label: &str, t: &PocketTokens) -> El {
         .a11y_hidden()
         .child(
             text(label)
-                .font(TextStyle::new(11.0, 520.0).mono().lh(14.0))
+                .font(k.text(KEYCAP))
                 .color(t.muted),
         )
 }
@@ -354,9 +354,10 @@ fn status_note(
 /// so session titles stay readable instead of collapsing to 8-10 characters.
 const HOME_COMPACT_PANE_W: f32 = 639.0;
 
-fn home_rows_compact(s: &DesktopState) -> bool {
-    if let Some(compact) = rune::memo::layout_with("home-root", |r: [f32; 4]| {
-        r[2] > 0.0 && r[2] <= HOME_COMPACT_PANE_W
+fn home_rows_compact(s: &DesktopState, k: &Kit) -> bool {
+    let threshold = HOME_COMPACT_PANE_W * k.text_scale().max(1.0);
+    if let Some(compact) = rune::memo::layout_with("home-root", move |r: [f32; 4]| {
+        r[2] > 0.0 && r[2] <= threshold
     }) {
         return compact;
     }
@@ -368,7 +369,7 @@ fn home_rows_compact(s: &DesktopState) -> bool {
         if s.app.inspector.is_open() && win_w > 1100.0 {
             used += s.inspector_pane.width().clamp(280.0, 960.0) + 10.0;
         }
-        return (win_w - used).max(320.0) <= HOME_COMPACT_PANE_W;
+        return (win_w - used).max(320.0) <= threshold;
     }
     false
 }
@@ -425,7 +426,7 @@ fn render_session_row(
     if compact {
         let mut meta_row = row().w_full().fluid().gap(8.0).items_center().child(
             text(folder_name)
-                .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
+                .font(k.text(METADATA))
                 .color(t.muted)
                 .grow(1.0)
                 .fluid()
@@ -435,14 +436,14 @@ fn render_session_row(
         if let Some((label, color)) = status_note {
             meta_row = meta_row.child(
                 text(label)
-                    .font(TextStyle::new(11.5, 540.0).lh(15.0))
+                    .font(k.text(TextStyle::new(11.5, 540.0).lh(15.0)))
                     .color(color),
             );
         } else if let Some(short_model) = short_model {
             meta_row = meta_row.child(
                 el().max_w(96.0).fluid().child(
                     text(short_model)
-                        .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
+                        .font(k.text(METADATA))
                         .color(t.muted)
                         .truncate(),
                 ),
@@ -456,7 +457,7 @@ fn render_session_row(
         if !age.is_empty() {
             meta_row = meta_row.child(
                 text(age)
-                    .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
+                    .font(k.text(METADATA))
                     .color(t.muted),
             );
         }
@@ -480,7 +481,7 @@ fn render_session_row(
                     .gap(2.0)
                     .child(
                         text(sess.display_title())
-                            .font(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08))
+                            .font(k.text(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08)))
                             .color(t.text)
                             .w_full()
                             .fluid()
@@ -488,7 +489,7 @@ fn render_session_row(
                     )
                     .child(meta_row),
             )
-            .child(render_keycap(&shortcut_label, t));
+            .child(render_keycap(&shortcut_label, t, k));
 
         return headless::Button::new(kit_focus_ring(
             compact_row.cursor(Cursor::Pointer).hit(),
@@ -506,7 +507,8 @@ fn render_session_row(
     let mut row_el = row()
         .key(format!("home-jump-{sess_id}"))
         .w_full()
-        .h(46.0)
+        .min_h(46.0)
+        .py(4.0)
         .px(10.0)
         .gap(10.0)
         .items_center()
@@ -517,14 +519,14 @@ fn render_session_row(
         .child(
             el().w(96.0).fluid().child(
                 text(folder_name)
-                    .font(TextStyle::new(12.0, 440.0).mono().lh(16.0))
+                    .font(k.text(TextStyle::new(12.0, 440.0).mono().lh(16.0)))
                     .color(t.muted)
                     .truncate(),
             ),
         )
         .child(
             text(sess.display_title())
-                .font(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08))
+                .font(k.text(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08)))
                 .color(t.text)
                 .grow(1.0)
                 .fluid()
@@ -534,14 +536,14 @@ fn render_session_row(
     if let Some((label, color)) = status_note {
         row_el = row_el.child(
             text(label)
-                .font(TextStyle::new(12.0, 540.0).lh(16.0))
+                .font(k.text(TextStyle::new(12.0, 540.0).lh(16.0)))
                 .color(color),
         );
     } else if let Some(short_model) = short_model {
         row_el = row_el.child(
             el().max_w(120.0).fluid().child(
                 text(short_model)
-                    .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
+                    .font(k.text(METADATA))
                     .color(t.muted)
                     .truncate(),
             ),
@@ -556,13 +558,13 @@ fn render_session_row(
         row_el = row_el.child(
             row().min_w(28.0).justify_end().items_center().child(
                 text(age)
-                    .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
+                    .font(k.text(METADATA))
                     .color(t.muted),
             ),
         );
     }
 
-    let wide_row = row_el.child(render_keycap(&shortcut_label, t));
+    let wide_row = row_el.child(render_keycap(&shortcut_label, t, k));
     headless::Button::new(kit_focus_ring(
         wide_row.cursor(Cursor::Pointer).hit(),
         k,
@@ -577,6 +579,7 @@ fn render_session_row(
 }
 
 fn render_meta_kv(
+    k: &Kit,
     label: &str,
     value: String,
     value_color: Color,
@@ -590,7 +593,7 @@ fn render_meta_kv(
     }
     val_row = val_row.child(
         text(value)
-            .font(TextStyle::new(12.0, 460.0).lh(17.0))
+            .font(k.text(TextStyle::new(12.0, 460.0).lh(17.0)))
             .color(value_color)
             .grow(1.0)
             .fluid()
@@ -605,10 +608,11 @@ fn render_meta_kv(
         .items_center()
         .help(tooltip)
         .child(
-            el().w(62.0).child(
+            el().w(k.text_size(62.0)).max_w_frac(0.48).child(
                 text(label)
-                    .font(TextStyle::new(12.0, 440.0).lh(17.0))
-                    .color(t.muted),
+                    .font(k.text(TextStyle::new(12.0, 440.0).lh(17.0)))
+                    .color(t.muted)
+                    .truncate(),
             ),
         )
         .child(val_row)
@@ -632,7 +636,7 @@ fn render_inline_link(
         .hover_fill(t.card)
         .child(
             text(label)
-                .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                .font(k.text(TextStyle::new(12.0, 500.0).lh(16.0)))
                 .color(t.muted),
         );
     sheet_button(body, label, false, k, on_click)
@@ -660,7 +664,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let menu_btn = sheet_button(
         row()
             .key("home-top-menu")
-            .h(32.0)
+            .min_h(32.0)
+            .py(4.0)
             .px(11.0)
             .gap(6.0)
             .items_center()
@@ -669,6 +674,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .border(1.0, t.hair)
             .hover_fill(t.card_raised)
             .hover_border(t.hair_strong)
+            .press_fill(k.c.pressed)
+            .motion(crate::ui::motion::control())
             .help("Workspace menu")
             .child(icons::svg(&icons::MENU, 14.0, t.muted).a11y_hidden())
             .child(text("Menu").font(k.ty.small_medium).color(t.text)),
@@ -716,7 +723,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let sign_in_provider_btn = needs_provider.then(|| {
         let body = row()
             .key("home-act-sign-in-provider")
-            .h(42.0)
+            .min_h(42.0)
+            .py(4.0)
             .max_w_full()
             .px(14.0)
             .gap(8.0)
@@ -725,11 +733,13 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .fill(t.brand_fill)
             .border(1.0, t.brand_fill)
             .hover_fill(t.brand_fill_hover)
+            .press_fill(t.brand_fill_pressed)
+            .motion(crate::ui::motion::control())
             .help("Sign in to an AI provider to unlock models")
             .child(icons::svg(&icons::KEY, 15.0, t.brand_fill_ink).a11y_hidden())
             .child(
                 text("Sign in to a provider")
-                    .font(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08))
+                    .font(k.text(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08)))
                     .color(t.brand_fill_ink),
             );
         sheet_button(body, "Sign in to a provider", false, k, |s: &mut DesktopState| {
@@ -739,33 +749,22 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
 
     let new_session_pill = can_start.then(|| {
         let is_primary = !needs_provider;
-        let (bg, border, hover_bg, hover_bdr, ink, folder_ink, key_ink, icon_ink) = if is_primary {
+        let (bg, border, hover_bg, hover_bdr, ink, detail_ink) = if is_primary {
             (
                 t.brand_fill,
                 t.brand_fill,
                 t.brand_fill_hover,
                 t.brand_fill,
                 t.brand_fill_ink,
-                t.brand_fill_ink.alpha(0.75),
-                t.brand_fill_ink.alpha(0.68),
                 t.brand_fill_ink,
             )
         } else {
-            let secondary = crate::theme_kit::ensure_contrast(t.muted, t.card_raised, 4.5, t.is_light);
-            (
-                t.card,
-                t.hair,
-                t.card_raised,
-                t.hair_strong,
-                t.text,
-                secondary,
-                secondary,
-                t.muted,
-            )
+            (t.card, t.hair, t.card_raised, t.hair_strong, t.text, t.muted)
         };
         let body = row()
             .key("home-act-new")
-            .h(42.0)
+            .min_h(42.0)
+            .py(4.0)
             .max_w_full()
             .px(14.0)
             .gap(8.0)
@@ -774,26 +773,28 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .fill(bg)
             .border(1.0, border)
             .hover_fill(hover_bg)
+            .press_fill(if is_primary { t.brand_fill_pressed } else { k.c.pressed })
+            .motion(crate::ui::motion::control())
             .hover_border(hover_bdr)
             .help("Start a new session (Alt+N)")
-            .child(icons::svg(&icons::PLUS, 15.0, icon_ink).a11y_hidden())
+            .child(icons::svg(&icons::PLUS, 15.0, detail_ink).a11y_hidden())
             .child(
                 text("New session")
-                    .font(TextStyle::new(13.5, if is_primary { 620.0 } else { 540.0 }).lh(18.0).tracking(-0.08))
+                    .font(k.text(TextStyle::new(13.5, if is_primary { 620.0 } else { 540.0 }).lh(18.0).tracking(-0.08)))
                     .color(ink),
             )
             .child(
                 el().max_w(110.0).fluid().child(
                     text(default_folder)
-                        .font(TextStyle::new(12.0, 480.0).mono().lh(16.0))
-                        .color(folder_ink)
+                        .font(k.text(TextStyle::new(12.0, 480.0).mono().lh(16.0)))
+                        .color(detail_ink)
                         .truncate(),
                 ),
             )
             .child(
                 text("Alt N")
-                    .font(TextStyle::new(11.0, 520.0).mono().lh(14.0))
-                    .color(key_ink)
+                    .font(k.text(KEYCAP))
+                    .color(detail_ink)
                     .a11y_hidden(),
             );
         headless::Button::new(kit_focus_ring(body.cursor(Cursor::Pointer).hit(), k))
@@ -819,7 +820,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .flex_basis(if needs_provider { 170.0 } else { 220.0 })
         .min_w(if needs_provider { 140.0 } else { 180.0 })
         .max_w_full()
-        .h(42.0)
+        .min_h(42.0)
+        .py(4.0)
         .px(14.0)
         .gap(9.0)
         .items_center()
@@ -828,17 +830,19 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .border(1.0, t.hair)
         .hover_fill(t.card_raised)
         .hover_border(t.hair_strong)
+        .press_fill(k.c.pressed)
+        .motion(crate::ui::motion::control())
         .help(format!("Open command palette ({cmd_chord})"))
         .child(icons::svg(&icons::SEARCH, 15.0, t.muted).a11y_hidden())
         .child(
             text(launcher_label)
-                .font(TextStyle::new(13.5, 460.0).lh(18.0))
+                .font(k.text(TextStyle::new(13.5, 460.0).lh(18.0)))
                 .color(t.body)
                 .grow(1.0)
                 .fluid()
                 .truncate(),
         )
-        .child(render_keycap(&cmd_chord, &t));
+        .child(render_keycap(&cmd_chord, &t, k));
     let search_bar = headless::Button::new(kit_focus_ring(
         search_bar_body.cursor(Cursor::Pointer).hit(),
         k,
@@ -854,7 +858,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let appearance_btn = sheet_button(
         row()
             .key("home-act-appearance")
-            .h(42.0)
+            .min_h(42.0)
+            .py(4.0)
             .max_w_full()
             .px(13.0)
             .gap(7.0)
@@ -864,6 +869,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .border(1.0, t.hair)
             .hover_fill(t.card_raised)
             .hover_border(t.hair_strong)
+            .press_fill(k.c.pressed)
+            .motion(crate::ui::motion::control())
             .help(format!(
                 "Appearance · {} ({})",
                 s.active_look_label(),
@@ -872,7 +879,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .child(icons::svg(&icons::PALETTE, 15.0, t.brand).a11y_hidden())
             .child(
                 text("Appearance")
-                    .font(TextStyle::new(13.0, 520.0).lh(18.0))
+                    .font(k.text(TextStyle::new(13.0, 520.0).lh(18.0)))
                     .color(t.text),
             ),
         "Appearance",
@@ -933,12 +940,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.card)
                 .child(
                     text("Needs attention")
-                        .font(TextStyle::new(12.0, 520.0).lh(16.0))
+                        .font(k.text(TextStyle::new(12.0, 520.0).lh(16.0)))
                         .color(t.warn),
                 )
                 .child(
                     text(needs_attention.to_string())
-                        .font(TextStyle::new(11.5, 560.0).mono().lh(15.0))
+                        .font(k.text(TextStyle::new(11.5, 560.0).mono().lh(15.0)))
                         .color(t.warn),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.warn).a11y_hidden()),
@@ -966,12 +973,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.card)
                 .child(
                     text("Pinned & working")
-                        .font(TextStyle::new(12.0, 480.0).lh(16.0))
+                        .font(k.text(TextStyle::new(12.0, 480.0).lh(16.0)))
                         .color(t.muted),
                 )
                 .child(
                     text(pinned_or_working.to_string())
-                        .font(TextStyle::new(11.5, 520.0).mono().lh(15.0))
+                        .font(k.text(TextStyle::new(11.5, 520.0).mono().lh(15.0)))
                         .color(t.muted),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
@@ -987,7 +994,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     } else if total_sessions > 0 && needs_attention == 0 {
         header_right = header_right.child(
             text("Jump back in")
-                .font(TextStyle::new(12.0, 460.0).lh(16.0))
+                .font(k.text(TextStyle::new(12.0, 460.0).lh(16.0)))
                 .color(t.muted),
         );
     }
@@ -1006,12 +1013,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.card)
                 .child(
                     text("All sessions")
-                        .font(TextStyle::new(12.0, 480.0).lh(16.0))
+                        .font(k.text(TextStyle::new(12.0, 480.0).lh(16.0)))
                         .color(t.muted),
                 )
                 .child(
                     text(total_sessions.to_string())
-                        .font(TextStyle::new(11.5, 520.0).mono().lh(15.0))
+                        .font(k.text(TextStyle::new(11.5, 520.0).mono().lh(15.0)))
                         .color(t.muted),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
@@ -1036,7 +1043,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .justify_between()
         .child(
             text("RECENT")
-                .font(TextStyle::new(11.0, 620.0).lh(14.0).tracking(1.1))
+                .font(k.text(TextStyle::new(11.0, 620.0).lh(14.0).tracking(1.1)))
                 .color(t.muted),
         )
         .child(header_right);
@@ -1059,7 +1066,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .items_center()
             .child(
                 text("No active sessions yet")
-                    .font(TextStyle::new(14.5, 560.0).lh(20.0))
+                    .font(k.text(TextStyle::new(14.5, 560.0).lh(20.0)))
                     .color(t.text),
             )
             .child(
@@ -1092,7 +1099,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             )
     } else {
         let count = top_sessions.len();
-        let compact_rows = home_rows_compact(s);
+        let compact_rows = home_rows_compact(s, k);
         let priority = Priority::new(&s.app);
         let mut rows_col = col().key("home-jump-rows").w_full();
         for (idx, sess) in top_sessions.into_iter().enumerate() {
@@ -1227,18 +1234,18 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .fluid()
                 .child(
                     text(user_handle)
-                        .font(TextStyle::new(13.5, 640.0).mono().lh(18.0))
+                        .font(k.text(TextStyle::new(13.5, 640.0).mono().lh(18.0)))
                         .color(identity_color)
                         .truncate(),
                 )
                 .child(
                     text("@")
-                        .font(TextStyle::new(13.5, 500.0).mono().lh(18.0))
+                        .font(k.text(TextStyle::new(13.5, 500.0).mono().lh(18.0)))
                         .color(at_color),
                 )
                 .child(
                     text("pi-pocket")
-                        .font(TextStyle::new(13.5, 640.0).mono().lh(18.0))
+                        .font(k.text(TextStyle::new(13.5, 640.0).mono().lh(18.0)))
                         .color(identity_color),
                 ),
         )
@@ -1257,7 +1264,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .child(el().size(6.5, 6.5).radius(t.r_pill).fill(conn_color))
                 .child(
                     text(format!("Pi Pocket {version_str}"))
-                        .font(TextStyle::new(11.5, 460.0).mono().lh(15.0))
+                        .font(k.text(TextStyle::new(11.5, 460.0).mono().lh(15.0)))
                         .color(t.muted),
                 ),
             format!("Pi Pocket {version_str}, configure server connection"),
@@ -1273,9 +1280,10 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .w_full()
         .auto_fill_columns(216.0)
         .gaps(5.0, 16.0)
-        .child(render_meta_kv("you", you_str, t.body, None, &t))
-        .child(render_meta_kv("guard", guard_str, guard_color, None, &t))
+        .child(render_meta_kv(k, "you", you_str, t.body, None, &t))
+        .child(render_meta_kv(k, "guard", guard_str, guard_color, None, &t))
         .child(render_meta_kv(
+            k,
             "sessions",
             sessions_summary,
             t.body,
@@ -1283,15 +1291,17 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             &t,
         ))
         .child(render_meta_kv(
+            k,
             "models",
             s.app.models.len().to_string(),
             t.body,
             None,
             &t,
         ))
-        .child(render_meta_kv("theme", theme_str, t.body, None, &t))
-        .child(render_meta_kv("layout", layout_str, t.body, None, &t))
+        .child(render_meta_kv(k, "theme", theme_str, t.body, None, &t))
+        .child(render_meta_kv(k, "layout", layout_str, t.body, None, &t))
         .child(render_meta_kv(
+            k,
             "server",
             host_str,
             t.body,
@@ -1299,6 +1309,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             &t,
         ))
         .child(render_meta_kv(
+            k,
             "folder",
             default_folder.to_string(),
             t.body,
@@ -1306,6 +1317,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             &t,
         ))
         .child(render_meta_kv(
+            k,
             "model",
             default_model_str,
             t.body,
@@ -1495,6 +1507,21 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn enlarged_home_scales_shortcuts_and_grows_the_action_strip() {
+        let mut st = home_state();
+        st.app.font_size = 28.0;
+        let rt = run_home(st, (1280.0, 900.0));
+        assert_no_horizontal_overflow(&rt, "home-", "large Home text");
+        let shortcut = rt.elements().into_iter()
+            .find(|e| e.text.as_deref() == Some("Alt N"))
+            .unwrap();
+        assert_eq!(shortcut.text_style.unwrap().size, 22.0);
+        let button = rect_of(&rt, "home-act-new");
+        assert!(button[3] > 42.0);
+        assert!(shortcut.rect[0] + shortcut.rect[2] <= button[0] + button[2]);
     }
 
     #[test]

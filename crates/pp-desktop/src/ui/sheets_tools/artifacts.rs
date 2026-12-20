@@ -338,7 +338,7 @@ fn render_artifact_row(
     );
 
     let open_btn = secondary_icon_button(
-        &format!("art-open-{sess_id}-{idx}-{}", art.id),
+        format!("art-open-{sess_id}-{idx}-{}", art.id),
         &icons::CHAT,
         13.0,
         "Session",
@@ -352,7 +352,7 @@ fn render_artifact_row(
 
     let art_id_del = art.id.clone();
     let del_btn = danger_icon_button(
-        &format!("art-del-{sess_id}-{idx}-{}", art.id),
+        format!("art-del-{sess_id}-{idx}-{}", art.id),
         &icons::TRASH,
         13.0,
         "Delete",

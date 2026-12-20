@@ -3,18 +3,18 @@ use std::rc::Rc;
 
 use pp_protocol::types::{DefaultModelSpec, ModelSummary};
 use pp_state::AppAction;
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, ScrollSpec, col, row, text};
 use rune_kit::{Kit, TextInput};
 use serde_json::{Value, json};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
-use crate::ui::icons;
+use crate::ui::{icons, modal};
 
 use super::super::widgets::{
     badge_pill, choice_pill, compact_icon_btn, danger_icon_btn, format_tokens, primary_btn,
-    secondary_icon_btn, section_card, sheet_button, sheet_toggle,
+    secondary_icon_btn, section_card, sheet_toggle,
 };
 
 const DEFAULT_THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
@@ -227,64 +227,30 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         .unwrap_or("off")
         .to_string();
 
-    let header = row()
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(10.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(
-            el().size(28.0, 28.0)
-                .center()
-                .radius(8.0)
-                .fill(t.brand_soft)
-                .border(1.0, t.brand.alpha(0.28))
-                .child(icons::svg(&icons::CPU, 14.0, t.brand)),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text("Default model")
-                        .font(k.ty.body_medium)
-                        .color(t.text)
-                        .truncate(),
-                )
-                .child(
-                    text("For new sessions")
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .truncate(),
-                ),
-        )
-        .child(compact_icon_btn(
-            "settings-default-model-refresh",
-            &icons::RELOAD,
-            13.0,
-            "Refresh models",
-            k,
-            t,
-            |st: &mut DesktopState| {
-                st.dispatch(AppAction::RefreshModels);
-            },
-        ))
-        .child(sheet_button(
-            row()
-                .key("settings-default-model-close")
-                .size(28.0, 28.0)
-                .center()
-                .radius(7.0)
-                .hover_fill(k.c.hover)
-                .help("Close")
-                .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden()),
-            "Close",
-            false,
-            k,
-            close_default_model_picker,
-        ));
+    let refresh = compact_icon_btn(
+        "settings-default-model-refresh",
+        &icons::RELOAD,
+        13.0,
+        "Refresh models",
+        k,
+        t,
+        |st: &mut DesktopState| { st.dispatch(AppAction::RefreshModels); },
+    );
+    let close = modal::close_button(
+        "settings-default-model-close",
+        "Close",
+        k,
+        close_default_model_picker,
+    );
+    let header = modal::header(
+        &icons::CPU,
+        t.brand,
+        "Default model",
+        Some("For new sessions"),
+        [refresh],
+        close,
+        k,
+    );
 
     let filter_input = TextInput::new(&s.model_filter_edit)
         .placeholder("Filter models or providers…")
@@ -486,7 +452,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         .child(list_inner)
         .pocket_scroll_bar(k);
 
-    let card = col()
+    let mut card = col()
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
@@ -495,23 +461,6 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         .child(scroll_body)
         .child(footer);
 
-    let mut panel = card
-        .key("settings-default-model-modal-panel")
-        .role("dialog")
-        .w_full()
-        .max_h(620.0)
-        .min_h(0.0)
-        .shrink()
-        .fill(t.card_raised)
-        .radius(14.0)
-        .border(1.0, t.hair_strong)
-        .shadow(
-            18.0,
-            48.0,
-            Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.52 }),
-        )
-        .clip_rounded(14.0)
-        .modal(true, close_default_model_picker);
     // X-202: when mounted inside Server Settings (`ActiveModal::Settings`), `settings-studio-stack`
     // already carries the T-74 composer fallback from `ui/mod.rs` — putting `COMPOSER_FOCUS` on
     // this inner modal would focus the workspace during `sync_requested_focus` while Settings stays
@@ -521,29 +470,18 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         && s.app.active_session.is_some()
         && s.app.active_modal != Some(pp_state::ActiveModal::Settings)
     {
-        panel = panel.focus_return(crate::ui::COMPOSER_FOCUS);
+        card = card.focus_return(crate::ui::COMPOSER_FOCUS);
     }
 
-    let frame = col()
-        .key("settings-default-model-modal-frame")
-        .transition(rune::Transition::none())
-        .w(600.0)
-        .max_w_frac(0.92)
-        .max_h_frac(0.90)
-        .min_h(0.0)
-        .shrink()
-        .child(crate::ui::motion::panel(panel));
-
-    let backdrop = col()
-        .key("settings-default-model-modal-backdrop")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .padding(24.0)
-        .center()
-        .fill(t.desk.alpha(0.62))
-        .child(frame);
-    crate::ui::motion::backdrop(backdrop)
+    modal::shell(
+        "settings-default-model-modal",
+        600.0,
+        620.0,
+        false,
+        t,
+        card,
+        close_default_model_picker,
+    )
 }
 
 fn render_default_model_row(

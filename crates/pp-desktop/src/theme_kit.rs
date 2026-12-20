@@ -154,6 +154,11 @@ impl PocketPaletteSpec {
     }
 }
 
+// Unscaled roles. Use Kit::text for both measurement and painting.
+pub(crate) const METADATA: TextStyle = TextStyle::new(11.5, 440.0).mono().lh(15.0);
+pub(crate) const BADGE: TextStyle = TextStyle::new(10.0, 600.0).lh(12.0);
+pub(crate) const KEYCAP: TextStyle = TextStyle::new(11.0, 520.0).mono().lh(14.0);
+
 /// Pi Pocket semantic design tokens attached to a [`rune_kit::Kit`] via [`Kit::with_ext`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PocketTokens {
@@ -182,6 +187,7 @@ pub struct PocketTokens {
     pub brand_ink: Color,
     pub brand_fill: Color,
     pub brand_fill_hover: Color,
+    pub brand_fill_pressed: Color,
     pub brand_fill_ink: Color,
     // The π mark at the top of the rail. Pocket look: a tile in the accent fill
     // (`.rail-brand > span`, `themes/pocket/theme.css:311-323`). Lantern look: no tile, the π in
@@ -226,14 +232,6 @@ pub struct PocketTokens {
 }
 
 impl PocketTokens {
-    pub fn brand_fill_pressed(&self) -> Color {
-        if self.is_light {
-            mix(self.brand_fill, self.text, 0.22)
-        } else {
-            mix(self.brand_fill, self.desk, 0.14)
-        }
-    }
-
     /// Returns a high-contrast foreground ink (`>= 4.5:1` WCAG AA) for any filled surface `bg`
     /// such as `t.brand`, `t.ok`, `t.warn`, `t.err`, or `t.text`.
     #[inline]
@@ -272,6 +270,7 @@ impl KitExt for PocketTokens {
             brand_ink: c.text_inverse,
             brand_fill: c.bg_accent,
             brand_fill_hover: c.bg_accent,
+            brand_fill_pressed: c.bg_accent,
             brand_fill_ink: c.text_inverse,
             mark_fill: c.bg_accent,
             mark_fill_hover: c.bg_accent,
@@ -927,6 +926,8 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
         4.5,
         is_light,
     );
+    let muted = ensure_contrast(muted, card, 4.5, is_light);
+    let muted = ensure_contrast(muted, card_raised, 4.5, is_light);
     let faint = if is_lantern {
         mix(bg, body, if is_light { 0.64 } else { 0.66 })
     } else if is_light {
@@ -965,12 +966,19 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
         ensure_contrast(brand_src, pane, 4.5, false)
     };
     let brand_fill = web.fill;
-    let brand_fill_hover = web.fill_hover;
     let brand_fill_ink = if contrast_ratio(brand_fill, web.ink) >= 4.5 {
         web.ink
     } else {
         contrasting_ink(brand_fill, desk, text)
     };
+    let dark_fill = relative_luminance(brand_fill) < relative_luminance(brand_fill_ink);
+    let brand_fill_hover = ensure_contrast(web.fill_hover, brand_fill_ink, 4.5, dark_fill);
+    let pressed_fill = if is_light {
+        mix(brand_fill, text, 0.22)
+    } else {
+        mix(brand_fill, desk, 0.14)
+    };
+    let brand_fill_pressed = ensure_contrast(pressed_fill, brand_fill_ink, 4.5, dark_fill);
     let ok = ensure_contrast(green, pane, if is_light { 4.8 } else { 4.5 }, is_light);
     let ok_soft = blend(ok.alpha(if is_light { 0.12 } else { 0.14 }));
     let warn = ensure_contrast(yellow, pane, if is_light { 4.8 } else { 4.5 }, is_light);
@@ -1032,6 +1040,7 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
         brand_ink,
         brand_fill,
         brand_fill_hover,
+        brand_fill_pressed,
         brand_fill_ink,
         mark_fill,
         mark_fill_hover,
@@ -1321,6 +1330,13 @@ mod tests {
                 "palette `{}` brand_ink contrast {brand_cr:.2} < 4.5",
                 pal.id
             );
+
+            for fill in [t.brand_fill, t.brand_fill_hover, t.brand_fill_pressed] {
+                assert!(contrast_ratio(fill, t.brand_fill_ink) >= 4.5, "{}: button", pal.id);
+            }
+            for surface in [t.card, t.card_raised] {
+                assert!(contrast_ratio(surface, t.muted) >= 4.5, "{}: card", pal.id);
+            }
 
             // Status, link & muted readability against reading pane
             for (role, fg) in [

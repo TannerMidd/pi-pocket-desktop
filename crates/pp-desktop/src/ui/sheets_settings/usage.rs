@@ -459,7 +459,7 @@ fn inline_primary_btn(
     if !disabled {
         body = body
             .hover_fill(t.brand_fill_hover)
-            .press_fill(t.brand_fill_pressed());
+            .press_fill(t.brand_fill_pressed);
     }
     sheet_button(body, label, disabled, k, on_press)
 }
@@ -1916,7 +1916,7 @@ mod b212e_tests {
         let k = build_kit_cached_for_state(&rt.state);
         let t = k.ext::<PocketTokens>();
         for (key, hover, press) in [
-            ("save", t.brand_fill_hover, t.brand_fill_pressed()),
+            ("save", t.brand_fill_hover, t.brand_fill_pressed),
             ("cancel", k.c.hover, k.c.pressed),
             ("off", t.brand_fill, t.brand_fill),
         ] {

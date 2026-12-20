@@ -224,6 +224,81 @@ fn seeded_design_state(long_strings: bool) -> DesktopState {
 }
 
 #[test]
+fn design_picker_uses_only_one_row_for_one_artifact() {
+    let mut s = seeded_design_state(false);
+    let conv_id = s.app.active_session.unwrap();
+    s.app.rooms.get_mut(&conv_id).unwrap().artifacts.clear();
+    s.design
+        .artifacts_by_room
+        .get_mut(&conv_id)
+        .unwrap()
+        .truncate(1);
+    let rt = run_studio_at(s, INSPECTOR_W, 600.0);
+    let picker = rect_of(&rt, "design-artifact-picker");
+    let pill = rect_of(&rt, "design-pick-landing");
+    assert!(picker[3] >= pill[3] && picker[3] < 2.0 * pill[3]);
+}
+
+#[test]
+fn design_picker_shows_two_rows_and_scrolls_to_keyboard_focus_at_both_scales() {
+    const PICKER: &str = "design-artifact-picker";
+    for font_size in [14.0, 28.0] {
+        let mut s = seeded_design_state(true);
+        s.app.font_size = font_size;
+        let k = build_kit_cached_for_state(&s);
+        let ring = k
+            .metrics
+            .focus_ring
+            .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(&k));
+        let margin = ring.width + ring.offset;
+        let mut rt = run_studio_at(s, 320.0, 600.0);
+        assert_no_horizontal_overflow(&rt, PICKER, "long artifact labels");
+        let picker = rect_of(&rt, PICKER);
+        let mut rows = Vec::new();
+        for id in ["landing", "pitch", "hero-a", "hero-b", "hero-c"] {
+            let rect = rect_of(&rt, &format!("design-pick-{id}"));
+            assert!(rect[3] >= k.caption().line_height, "{font_size}pt: {id} {rect:?}");
+            if rows.last() != Some(&rect[1]) {
+                rows.push(rect[1]);
+            }
+        }
+        let bottom = picker[1] + picker[3];
+        let pill_h = rect_of(&rt, "design-pick-landing")[3];
+        assert!(
+            rows.len() >= 3 && rows[1] + pill_h <= bottom + TOL && rows[2] >= bottom - TOL,
+            "{font_size}pt: expected 2 full rows in {picker:?}, got {rows:?} with height {pill_h}"
+        );
+        assert!(rt.scroll_max_f64(PICKER).unwrap().1 > 0.0);
+
+        let mut clock = 2.0;
+        assert!(t138_tab_until_focused(
+            &mut rt,
+            "design-pick-landing",
+            &mut clock
+        ));
+        for id in ["pitch", "hero-a", "hero-b", "hero-c"] {
+            a11y9_press_key(&mut rt, rune::Key::Tab, &mut clock);
+            let key = format!("design-pick-{id}");
+            assert_eq!(rt.presented_focus_key(), Some(key.as_str()));
+        }
+        for _ in 0..16 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+        let last = rect_of(&rt, "design-pick-hero-c");
+        assert!(rt.scroll_offset_f64(PICKER).unwrap().1 > 0.0);
+        assert!(
+            last[1] - margin >= picker[1] - TOL && last[1] + last[3] + margin <= bottom + TOL,
+            "{font_size}pt: picker {picker:?} clips the focused pill {last:?} or its ring"
+        );
+        assert!(t138_has_kit_focus_ring(&mut rt, clock, k.c.border_focus));
+        a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(rt.state.design.selected_artifact.as_deref(), Some("hero-c"));
+        assert_eq!(rt.presented_focus_key(), Some("design-pick-hero-c"));
+    }
+}
+
+#[test]
 fn design_studio_all_tabs_fit_420pt_pane_for_empty_and_seeded_states() {
     // 1. No active session
     {

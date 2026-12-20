@@ -1,6 +1,6 @@
 
 use pp_state::AppAction;
-use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune::{Cursor, El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -15,7 +15,7 @@ use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::BackendCommand;
 
 use super::close_parity_overlay;
-use super::widgets::{empty_state_box, header_icon_badge, worktree_preview_banner};
+use super::widgets::{empty_state_box, worktree_preview_banner};
 
 // ===========================================================================
 // 12. Overlay::Worktree, Overlay::HistorySearch, Overlay::Trust
@@ -61,36 +61,14 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         })
     });
 
-    let mut title_col = col().grow(1.0).fluid().gap(2.0).child(
-        text("Worktree Info")
-            .font(TextStyle::new(15.0, 620.0).lh(19.0))
-            .color(t.text)
-            .truncate(),
-    );
-    title_col = title_col.child(
-        text(room.map(|r| r.display_title()).unwrap_or("No active session"))
-            .font(TextStyle::new(12.0, 420.0).lh(16.0))
-            .color(t.muted)
-            .truncate(),
-    );
-
-    let mut header = row()
-        .w_full()
-        .px(18.0)
-        .py(14.0)
-        .gap(10.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(header_icon_badge(&icons::BRANCH, t.brand, t))
-        .child(title_col);
-
+    let mut refresh = None;
     if let Some(id) = cid
         && crate::ui::server_compat::server_feature_available(
             s,
             crate::ui::server_compat::ServerFeature::WorktreePreview,
         )
     {
-        header = header.child(sheet_button(
+        refresh = Some(sheet_button(
             row()
                 .key("wt-refresh-preview")
                 .min_h(24.0)
@@ -116,20 +94,21 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         ));
     }
 
-    header = header.child(sheet_button(
-        row()
-            .key("modal-close-Worktree Info")
-            .size(28.0, 28.0)
-            .center()
-            .radius(t.r_control)
-            .hover_fill(t.card_raised)
-            .help("Close")
-            .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden()),
+    let close = crate::ui::modal::close_button(
+        "modal-close-Worktree Info",
         "Close",
-        false,
         k,
         close_worktree_overlay,
-    ));
+    );
+    let header = crate::ui::modal::header(
+        &icons::BRANCH,
+        t.brand,
+        "Worktree Info",
+        Some(room.map(|r| r.display_title()).unwrap_or("No active session")),
+        refresh,
+        close,
+        k,
+    );
 
     let mut body = col().w_full().padding(16.0).gap(12.0);
     if let Some(room) = room {
