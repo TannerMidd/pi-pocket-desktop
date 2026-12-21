@@ -1891,29 +1891,9 @@ mod tests {
                 assert_eq!(pi_mark.text_color, Some(want), "{theme}: Lantern π color");
             }
 
-            // The active rail mark: the 2.5 pt bar beside the open place.
-            let place = els
-                .iter()
-                .find(|e| {
-                    e.key
-                        .as_deref()
-                        .is_some_and(|k| k.starts_with("rail-dest-"))
-                        && els.iter().any(|m| {
-                            m.path.starts_with(&e.path) && m.rect[2] < 3.0 && m.fill == t.brand
-                        })
-                })
-                .unwrap_or_else(|| panic!("{theme}: no rail place shows the accent mark"));
-            let mark = els
-                .iter()
-                .find(|m| m.path.starts_with(&place.path) && m.rect[2] < 3.0 && m.rect[3] > 10.0)
-                .expect("rail mark");
-            assert_eq!(mark.fill, t.brand, "{theme}: rail mark");
-            if look == ThemeLook::Pocket {
-                assert_ne!(
-                    mark.fill, orange,
-                    "{theme}: rail mark is not the brand orange"
-                );
-            }
+            let place = keyed(&els, "rail-dest-Sessions");
+            assert_eq!(place.fill, t.brand_soft, "{theme}: active rail destination");
+            assert_ne!(keyed(&els, "rail-dest-Tools").fill, place.fill);
 
             // The assistant's π beside a reply.
             let pi = els

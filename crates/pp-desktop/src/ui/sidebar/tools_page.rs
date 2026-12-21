@@ -1,5 +1,5 @@
 
-use pp_state::InspectorTab;
+use pp_state::{InspectorTab, RailDestination};
 use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, headless};
 
@@ -93,6 +93,49 @@ pub(crate) fn sidebar_action_row(
         .child(label)
 }
 
+fn tools_group(title: &str, first: bool, t: &PocketTokens) -> El {
+    col()
+        .w_full()
+        .px(10.0)
+        .pt(if first { 14.0 } else { 12.0 })
+        .pb(10.0)
+        .children((!first).then(|| el().w_full().h(1.0).fill(t.hair)))
+        .child(
+            el().pt(if first { 0.0 } else { 18.0 }).child(
+                text(title)
+                    .font(TextStyle::new(12.0, 600.0).lh(16.0))
+                    .color(t.muted),
+            ),
+        )
+}
+
+fn tools_row(
+    key: impl Into<String>,
+    icon: &'static Icon,
+    title: &str,
+    active: bool,
+    t: &PocketTokens,
+) -> El {
+    row()
+        .key(key.into())
+        .w_full()
+        .h(44.0)
+        .px(10.0)
+        .gap(12.0)
+        .items_center()
+        .radius(t.r_row)
+        .child(icons::svg(icon, 20.0, if active { t.brand } else { t.muted }).a11y_hidden())
+        .child(
+            text(title)
+                .font(TextStyle::new(13.5, 400.0).lh(18.0))
+                .color(t.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+}
+
 pub(crate) fn render_tool_row(
     key: &'static str,
     icon: &'static Icon,
@@ -112,7 +155,12 @@ pub(crate) fn render_tool_row(
         _ => None,
     };
 
-    let mut r = sidebar_action_row(key, icon, title, None, is_active, t);
+    let mut r = tools_row(key, icon, title, is_active, t)
+        .fill(if is_active { t.card } else { Color::TRANSPARENT })
+        .hover_fill(t.card_raised)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .focus_ring(2.0, 2.0, t.focus_ring);
 
     match trailing {
         ToolTrailing::None => {}
@@ -247,7 +295,7 @@ fn place_rows(s: &DesktopState, t: &PocketTokens) -> Vec<El> {
             _ => continue,
         };
         if rows.is_empty() {
-            rows.push(render_sidebar_section_label("PLACES", true, t));
+            rows.push(tools_group("Places", false, t));
         }
         rows.push(render_tool_row(
             key,
@@ -264,18 +312,39 @@ fn place_rows(s: &DesktopState, t: &PocketTokens) -> Vec<El> {
 
 pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
     let resolved_theme = crate::theme_kit::PocketTheme::from_state(s);
+    let close = headless::Button::new(
+        el().key("sidebar-tools-close")
+            .size(34.0, 34.0)
+            .center()
+            .radius(t.r_control)
+            .hover_fill(t.card_raised)
+            .cursor(Cursor::Pointer)
+            .focus_ring(2.0, 2.0, t.focus_ring)
+            .help("Back to Sessions")
+            .child(icons::svg(&icons::CLOSE, 20.0, t.muted).a11y_hidden()),
+    )
+    .label("Close Tools")
+    .press_on_return(true)
+    .on_press(|st: &mut DesktopState, tx: &mut rune::Tx| {
+        st.app.rail_dest = RailDestination::Sessions;
+        st.app.sidebar_folded = false;
+        tx.focus(format!("sidebar-tab-{}", st.app.sidebar_tab.label()), true);
+    })
+    .build();
     let header = row()
         .key("sidebar-tools-header")
         .w_full()
-        .px(12.0)
-        .pt(12.0)
-        .pb(10.0)
+        .h(58.0)
+        .px(20.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .items_center()
+        .justify_between()
         .child(
             text("Tools")
-                .font(TextStyle::new(15.5, 650.0).lh(20.0).tracking(-0.15))
+                .font(TextStyle::new(18.0, 650.0).lh(22.0).tracking(-0.4))
                 .color(t.text),
-        );
+        )
+        .child(close);
 
     let ext_count = s
         .app
@@ -285,10 +354,9 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
 
     let body_inner = col()
         .w_full()
-        .px(6.0)
-        .py(6.0)
-        .gap(1.0)
-        .child(render_sidebar_section_label("WORKSPACE", false, t))
+        .px(10.0)
+        .py(12.0)
+        .child(tools_group("Workspace", true, t))
         .child(render_tool_row(
             "tool-settings",
             &icons::SLIDERS,
@@ -421,7 +489,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             |st: &mut DesktopState| st.run_named_action("shortcuts"),
         ))
         .children(place_rows(s, t))
-        .child(render_sidebar_section_label("LAYOUT", true, t))
+        .child(tools_group("Layout", false, t))
         .child(render_tool_row(
             "tool-tabs",
             &icons::GRID,
@@ -443,7 +511,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             t,
             |st: &mut DesktopState| st.run_named_action("toggle-thinking"),
         ))
-        .child(render_sidebar_section_label("RAIL PINS", true, t))
+        .child(tools_group("Rail pins", false, t))
         .children(RAIL_PIN_IDS.iter().map(|id| {
             let (label, icon): (&str, &'static Icon) = match *id {
                 "core:running" => ("Running now", &icons::PULSE),
@@ -484,25 +552,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
                     st.toggle_rail_pin(&id_owned);
                 },
             );
-            row()
-                .key(format!("rail-pin-row-{id}"))
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(4.0)
-                .gap(9.0)
-                .items_center()
-                .radius(t.r_row)
-                .child(icons::svg(icon, 14.0, t.muted).a11y_hidden())
-                .child(
-                    text(label)
-                        .font(TextStyle::new(12.0, 500.0).lh(15.5))
-                        .color(t.text)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(toggle)
+            tools_row(format!("rail-pin-row-{id}"), icon, label, false, t).child(toggle)
         }));
 
     let body = col()
@@ -519,8 +569,8 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .fill(crate::ui::sidebar_surface(t))
         .child(header)
-        .child(el().w_full().h(1.0).fill(t.hair))
         .child(body)
 }
 
@@ -655,7 +705,8 @@ mod t135_tests {
                 if row.exiting || !is_descendant_of(&all, i, page) {
                     continue;
                 }
-                assert!(row.focusable && row.target[3] >= 46.0, "{key}");
+                assert!(row.focusable, "{key}");
+                assert_eq!(row.target[3], 44.0, "{key}");
                 assert_eq!(row.radius, 2.0, "{key}");
                 let node = find_a11y_node(&a11y, key).unwrap();
                 let desc = node["description"].as_str().unwrap();
@@ -678,6 +729,18 @@ mod t135_tests {
             assert_eq!(rows["tool-tabs"], ["Session Tabs", "On"]);
             assert_eq!(rows["tool-providers"].len(), 2);
             assert_eq!(rows["tool-thinking"].len(), 2);
+            let close = all.iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-tools-close"))
+                .unwrap();
+            assert!(close.focusable);
+            assert_eq!(close.accessible_name.as_deref(), Some("Close Tools"));
+            rt.click("sidebar-tools-close");
+            rt.frame(1.0);
+            rt.frame(1.25);
+            assert_eq!(rt.state.app.rail_dest, RailDestination::Sessions);
+            assert!(!rt.state.app.sidebar_folded);
+            let tab_key = format!("sidebar-tab-{}", rt.state.app.sidebar_tab.label());
+            assert_eq!(rt.presented_focus_key(), Some(tab_key.as_str()));
         }
     }
 

@@ -1084,7 +1084,7 @@ impl DesktopState {
             surface_text_edits: HashMap::new(),
             surface_confirm: None,
             design: Box::default(),
-            sidebar_pane: PaneState::new(300.0).range(220.0, 480.0),
+            sidebar_pane: PaneState::new(312.0).range(220.0, 480.0),
             inspector_pane: PaneState::new(460.0).range(280.0, 960.0),
             active_resize: None,
             diff_state: Box::new(DiffState::new(Vec::new())),

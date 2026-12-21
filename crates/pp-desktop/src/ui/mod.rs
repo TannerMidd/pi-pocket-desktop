@@ -42,6 +42,18 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 use inspector::peeks;
 
+fn sidebar_surface(t: &PocketTokens) -> rune::Color {
+    if t.is_light || t.is_lantern { t.panel } else { t.desk }
+}
+
+fn rail_surface(t: &PocketTokens) -> rune::Color {
+    if t.is_light || t.is_lantern {
+        t.rail
+    } else {
+        crate::theme_kit::mix(t.desk, rune::Color::BLACK, 0.20)
+    }
+}
+
 /// Memo version of `sidebar-panel` (`render_sidebar`). Kept cheap so unchanged poll ticks
 /// produce the exact same hash and do not rebuild the sidebar.
 pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
@@ -82,6 +94,8 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
         ),
         (
             s.app.connection.label(),
+            s.app.user.role.as_str(),
+            s.app.server_meta.home.as_deref(),
             s.app.guard.enabled,
             s.app.guard.ready,
             s.app.guard.available,
@@ -212,7 +226,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     let peek_switch = (s.peeks_enabled, s.supports_peeks());
     let rail_ver = (memo_versions::rail_version(s), theme_key, peek_switch);
 
-    let mut nav_window = row().key("nav-window").h_full().min_h(0.0).fill(t.rail);
+    let mut nav_window = row().key("nav-window").h_full().min_h(0.0).fill(rail_surface(&t));
     nav_window = if tiled {
         nav_window
             .radius(t.r_window)
@@ -274,7 +288,8 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     };
 
     if let Some(sb_width) = sb_width {
-        let sidebar_ver = (sidebar_memo_version(s), theme_key, peek_switch);
+        let width_bucket = (sb_width / 8.0).floor() as u32;
+        let sidebar_ver = (sidebar_memo_version(s), width_bucket, theme_key, peek_switch);
         nav_window = nav_window.child(
             col()
                 .key("sidebar-slot")
@@ -282,7 +297,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                 .h_full()
                 .min_h(0.0)
                 .child(memo("sidebar-panel", sidebar_ver, || {
-                    sidebar::render_sidebar(s, &k)
+                    sidebar::render_sidebar(s, &k, width_bucket as f32 * 8.0)
                 })),
         );
     }

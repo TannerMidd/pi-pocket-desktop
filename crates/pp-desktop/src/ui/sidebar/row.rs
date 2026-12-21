@@ -437,7 +437,7 @@ fn row_action_button(
         .build()
 }
 
-fn can_steer(s: &DesktopState) -> bool {
+pub(super) fn can_steer(s: &DesktopState) -> bool {
     !s.app.user.role.eq_ignore_ascii_case("viewer")
 }
 
@@ -505,6 +505,7 @@ const TITLE_GAP: f32 = 5.0;
 const CHIP_FONT: TextStyle = TextStyle::new(10.5, 600.0).lh(13.0);
 /// A row's state word (web `session-status`).
 const STATUS_FONT: TextStyle = TextStyle::new(11.5, 500.0).lh(14.0);
+const META_FONT: TextStyle = TextStyle::new(12.0, 420.0).lh(15.0);
 
 fn text_w(s: &str, style: TextStyle) -> f32 {
     rune::text::measure(s, &[], style, None).0
@@ -624,12 +625,7 @@ fn row_state_mark(mark: SessionMark, folder_color: Color, key: &str, t: &PocketT
             .size(16.0, 16.0)
             .center()
             .child(el().size(7.5, 7.5).radius(t.r_round).fill(folder_color)),
-        SessionMark::Seen => el().size(16.0, 16.0).center().child(
-            el().size(7.5, 7.5)
-                .radius(t.r_round)
-                .fill(Color::TRANSPARENT)
-                .border(1.5, folder_color.alpha(0.70)),
-        ),
+        SessionMark::Seen => icons::svg(&icons::CHAT, 16.0, t.muted).a11y_hidden(),
     }
 }
 
@@ -1107,7 +1103,8 @@ pub(super) fn render_session_row(
     let (base_fill, hover_fill, border_col) = if is_selected {
         (t.brand_soft, t.brand.alpha(0.20), t.brand.alpha(0.45))
     } else if is_active {
-        (t.card_raised, t.card_raised, t.hair_strong)
+        let active = crate::theme_kit::mix(crate::ui::sidebar_surface(t), t.brand, 0.13);
+        (active, active, Color::TRANSPARENT)
     } else if needs_wash && matches!(need, Some(Need::Failed | Need::Agents)) {
         (t.err_soft, t.card_raised, t.err.alpha(0.35))
     } else if needs_wash && need == Some(Need::Ask) {
@@ -1158,7 +1155,7 @@ pub(super) fn render_session_row(
     if s.alt_held {
         right_items.push((10.0 + text_w("9", k.text(BADGE.mono()))).max(16.0));
     } else if let Some(age) = age.as_deref().filter(|_| show_age) {
-        right_items.push(text_w(age, k.text(TextStyle::new(10.5, 450.0).mono().lh(13.0))));
+        right_items.push(text_w(age, META_FONT));
     }
     right_items.push(if show_unarchive {
         16.0 + text_w("Unarchive", k.ty.small_medium)
@@ -1177,7 +1174,6 @@ pub(super) fn render_session_row(
         - indent
         - 14.0
         - if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 }
-        - if is_active { 9.5 } else { 0.0 }
         - 16.0
         - 7.0
         - 7.0
@@ -1193,11 +1189,8 @@ pub(super) fn render_session_row(
     );
 
     // Title row
-    let title_font = if is_active || is_unread || mark == SessionMark::Waiting {
-        k.ty.ui_medium
-    } else {
-        k.ty.ui
-    };
+    let emphasized = is_active || is_unread || mark == SessionMark::Waiting;
+    let title_font = TextStyle::new(13.5, if emphasized { 650.0 } else { 500.0 }).lh(17.0);
     let title_color = if is_active { t.text } else { t.body };
     let mut title_row = row()
         .key(format!("sess-title-row-{section_tag}-{sess_id}"))
@@ -1246,7 +1239,15 @@ pub(super) fn render_session_row(
 
     let mut sub_row = row().w_full().gap(5.0).items_center();
 
-    if let Some(draft_text) = draft_label(s, sess, released) {
+    let draft = draft_label(s, sess, released);
+    let show_folder = section_tag != "folder";
+    let show_released = show_released_badge(sess, mark, released);
+    let show_meta = show_folder
+        || worktree_branch.is_some()
+        || has_new_chat
+        || show_released
+        || draft.is_some();
+    if let Some(draft_text) = draft {
         sub_row = sub_row.child(
             el().key(format!("sess-draft-{section_tag}-{sess_id}"))
                 .fluid()
@@ -1266,13 +1267,15 @@ pub(super) fn render_session_row(
         );
     }
 
-    sub_row = sub_row.child(
-        text(folder_sub)
-            .font(k.ty.small)
-            .color(t.muted)
-            .truncate()
-            .fluid(),
-    );
+    if show_folder {
+        sub_row = sub_row.child(
+            text(folder_sub)
+                .font(META_FONT)
+                .color(t.muted)
+                .truncate()
+                .fluid(),
+        );
+    }
 
     if let Some(branch) = worktree_branch {
         sub_row = sub_row
@@ -1293,7 +1296,7 @@ pub(super) fn render_session_row(
             );
     }
 
-    if show_released_badge(sess, mark, released) {
+    if show_released {
         sub_row = sub_row.child(
             el().key(format!("sess-released-{section_tag}-{sess_id}"))
                 .fluid()
@@ -1336,9 +1339,7 @@ pub(super) fn render_session_row(
     let tags_row = if tags.is_empty() {
         None
     } else {
-        let tag_indent = 23.0
-            + if is_active { 9.5 } else { 0.0 }
-            + if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 };
+        let tag_indent = 23.0 + if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 };
         let mut chip_row = row()
             .key(format!("sess-tags-{section_tag}-{sess_id}"))
             .w_full()
@@ -1479,9 +1480,11 @@ pub(super) fn render_session_row(
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .gap(1.5)
-        .child(title_row)
-        .child(sub_row);
+        .gap(3.0)
+        .child(title_row);
+    if show_meta {
+        text_col = text_col.child(sub_row);
+    }
 
     if let Some(step) = &sess.step
         && !step.text.trim().is_empty()
@@ -1567,7 +1570,7 @@ pub(super) fn render_session_row(
         right_cluster = right_cluster.child(
             text(age)
                 .key(format!("sess-age-{section_tag}-{sess_id}"))
-                .font(k.text(TextStyle::new(10.5, 450.0).mono().lh(13.0)))
+                .font(META_FONT)
                 .color(t.muted),
         );
     }
@@ -1634,13 +1637,22 @@ pub(super) fn render_session_row(
     let main_base = row()
         .key(format!("sess-main-{section_tag}-{sess_id}"))
         .w_full()
+        .min_h(35.0)
         .gap(7.0)
         .items_center()
         .radius(t.r_row)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .role("button");
-    let main_base = if state_label.is_empty() {
+    let main_base = if !show_folder {
+        let path = pp_state::paths::short_path(&sess.cwd, s.app.server_meta.home.as_deref());
+        let folder = if path.is_empty() { format!("#{sess_id}") } else { path };
+        main_base.description(if state_label.is_empty() {
+            folder
+        } else {
+            format!("{folder}, {state_label}")
+        })
+    } else if state_label.is_empty() {
         main_base
     } else {
         main_base.description_static(state_label)
@@ -1730,23 +1742,16 @@ pub(super) fn render_session_row(
         main_row = main_row.child(checkbox);
     }
 
+    let mut state_icon = if is_active && mark == SessionMark::Seen {
+        icons::svg(&icons::CHAT, 16.0, t.brand).a11y_hidden()
+    } else {
+        row_state_mark(mark, folder_color, &format!("row-working-{section_tag}-{sess_id}"), t)
+    };
     if is_active {
-        main_row = main_row.child(
-            el().key(format!("sess-active-bar-{section_tag}-{sess_id}"))
-                .w(2.5)
-                .h(22.0)
-                .radius(t.r_pill)
-                .fill(t.brand),
-        );
+        state_icon = state_icon.key(format!("sess-active-mark-{section_tag}-{sess_id}"));
     }
-
     main_row = main_row
-        .child(row_state_mark(
-            mark,
-            folder_color,
-            &format!("row-working-{section_tag}-{sess_id}"),
-            t,
-        ))
+        .child(state_icon)
         .child(text_col)
         .child(right_cluster);
 
@@ -1773,6 +1778,15 @@ pub(super) fn render_session_row(
         .hover_fill(hover_fill)
         .hover_group()
         .child(head);
+    if !is_active && !is_selected && !needs_wash {
+        card = card.child(
+            el().pin(Some(10.0), None, Some(10.0), Some(0.0))
+                .h(1.0)
+                .fill(t.hair)
+                .group_opacity(1.0, 0.0)
+                .a11y_hidden(),
+        );
+    }
 
     // Inline approval prompt: Decline-only from the list (X-14: the whole command is not seen
     // here; Open inspects or answers it inside the session).
@@ -2813,6 +2827,39 @@ mod tests {
             find_el(&rt, "sess-alt-num-working-824").rect
         };
         assert_eq!(keycap(10.0), keycap(32.0));
+    }
+
+    #[test]
+    fn web_sidebar_keeps_the_title_column_aligned_and_controls_in_reach() {
+        let mut st = make_selection_test_state(&[(840, "quiet"), (841, "quiet")]);
+        st.app.active_session = Some(840);
+        let rt = run(st, (1920.0, 1080.0));
+        let rect = |key| rect_of(&rt, key);
+        assert_eq!(rect("nav-window")[2], 376.0);
+        assert_eq!(rect("sidebar-new-session")[3], 32.0);
+        assert_eq!(rect("sidebar-search-field")[3], 34.0);
+        assert_eq!(rect("sidebar-tabs-segmented")[3], 33.0);
+        assert_eq!(rect("sec-quiet-toggle")[3], 44.0);
+        assert_eq!(rect("sess-row-quiet-840")[3], 48.0);
+        assert_eq!(rect("sess-title-row-quiet-840")[0], rect("sess-title-row-quiet-841")[0]);
+        assert_ne!(find_el(&rt, "sess-row-quiet-840").fill, find_el(&rt, "sess-row-quiet-841").fill);
+        let archive = find_el(&rt, "sidebar-tab-Archived");
+        assert_eq!(archive.role, "tab");
+        assert_eq!(archive.label.as_deref(), Some("Archived"));
+        assert!(archive.rect[2] >= 24.0);
+        assert_no_horizontal_overflow(&rt, "sidebar-sessions-page", "default web sidebar");
+    }
+
+    #[test]
+    fn compact_tabs_follow_the_displayed_width_not_the_saved_width() {
+        let mut st = make_selection_test_state(&[(843, "quiet")]);
+        st.app.tiling = true;
+        st.sidebar_pane.set_width(312.0);
+        let rt = run(st, (640.0, 800.0));
+        assert!(rect_of(&rt, "sidebar-slot")[2] < 264.0);
+        assert_eq!(rt.state.sidebar_pane.width(), 312.0);
+        assert_eq!(rect_of(&rt, "sidebar-tab-Archived")[2], 26.0);
+        assert_no_horizontal_overflow(&rt, "sidebar-sessions-page", "narrow window");
     }
 
     #[test]

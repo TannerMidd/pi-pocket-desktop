@@ -88,6 +88,9 @@ pub(super) fn toggle_sidebar_group(s: &mut DesktopState, collapse_key: &str) {
     s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
 }
 
+const GROUP_LABEL: TextStyle = TextStyle::new(11.0, 650.0).lh(15.0).tracking(0.7);
+const GROUP_COUNT: TextStyle = TextStyle::new(12.0, 450.0).lh(15.0);
+
 pub(super) fn render_section_header(
     key: String,
     title: &str,
@@ -180,11 +183,11 @@ pub(super) fn render_foldable_section_header(
     let mut hdr = row()
         .key(key)
         .w_full()
-        .min_h(24.0)
-        .px(6.0)
-        .pt(6.0)
-        .pb(2.0)
-        .gap(5.0)
+        .min_h(44.0)
+        .px(8.0)
+        .pt(12.0)
+        .pb(6.0)
+        .gap(7.0)
         .items_center()
         .radius(t.r_row)
         .hover_fill(t.card)
@@ -200,23 +203,12 @@ pub(super) fn render_foldable_section_header(
     let hdr = hdr
         .child(
             text(title)
-                .font(k.ty.small_medium)
+                .font(TextStyle::new(13.0, 650.0).lh(20.0))
                 .color(accent)
                 .truncate()
                 .fluid(),
         )
-        .child(
-            el().px(5.0)
-                .py(1.0)
-                .radius(t.r_pill)
-                .fill(t.well)
-                .child(
-                    text(count.to_string())
-                        .key(count_key)
-                        .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                        .color(t.muted),
-                ),
-        );
+        .child(text(count.to_string()).key(count_key).font(GROUP_COUNT).color(t.muted));
 
     group_head_button(hdr, format!("{title} {count}"), is_open, k)
 }
@@ -241,11 +233,11 @@ pub(super) fn render_date_bucket_header(
         row()
             .key(format!("sec-date-{id}"))
             .w_full()
-            .min_h(24.0)
-            .px(6.0)
-            .pt(8.0)
-            .pb(3.0)
-            .gap(5.0)
+            .min_h(44.0)
+            .px(8.0)
+            .pt(12.0)
+            .pb(6.0)
+            .gap(7.0)
             .items_center()
             .radius(t.r_row)
             .hover_fill(t.card)
@@ -255,13 +247,13 @@ pub(super) fn render_date_bucket_header(
             .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
             .child(
                 text(label)
-                    .font(TextStyle::new(10.5, 620.0).lh(13.0).tracking(0.55))
-                    .color(t.muted),
+                    .font(GROUP_LABEL)
+                    .color(t.body),
             )
             .child(
                 text(count.to_string())
-                    .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
-                    .color(t.faint),
+                    .font(GROUP_COUNT)
+                    .color(t.muted),
             ),
         format!("{label} {count}"),
         is_open,
@@ -310,11 +302,11 @@ pub(super) fn render_empty_list(message: &str, t: &PocketTokens, k: &Kit) -> El 
 }
 
 /// Renders the flush sidebar panel inside the unified Rail+Sidebar window.
-pub fn render_sidebar(s: &DesktopState, k: &Kit) -> El {
+pub fn render_sidebar(s: &DesktopState, k: &Kit, width: f32) -> El {
     let t = k.ext::<PocketTokens>();
 
     let content = match s.app.rail_dest {
-        RailDestination::Sessions => render_sessions_page(s, &t, k),
+        RailDestination::Sessions => render_sessions_page(s, &t, k, width),
         RailDestination::Activity => render_activity_page(s, &t, k),
         RailDestination::Tools => render_tools_page(s, &t, k),
         RailDestination::Account => render_account_page(s, &t, k),
@@ -325,7 +317,7 @@ pub fn render_sidebar(s: &DesktopState, k: &Kit) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(t.panel)
+        .fill(super::sidebar_surface(&t))
         .child(content)
 }
 
