@@ -190,7 +190,7 @@ pub(crate) fn render_goal_watch_bar(
                     .fluid()
                     .items_center()
                     .gap(8.0)
-                    .child(el().size(6.0, 6.0).radius(3.0).fill(fg))
+                    .child(el().size(6.0, 6.0).radius(t.r_pill).fill(fg))
                     .child(
                         text(label)
                             .key("composer-goal-text")
@@ -252,7 +252,7 @@ pub(crate) fn render_goal_watch_bar(
             .fluid()
             .items_center()
             .gap(8.0)
-            .child(el().size(6.0, 6.0).radius(3.0).fill(fg))
+            .child(el().size(6.0, 6.0).radius(t.r_pill).fill(fg))
             .child(
                 text(label)
                     .key("composer-watch-text")

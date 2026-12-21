@@ -47,7 +47,7 @@ pub(crate) fn render_driver_bar(s: &DesktopState, room: &RoomState, k: &Kit, t: 
         .border(1.0, if is_me { t.ok.alpha(0.35) } else { t.hair })
         .child(
             el().size(7.0, 7.0)
-                .radius(3.5)
+                .radius(t.r_pill)
                 .fill(if is_me { t.ok } else { t.link }),
         )
         .child(

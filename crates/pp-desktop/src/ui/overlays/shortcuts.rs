@@ -17,10 +17,10 @@ use super::widgets::{modal_header_with_icon, push_modal};
 fn render_chord_chip(chord: &str, k: &Kit, t: &PocketTokens) -> El {
     el().px(7.0)
         .py(2.0)
-        .radius(4.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
         .fill(t.well)
         .border(1.0, t.hair_strong)
-        .child(text(chord).font(k.ty.mono).color(t.text))
+        .child(text(chord).font(crate::theme_kit::KEYCAP).color(t.text))
 }
 
 /// Renders chords as keycap chips with plain muted `"or"` / `"…"` separators (matching `web/sheets/shortcuts.js`).

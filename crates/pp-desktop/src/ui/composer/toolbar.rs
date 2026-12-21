@@ -294,7 +294,7 @@ fn render_ext_composer_button(
         .help(tooltip)
         .center()
         .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
-        .radius(8.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.control)
         .fill(if ext.on {
             t.brand_soft
         } else {
@@ -466,7 +466,7 @@ pub(super) fn render_composer_toolbar(
                             .hit()
                             .center()
                             .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
-                            .radius(8.0)
+                            .radius(ds.tokens.radius.control)
                             .fill(Color::TRANSPARENT)
                             .hover_fill(t.card_raised)
                             .child(icons::svg(&icons::CLIP, 15.0, t.muted).a11y_hidden()),
@@ -514,7 +514,7 @@ pub(super) fn render_composer_toolbar(
                     let mut plan_btn = row()
                         .key("composer-plan-toggle")
                         .help("Toggle read-only planning mode (/plan)")
-                        .radius(8.0)
+                        .radius(ds.tokens.radius.control)
                         .fill(if plan_on { t.brand_soft } else { t.well })
                         .hover_fill(if plan_on {
                             t.brand.alpha(0.22)
@@ -579,7 +579,7 @@ pub(super) fn render_composer_toolbar(
                         .help("Prompt history (Ctrl R)")
                         .center()
                         .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
-                        .radius(8.0)
+                        .radius(ds.tokens.radius.control)
                         .fill(Color::TRANSPARENT)
                         .hover_fill(t.card_raised)
                         .child(icons::svg(&icons::HISTORY, 14.5, t.muted).a11y_hidden());
@@ -623,7 +623,7 @@ pub(super) fn render_composer_toolbar(
                             .h(ICON_BTN_SIZE)
                             .gap(compact_gap)
                             .px(compact_px)
-                            .radius(8.0)
+                            .radius(ds.tokens.radius.control)
                             .fill(compact_bg)
                             .hover_fill(compact_fg.alpha(0.22))
                             .border(1.0, compact_fg.alpha(0.35))
@@ -712,7 +712,7 @@ pub(super) fn render_composer_toolbar(
             .help("Stop active generation (Esc twice)")
             .center()
             .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
-            .radius(15.0)
+            .radius(t.r_pill)
             .fill(t.err_soft)
             .hover_fill(t.err.alpha(0.24))
             .border(1.0, t.err.alpha(0.42))
@@ -794,7 +794,7 @@ pub(super) fn render_composer_toolbar(
         .help(send_help)
         .center()
         .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
-        .radius(15.0);
+        .radius(t.r_pill);
 
     let send_btn = if sending {
         let body = send_btn
@@ -889,7 +889,7 @@ pub(crate) fn render_mic_button(
                 .hit()
                 .center()
                 .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
-                .radius(15.0)
+                .radius(t.r_pill)
                 .fill(Color::TRANSPARENT)
                 .child(icons::svg(&icons::MIC, 15.0, t.faint).a11y_hidden());
             Some(
@@ -918,7 +918,7 @@ pub(crate) fn render_mic_button(
                 .hit()
                 .center()
                 .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
-                .radius(15.0)
+                .radius(t.r_pill)
                 .fill(fill)
                 .hover_fill(hover_fill)
                 .child(icons::svg(&icons::MIC, 15.0, icon_fg).a11y_hidden());

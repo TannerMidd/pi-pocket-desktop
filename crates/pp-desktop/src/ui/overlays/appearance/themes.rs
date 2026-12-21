@@ -391,7 +391,7 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
         .gap(6.0)
         .px(14.0)
         .py(12.0)
-        .radius(8.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.card)
         .fill(if open { t.brand_soft } else { t.well })
         .border(1.0, if open { t.brand.alpha(0.35) } else { t.hair })
         .hover_fill(k.c.hover)

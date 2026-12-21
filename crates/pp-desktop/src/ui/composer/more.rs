@@ -130,7 +130,7 @@ pub(super) fn render_more_control(
         .hit()
         .center()
         .size(btn_size, btn_size)
-        .radius(8.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.control)
         .motion(crate::ui::motion::control())
         .fill(if open {
             t.card_raised

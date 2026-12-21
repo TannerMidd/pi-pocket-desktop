@@ -68,6 +68,7 @@ fn render_attachment_chip(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let radius = k.ext::<pp_design::DesignTokens>().radius;
     let local_id = att.local_id;
     let has_err = att.error.is_some();
 
@@ -94,8 +95,8 @@ fn render_attachment_chip(
     {
         el().key(format!("pending-att-thumb-{local_id}"))
             .size(28.0, 28.0)
-            .radius(6.0)
-            .clip_rounded(6.0)
+            .radius(radius.tag)
+            .clip_rounded(radius.tag)
             .pixels_fit(img.pixels(), SurfaceFit::Fill)
     } else {
         let icon = if att.mime.starts_with("image/") {
@@ -107,7 +108,7 @@ fn render_attachment_chip(
             .key(format!("pending-att-icon-{local_id}"))
             .center()
             .size(28.0, 28.0)
-            .radius(6.0)
+            .radius(radius.tag)
             .fill(t.card_raised)
             .child(icons::svg(icon, 14.0, t.muted).a11y_hidden())
     };
@@ -135,7 +136,7 @@ fn render_attachment_chip(
                 .truncate(),
         );
     } else {
-        meta = meta.child(el().size(6.0, 6.0).radius(3.0).fill(t.ok));
+        meta = meta.child(el().size(6.0, 6.0).radius(radius.pill).fill(t.ok));
     }
 
     let info = col()
@@ -158,7 +159,7 @@ fn render_attachment_chip(
         .pl(5.0)
         .pr(6.0)
         .py(4.0)
-        .radius(9.0)
+        .radius(radius.row)
         .fill(if has_err { t.err_soft } else { t.well })
         .border(1.0, border_color)
         .child(thumb)

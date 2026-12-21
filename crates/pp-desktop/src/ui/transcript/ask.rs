@@ -375,21 +375,13 @@ fn render_ask_field(
             let other_edit_key = format!("ask-other:{approval_id}:{}", field.name);
 
             let indicator_el = if multiple {
-                row()
-                    .mt(2.0)
-                    .size(16.0, 16.0)
-                    .center()
-                    .radius(4.0)
-                    .fill(if is_selected { t.brand_fill } else { t.card })
-                    .border(
-                        1.2,
-                        if is_selected { t.brand_fill } else { t.hair_strong },
-                    )
-                    .child(if is_selected {
-                        icons::svg(&icons::CHECK, 11.0, t.brand_fill_ink).a11y_hidden()
-                    } else {
-                        el()
-                    })
+                pp_design::Checkbox::indicator_visual(
+                    &k.ext::<pp_design::DesignTokens>(),
+                    is_selected,
+                    false,
+                )
+                .mt(2.0)
+                .size(16.0, 16.0)
             } else {
                 row()
                     .mt(2.0)
@@ -402,7 +394,7 @@ fn render_ask_field(
                         if is_selected { t.brand } else { t.hair_strong },
                     )
                     .child(if is_selected {
-                        el().size(8.0, 8.0).radius(4.0).fill(t.brand)
+                        el().size(8.0, 8.0).radius(t.r_pill).fill(t.brand)
                     } else {
                         el()
                     })

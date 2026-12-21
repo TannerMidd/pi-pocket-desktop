@@ -145,7 +145,7 @@ pub(crate) fn render_activity_group(
     let status_icon = if visible_has_running {
         el().key(format!("{pane_key}-ag-{seg_idx}-{group_id}-icon"))
             .size(7.0, 7.0)
-            .radius(3.5)
+            .radius(t.r_pill)
             .fill(t.brand)
             .a11y_hidden()
     } else if has_error {
@@ -287,7 +287,7 @@ pub(crate) fn render_activity_group(
                 .radius(t.r_pill)
                 .fill(t.warn_soft)
                 .a11y_hidden()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(t.warn))
+                .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.warn))
                 .child(text(badge).font(k.ty.small_medium).color(t.warn)),
         );
     }

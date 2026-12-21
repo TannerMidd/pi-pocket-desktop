@@ -83,7 +83,7 @@ pub(super) fn try_render_agents_early_body(
                     .unwrap_or("ok");
                 let st_icon = match st {
                     "ok" | "done" => icons::svg(&icons::CHECK, 12.0, t.ok),
-                    "running" => el().size(6.0, 6.0).radius(3.0).fill(t.brand),
+                    "running" => el().size(6.0, 6.0).radius(t.r_pill).fill(t.brand),
                     "cancelled" | "canceled" => icons::svg(&icons::CLOSE, 11.5, t.muted),
                     _ => icons::svg(&icons::ALERT, 12.0, t.err),
                 };

@@ -1,8 +1,6 @@
 use pp_protocol::types::{ModelRef, ModelSummary, UsageSnapshot};
 use pp_state::AppAction;
-use rune::{
-    Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text,
-};
+use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput, headless};
 use std::rc::Rc;
 
@@ -883,7 +881,7 @@ fn key_hint(key_label: &str, desc: &str, k: &Kit, t: &PocketTokens) -> El {
                 .px(5.0)
                 .py(1.5)
                 .center()
-                .radius(4.0)
+                .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
                 .fill(t.well)
                 .border(1.0, t.hair)
                 .a11y_hidden()
@@ -980,7 +978,7 @@ fn providers_button(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         content = content.child(
             el().key("model-picker-providers-dot")
                 .size(6.0, 6.0)
-                .radius(3.0)
+                .radius(t.r_pill)
                 .fill(t.warn),
         );
     }
@@ -1309,7 +1307,7 @@ fn render_status_header(s: &DesktopState, view: &PickerView, k: &Kit, t: &Pocket
 }
 
 fn render_candidate_title(s: &DesktopState, view: &PickerView, k: &Kit, t: &PocketTokens) -> El {
-    let title_style = TextStyle::new(19.0, 650.0).lh(25.0);
+    let title_style = pp_design::TypeScale::chrome().title;
     match view
         .candidate
         .as_ref()
@@ -2113,7 +2111,7 @@ fn render_row(
         .hover_fill(k.c.hover)
         .cursor(Cursor::Pointer)
         .hit()
-        .child(el().w(3.0).h(28.0).radius(1.5).fill(if active {
+        .child(el().w(3.0).h(28.0).radius(t.r_pill).fill(if active {
             t.brand
         } else {
             Color::TRANSPARENT

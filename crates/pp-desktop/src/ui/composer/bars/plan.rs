@@ -40,7 +40,7 @@ pub(crate) fn render_plan_bar(room_id: ConversationId, by: Option<&str>, k: &Kit
         .radius(t.r_row)
         .fill(t.warn_soft)
         .border(1.0, t.warn.alpha(0.35))
-        .child(el().size(7.0, 7.0).radius(3.5).fill(t.warn))
+        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn))
         .child(
             text(subtitle)
                 .font(k.ty.text_xsmall_medium)

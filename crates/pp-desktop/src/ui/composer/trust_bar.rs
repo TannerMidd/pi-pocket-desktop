@@ -110,7 +110,7 @@ pub(super) fn render_trust_bar(
                     .fluid()
                     .items_center()
                     .gap(8.0)
-                    .child(el().size(7.0, 7.0).radius(3.5).fill(t.warn))
+                    .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn))
                     .child(
                         col()
                             .grow(1.0)

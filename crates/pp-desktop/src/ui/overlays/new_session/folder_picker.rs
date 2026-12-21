@@ -478,7 +478,7 @@ pub(super) fn append_folder_picker_sections(
                                 .px(2.0)
                                 .gap(4.0)
                                 .items_center()
-                                .radius(4.0)
+                                .radius(t.r_row)
                                 .help(fav.clone())
                                 .child(icons::svg(&icons::STAR, 11.5, t.warn).a11y_hidden())
                                 .child(
@@ -502,7 +502,7 @@ pub(super) fn append_folder_picker_sections(
                                 .key(format!("fav-dir-rm-{fav}"))
                                 .size(36.0, 36.0)
                                 .center()
-                                .radius(4.0)
+                                .radius(t.r_row)
                                 .hover_fill(k.c.hover)
                                 .help(rm_label.clone())
                                 .child(icons::svg(&icons::CLOSE, 11.0, t.faint).a11y_hidden()),

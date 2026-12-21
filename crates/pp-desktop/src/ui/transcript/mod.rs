@@ -1698,7 +1698,7 @@ fn render_jump_pill(
         pill = pill.child(
             el().key(format!("{pane_key}-jump-dot"))
                 .size(7.0, 7.0)
-                .radius(3.5)
+                .radius(t.r_pill)
                 .fill(t.brand),
         );
     }
