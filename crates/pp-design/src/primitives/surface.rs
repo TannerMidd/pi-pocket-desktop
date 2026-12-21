@@ -287,9 +287,12 @@ pub enum BadgeTone {
 pub struct Badge {
     key: Option<String>,
     label: String,
+    a11y_label: Option<String>,
+    tooltip: Option<String>,
     icon: Option<IconId>,
     tone: BadgeTone,
     solid: bool,
+    truncate_label: bool,
 }
 
 impl Badge {
@@ -297,14 +300,27 @@ impl Badge {
         Self {
             key: None,
             label: label.into(),
+            a11y_label: None,
+            tooltip: None,
             icon: None,
             tone: BadgeTone::Neutral,
             solid: false,
+            truncate_label: false,
         }
     }
 
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tip: impl Into<String>) -> Self {
+        self.tooltip = Some(tip.into());
         self
     }
 
@@ -320,6 +336,14 @@ impl Badge {
 
     pub fn solid(mut self, solid: bool) -> Self {
         self.solid = solid;
+        self
+    }
+
+    /// Truncates the visible label on a single line with an ellipsis (`…`) when constrained inside
+    /// a narrow container, while keeping the leading icon and full accessible name intact
+    /// (default `false`).
+    pub fn truncate_label(mut self, truncate: bool) -> Self {
+        self.truncate_label = truncate;
         self
     }
 
@@ -360,13 +384,35 @@ impl Badge {
             .py(2.0)
             .radius(t.radius.pill)
             .fill(fill);
+        if self.truncate_label {
+            pill = pill.shrink().min_w(0.0).max_w_full();
+        }
         if let Some(k) = self.key {
             pill = pill.key(k);
         }
         if let Some(icon) = self.icon {
             pill = pill.child(icon.render(11.5, ink).a11y_hidden());
         }
-        pill = pill.child(text(self.label).font(ds.ty.badge).color(ink));
+        let mut label_el = text(self.label.clone()).font(ds.ty.badge).color(ink);
+        if self.truncate_label {
+            label_el = label_el.truncate();
+            if self.tooltip.is_none() {
+                label_el = label_el.help_when_truncated(self.label.clone());
+            }
+        }
+        if let Some(a11y_label) = self.a11y_label {
+            pill = pill.label(a11y_label);
+            label_el = label_el.a11y_hidden();
+        } else if self.tooltip.is_some() {
+            // Preserve the badge's full label as its accessible name so an explicit tooltip
+            // becomes aria-description instead of replacing the name.
+            pill = pill.label(self.label);
+            label_el = label_el.a11y_hidden();
+        }
+        pill = pill.child(label_el);
+        if let Some(tip) = self.tooltip {
+            pill = pill.help(tip);
+        }
         if border.a > 0.0 {
             pill = pill.border(1.0, border);
         }

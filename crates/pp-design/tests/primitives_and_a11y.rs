@@ -2330,3 +2330,614 @@ fn virtual_list_scroll_thumb_paints_active_blend_space_token() {
         }
     }
 }
+
+#[test]
+fn button_toggle_and_badge_truncate_label_at_320pt_preserves_icons_shortcuts_and_a11y() {
+    use pp_design::typography::{DEFAULT_MONO_STACK, DEFAULT_SANS_STACK, core_font_bytes};
+    use rune::RendererKind;
+
+    const LONG_BUTTON_LABEL: &str =
+        "Switch active conversation model and workspace execution profile for this session";
+    const LONG_BUTTON_ARIA: &str = "Switch active conversation model and workspace execution profile for this session (custom aria)";
+    const LONG_TOGGLE_LABEL: &str =
+        "Keep live streaming tool output and diagnostic traces pinned to bottom viewport";
+    const LONG_BADGE_LABEL: &str =
+        "Connected via primary enterprise workspace relay with end-to-end encryption";
+    const LONG_BADGE_ARIA: &str =
+        "Relay status: Connected via primary enterprise workspace relay with end-to-end encryption";
+    const SHORTCUT: &str = "Ctrl Shift K";
+
+    #[derive(Default)]
+    struct TruncState {
+        btn_hits: usize,
+        row_btn_hits: usize,
+        tog_pressed: bool,
+    }
+
+    fn view(s: &TruncState, cx: &mut Cx<TruncState>) -> El {
+        let resolved =
+            resolve_theme(&ThemeSpec::pocket_dark().with_motion(MotionPref::Reduced, true));
+        let ds = Ds::from_resolved(&resolved);
+        cx.reduced_motion(true);
+
+        col()
+            .key("trunc-root")
+            .w(320.0)
+            .h_full()
+            .items_start()
+            .gap(8.0)
+            .fill(ds.tokens.surface.pane)
+            .child(
+                Button::new("trunc-btn", LONG_BUTTON_LABEL)
+                    .primary()
+                    .icon(IconId::Sparkle)
+                    .trailing_icon(IconId::ChevronDown)
+                    .shortcut(SHORTCUT)
+                    .truncate_label(true)
+                    .build(ds, |st: &mut TruncState| st.btn_hits += 1),
+            )
+            .child(
+                Button::new("trunc-btn-aria", LONG_BUTTON_LABEL)
+                    .icon(IconId::Check)
+                    .shortcut(SHORTCUT)
+                    .aria_label(LONG_BUTTON_ARIA)
+                    .tooltip("Full button tooltip")
+                    .truncate_label(true)
+                    .build(ds, |_: &mut TruncState| {}),
+            )
+            .child(
+                Button::new("trunc-btn-full", LONG_BUTTON_LABEL)
+                    .full_width(true)
+                    .icon(IconId::Sparkle)
+                    .trailing_icon(IconId::ChevronDown)
+                    .shortcut(SHORTCUT)
+                    .truncate_label(true)
+                    .build(ds, |_: &mut TruncState| {}),
+            )
+            .child(
+                Button::new("trunc-btn-blocked", LONG_BUTTON_LABEL)
+                    .danger()
+                    .icon(IconId::Trash)
+                    .availability(Availability::Blocked("Requires owner role"))
+                    .truncate_label(true)
+                    .build(ds, |_: &mut TruncState| {}),
+            )
+            .child(
+                Toggle::new("trunc-tog", LONG_TOGGLE_LABEL, s.tog_pressed)
+                    .icon(IconId::Pin)
+                    .truncate_label(true)
+                    .build(ds, |st: &mut TruncState| st.tog_pressed = !st.tog_pressed),
+            )
+            .child(
+                Badge::new(LONG_BADGE_LABEL)
+                    .key("trunc-badge")
+                    .icon(IconId::Sparkle)
+                    .tone(BadgeTone::Accent)
+                    .truncate_label(true)
+                    .build(ds),
+            )
+            .child(
+                Badge::new(LONG_BADGE_LABEL)
+                    .key("trunc-badge-aria")
+                    .icon(IconId::Check)
+                    .aria_label(LONG_BADGE_ARIA)
+                    .tooltip("Badge details")
+                    .tone(BadgeTone::Ok)
+                    .truncate_label(true)
+                    .build(ds),
+            )
+            // Narrow 320 pt rows with a fixed sibling control: only the label shrinks, never icons/shortcuts/siblings.
+            .child(
+                row()
+                    .key("row-btn-wrap")
+                    .w(320.0)
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        Button::new("row-btn", LONG_BUTTON_LABEL)
+                            .icon(IconId::Sparkle)
+                            .trailing_icon(IconId::ChevronDown)
+                            .shortcut(SHORTCUT)
+                            .truncate_label(true)
+                            .build(ds, |st: &mut TruncState| st.row_btn_hits += 1),
+                    )
+                    .child(
+                        IconButton::new("row-btn-sib", IconId::Settings, "Settings")
+                            .build(ds, |_: &mut TruncState| {}),
+                    ),
+            )
+            .child(
+                row()
+                    .key("row-tog-wrap")
+                    .w(320.0)
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        Toggle::new("row-tog", LONG_TOGGLE_LABEL, false)
+                            .icon(IconId::Pin)
+                            .truncate_label(true)
+                            .build(ds, |_: &mut TruncState| {}),
+                    )
+                    .child(
+                        IconButton::new("row-tog-sib", IconId::Settings, "Settings")
+                            .build(ds, |_: &mut TruncState| {}),
+                    ),
+            )
+            .child(
+                row()
+                    .key("row-badge-wrap")
+                    .w(320.0)
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        Badge::new(LONG_BADGE_LABEL)
+                            .key("row-badge")
+                            .icon(IconId::Sparkle)
+                            .tone(BadgeTone::Warn)
+                            .truncate_label(true)
+                            .build(ds),
+                    )
+                    .child(
+                        IconButton::new("row-badge-sib", IconId::Settings, "Settings")
+                            .build(ds, |_: &mut TruncState| {}),
+                    ),
+            )
+            // Short labels with truncate_label(true) stay uncut and keep natural width.
+            .child(
+                Button::new("short-btn", "Save")
+                    .icon(IconId::Check)
+                    .shortcut("Ctrl S")
+                    .truncate_label(true)
+                    .build(ds, |_: &mut TruncState| {}),
+            )
+            .child(
+                Toggle::new("short-tog", "Pin", false)
+                    .icon(IconId::Pin)
+                    .truncate_label(true)
+                    .build(ds, |_: &mut TruncState| {}),
+            )
+            .child(
+                Badge::new("Ready")
+                    .key("short-badge")
+                    .icon(IconId::Check)
+                    .truncate_label(true)
+                    .build(ds),
+            )
+    }
+
+    fn find_a11y<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"].as_str() == Some(key) {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find_a11y(c, key))
+    }
+
+    fn first_descendant_name(node: &serde_json::Value) -> Option<&str> {
+        if let Some(name) = node["name"].as_str() {
+            return Some(name);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(first_descendant_name)
+    }
+
+    let mut rt = Runtime::new(
+        TruncState::default(),
+        view,
+        (320.0, 720.0),
+        Env::new(true, 1.0),
+    );
+    rt.set_renderer_kind(RendererKind::Cpu);
+    for bytes in core_font_bytes() {
+        rt.add_static_font(bytes);
+    }
+    rt.set_font_families(DEFAULT_SANS_STACK, DEFAULT_MONO_STACK);
+    rt.set_system_reduced_motion(true);
+
+    let snap = rt.frame_snapshot(0.0);
+    let issues = rt.a11y_audit();
+    assert!(
+        issues.is_empty(),
+        "expected 0 a11y_audit issues with truncated labels at 320pt, got: {issues:?}"
+    );
+    let overflows = rt.overflow_warnings();
+    assert!(
+        overflows.is_empty(),
+        "expected 0 overflow warnings with truncated labels at 320pt, got: {overflows:?}"
+    );
+
+    let els = rt.elements();
+    let by_key = |key: &str| {
+        els.iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element `{key}`"))
+    };
+    let children_of = |parent_key: &str| -> Vec<_> {
+        let parent = by_key(parent_key);
+        let prefix = format!("{}/", parent.path);
+        els.iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&prefix))
+            .collect()
+    };
+    let assert_inside = |child_name: &str, child: [f32; 4], parent: [f32; 4]| {
+        assert!(
+            child[0] >= parent[0] - 0.5
+                && child[0] + child[2] <= parent[0] + parent[2] + 0.5
+                && child[2] > 0.0
+                && child[3] > 0.0,
+            "{child_name} rect {child:?} escaped parent rect {parent:?}"
+        );
+    };
+
+    // Every control and sibling stays inside the 320 pt viewport.
+    for key in [
+        "trunc-btn",
+        "trunc-btn-aria",
+        "trunc-btn-full",
+        "trunc-btn-blocked",
+        "trunc-tog",
+        "trunc-badge",
+        "trunc-badge-aria",
+        "row-btn",
+        "row-btn-sib",
+        "row-tog",
+        "row-tog-sib",
+        "row-badge",
+        "row-badge-sib",
+    ] {
+        let r = by_key(key).rect;
+        assert!(
+            r[0] >= -0.5 && r[0] + r[2] <= 320.5,
+            "`{key}` overflowed 320pt width: rect={r:?}"
+        );
+    }
+
+    // Full-width button fills the 320 pt container exactly.
+    assert!(
+        (by_key("trunc-btn-full").rect[2] - 320.0).abs() <= 0.5,
+        "full_width truncated button should span 320pt, got {:?}",
+        by_key("trunc-btn-full").rect
+    );
+
+    // 1. Button (standalone 320pt, full_width 320pt & inside 320pt row with sibling):
+    //    label truncates, leading & trailing icons keep exact 15pt size, shortcut stays intact.
+    let icon_md = ControlSize::Md.icon_pt();
+    for btn_key in ["trunc-btn", "trunc-btn-full", "row-btn"] {
+        let btn = by_key(btn_key);
+        assert!(btn.rect[2] >= MIN_HIT_TARGET && btn.rect[3] >= MIN_HIT_TARGET);
+        let kids = children_of(btn_key);
+        let label = kids
+            .iter()
+            .find(|e| e.text.as_deref() == Some(LONG_BUTTON_LABEL))
+            .unwrap_or_else(|| panic!("{btn_key}: missing label text element"));
+        assert!(
+            label.truncate && label.text_cut,
+            "{btn_key}: label must be truncated and cut at 320pt: {label:?}"
+        );
+        assert_inside("button-label", label.rect, btn.rect);
+
+        let sc = kids
+            .iter()
+            .find(|e| e.text.as_deref() == Some(SHORTCUT))
+            .unwrap_or_else(|| panic!("{btn_key}: missing shortcut element"));
+        assert!(
+            !sc.truncate && !sc.text_cut,
+            "{btn_key}: shortcut must not truncate: {sc:?}"
+        );
+        assert_inside("button-shortcut", sc.rect, btn.rect);
+
+        let icons: Vec<_> = kids
+            .iter()
+            .filter(|e| {
+                e.text.is_none()
+                    && (e.rect[2] - icon_md).abs() <= 0.5
+                    && (e.rect[3] - icon_md).abs() <= 0.5
+            })
+            .collect();
+        assert_eq!(
+            icons.len(),
+            2,
+            "{btn_key}: expected both leading and trailing icons unshrunk at {icon_md}pt, kids={kids:?}"
+        );
+        for (idx, ic) in icons.iter().enumerate() {
+            assert_inside(&format!("{btn_key}-icon-{idx}"), ic.rect, btn.rect);
+        }
+        // Leading icon precedes label; trailing icon and shortcut follow label.
+        assert!(icons[0].rect[0] + icons[0].rect[2] <= label.rect[0] + 0.5);
+        assert!(label.rect[0] + label.rect[2] <= icons[1].rect[0] + 0.5);
+        assert!(icons[1].rect[0] + icons[1].rect[2] <= sc.rect[0] + 0.5);
+    }
+
+    // 2. Toggle (standalone 320pt & inside 320pt row with sibling):
+    for tog_key in ["trunc-tog", "row-tog"] {
+        let tog = by_key(tog_key);
+        assert!(tog.rect[2] >= MIN_HIT_TARGET && tog.rect[3] >= MIN_HIT_TARGET);
+        let kids = children_of(tog_key);
+        let label = kids
+            .iter()
+            .find(|e| e.text.as_deref() == Some(LONG_TOGGLE_LABEL))
+            .unwrap_or_else(|| panic!("{tog_key}: missing label text element"));
+        assert!(
+            label.truncate && label.text_cut,
+            "{tog_key}: label must be truncated and cut at 320pt: {label:?}"
+        );
+        assert_inside("toggle-label", label.rect, tog.rect);
+
+        let icon = kids
+            .iter()
+            .find(|e| {
+                e.text.is_none()
+                    && (e.rect[2] - icon_md).abs() <= 0.5
+                    && (e.rect[3] - icon_md).abs() <= 0.5
+            })
+            .unwrap_or_else(|| panic!("{tog_key}: missing unshrunk {icon_md}pt icon"));
+        assert_inside("toggle-icon", icon.rect, tog.rect);
+        assert!(icon.rect[0] + icon.rect[2] <= label.rect[0] + 0.5);
+    }
+
+    // 3. Badge (standalone 320pt & inside 320pt row with sibling):
+    for badge_key in ["trunc-badge", "trunc-badge-aria", "row-badge"] {
+        let badge = by_key(badge_key);
+        let kids = children_of(badge_key);
+        let label = kids
+            .iter()
+            .find(|e| e.text.as_deref() == Some(LONG_BADGE_LABEL))
+            .unwrap_or_else(|| panic!("{badge_key}: missing label text element"));
+        assert!(
+            label.truncate && label.text_cut,
+            "{badge_key}: label must be truncated and cut at 320pt: {label:?}"
+        );
+        assert_inside("badge-label", label.rect, badge.rect);
+
+        let icon = kids
+            .iter()
+            .find(|e| {
+                e.text.is_none()
+                    && (e.rect[2] - 11.5).abs() <= 0.5
+                    && (e.rect[3] - 11.5).abs() <= 0.5
+            })
+            .unwrap_or_else(|| panic!("{badge_key}: missing unshrunk 11.5pt icon"));
+        assert_inside("badge-icon", icon.rect, badge.rect);
+        assert!(icon.rect[0] + icon.rect[2] <= label.rect[0] + 0.5);
+    }
+
+    // 4. Short-label controls with truncate_label(true) do not cut and stay well under 320pt.
+    for (key, expected_text) in [
+        ("short-btn", "Save"),
+        ("short-tog", "Pin"),
+        ("short-badge", "Ready"),
+    ] {
+        let el = by_key(key);
+        assert!(
+            el.rect[2] < 200.0,
+            "`{key}` should keep natural width: {:?}",
+            el.rect
+        );
+        let label = children_of(key)
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(expected_text))
+            .unwrap_or_else(|| panic!("{key}: missing short label `{expected_text}`"));
+        assert!(
+            label.truncate && !label.text_cut,
+            "{key}: short label must not be cut: {label:?}"
+        );
+    }
+
+    // 5. Painted text stream proves ellipsis truncation on long labels while shortcuts remain whole.
+    let painted_texts: Vec<&str> = snap
+        .snapshot
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            PaintCommand::Text(run) => Some(run.display.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        painted_texts.iter().any(|s| *s == SHORTCUT),
+        "shortcut `{SHORTCUT}` must paint untruncated, got: {painted_texts:?}"
+    );
+    assert!(
+        painted_texts
+            .iter()
+            .any(|s| s.starts_with("Switch active") && s.ends_with('…')),
+        "button label must paint with ellipsis, got: {painted_texts:?}"
+    );
+    assert!(
+        painted_texts
+            .iter()
+            .any(|s| s.starts_with("Keep live") && s.ends_with('…')),
+        "toggle label must paint with ellipsis, got: {painted_texts:?}"
+    );
+    assert!(
+        painted_texts
+            .iter()
+            .any(|s| s.starts_with("Connected via") && s.ends_with('…')),
+        "badge label must paint with ellipsis, got: {painted_texts:?}"
+    );
+
+    // 6. Accessibility tree retains complete untruncated accessible names and explicit tooltips.
+    let tree: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+    assert_eq!(
+        find_a11y(&tree, "trunc-btn").and_then(|n| n["name"].as_str()),
+        Some(LONG_BUTTON_LABEL)
+    );
+    assert_eq!(
+        find_a11y(&tree, "row-btn").and_then(|n| n["name"].as_str()),
+        Some(LONG_BUTTON_LABEL)
+    );
+    let aria_btn = find_a11y(&tree, "trunc-btn-aria").expect("trunc-btn-aria in a11y tree");
+    assert_eq!(aria_btn["name"].as_str(), Some(LONG_BUTTON_ARIA));
+    assert_eq!(
+        aria_btn["description"].as_str(),
+        Some("Full button tooltip")
+    );
+
+    let blocked_btn =
+        find_a11y(&tree, "trunc-btn-blocked").expect("trunc-btn-blocked in a11y tree");
+    assert_eq!(blocked_btn["name"].as_str(), Some(LONG_BUTTON_LABEL));
+    assert_eq!(
+        blocked_btn["description"].as_str(),
+        Some("Requires owner role")
+    );
+
+    assert_eq!(
+        find_a11y(&tree, "trunc-tog").and_then(|n| n["name"].as_str()),
+        Some(LONG_TOGGLE_LABEL)
+    );
+    assert_eq!(
+        find_a11y(&tree, "row-tog").and_then(|n| n["name"].as_str()),
+        Some(LONG_TOGGLE_LABEL)
+    );
+
+    assert_eq!(
+        find_a11y(&tree, "trunc-badge").and_then(first_descendant_name),
+        Some(LONG_BADGE_LABEL)
+    );
+    assert_eq!(
+        find_a11y(&tree, "row-badge").and_then(first_descendant_name),
+        Some(LONG_BADGE_LABEL)
+    );
+    let aria_badge = find_a11y(&tree, "trunc-badge-aria").expect("trunc-badge-aria in a11y tree");
+    assert_eq!(aria_badge["name"].as_str(), Some(LONG_BADGE_ARIA));
+    assert_eq!(aria_badge["description"].as_str(), Some("Badge details"));
+
+    // 7. Hovering a truncated label reveals its full untruncated text via expansion tooltip,
+    //    while hovering an uncut short label produces no expansion tooltip.
+    let trunc_btn_label_rect = children_of("trunc-btn")
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(LONG_BUTTON_LABEL))
+        .expect("trunc-btn label")
+        .rect;
+    rt.pointer_move(
+        trunc_btn_label_rect[0] + trunc_btn_label_rect[2] * 0.5,
+        trunc_btn_label_rect[1] + trunc_btn_label_rect[3] * 0.5,
+    );
+    rt.frame(0.0);
+    let hover_snap = rt.frame_snapshot(1.0);
+    let hover_texts: Vec<&str> = hover_snap
+        .snapshot
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            PaintCommand::Text(run) => Some(run.display.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        hover_texts.iter().any(|s| *s == LONG_BUTTON_LABEL),
+        "hovering truncated button label must show full untruncated tooltip text, got: {hover_texts:?}"
+    );
+
+    // 8. Interactive truncated controls remain clickable.
+    rt.click("trunc-btn");
+    rt.click("row-btn");
+    rt.click("trunc-tog");
+    rt.frame(0.0);
+    assert_eq!(rt.state.btn_hits, 1);
+    assert_eq!(rt.state.row_btn_hits, 1);
+    assert!(rt.state.tog_pressed);
+}
+
+#[test]
+fn button_toggle_and_badge_default_truncate_off_preserves_untruncated_rendering() {
+    use pp_design::typography::{DEFAULT_MONO_STACK, DEFAULT_SANS_STACK, core_font_bytes};
+    use rune::RendererKind;
+
+    const LONG_BUTTON_LABEL: &str =
+        "Switch active conversation model and workspace execution profile for this session";
+    const LONG_TOGGLE_LABEL: &str =
+        "Keep live streaming tool output and diagnostic traces pinned to bottom viewport";
+    const LONG_BADGE_LABEL: &str =
+        "Connected via primary enterprise workspace relay with end-to-end encryption";
+
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        let resolved =
+            resolve_theme(&ThemeSpec::pocket_dark().with_motion(MotionPref::Reduced, true));
+        let ds = Ds::from_resolved(&resolved);
+        cx.reduced_motion(true);
+
+        col()
+            .key("default-root")
+            .w(320.0)
+            .h_full()
+            .items_start()
+            .gap(8.0)
+            .fill(ds.tokens.surface.pane)
+            .child(
+                Button::new("def-btn", LONG_BUTTON_LABEL)
+                    .icon(IconId::Sparkle)
+                    .shortcut("Ctrl K")
+                    .build(ds, |_: &mut ()| {}),
+            )
+            .child(
+                Toggle::new("def-tog", LONG_TOGGLE_LABEL, false)
+                    .icon(IconId::Pin)
+                    .build(ds, |_: &mut ()| {}),
+            )
+            .child(
+                Badge::new(LONG_BADGE_LABEL)
+                    .key("def-badge")
+                    .icon(IconId::Sparkle)
+                    .build(ds),
+            )
+    }
+
+    let mut rt = Runtime::new((), view, (320.0, 320.0), Env::new(true, 1.0));
+    rt.set_renderer_kind(RendererKind::Cpu);
+    for bytes in core_font_bytes() {
+        rt.add_static_font(bytes);
+    }
+    rt.set_font_families(DEFAULT_SANS_STACK, DEFAULT_MONO_STACK);
+    rt.set_system_reduced_motion(true);
+
+    let snap = rt.frame_snapshot(0.0);
+    let els = rt.elements();
+    let by_key = |key: &str| {
+        els.iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing `{key}`"))
+    };
+
+    for (key, full_label) in [
+        ("def-btn", LONG_BUTTON_LABEL),
+        ("def-tog", LONG_TOGGLE_LABEL),
+        ("def-badge", LONG_BADGE_LABEL),
+    ] {
+        let container = by_key(key);
+        assert!(
+            container.rect[2] > 320.0,
+            "`{key}` with default truncate_label(false) should keep natural untruncated width > 320pt, got {:?}",
+            container.rect
+        );
+        let prefix = format!("{}/", container.path);
+        let label = els
+            .iter()
+            .find(|e| {
+                !e.exiting && e.path.starts_with(&prefix) && e.text.as_deref() == Some(full_label)
+            })
+            .unwrap_or_else(|| panic!("{key}: missing label text element"));
+        assert!(
+            !label.truncate && !label.text_cut,
+            "`{key}` with default truncate_label(false) must not enable truncation: {label:?}"
+        );
+    }
+
+    let painted_texts: Vec<&str> = snap
+        .snapshot
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            PaintCommand::Text(run) => Some(run.display.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert!(painted_texts.contains(&LONG_BUTTON_LABEL));
+    assert!(painted_texts.contains(&LONG_TOGGLE_LABEL));
+    assert!(painted_texts.contains(&LONG_BADGE_LABEL));
+}

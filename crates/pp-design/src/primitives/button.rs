@@ -274,6 +274,7 @@ pub struct Button<'a> {
     shortcut: Option<String>,
     availability: Availability<'a>,
     full_width: bool,
+    truncate_label: bool,
 }
 
 impl<'a> Button<'a> {
@@ -290,6 +291,7 @@ impl<'a> Button<'a> {
             shortcut: None,
             availability: Availability::Enabled,
             full_width: false,
+            truncate_label: false,
         }
     }
 
@@ -361,6 +363,14 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Truncates the visible label on a single line with an ellipsis (`…`) when constrained inside
+    /// a narrow container, while keeping icons, shortcut hints, and the full accessible name
+    /// intact (default `false`).
+    pub fn truncate_label(mut self, truncate: bool) -> Self {
+        self.truncate_label = truncate;
+        self
+    }
+
     /// Builds the button with a state callback `on_press: Fn(&mut S)`.
     pub fn build<S: 'static>(self, ds: Ds<'_>, on_press: impl Fn(&mut S) + 'static) -> El {
         self.build_tx(ds, move |s, _| on_press(s))
@@ -395,6 +405,9 @@ impl<'a> Button<'a> {
         if self.full_width {
             inner = inner.w_full();
         }
+        if self.truncate_label {
+            inner = inner.shrink().max_w_full();
+        }
         if colors.border.a > 0.0 {
             inner = inner.border(1.0, colors.border);
         }
@@ -412,7 +425,14 @@ impl<'a> Button<'a> {
         if let Some(icon) = self.icon {
             inner = inner.child(icon.render(self.size.icon_pt(), colors.ink).a11y_hidden());
         }
-        inner = inner.child(text(self.label.clone()).font(font).color(colors.ink));
+        let mut label_el = text(self.label.clone()).font(font).color(colors.ink);
+        if self.truncate_label {
+            label_el = label_el.truncate();
+            if self.tooltip.is_none() && !matches!(self.availability, Availability::Blocked(_)) {
+                label_el = label_el.help_when_truncated(self.label.clone());
+            }
+        }
+        inner = inner.child(label_el);
         if let Some(icon) = self.trailing_icon {
             inner = inner.child(icon.render(self.size.icon_pt(), colors.ink).a11y_hidden());
         }
@@ -611,6 +631,7 @@ pub struct Toggle {
     disabled: bool,
     inset_ring: bool,
     size: ControlSize,
+    truncate_label: bool,
 }
 
 impl Toggle {
@@ -626,6 +647,7 @@ impl Toggle {
             disabled: false,
             inset_ring: false,
             size: ControlSize::Md,
+            truncate_label: false,
         }
     }
 
@@ -661,6 +683,14 @@ impl Toggle {
 
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Truncates the visible label on a single line with an ellipsis (`…`) when constrained inside
+    /// a narrow container, while keeping the leading icon and full accessible name intact
+    /// (default `false`).
+    pub fn truncate_label(mut self, truncate: bool) -> Self {
+        self.truncate_label = truncate;
         self
     }
 
@@ -706,10 +736,21 @@ impl Toggle {
             .fill(fill)
             .border(1.0, border);
 
+        if self.truncate_label {
+            content = content.shrink().max_w_full();
+        }
+
         if let Some(icon) = self.icon {
             content = content.child(icon.render(self.size.icon_pt(), ink).a11y_hidden());
         }
-        content = content.child(text(self.label.clone()).font(font).color(ink));
+        let mut label_el = text(self.label.clone()).font(font).color(ink);
+        if self.truncate_label {
+            label_el = label_el.truncate();
+            if self.tooltip.is_none() {
+                label_el = label_el.help_when_truncated(self.label.clone());
+            }
+        }
+        content = content.child(label_el);
         if let Some(tip) = self.tooltip {
             content = content.help(tip);
         }
