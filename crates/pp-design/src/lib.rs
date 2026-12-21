@@ -49,7 +49,8 @@ pub use tokens::{
     PaletteSpec, RadiusScale, ReadingThemeKey, ResolvedTheme, SpacingScale, StatusTokens,
     SurfaceTokens, SyntaxTokens, THEME_API, ThemeLook, ThemeMode, ThemeSpec, TokenSupport,
     WCAG_AA_TEXT, WCAG_AA_UI, WEB_TOKENS, build_kit, classify_css_override, resolve_theme,
-    resolve_tokens, scroll_bar_style, tooltip_look, validate_css_overrides,
+    resolve_tokens, scroll_bar_style, scroll_bar_style_on, scroll_bar_thumb,
+    scroll_bar_thumb_for_blend, scroll_bar_thumb_on, tooltip_look, validate_css_overrides,
 };
 pub use typography::{
     CODE_SCALE, CORE_FONT_ASSETS, CodeLigaturesPref, DEFAULT_FAMILIES, DEFAULT_MONO_STACK,

@@ -14,7 +14,7 @@ use pp_design::motion::{
     VISIBLE_ENTRANCE_WINDOW,
 };
 use pp_design::tokens::{Density, SpacingScale, ThemeLook};
-use rune::Spring;
+use rune::{Anim, Color, Cx, Env, PaintCommand, Runtime, Spring, col, el};
 
 #[test]
 fn web_motion_durations_and_policy_matrix_match_spec() {
@@ -600,4 +600,123 @@ fn dock_budget_viewport_height_caps_and_pre_compaction_peek_reserve_match_web() 
     });
     assert!(!peek_pane_client_reserve.compact_bars);
     assert_eq!(peek_pane_client_reserve.peek_editor_limit, Some(272.0));
+}
+
+#[test]
+fn motion_policy_animated_states_cover_loaded_meter_fold_and_exit_tween() {
+    let full = MotionPolicy::full();
+    let fluid = MotionPolicy::fluid();
+    let reduced = MotionPolicy::reduced();
+
+    // 1. exit_tween() is finite and identical across Full and Fluid, instant under Reduced.
+    assert_eq!(reduced.exit_tween(), Anim::INSTANT);
+    assert_ne!(full.exit_tween(), Anim::INSTANT);
+    assert_eq!(full.exit_tween(), fluid.exit_tween());
+    assert_ne!(
+        fluid.exit_tween(),
+        fluid.exit(),
+        "Fluid exit_tween() must use finite tween rather than spring tail"
+    );
+
+    // 2. meter_anim() resolves ease-out curves in Full/Fluid and Anim::INSTANT under Reduced.
+    assert_eq!(reduced.meter_anim(), Anim::INSTANT);
+    assert_ne!(full.meter_anim(), Anim::INSTANT);
+    assert_ne!(fluid.meter_anim(), Anim::INSTANT);
+    assert_ne!(
+        full.meter_anim(),
+        fluid.meter_anim(),
+        "Full (EASE_OUT) and Fluid (EASE_GLIDE) meter_anim curves must stay distinct"
+    );
+
+    // 3. fold_growth() enforces clipped, mask-free, zero-line-lag fold with policy fold_spring().
+    for (name, policy) in [("full", full), ("fluid", fluid), ("reduced", reduced)] {
+        let g = policy.fold_growth();
+        assert_eq!(g.spring, policy.fold_spring(), "{name}: fold_growth spring");
+        assert!(g.edge.clip, "{name}: fold_growth must clip");
+        assert_eq!(g.edge.mask_max, 0.0, "{name}: fold_growth mask_max");
+        assert!(!g.edge.line_lag, "{name}: fold_growth line_lag");
+    }
+
+    // 4. apply_loaded() fades opacity 0 -> 1 in Full/Fluid and paints immediately at opacity 1 under Reduced.
+    struct LoadedState {
+        is_reduced: bool,
+        policy: MotionPolicy,
+    }
+    fn loaded_view(s: &LoadedState, cx: &mut Cx<LoadedState>) -> rune::El {
+        cx.reduced_motion(s.is_reduced);
+        col().key("loaded-root").size(200.0, 100.0).child(
+            s.policy
+                .apply_loaded(el().key("loaded-card").size(120.0, 40.0).fill(Color::WHITE)),
+        )
+    }
+
+    for (is_reduced, policy) in [(false, fluid), (true, reduced)] {
+        let mut rt = Runtime::new(
+            LoadedState { is_reduced, policy },
+            loaded_view,
+            (200.0, 100.0),
+            Env::new(true, 1.0),
+        );
+        rt.set_system_reduced_motion(is_reduced);
+
+        let card_alpha = |rt: &mut Runtime<LoadedState>, dt: f64| -> f32 {
+            let snap = rt.frame_snapshot(dt);
+            let mut group_alpha = 1.0_f32;
+            let mut stack = Vec::new();
+            for cmd in &snap.snapshot.commands {
+                match cmd {
+                    PaintCommand::PushOpacityGroup(a) => {
+                        stack.push(group_alpha);
+                        group_alpha *= *a;
+                    }
+                    PaintCommand::PushTransform(_) | PaintCommand::PushClip(_) => {
+                        stack.push(group_alpha);
+                    }
+                    PaintCommand::Pop => {
+                        group_alpha = stack.pop().unwrap_or(1.0);
+                    }
+                    PaintCommand::Fill {
+                        key: Some(k),
+                        role: "surface",
+                        color,
+                        ..
+                    } if k.as_ref() == "loaded-card" => {
+                        return color.a * group_alpha;
+                    }
+                    _ => {}
+                }
+            }
+            0.0
+        };
+
+        let alpha_t0 = card_alpha(&mut rt, 0.0);
+        let alpha_mid = card_alpha(&mut rt, 0.08);
+        let alpha_end = card_alpha(&mut rt, 0.25);
+
+        if is_reduced {
+            assert!(
+                (alpha_t0 - 1.0).abs() < 0.02,
+                "Reduced apply_loaded must be opaque at frame 0, got {alpha_t0}"
+            );
+            assert_eq!(rt.next_wake(), None);
+        } else {
+            assert!(
+                alpha_t0 < 0.1,
+                "Animated apply_loaded must start faded out at t=0, got {alpha_t0}"
+            );
+            assert!(
+                alpha_mid > alpha_t0 && alpha_mid < 0.99,
+                "Animated apply_loaded must progress mid-fade (t0={alpha_t0}, mid={alpha_mid})"
+            );
+            assert!(
+                (alpha_end - 1.0).abs() < 0.02,
+                "Animated apply_loaded must settle to opacity 1.0, got {alpha_end}"
+            );
+            assert_eq!(
+                rt.next_wake(),
+                None,
+                "apply_loaded must settle with zero idle wakes"
+            );
+        }
+    }
 }

@@ -366,6 +366,8 @@ pub struct TypeScale {
     pub small: TextStyle,
     /// Emphasized small labels (`12/16 w520`).
     pub small_medium: TextStyle,
+    /// Compact sans status words such as sidebar session state labels (`11.5/14 sans w500`).
+    pub status: TextStyle,
     /// Monospace timestamps, paths, counts (`11.5/15 mono w440`).
     pub metadata: TextStyle,
     /// Keyboard shortcut caps (`11/14 mono w520`).
@@ -388,12 +390,20 @@ impl TypeScale {
             ui_compact: TextStyle::new(13.0, 440.0).lh(16.0),
             small: TextStyle::new(12.0, 440.0).lh(16.0),
             small_medium: TextStyle::new(12.0, 520.0).lh(16.0),
+            status: TextStyle::new(11.5, 500.0).lh(14.0),
             metadata: TextStyle::new(11.5, 440.0).mono().lh(15.0),
             keycap: TextStyle::new(11.0, 520.0).mono().lh(14.0),
             badge: TextStyle::new(10.0, 600.0).lh(12.0),
             display: TextStyle::new(48.0, 500.0).lh(54.0),
             display_compact: TextStyle::new(35.0, 500.0).lh(40.0),
         }
+    }
+
+    /// Returns the compact sans sidebar status text role (`11.5/14 sans w500`), sized so status
+    /// words like `"Working"` fit inside a `220pt` sidebar row alongside the minimum title width.
+    #[inline]
+    pub const fn sidebar_status() -> TextStyle {
+        Self::chrome().status
     }
 
     /// Selects responsive display typography (`48pt` at `>= 700pt`, `35pt` below).

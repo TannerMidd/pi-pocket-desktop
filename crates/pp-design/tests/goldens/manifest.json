@@ -14,7 +14,7 @@
       "keyed_elements": 40,
       "instance_count": 441,
       "structure_hash": "b54b8f8134e685b4",
-      "paint_hash": "8fe78b05d14836b4",
+      "paint_hash": "7364330fb310ac8e",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -32,7 +32,7 @@
       "keyed_elements": 40,
       "instance_count": 442,
       "structure_hash": "b54b8f8134e685b4",
-      "paint_hash": "a70026c87682fd07",
+      "paint_hash": "ddb9652200f0bf3d",
       "focused_key": "gal-primary",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -51,7 +51,7 @@
       "keyed_elements": 40,
       "instance_count": 441,
       "structure_hash": "244e9e7bffaab3b0",
-      "paint_hash": "759471b97a538c71",
+      "paint_hash": "0823dc45b6ade687",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -69,7 +69,7 @@
       "keyed_elements": 40,
       "instance_count": 441,
       "structure_hash": "bf6b45138a823130",
-      "paint_hash": "92046a4a0a1f822c",
+      "paint_hash": "ed18d8e4b5eeab02",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -87,7 +87,7 @@
       "keyed_elements": 39,
       "instance_count": 440,
       "structure_hash": "7077be6b8319dec8",
-      "paint_hash": "1f2b59b7a23843f1",
+      "paint_hash": "3975bafa104ba22f",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -105,7 +105,7 @@
       "keyed_elements": 40,
       "instance_count": 443,
       "structure_hash": "b54b8f8134e685b4",
-      "paint_hash": "9b2018b37a98d644",
+      "paint_hash": "9a88911f4a4a2014",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -123,7 +123,7 @@
       "keyed_elements": 40,
       "instance_count": 444,
       "structure_hash": "b54b8f8134e685b4",
-      "paint_hash": "c6e774c2d850bde4",
+      "paint_hash": "d0e57225a0d1d674",
       "focused_key": "gal-primary",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -142,7 +142,7 @@
       "keyed_elements": 40,
       "instance_count": 443,
       "structure_hash": "244e9e7bffaab3b0",
-      "paint_hash": "ff2d6bbbb6b9c187",
+      "paint_hash": "83854577d717e797",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -160,7 +160,7 @@
       "keyed_elements": 40,
       "instance_count": 443,
       "structure_hash": "bf6b45138a823130",
-      "paint_hash": "263fce44ff2b11bc",
+      "paint_hash": "1fe3db37a565dd0c",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -178,7 +178,7 @@
       "keyed_elements": 39,
       "instance_count": 442,
       "structure_hash": "7077be6b8319dec8",
-      "paint_hash": "c2c434293af1b031",
+      "paint_hash": "c9ecd3c066cd9621",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -196,7 +196,7 @@
       "keyed_elements": 40,
       "instance_count": 443,
       "structure_hash": "b54b8f8134e685b4",
-      "paint_hash": "e37d8dbd4c192405",
+      "paint_hash": "385989e0dbe882e0",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -214,7 +214,7 @@
       "keyed_elements": 40,
       "instance_count": 444,
       "structure_hash": "b54b8f8134e685b4",
-      "paint_hash": "5a7afa85488f5c4c",
+      "paint_hash": "13d1504e984bdb31",
       "focused_key": "gal-primary",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -233,7 +233,7 @@
       "keyed_elements": 40,
       "instance_count": 443,
       "structure_hash": "244e9e7bffaab3b0",
-      "paint_hash": "efb1a3b0497ef2de",
+      "paint_hash": "fe6c3c6a997b987b",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -251,7 +251,7 @@
       "keyed_elements": 40,
       "instance_count": 443,
       "structure_hash": "bf6b45138a823130",
-      "paint_hash": "f36652814db118b5",
+      "paint_hash": "d650a48633d85b90",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -269,7 +269,7 @@
       "keyed_elements": 39,
       "instance_count": 442,
       "structure_hash": "7077be6b8319dec8",
-      "paint_hash": "07e9a1f61ebd16ec",
+      "paint_hash": "4f33b1391b1d9309",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -728,7 +728,7 @@
       "keyed_elements": 22,
       "instance_count": 259,
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "1c35987073904963",
+      "paint_hash": "204b1a52b1fc1ce0",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -746,7 +746,7 @@
       "keyed_elements": 24,
       "instance_count": 286,
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "43d43891caec6448",
+      "paint_hash": "718a6f8866380e2b",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -764,7 +764,7 @@
       "keyed_elements": 25,
       "instance_count": 298,
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "8fe6095e364a0883",
+      "paint_hash": "f1e9bda447c8a3c0",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -782,7 +782,7 @@
       "keyed_elements": 22,
       "instance_count": 259,
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "20b0f37ef2d5c4e9",
+      "paint_hash": "05ddc0c0fd0bec61",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -800,7 +800,7 @@
       "keyed_elements": 24,
       "instance_count": 286,
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "0d672028eda852c6",
+      "paint_hash": "977ff62eb9b6150e",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -818,7 +818,7 @@
       "keyed_elements": 25,
       "instance_count": 298,
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "1c8f9e0f1bb170df",
+      "paint_hash": "d1bedaa6aec8fb67",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -836,7 +836,7 @@
       "keyed_elements": 22,
       "instance_count": 259,
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "59b3aec9cf479d64",
+      "paint_hash": "ae0e71bab1bb625a",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -854,7 +854,7 @@
       "keyed_elements": 24,
       "instance_count": 286,
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "14be8ed44716509e",
+      "paint_hash": "14598a1b31fbe090",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -872,7 +872,7 @@
       "keyed_elements": 25,
       "instance_count": 298,
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "1a87d38fa0775ff6",
+      "paint_hash": "59521f4caf8b7d68",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"

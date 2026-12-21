@@ -28,7 +28,8 @@ pub use contract::{
 pub use palette::{AccentHue, PaletteSpec, ThemeLook, ThemeMode};
 pub use resolve::{
     ChromeThemeKey, MotionKey, ReadingThemeKey, ResolvedTheme, ThemeSpec, build_kit, resolve_theme,
-    resolve_tokens, scroll_bar_style, tooltip_look,
+    resolve_tokens, scroll_bar_style, scroll_bar_style_on, scroll_bar_thumb,
+    scroll_bar_thumb_for_blend, scroll_bar_thumb_on, tooltip_look,
 };
 pub use scale::{Density, ElevationLevel, ElevationScale, RadiusScale, SpacingScale};
 

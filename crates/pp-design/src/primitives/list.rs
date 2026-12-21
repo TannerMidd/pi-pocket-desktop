@@ -13,7 +13,7 @@ use crate::a11y::{
 };
 use crate::icons::IconId;
 use crate::layout::TextFlow;
-use crate::tokens::scroll_bar_style;
+use crate::tokens::{scroll_bar_style, scroll_bar_style_on};
 
 use super::Ds;
 
@@ -531,6 +531,7 @@ pub struct VirtualList {
     pad_x: f32,
     pad_y: f32,
     show_scrollbar: bool,
+    scroll_backdrop: Option<Color>,
     roving_focus: Option<bool>,
     inline: bool,
     pinned_index: Option<usize>,
@@ -559,6 +560,7 @@ impl VirtualList {
             pad_x: 0.0,
             pad_y: 0.0,
             show_scrollbar: true,
+            scroll_backdrop: None,
             roving_focus: None,
             inline: false,
             pinned_index: None,
@@ -574,9 +576,29 @@ impl VirtualList {
 
     /// Keeps row `index` eagerly mounted between `before` and `after` virtual slices even when
     /// scrolled outside the viewport so keyboard-roving/listbox focus targets stay live.
+    ///
+    /// Note: when an in-bounds pin is active in [`Self::build_with_state`], [`Self::sticky_headers`]
+    /// are explicitly omitted because Rune's `virtual_sticky_headers` cannot span across the
+    /// `before` / `pinned` / `after` slice split (see [`Self::sticky_headers_active`]).
     pub fn pinned_index(mut self, index: Option<usize>) -> Self {
         self.pinned_index = index;
         self
+    }
+
+    /// Returns `true` when [`Self::pinned_index`] resolves to an in-bounds row (`index < count`).
+    #[inline]
+    pub fn has_active_pin(&self) -> bool {
+        self.pinned_index.is_some_and(|i| i < self.count)
+    }
+
+    /// Returns `true` when [`Self::sticky_headers`] will be applied to the virtualized container.
+    ///
+    /// Returns `false` when [`Self::has_active_pin`] is `true`, because [`Self::build_with_state`]
+    /// splits the list into `before` / `pinned` / `after` slices and explicitly omits sticky
+    /// headers across the split.
+    #[inline]
+    pub fn sticky_headers_active(&self) -> bool {
+        !self.sticky_headers.is_empty() && !self.has_active_pin()
     }
 
     /// Enables a native Rune roving vertical focus group (single Tab stop, Up/Down/Home/End,
@@ -622,6 +644,9 @@ impl VirtualList {
     }
 
     /// Marks row indices as sticky headers (`El::virtual_sticky_headers`).
+    ///
+    /// Applied only when no in-bounds [`Self::pinned_index`] is active (see
+    /// [`Self::sticky_headers_active`]).
     pub fn sticky_headers(mut self, headers: impl IntoIterator<Item = usize>) -> Self {
         self.sticky_headers = headers.into_iter().collect();
         self
@@ -641,6 +666,13 @@ impl VirtualList {
 
     pub fn scrollbar(mut self, show: bool) -> Self {
         self.show_scrollbar = show;
+        self
+    }
+
+    /// Sets the opaque surface backdrop behind the scrollbar thumb when resolving `border.hair_2`
+    /// in Rune's active blend space (defaults to `tokens.surface.pane`).
+    pub fn scroll_backdrop(mut self, backdrop: Color) -> Self {
+        self.scroll_backdrop = Some(backdrop);
         self
     }
 
@@ -712,7 +744,11 @@ impl VirtualList {
         };
 
         if self.show_scrollbar {
-            viewport.scroll_bar_styled(scroll_bar_style(t))
+            let style = match self.scroll_backdrop {
+                Some(backdrop) => scroll_bar_style_on(t, backdrop),
+                None => scroll_bar_style(t),
+            };
+            viewport.scroll_bar_styled(style)
         } else {
             viewport
         }
@@ -721,6 +757,15 @@ impl VirtualList {
     /// Builds a virtualized list that eagerly mounts [`Self::pinned_index`] (when in bounds)
     /// between `before` and `after` virtual slices so keyboard-roving targets remain mounted even
     /// when scrolled outside the viewport.
+    ///
+    /// - Includes each slice's `start` offset in `virtual_rows_version` so shifting rows or moving
+    ///   the pin never reuses stale slice layout/keys even when `len` and producer `version` match.
+    /// - Applies `row_key(state, pinned)` directly to the pinned element for key/roving parity.
+    /// - Preserves 1-based global accessibility positions (`aria-posinset` / `aria-setsize`)
+    ///   across the `before`, `pinned`, and `after` regions.
+    /// - Explicitly omits [`Self::sticky_headers`] while a pin is active because Rune's
+    ///   `virtual_sticky_headers` is scoped to a single `virtual_rows` container and cannot stick
+    ///   across the 3-way split (check [`Self::sticky_headers_active`]).
     pub fn build_with_state<S: 'static>(
         self,
         state: &S,
@@ -737,6 +782,10 @@ impl VirtualList {
             ..GrowthSpec::default()
         };
         let gap = t.space.sy(self.gap);
+        let total = self.count;
+        // Sticky headers are intentionally omitted across the before/pinned/after split because
+        // Rune's `virtual_sticky_headers` cannot span sibling `virtual_rows` containers.
+        let _omitted_sticky_headers = self.sticky_headers;
         let row_key = Rc::new(row_key);
         let render_row = Rc::new(render_row);
 
@@ -754,9 +803,10 @@ impl VirtualList {
                     self.estimated_row_height,
                     move |s: &S, i| rk(s, start + i),
                     move |s: &S, i| rr(s, start + i),
-                );
+                )
+                .virtual_row_set_pos(move |i| Some((start + i + 1, Some(total))));
             if let Some(ver) = self.version {
-                slice = slice.virtual_rows_version(ver);
+                slice = slice.virtual_rows_version((ver, start));
             }
             if let Some((over, edge)) = self.overscan {
                 slice = slice.virtual_overscan(over, edge);
@@ -774,7 +824,12 @@ impl VirtualList {
         if pinned > 0 {
             inner = inner.child(make_slice("before", 0, pinned));
         }
-        inner = inner.child(render_row(state, pinned));
+        let pinned_key = row_key(state, pinned).into_owned();
+        inner = inner.child(
+            render_row(state, pinned)
+                .key(pinned_key)
+                .position_in_set(pinned + 1, total),
+        );
         if pinned + 1 < self.count {
             inner = inner.child(make_slice("after", pinned + 1, self.count - pinned - 1));
         }
@@ -809,7 +864,11 @@ impl VirtualList {
         };
 
         if self.show_scrollbar {
-            viewport.scroll_bar_styled(scroll_bar_style(t))
+            let style = match self.scroll_backdrop {
+                Some(backdrop) => scroll_bar_style_on(t, backdrop),
+                None => scroll_bar_style(t),
+            };
+            viewport.scroll_bar_styled(style)
         } else {
             viewport
         }

@@ -795,11 +795,44 @@ pub fn tooltip_look(k: &Kit, t: &DesignTokens) -> HelpLook {
         .help_look()
 }
 
-/// Returns the thin round scrollbar matching web `style.css` ("Thin round scrollbars").
-pub fn scroll_bar_style(t: &DesignTokens) -> ScrollBarStyle {
-    let thumb = composite_over(t.border.hair_2, t.surface.pane);
+/// Resolves the scroll-bar resting thumb token (`border.hair_2`) for `backdrop` using an explicit
+/// `blends_srgb` blend-space flag (pure equivalent of [`rune::theme::for_blend`]).
+#[inline]
+pub fn scroll_bar_thumb_for_blend(t: &DesignTokens, backdrop: Color, blends_srgb: bool) -> Color {
+    if blends_srgb {
+        t.border.hair_2
+    } else {
+        rune::theme::srgb_equivalent(t.border.hair_2, backdrop)
+    }
+}
+
+/// Resolves the scroll-bar resting thumb token (`border.hair_2`) in Rune's active blend space
+/// against `backdrop`.
+#[inline]
+pub fn scroll_bar_thumb_on(t: &DesignTokens, backdrop: Color) -> Color {
+    rune::theme::for_blend(t.border.hair_2, backdrop)
+}
+
+/// Resolves the scroll-bar resting thumb token (`border.hair_2`) in Rune's active blend space
+/// against `t.surface.pane`.
+#[inline]
+pub fn scroll_bar_thumb(t: &DesignTokens) -> Color {
+    scroll_bar_thumb_on(t, t.surface.pane)
+}
+
+/// Returns the thin round scrollbar matching web `style.css` ("Thin round scrollbars"),
+/// resolving its translucent `border.hair_2` thumb in Rune's active blend space against `backdrop`.
+pub fn scroll_bar_style_on(t: &DesignTokens, backdrop: Color) -> ScrollBarStyle {
+    let thumb = scroll_bar_thumb_on(t, backdrop);
     ScrollBarStyle::native(thumb, t.ink.muted)
         .webkit_parts(8.0, 2.0, 4.0)
         .inside()
         .always_visible()
+}
+
+/// Returns the thin round scrollbar matching web `style.css` ("Thin round scrollbars"),
+/// resolving its translucent `border.hair_2` thumb in Rune's active blend space against
+/// `t.surface.pane`.
+pub fn scroll_bar_style(t: &DesignTokens) -> ScrollBarStyle {
+    scroll_bar_style_on(t, t.surface.pane)
 }

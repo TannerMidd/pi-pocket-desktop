@@ -20,7 +20,10 @@ use pp_design::primitives::{
     TextField, Toast, ToastTone, Toggle, VirtualEntry, VirtualList, Well, WorkspaceShell,
     sheet_footer, sheet_header, sheet_header_with_actions,
 };
-use pp_design::tokens::{Density, ThemeSpec, resolve_theme};
+use pp_design::tokens::{
+    Density, PaletteSpec, ThemeLook, ThemeMode, ThemeSpec, WCAG_AA_TEXT, composite_over,
+    contrast_over, resolve_theme,
+};
 use rune::{
     Color, Cx, El, Env, Key, KeyEvent, Mods, PaintCommand, Runtime, SystemAccent, TextEdit, col,
     row, text,
@@ -1727,4 +1730,549 @@ fn astra_parity_additions_meet_a11y_typography_virtual_pinning_and_fluid_exit_co
     rt.frame(0.05);
     assert_eq!(rt.state.danger_soft_hits, 1);
     assert_eq!(rt.state.toggled_tx, 1);
+}
+
+#[test]
+fn danger_soft_rendered_rest_hover_press_contrast_meets_wcag_aa() {
+    let mut custom_dark = ThemeSpec::pocket_dark();
+    custom_dark
+        .palette
+        .apply_css_tokens([("--o-red", "#d2766b")]);
+    let mut custom_light = ThemeSpec::pocket_light();
+    custom_light
+        .palette
+        .apply_css_tokens([("--o-red", "#d2766b")]);
+    let mut custom_lantern = ThemeSpec::lantern();
+    custom_lantern
+        .palette
+        .apply_css_tokens([("--o-red", "#d2766b")]);
+    let lantern_light = ThemeSpec {
+        palette: PaletteSpec::pocket_neutral_light(),
+        look: ThemeLook::Lantern,
+        mode: ThemeMode::Light,
+        system_is_light: true,
+        ..ThemeSpec::lantern()
+    };
+
+    let cases: Vec<(&str, ThemeSpec)> = vec![
+        ("pocket-dark", ThemeSpec::pocket_dark()),
+        ("pocket-light", ThemeSpec::pocket_light()),
+        ("lantern-dark", ThemeSpec::lantern()),
+        ("lantern-light", lantern_light),
+        ("pocket-dark--o-red-d2766b", custom_dark),
+        ("pocket-light--o-red-d2766b", custom_light),
+        ("lantern-dark--o-red-d2766b", custom_lantern),
+    ];
+
+    struct ProbeState {
+        spec: ThemeSpec,
+    }
+    fn probe_view(s: &ProbeState, cx: &mut Cx<ProbeState>) -> El {
+        cx.reduced_motion(true);
+        let resolved = resolve_theme(&s.spec);
+        let ds = Ds::from_resolved(&resolved);
+        col()
+            .key("root")
+            .w_full()
+            .h_full()
+            .padding(24.0)
+            .fill(ds.tokens.surface.pane)
+            .child(
+                Button::new("ds-probe", "Delete")
+                    .danger_soft()
+                    .icon(IconId::Trash)
+                    .build(ds, |_: &mut ProbeState| {}),
+            )
+    }
+
+    for (label, raw_spec) in cases {
+        let spec = raw_spec.with_motion(MotionPref::Reduced, true);
+        let pane = resolve_theme(&spec).tokens.surface.pane;
+
+        let mut rt = Runtime::new(
+            ProbeState { spec },
+            probe_view,
+            (320.0, 120.0),
+            Env::new(true, 1.0),
+        );
+        rt.set_system_reduced_motion(true);
+
+        let sample_state = |rt: &mut Runtime<ProbeState>, state_name: &str| -> f32 {
+            let snap = rt.frame_snapshot(0.0);
+            let fill = snap
+                .snapshot
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    PaintCommand::Fill {
+                        key: Some(k),
+                        role: "surface",
+                        color,
+                        ..
+                    } if k.as_ref() == "ds-probe" => Some(*color),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("{label}/{state_name}: missing surface Fill for ds-probe")
+                });
+            let text_ink = snap
+                .snapshot
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    PaintCommand::Text(run) if run.display.as_ref() == "Delete" => Some(run.color),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}/{state_name}: missing Text run for Delete"));
+
+            let eff_fill = composite_over(fill, pane);
+            let cr = contrast_over(text_ink, eff_fill);
+            assert!(
+                cr >= WCAG_AA_TEXT,
+                "{label}/{state_name}: DangerSoft rendered contrast {cr:.3} < {WCAG_AA_TEXT} (ink={text_ink:?}, fill={fill:?}, eff_fill={eff_fill:?})"
+            );
+            cr
+        };
+
+        // Rest state (pointer outside button)
+        rt.pointer_move(2.0, 2.0);
+        let rest_cr = sample_state(&mut rt, "rest");
+
+        let btn_rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("ds-probe"))
+            .expect("ds-probe element")
+            .rect;
+        let cx = btn_rect[0] + btn_rect[2] * 0.5;
+        let cy = btn_rect[1] + btn_rect[3] * 0.5;
+
+        // Hover state
+        rt.pointer_move(cx, cy);
+        let hover_cr = sample_state(&mut rt, "hover");
+
+        // Press state
+        rt.pointer_down(cx, cy);
+        let press_cr = sample_state(&mut rt, "press");
+        rt.pointer_up(cx, cy);
+
+        assert!(
+            rest_cr >= WCAG_AA_TEXT && hover_cr >= WCAG_AA_TEXT && press_cr >= WCAG_AA_TEXT,
+            "{label}: contrast ratios rest={rest_cr:.2}, hover={hover_cr:.2}, press={press_cr:.2}"
+        );
+    }
+}
+
+#[test]
+fn virtual_list_pinned_slice_shift_preserves_revision_key_and_global_positions() {
+    // Explicit sticky-header omission contract on VirtualList.
+    let unpinned_with_sticky = VirtualList::new("vl-check", "Check", 300, 36.0)
+        .sticky_headers([0, 100, 200])
+        .pinned_index(None);
+    assert!(!unpinned_with_sticky.has_active_pin());
+    assert!(unpinned_with_sticky.sticky_headers_active());
+
+    let pinned_with_sticky = VirtualList::new("vl-check", "Check", 300, 36.0)
+        .sticky_headers([0, 100, 200])
+        .pinned_index(Some(220));
+    assert!(pinned_with_sticky.has_active_pin());
+    assert!(!pinned_with_sticky.sticky_headers_active());
+
+    let oob_pin_with_sticky = VirtualList::new("vl-check", "Check", 300, 36.0)
+        .sticky_headers([0, 100, 200])
+        .pinned_index(Some(300));
+    assert!(!oob_pin_with_sticky.has_active_pin());
+    assert!(oob_pin_with_sticky.sticky_headers_active());
+
+    struct ShiftState {
+        count: usize,
+        pinned: usize,
+        version: u64,
+        scroll_to_key: Option<String>,
+    }
+
+    fn view(s: &ShiftState, cx: &mut Cx<ShiftState>) -> El {
+        let resolved =
+            resolve_theme(&ThemeSpec::pocket_dark().with_motion(MotionPref::Reduced, true));
+        let ds = Ds::from_resolved(&resolved);
+        cx.reduced_motion(true);
+
+        let list = VirtualList::new("shift-listbox", "Catalog", s.count, 36.0)
+            .role("listbox")
+            .height(180.0)
+            .version(s.version)
+            .sticky_headers([0, 100, 200])
+            .pinned_index(Some(s.pinned))
+            .build_with_state(
+                s,
+                ds,
+                |_: &ShiftState, i| Cow::Owned(format!("row-key-{i}")),
+                |st: &ShiftState, i| {
+                    let res = resolve_theme(&ThemeSpec::pocket_dark());
+                    let rds = Ds::from_resolved(&res);
+                    // Deliberately use a different internal key than `row_key` to verify
+                    // `build_with_state` stamps `row_key(state, pinned)` onto the pinned element.
+                    ListRow::new(format!("inner-ignored-{i}"), format!("Item #{i}"))
+                        .listbox_option(true)
+                        .selected(i == st.pinned)
+                        .build(rds, |_: &mut ShiftState| {})
+                },
+            );
+
+        col()
+            .key("shift-root")
+            .w_full()
+            .h_full()
+            .padding(12.0)
+            .fill(ds.tokens.surface.pane)
+            .child(list)
+    }
+
+    fn find_a11y<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"].as_str() == Some(key) {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find_a11y(c, key))
+    }
+
+    let mut rt = Runtime::new(
+        ShiftState {
+            count: 300,
+            pinned: 220,
+            version: 42,
+            scroll_to_key: None,
+        },
+        view,
+        (600.0, 320.0),
+        Env::new(true, 1.0),
+    );
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.0);
+    rt.frame(0.05);
+
+    // 1. Initial state: 300 rows, pin at 220 (after slice start=221, len=79).
+    //    `row-key-220` must be mounted with key from `row_key` (not `inner-ignored-220`).
+    let els = rt.elements();
+    assert!(
+        els.iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("row-key-220")),
+        "pinned element must carry row_key(state, 220)"
+    );
+    assert!(
+        !els.iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("inner-ignored-220")),
+        "pinned element key must come from row_key callback"
+    );
+
+    let tree_before: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+    let list_node = find_a11y(&tree_before, "shift-listbox-rows").expect("listbox container");
+    assert_eq!(list_node["setSize"].as_u64(), Some(300));
+    let before_group =
+        find_a11y(&tree_before, "shift-listbox-before").expect("before slice container");
+    assert_eq!(before_group["setSize"].as_u64(), Some(300));
+    let after_group =
+        find_a11y(&tree_before, "shift-listbox-after").expect("after slice container");
+    assert_eq!(after_group["setSize"].as_u64(), Some(300));
+
+    let row0 = find_a11y(&tree_before, "row-key-0").expect("before row 0");
+    assert_eq!(row0["position"].as_u64(), Some(1));
+    let pin220 = find_a11y(&tree_before, "row-key-220").expect("pinned row 220");
+    assert_eq!(pin220["position"].as_u64(), Some(221));
+
+    // Scroll to the pinned row so the `after` slice (starting at 221) mounts in viewport.
+    rt.update(|_, tx| {
+        tx.scroll_center("row-key-220");
+    });
+    rt.frame(0.0);
+    rt.frame(0.05);
+
+    let tree_scrolled: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+    let after_group_scrolled =
+        find_a11y(&tree_scrolled, "shift-listbox-after").expect("after slice container");
+    assert_eq!(after_group_scrolled["setSize"].as_u64(), Some(300));
+    let after221 = find_a11y(&tree_scrolled, "row-key-221")
+        .expect("after slice first row (221) must be mounted near pinned row 220");
+    assert_eq!(
+        after221["position"].as_u64(),
+        Some(222),
+        "after slice must preserve global position 222 instead of resetting to 1"
+    );
+
+    // 2. Shift 300 -> 301 rows and move pin 220 -> 221 while keeping producer `version` constant (42)!
+    //    Notice `after.len` stays 79 (300 - 220 - 1 == 301 - 221 - 1 == 79), so `after`'s
+    //    `virtual_rows_version` MUST include `start` (221 -> 222) to avoid reusing stale key `row-key-221`.
+    rt.update(|s, tx| {
+        s.count = 301;
+        s.pinned = 221;
+        s.scroll_to_key = Some("row-key-221".to_string());
+        tx.scroll_center("row-key-221");
+    });
+    rt.frame(0.0);
+    rt.frame(0.05);
+
+    let els_after = rt.elements();
+    let count_key_221 = els_after
+        .iter()
+        .filter(|e| !e.exiting && e.key.as_deref() == Some("row-key-221"))
+        .count();
+    assert_eq!(
+        count_key_221, 1,
+        "row-key-221 must appear exactly once (as pinned row, not duplicated in stale after slice)"
+    );
+    assert!(
+        els_after
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("row-key-222")),
+        "after slice must advance to start=222 and mount row-key-222"
+    );
+
+    let tree_shifted: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+    let list_shifted = find_a11y(&tree_shifted, "shift-listbox-rows").expect("listbox container");
+    assert_eq!(list_shifted["setSize"].as_u64(), Some(301));
+    let before_shifted =
+        find_a11y(&tree_shifted, "shift-listbox-before").expect("before slice container");
+    assert_eq!(before_shifted["setSize"].as_u64(), Some(301));
+    let after_shifted =
+        find_a11y(&tree_shifted, "shift-listbox-after").expect("after slice container");
+    assert_eq!(after_shifted["setSize"].as_u64(), Some(301));
+
+    let pin221 = find_a11y(&tree_shifted, "row-key-221").expect("new pinned row 221");
+    assert_eq!(pin221["position"].as_u64(), Some(222));
+
+    let after222 = find_a11y(&tree_shifted, "row-key-222").expect("shifted after row 222");
+    assert_eq!(
+        after222["position"].as_u64(),
+        Some(223),
+        "shifted after slice first row must have global position 223 of 301"
+    );
+
+    // Scroll back to top and check before slice global positions against 301.
+    rt.update(|_, tx| {
+        tx.scroll_to("shift-listbox", 0.0, 0.0);
+    });
+    rt.frame(0.0);
+    rt.frame(0.05);
+    let tree_top: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+    let top_before = find_a11y(&tree_top, "shift-listbox-before").expect("before slice at top");
+    assert_eq!(top_before["setSize"].as_u64(), Some(301));
+    let top0 = find_a11y(&tree_top, "row-key-0").expect("before row 0 at top");
+    assert_eq!(top0["position"].as_u64(), Some(1));
+}
+
+#[test]
+fn modal_and_workspace_shells_honor_explicit_focus_return() {
+    #[derive(Default)]
+    struct ShellState {
+        modal_open: bool,
+        workspace_open: bool,
+    }
+
+    fn view(s: &ShellState, cx: &mut Cx<ShellState>) -> El {
+        let resolved =
+            resolve_theme(&ThemeSpec::pocket_dark().with_motion(MotionPref::Reduced, true));
+        let ds = Ds::from_resolved(&resolved);
+        cx.reduced_motion(true);
+
+        let mut root = col()
+            .key("shell-root")
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .gap(8.0)
+            .fill(ds.tokens.surface.pane)
+            .child(Button::new("return-modal", "Modal Return").build(ds, |_: &mut ShellState| {}))
+            .child(
+                Button::new("return-workspace", "Workspace Return")
+                    .build(ds, |_: &mut ShellState| {}),
+            );
+
+        if s.modal_open {
+            let body = col()
+                .w_full()
+                .padding(16.0)
+                .gap(8.0)
+                .child(sheet_header(
+                    "msh",
+                    Some(IconId::Settings),
+                    "Modal",
+                    None,
+                    ds,
+                    |st: &mut ShellState| st.modal_open = false,
+                ))
+                .child(
+                    Button::new("msh-ok", "OK").build(ds, |st: &mut ShellState| {
+                        st.modal_open = false;
+                    }),
+                );
+            root = root.child(
+                ModalShell::new("msh", "Modal")
+                    .focus_return("return-modal")
+                    .build(ds, body, |st: &mut ShellState| st.modal_open = false),
+            );
+        }
+
+        if s.workspace_open {
+            let body = col()
+                .w_full()
+                .padding(16.0)
+                .gap(8.0)
+                .child(sheet_header(
+                    "wsh",
+                    Some(IconId::Settings),
+                    "Workspace",
+                    None,
+                    ds,
+                    |st: &mut ShellState| st.workspace_open = false,
+                ))
+                .child(
+                    Button::new("wsh-ok", "Close").build(ds, |st: &mut ShellState| {
+                        st.workspace_open = false;
+                    }),
+                );
+            root = root.child(
+                WorkspaceShell::new("wsh", "Workspace", (960.0, 640.0))
+                    .focus_return("return-workspace")
+                    .build(ds, body, |st: &mut ShellState| st.workspace_open = false),
+            );
+        }
+
+        root
+    }
+
+    let mut rt = Runtime::new(
+        ShellState {
+            modal_open: true,
+            workspace_open: false,
+        },
+        view,
+        (960.0, 640.0),
+        Env::new(true, 1.0),
+    );
+    rt.set_tab_visits_controls(true);
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.0);
+
+    // Modal opened with no prior focused element: Escape dismisses and lands on explicit focus_return.
+    send_key(&mut rt, Key::Escape);
+    assert!(!rt.state.modal_open);
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some("return-modal"),
+        "ModalShell::focus_return must restore focus to explicit fallback key"
+    );
+
+    // Clear focus, open WorkspaceShell, then dismiss via Escape -> lands on return-workspace.
+    rt.update(|s, tx| {
+        tx.blur();
+        s.workspace_open = true;
+    });
+    rt.frame(0.0);
+    send_key(&mut rt, Key::Escape);
+    assert!(!rt.state.workspace_open);
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some("return-workspace"),
+        "WorkspaceShell::focus_return must restore focus to explicit fallback key"
+    );
+}
+
+#[test]
+fn virtual_list_scroll_thumb_paints_active_blend_space_token() {
+    use pp_design::scroll_bar_thumb_for_blend;
+
+    struct ScrollThumbState {
+        spec: ThemeSpec,
+        use_panel_backdrop: bool,
+    }
+
+    fn view(s: &ScrollThumbState, _: &mut Cx<ScrollThumbState>) -> El {
+        let resolved = resolve_theme(&s.spec);
+        let ds = Ds::from_resolved(&resolved);
+        let t = ds.tokens;
+
+        let mut list = VirtualList::new("blend-scroll-list", "Scroll list", 80, 28.0)
+            .height(160.0)
+            .scrollbar(true);
+        if s.use_panel_backdrop {
+            list = list.scroll_backdrop(t.surface.panel);
+        }
+
+        let font = ds.ty.ui;
+        let body_ink = t.ink.body;
+        let built = list.build(
+            ds,
+            |_: &ScrollThumbState, i| Cow::Owned(format!("item-{i}")),
+            move |_: &ScrollThumbState, i| {
+                row()
+                    .w_full()
+                    .h(28.0)
+                    .px(8.0)
+                    .items_center()
+                    .child(text(format!("Row {i}")).font(font).color(body_ink))
+            },
+        );
+
+        col()
+            .w_full()
+            .h_full()
+            .fill(if s.use_panel_backdrop {
+                t.surface.panel
+            } else {
+                t.surface.pane
+            })
+            .child(built)
+    }
+
+    for (name, spec) in [
+        ("pocket-dark", ThemeSpec::pocket_dark()),
+        ("pocket-light", ThemeSpec::pocket_light()),
+        ("lantern", ThemeSpec::lantern()),
+    ] {
+        let t = resolve_theme(&spec).tokens;
+        for (blends_srgb, use_panel_backdrop) in [(true, false), (false, false), (false, true)] {
+            let backdrop = if use_panel_backdrop {
+                t.surface.panel
+            } else {
+                t.surface.pane
+            };
+            let expected_thumb = scroll_bar_thumb_for_blend(&t, backdrop, blends_srgb);
+
+            let mut rt = Runtime::new(
+                ScrollThumbState {
+                    spec: spec.clone(),
+                    use_panel_backdrop,
+                },
+                view,
+                (320.0, 180.0),
+                Env::new(true, 1.0),
+            );
+            rt.set_srgb_blend(blends_srgb);
+            rt.frame(0.0);
+            rt.frame(0.1);
+
+            let els = rt.elements();
+            let thumbs: Vec<_> = els
+                .iter()
+                .filter(|e| {
+                    let fill = e.effective_fill.unwrap_or(e.fill);
+                    e.rect[2] >= 3.5
+                        && e.rect[2] <= 5.0
+                        && e.rect[3] >= 12.0
+                        && fill == expected_thumb
+                })
+                .collect();
+
+            assert!(
+                !thumbs.is_empty(),
+                "{name} (srgb={blends_srgb}, panel={use_panel_backdrop}): expected visible scroll thumb with active blend-space color {expected_thumb:?}"
+            );
+        }
+    }
 }

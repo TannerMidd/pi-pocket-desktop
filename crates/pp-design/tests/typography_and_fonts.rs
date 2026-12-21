@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use pp_design::tokens::{Density, SpacingScale, ThemeLook};
+use pp_design::tokens::{Density, SpacingScale, ThemeLook, ThemeSpec, resolve_theme};
 use pp_design::typography::{
     CODE_SCALE, CORE_FONT_ASSETS, CodeLigaturesPref, DEFAULT_FAMILIES, DEFAULT_MONO_STACK,
     DEFAULT_SANS_STACK, DEFAULT_TEXT_SIZE, FontConfig, MAX_TEXT_SIZE, MIN_TEXT_SIZE, MONO_PRIMARY,
@@ -10,6 +10,7 @@ use pp_design::typography::{
     all_font_bytes, build_family_stack, conversation_text_size, core_font_bytes,
     map_web_font_alias,
 };
+use rune::{Cx, El, Env, Family, RendererKind, Runtime, col, el, row, text};
 
 #[test]
 fn bundled_fonts_have_valid_woff2_headers_and_license_files() {
@@ -291,4 +292,202 @@ fn type_scale_and_conversation_quantization_match_web_contract() {
     assert!((code_pocket.size - 15.0 * POCKET_CODE_SCALE).abs() < 0.001);
     assert!((code_lantern.size - 15.0 * CODE_SCALE).abs() < 0.001);
     assert!(code_pocket.size > code_lantern.size);
+}
+
+#[test]
+fn sidebar_status_role_exact_metrics_and_working_fits_220pt_sidebar() {
+    let ty = TypeScale::chrome();
+    let status = ty.status;
+    assert_eq!(status, TypeScale::sidebar_status());
+    assert_eq!(status.size, 11.5);
+    assert_eq!(status.line_height, 14.0);
+    assert_eq!(status.weight, 500.0);
+    assert_eq!(status.family, Family::Sans);
+    assert!(!status.italic);
+
+    // Existing TypeScale roles remain untouched.
+    assert_eq!(
+        (ty.title.size, ty.title.weight, ty.title.line_height),
+        (17.0, 600.0, 24.0)
+    );
+    assert_eq!(
+        (ty.section.size, ty.section.weight, ty.section.line_height),
+        (14.0, 600.0, 20.0)
+    );
+    assert_eq!(
+        (ty.ui.size, ty.ui.weight, ty.ui.line_height),
+        (13.0, 440.0, 20.0)
+    );
+    assert_eq!(
+        (
+            ty.ui_medium.size,
+            ty.ui_medium.weight,
+            ty.ui_medium.line_height
+        ),
+        (13.0, 530.0, 20.0)
+    );
+    assert_eq!(
+        (
+            ty.ui_compact.size,
+            ty.ui_compact.weight,
+            ty.ui_compact.line_height
+        ),
+        (13.0, 440.0, 16.0)
+    );
+    assert_eq!(
+        (ty.small.size, ty.small.weight, ty.small.line_height),
+        (12.0, 440.0, 16.0)
+    );
+    assert_eq!(
+        (
+            ty.small_medium.size,
+            ty.small_medium.weight,
+            ty.small_medium.line_height
+        ),
+        (12.0, 520.0, 16.0)
+    );
+    assert_eq!(
+        (
+            ty.metadata.size,
+            ty.metadata.weight,
+            ty.metadata.line_height,
+            ty.metadata.family
+        ),
+        (11.5, 440.0, 15.0, Family::Mono)
+    );
+    assert_eq!(
+        (
+            ty.keycap.size,
+            ty.keycap.weight,
+            ty.keycap.line_height,
+            ty.keycap.family
+        ),
+        (11.0, 520.0, 14.0, Family::Mono)
+    );
+    assert_eq!(
+        (ty.badge.size, ty.badge.weight, ty.badge.line_height),
+        (10.0, 600.0, 12.0)
+    );
+    assert_eq!(
+        (ty.display.size, ty.display.weight, ty.display.line_height),
+        (48.0, 500.0, 54.0)
+    );
+    assert_eq!(
+        (
+            ty.display_compact.size,
+            ty.display_compact.weight,
+            ty.display_compact.line_height
+        ),
+        (35.0, 500.0, 40.0)
+    );
+
+    // Verify "Working" in TypeScale::sidebar_status() fits inside a 220 pt sidebar row alongside
+    // the 48 pt minimum title width, 5 pt title gap, 16 pt status mark, 8 pt list/card insets, and
+    // 24 pt trailing action target (desktop CB-01 budget: 99.19 pt line room -> 46.19 pt for status).
+    struct SidebarProbe;
+    fn view(_: &SidebarProbe, _: &mut Cx<SidebarProbe>) -> El {
+        let resolved = resolve_theme(&ThemeSpec::pocket_dark());
+        let t = resolved.tokens;
+        let ty = TypeScale::chrome();
+        let k = &resolved.kit;
+
+        // Sidebar width 220 pt: list padding 8 pt/side -> list_w = 204 pt.
+        // Card padding 8 pt/side (14 pt net with mark inset), 16 pt mark, 7 pt gaps, 24 pt right hit.
+        let title_row = row()
+            .key("sidebar-row-title-line")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(5.0)
+            .child(
+                text("Long session title that truncates cleanly")
+                    .key("sidebar-row-title")
+                    .font(k.text(ty.ui_medium))
+                    .color(t.ink.text)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(48.0)
+                    .truncate(),
+            )
+            .child(
+                text("Working")
+                    .key("sidebar-row-status")
+                    .font(k.text(TypeScale::sidebar_status()))
+                    .color(t.ink.muted),
+            );
+
+        let compare_small = text("Working")
+            .key("sidebar-row-status-small-medium")
+            .font(k.text(ty.small_medium))
+            .color(t.ink.muted);
+
+        col()
+            .key("sidebar-root")
+            .w(220.0)
+            .h(96.0)
+            .px(8.0)
+            .py(6.0)
+            .gap(6.0)
+            .fill(t.surface.panel)
+            .child(
+                row()
+                    .key("sidebar-card")
+                    .w_full()
+                    .px(7.0)
+                    .py(6.0)
+                    .gap(7.0)
+                    .items_center()
+                    .child(el().size(16.0, 16.0))
+                    .child(col().grow(1.0).shrink().min_w(0.0).child(title_row))
+                    .child(el().size(24.0, 24.0)),
+            )
+            .child(row().child(compare_small))
+    }
+
+    let mut rt = Runtime::new(SidebarProbe, view, (220.0, 96.0), Env::new(true, 1.0));
+    rt.set_renderer_kind(RendererKind::Cpu);
+    for bytes in core_font_bytes() {
+        rt.add_static_font(bytes);
+    }
+    rt.set_font_families(DEFAULT_SANS_STACK, DEFAULT_MONO_STACK);
+    rt.frame(0.0);
+
+    let els = rt.elements();
+    let find = |k: &str| {
+        els.iter()
+            .find(|e| e.key.as_deref() == Some(k))
+            .unwrap_or_else(|| panic!("missing element {k}"))
+    };
+    let status_el = find("sidebar-row-status");
+    let title_el = find("sidebar-row-title");
+    let line_el = find("sidebar-row-title-line");
+    let small_medium_el = find("sidebar-row-status-small-medium");
+
+    assert!(
+        status_el.rect[2] > 20.0 && status_el.rect[2] <= 46.19,
+        "expected 'Working' at 11.5pt sans w500 to fit within 46.19pt CB-01 budget, got w={:.2}",
+        status_el.rect[2]
+    );
+    assert!(
+        status_el.rect[2] < small_medium_el.rect[2],
+        "11.5pt status ({:.2}pt) must be narrower than 12pt small_medium ({:.2}pt)",
+        status_el.rect[2],
+        small_medium_el.rect[2]
+    );
+    assert!(
+        title_el.rect[2] >= 48.0 - 0.5,
+        "title must preserve >= 48pt minimum width beside 'Working' at 220pt sidebar, got {:.2}",
+        title_el.rect[2]
+    );
+    assert!(
+        status_el.rect[0] + status_el.rect[2] <= line_el.rect[0] + line_el.rect[2] + 0.5,
+        "status label must not overflow title line: status={:?}, line={:?}",
+        status_el.rect,
+        line_el.rect
+    );
+    assert!(
+        status_el.rect[0] + status_el.rect[2] <= 220.0 + 0.5,
+        "status label must not overflow 220pt sidebar: {:?}",
+        status_el.rect
+    );
 }

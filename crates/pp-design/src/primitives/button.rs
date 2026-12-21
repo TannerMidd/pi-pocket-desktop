@@ -11,7 +11,10 @@ use crate::a11y::{
     focus_ring_inset,
 };
 use crate::icons::IconId;
-use crate::tokens::{DesignTokens, composite_over};
+use crate::tokens::{
+    DesignTokens, WCAG_AA_TEXT, composite_over, contrast_over, ensure_contrast,
+    ensure_contrast_on_all, relative_luminance,
+};
 
 use super::{Availability, ControlSize, Ds};
 
@@ -23,7 +26,8 @@ pub enum ButtonVariant {
     Secondary,
     Ghost,
     Danger,
-    /// Low-emphasis destructive surface (`status.err_soft` fill, `status.err` ink and hairline).
+    /// Low-emphasis destructive surface (`status.err_soft` fill, AA-calibrated danger ink,
+    /// and `status.err_line` hairline).
     DangerSoft,
 }
 
@@ -76,14 +80,40 @@ fn button_colors(variant: ButtonVariant, ds: Ds<'_>) -> ButtonColors {
             border: Color::TRANSPARENT,
             top_lip: None,
         },
-        ButtonVariant::DangerSoft => ButtonColors {
-            fill: composite_over(t.status.err_soft, pane),
-            hover: composite_over(t.status.err.alpha(0.22), pane),
-            press: composite_over(t.status.err.alpha(0.32), pane),
-            ink: t.status.err,
-            border: composite_over(t.status.err_line, pane),
-            top_lip: None,
-        },
+        ButtonVariant::DangerSoft => {
+            let fill = composite_over(t.status.err_soft, pane);
+            let mut hover = composite_over(t.status.err.alpha(0.22), pane);
+            let mut press = composite_over(t.status.err.alpha(0.32), pane);
+            let mut ink = ensure_contrast_on_all(
+                t.status.err,
+                &[fill, hover, press],
+                WCAG_AA_TEXT,
+                t.is_light,
+            );
+            let passes_all = |fg: Color, f: Color, h: Color, p: Color| {
+                contrast_over(fg, f) >= WCAG_AA_TEXT
+                    && contrast_over(fg, h) >= WCAG_AA_TEXT
+                    && contrast_over(fg, p) >= WCAG_AA_TEXT
+            };
+            if !passes_all(ink, fill, hover, press) {
+                ink = ensure_contrast(t.status.err, fill, WCAG_AA_TEXT, t.is_light);
+                let fill_is_darker = relative_luminance(fill) < relative_luminance(ink);
+                if contrast_over(ink, hover) < WCAG_AA_TEXT {
+                    hover = ensure_contrast(hover, ink, WCAG_AA_TEXT, fill_is_darker);
+                }
+                if contrast_over(ink, press) < WCAG_AA_TEXT {
+                    press = ensure_contrast(press, ink, WCAG_AA_TEXT, fill_is_darker);
+                }
+            }
+            ButtonColors {
+                fill,
+                hover,
+                press,
+                ink,
+                border: composite_over(t.status.err_line, pane),
+                top_lip: None,
+            }
+        }
     }
 }
 
@@ -985,5 +1015,181 @@ impl SegmentedControl {
         }
 
         track
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::motion::MotionPref;
+    use crate::tokens::{
+        AccentHue, Density, PaletteSpec, ThemeLook, ThemeMode, ThemeSpec, resolve_theme,
+    };
+
+    fn assert_danger_soft_aa(name: &str, spec: ThemeSpec) -> (f32, f32, f32) {
+        let resolved = resolve_theme(&spec);
+        let ds = Ds::from_resolved(&resolved);
+        let colors = button_colors(ButtonVariant::DangerSoft, ds);
+        let t = ds.tokens;
+
+        let rest_cr = contrast_over(colors.ink, colors.fill);
+        let hover_cr = contrast_over(colors.ink, colors.hover);
+        let press_cr = contrast_over(colors.ink, colors.press);
+
+        for (state, fill, cr) in [
+            ("rest", colors.fill, rest_cr),
+            ("hover", colors.hover, hover_cr),
+            ("press", colors.press, press_cr),
+        ] {
+            assert!(
+                cr >= WCAG_AA_TEXT,
+                "{name}: DangerSoft {state} contrast {cr:.3} < {WCAG_AA_TEXT} (ink={:?}, fill={:?})",
+                colors.ink,
+                fill
+            );
+            // Also verify after compositing over every content surface (pane, card, sheet).
+            for (surface_name, surface) in [
+                ("pane", t.surface.pane),
+                ("card", t.surface.card),
+                ("sheet", t.surface.sheet),
+            ] {
+                let eff_fill = composite_over(fill, surface);
+                let eff_cr = contrast_over(colors.ink, eff_fill);
+                assert!(
+                    eff_cr >= WCAG_AA_TEXT,
+                    "{name}: DangerSoft {state} over {surface_name} contrast {eff_cr:.3} < {WCAG_AA_TEXT}"
+                );
+            }
+        }
+        (rest_cr, hover_cr, press_cr)
+    }
+
+    #[test]
+    fn danger_soft_meets_wcag_aa_across_looks_palettes_and_custom_red() {
+        let pocket_dark = assert_danger_soft_aa("pocket-dark", ThemeSpec::pocket_dark());
+        let pocket_light = assert_danger_soft_aa("pocket-light", ThemeSpec::pocket_light());
+        let lantern = assert_danger_soft_aa("lantern", ThemeSpec::lantern());
+        println!(
+            "DangerSoft contrast: pocket-dark=({:.2}, {:.2}, {:.2}), pocket-light=({:.2}, {:.2}, {:.2}), lantern=({:.2}, {:.2}, {:.2})",
+            pocket_dark.0,
+            pocket_dark.1,
+            pocket_dark.2,
+            pocket_light.0,
+            pocket_light.1,
+            pocket_light.2,
+            lantern.0,
+            lantern.1,
+            lantern.2
+        );
+        assert!(
+            pocket_dark.0 >= WCAG_AA_TEXT
+                && pocket_dark.1 >= WCAG_AA_TEXT
+                && pocket_dark.2 >= WCAG_AA_TEXT
+        );
+        assert!(
+            pocket_light.0 >= WCAG_AA_TEXT
+                && pocket_light.1 >= WCAG_AA_TEXT
+                && pocket_light.2 >= WCAG_AA_TEXT
+        );
+        assert!(
+            lantern.0 >= WCAG_AA_TEXT && lantern.1 >= WCAG_AA_TEXT && lantern.2 >= WCAG_AA_TEXT
+        );
+
+        // Regression: custom `--o-red #d2766b` previously failed at 4.24:1 on rest.
+        for (label, mut base_spec) in [
+            ("pocket-dark--o-red-d2766b", ThemeSpec::pocket_dark()),
+            ("pocket-light--o-red-d2766b", ThemeSpec::pocket_light()),
+            ("lantern-dark--o-red-d2766b", ThemeSpec::lantern()),
+            (
+                "lantern-light--o-red-d2766b",
+                ThemeSpec {
+                    palette: PaletteSpec::pocket_neutral_light(),
+                    look: ThemeLook::Lantern,
+                    mode: ThemeMode::Light,
+                    system_is_light: true,
+                    ..ThemeSpec::lantern()
+                },
+            ),
+        ] {
+            base_spec.palette.apply_css_tokens([("--o-red", "#d2766b")]);
+            let cr = assert_danger_soft_aa(label, base_spec);
+            println!(
+                "DangerSoft contrast: {label}=({:.2}, {:.2}, {:.2})",
+                cr.0, cr.1, cr.2
+            );
+        }
+
+        // All built-in palettes across both looks.
+        let builtins = [
+            ("pocket-neutral", PaletteSpec::pocket_neutral()),
+            ("pocket-neutral-light", PaletteSpec::pocket_neutral_light()),
+            ("tokyo-night", PaletteSpec::tokyo_night()),
+            ("lantern", PaletteSpec::lantern()),
+            ("catppuccin", PaletteSpec::catppuccin()),
+            ("catppuccin-latte", PaletteSpec::catppuccin_latte()),
+            ("gruvbox", PaletteSpec::gruvbox()),
+            ("nord", PaletteSpec::nord()),
+            ("flexoki-light", PaletteSpec::flexoki_light()),
+            ("rose-pine", PaletteSpec::rose_pine()),
+            ("vantablack", PaletteSpec::vantablack()),
+            ("white", PaletteSpec::white()),
+        ];
+        for (name, palette) in builtins {
+            for &look in ThemeLook::ALL {
+                let spec = ThemeSpec {
+                    palette,
+                    look,
+                    mode: if palette.is_light {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    },
+                    system_is_light: palette.is_light,
+                    density: Density::Comfortable,
+                    motion_pref: MotionPref::Auto,
+                    system_reduced_motion: false,
+                    tiled: true,
+                    stamp: name.to_string(),
+                };
+                assert_danger_soft_aa(&format!("{name}/{look:?}"), spec);
+            }
+        }
+
+        // Adversarial mid-luminance panes where naive hover/press tints straddle the crossover.
+        for (label, bg, is_light) in [
+            ("midgrey-555555", 0x555555, false),
+            ("midgrey-777777", 0x777777, false),
+            ("midgrey-808080-light", 0x808080, true),
+        ] {
+            let mut palette = if is_light {
+                PaletteSpec::pocket_neutral_light()
+            } else {
+                PaletteSpec::lantern()
+            };
+            palette.bg = bg;
+            palette.bg_dark = bg;
+            palette.bg_darker = bg;
+            palette.bg_light = bg;
+            palette.red = 0xd2766b;
+            palette.accent_hue = AccentHue::Palette;
+            for &look in ThemeLook::ALL {
+                let spec = ThemeSpec {
+                    palette,
+                    look,
+                    mode: if is_light {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    },
+                    system_is_light: is_light,
+                    density: Density::Comfortable,
+                    motion_pref: MotionPref::Auto,
+                    system_reduced_motion: false,
+                    tiled: true,
+                    stamp: label.to_string(),
+                };
+                assert_danger_soft_aa(&format!("{label}/{look:?}"), spec);
+            }
+        }
     }
 }

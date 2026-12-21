@@ -654,3 +654,103 @@ fn thread_safe_parallel_theme_resolution_has_no_shared_mutable_state() {
         }
     }
 }
+
+#[test]
+fn scroll_bar_thumb_uses_rune_active_blend_space_across_looks() {
+    use pp_design::{
+        scroll_bar_style, scroll_bar_style_on, scroll_bar_thumb, scroll_bar_thumb_for_blend,
+        scroll_bar_thumb_on,
+    };
+    use rune_kit::ScrollBarStyle;
+
+    for (name, spec) in [
+        ("pocket-dark", ThemeSpec::pocket_dark()),
+        ("pocket-light", ThemeSpec::pocket_light()),
+        ("lantern", ThemeSpec::lantern()),
+    ] {
+        let t = resolve_tokens(&spec);
+        assert!(
+            t.border.hair_2.a > 0.0 && t.border.hair_2.a < 0.99,
+            "{name}: border.hair_2 must remain a translucent hairline token (a={})",
+            t.border.hair_2.a
+        );
+
+        let flattened_pane = composite_over(t.border.hair_2, t.surface.pane);
+        assert!(
+            (flattened_pane.a - 1.0).abs() < 1e-4,
+            "{name}: composite_over produces opaque color"
+        );
+
+        // sRGB blending: Rune keeps authored translucent sRGB hairline untouched.
+        rune::theme::with_blend(true, || {
+            let thumb = scroll_bar_thumb(&t);
+            assert_eq!(thumb, t.border.hair_2, "{name}: sRGB thumb must be hair_2");
+            assert_eq!(
+                thumb,
+                scroll_bar_thumb_for_blend(&t, t.surface.pane, true),
+                "{name}: pure sRGB helper must match active blend helper"
+            );
+            assert_eq!(
+                scroll_bar_thumb_on(&t, t.surface.panel),
+                t.border.hair_2,
+                "{name}: sRGB panel thumb must stay translucent hair_2"
+            );
+            assert_ne!(
+                thumb, flattened_pane,
+                "{name}: scroll thumb must not pre-flatten to opaque composite_over"
+            );
+            let expected_style = ScrollBarStyle::native(t.border.hair_2, t.ink.muted)
+                .webkit_parts(8.0, 2.0, 4.0)
+                .inside()
+                .always_visible();
+            assert_eq!(scroll_bar_style(&t), expected_style);
+        });
+
+        // Linear-light blending: Rune re-solves alpha for the backdrop via srgb_equivalent.
+        rune::theme::with_blend(false, || {
+            let expected_pane = rune::theme::srgb_equivalent(t.border.hair_2, t.surface.pane);
+            let expected_panel = rune::theme::srgb_equivalent(t.border.hair_2, t.surface.panel);
+
+            let thumb = scroll_bar_thumb(&t);
+            assert_eq!(
+                thumb, expected_pane,
+                "{name}: linear thumb must match srgb_equivalent"
+            );
+            assert_eq!(
+                thumb,
+                scroll_bar_thumb_for_blend(&t, t.surface.pane, false),
+                "{name}: pure linear helper must match active blend helper"
+            );
+            assert!(
+                thumb.a < 0.99,
+                "{name}: linear-compensated thumb must remain translucent (a={})",
+                thumb.a
+            );
+            assert!(
+                (thumb.a - t.border.hair_2.a).abs() > 1e-4,
+                "{name}: linear-light blend must compensate alpha relative to sRGB hair_2 (linear={}, srgb={})",
+                thumb.a,
+                t.border.hair_2.a
+            );
+            assert_eq!(
+                scroll_bar_style(&t),
+                ScrollBarStyle::native(expected_pane, t.ink.muted)
+                    .webkit_parts(8.0, 2.0, 4.0)
+                    .inside()
+                    .always_visible()
+            );
+            assert_eq!(
+                scroll_bar_thumb_on(&t, t.surface.panel),
+                expected_panel,
+                "{name}: panel backdrop linear thumb must match srgb_equivalent(hair_2, panel)"
+            );
+            assert_eq!(
+                scroll_bar_style_on(&t, t.surface.panel),
+                ScrollBarStyle::native(expected_panel, t.ink.muted)
+                    .webkit_parts(8.0, 2.0, 4.0)
+                    .inside()
+                    .always_visible()
+            );
+        });
+    }
+}
