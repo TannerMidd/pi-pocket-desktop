@@ -19,8 +19,8 @@ use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
-use crate::ui::{icons, motion};
+use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_toggle;
 
 pub use self::agy_defaults::render_agy_defaults_sheet;
 use self::discover::render_discover_tab;
@@ -177,19 +177,9 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         },
     );
 
-    let close_btn = sheet_button(
-        row()
-            .key("ext-modal-close")
-            .size(36.0, 36.0)
-            .center()
-            .radius(t.r_control)
-            .motion(motion::control())
-            .hover_fill(k.c.hover)
-            .press_fill(k.c.pressed)
-            .help("Close")
-            .child(icons::svg(&icons::CLOSE, 16.0, t.muted).a11y_hidden()),
+    let close_btn = crate::ui::modal::close_button(
+        "ext-modal-close",
         "Close Extensions & Gallery",
-        false,
         k,
         |st: &mut DesktopState| {
             st.app.active_modal = None;
@@ -207,12 +197,13 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         .border(1.0, t.brand.alpha(0.28))
         .child(icons::svg(&icons::SPARKLE, 16.0, t.brand));
 
+    let space = k.ext::<pp_design::DesignTokens>().space;
     row()
         .key("ext-modal-header")
         .w_full()
-        .px(28.0)
-        .py(16.0)
-        .gap(12.0)
+        .px(space.sx(28.0))
+        .py(space.sy_floor(16.0, 8.0))
+        .gap(space.sx(12.0))
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(icon_badge)

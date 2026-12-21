@@ -83,9 +83,9 @@ const COMPACT_STRIP_GAP: f32 = 1.0;
 const STRIP_FIT_MARGIN: f32 = 12.0;
 const HEADER_PAD_X: f32 = 6.0;
 const HEADER_GAP: f32 = 3.0;
-const CLOSE_SIZE: f32 = 24.0;
+const CLOSE_SIZE: f32 = pp_design::MIN_HIT_TARGET;
 /// The smallest side of a tab: the 24 pt hit area of AY-06.
-const TAB_MIN: f32 = 24.0;
+const TAB_MIN: f32 = pp_design::MIN_HIT_TARGET;
 const TABS_STRIP: &str = "inspector-tabs-strip";
 
 /// Progressive density of the inspector header tab strip (L-026, CP-01).
@@ -294,26 +294,19 @@ pub(super) fn render_inspector_header(
             .child(underline.a11y_hidden())
     };
 
-    let close_btn = sheet_button(
-        row()
-            .key("insp-close")
-            .size(CLOSE_SIZE, CLOSE_SIZE)
-            .center()
-            .radius(t.r_control)
-            .hover_fill(k.c.hover)
-            .help("Close inspector")
-            .child(icons::svg(&icons::CLOSE, 13.0, t.muted).a11y_hidden()),
-        "Close inspector",
-        false,
-        k,
-        |st: &mut DesktopState| {
-            // The common close path ends what the tab subscribed to (PiP, subagents, browser).
-            let open = st.app.inspector;
-            if open != InspectorTab::None {
-                st.open_inspector(open);
-            }
-        },
-    );
+    let tokens = k.ext::<pp_design::DesignTokens>();
+    let close_btn =
+        pp_design::IconButton::new("insp-close", pp_design::IconId::Close, "Close inspector")
+            .tooltip("Close inspector")
+            .size(pp_design::ControlSize::Sm)
+            .build(pp_design::Ds::new(k, &tokens), |st: &mut DesktopState| {
+                // The common close path ends what the tab subscribed to (PiP, subagents, browser).
+                let open = st.app.inspector;
+                if open != InspectorTab::None {
+                    st.open_inspector(open);
+                }
+            })
+            .size(CLOSE_SIZE, CLOSE_SIZE);
 
     let strip_gap = if layout == HeaderLayout::AllIcons {
         COMPACT_STRIP_GAP

@@ -1,4 +1,4 @@
-use rune::{El, Icon, col, el, row, text};
+use rune::{El, Icon, col, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
@@ -323,21 +323,7 @@ pub(super) fn slot_switch(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = row()
-        .w(36.0)
-        .h(20.0)
-        .px(2.0)
-        .items_center()
-        .justify_start()
-        .radius(t.r_pill)
-        .fill(if on { t.brand_fill } else { t.well })
-        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(if on { el().grow(1.0) } else { el() })
-        .child(el().size(14.0, 14.0).radius(t.r_pill).fill(if on {
-            t.brand_fill_ink
-        } else {
-            t.muted
-        }));
+    let track = crate::ui::controls::switch_track(on, true, t);
 
     let hit = row()
         .key(key)

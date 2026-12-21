@@ -9,7 +9,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
-use crate::ui::sheets_settings::widgets::{kit_focus_ring_inset, sheet_button, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring_inset, sheet_toggle};
 
 pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
     let mut rows = Vec::new();
@@ -449,15 +449,8 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
         }
 
         rows.push(
-            row()
-                .key("appearance-quote-style")
-                .w_full()
-                .min_w(0.0)
-                .px(16.0)
-                .py(10.0)
-                .items_center()
+            crate::ui::sheets_settings::widgets::setting_line("appearance-quote-style", k, 10.0)
                 .justify_between()
-                .gap(12.0)
                 .child(
                     col()
                         .grow(1.0)
@@ -512,15 +505,7 @@ fn keyed_toggle_setting_row(
 ) -> El {
     let track = crate::ui::controls::switch_track(on, true, t);
 
-    let mut content = row()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
-        .min_h(56.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(12.0)
-        .items_center()
+    let mut content = crate::ui::sheets_settings::widgets::setting_line(key, k, 10.0)
         .fill(Color::TRANSPARENT)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(
@@ -624,17 +609,9 @@ fn keyed_segmented_setting_row<'a>(
         label_col = label_col.child(text(detail).font(k.ty.ui).color(t.muted).flow());
     }
 
-    row()
-        .key(row_key)
-        .w_full()
-        .min_w(0.0)
-        .min_h(56.0)
-        .px(16.0)
-        .py(10.0)
+    crate::ui::sheets_settings::widgets::setting_line(row_key, k, 10.0)
         .flex_wrap()
-        .items_center()
         .justify_between()
-        .gap(12.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(label_col)
         .child(group)
@@ -804,22 +781,14 @@ fn appearance_small_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
+    crate::ui::controls::Action::secondary(label)
         .key(key)
+        .build(k, t, on_press)
         .min_w(min_w)
         .min_h(36.0)
         .px(10.0)
         .py(4.0)
-        .center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .motion(crate::ui::motion::control())
         .help(description)
-        .child(text(label).font(k.ty.ui_medium).color(t.text));
-    sheet_button(body, label, false, k, on_press)
 }
 
 #[cfg(test)]

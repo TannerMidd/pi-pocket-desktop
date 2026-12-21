@@ -154,13 +154,14 @@ pub(crate) fn section_card(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let design = k.ext::<pp_design::DesignTokens>();
     col()
         .w_full()
         .min_w(0.0)
-        .px(13.0)
-        .py(18.0)
-        .gap(16.0)
-        .radius(10.0)
+        .px(design.space.sx(13.0))
+        .py(design.space.sy_floor(18.0, 10.0))
+        .gap(design.space.sy_floor(16.0, 8.0))
+        .radius(design.radius.card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -297,16 +298,16 @@ pub(crate) fn toggle_row(
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let track = crate::ui::controls::switch_track(on, false, t);
-
+    let design = k.ext::<pp_design::DesignTokens>();
     let body = row()
         .key(key.into())
         .w_full()
-        .px(14.0)
-        .py(12.0)
+        .px(design.space.sx(14.0))
+        .py(design.space.sy_floor(12.0, 6.0))
         .press_fill(k.c.pressed)
-        .gap(12.0)
+        .gap(design.space.sx(12.0))
         .items_center()
-        .radius(8.0)
+        .radius(design.radius.card)
         .fill(if on { t.brand_soft } else { t.well })
         .border(1.0, if on { t.brand.alpha(0.35) } else { t.hair })
         .hover_fill(k.c.hover)
@@ -387,6 +388,19 @@ pub(crate) fn settings_hairline_card(
         .children(children)
 }
 
+pub(crate) fn setting_line(key: impl Into<String>, k: &Kit, padding_y: f32) -> El {
+    let space = k.ext::<pp_design::DesignTokens>().space;
+    row()
+        .key(key.into())
+        .w_full()
+        .min_w(0.0)
+        .min_h(space.sy_floor(56.0, pp_design::PRIMARY_CONTROL_HEIGHT))
+        .px(space.sx(16.0))
+        .py(space.sy_floor(padding_y, 4.0))
+        .gap(space.sx(12.0))
+        .items_center()
+}
+
 /// Flush toggle row for Settings workspace panes (same toggle semantics as [`toggle_row`],
 /// without the padded accent card). The returned element accepts `.autofocus()` for deep links.
 #[allow(clippy::too_many_arguments)]
@@ -404,15 +418,7 @@ pub(crate) fn settings_toggle_row(
     let state_label = text(if on { "On" } else { "Off" })
         .font(k.ty.small_medium)
         .color(t.muted);
-    let mut body = row()
-        .key(key.into())
-        .w_full()
-        .min_w(0.0)
-        .min_h(56.0)
-        .px(16.0)
-        .py(8.0)
-        .gap(12.0)
-        .items_center()
+    let mut body = setting_line(key, k, 8.0)
         .fill(Color::TRANSPARENT)
         .hover_fill(k.c.hover)
         .press_fill(k.c.pressed)
@@ -462,17 +468,9 @@ pub(crate) fn settings_segment_row(
     if let Some(detail) = desc {
         label_col = label_col.child(text(detail).font(k.ty.small).color(t.muted).flow());
     }
-    let mut row_el = row()
-        .key(key.into())
-        .w_full()
-        .min_w(0.0)
-        .min_h(56.0)
-        .px(16.0)
-        .py(8.0)
+    let mut row_el = setting_line(key, k, 8.0)
         .flex_wrap()
-        .items_center()
         .justify_between()
-        .gap(12.0)
         .child(label_col)
         .child(label);
     if !last {

@@ -260,8 +260,13 @@ fn density_reflow_tracks_one_stable_column_for_tables_and_diagrams() {
         for palette in ["pocket-dark", "pocket-light", "lantern"] {
             let mut state = view_state(View::Session);
             state.app.motion = MotionPref::Reduced;
-            state.theme_id = palette.into();
-            state.app.palette_index = pp_state::palette_by_id(palette).unwrap().0;
+            let lantern = palette == "lantern";
+            state.app.look = if lantern {
+                pp_state::ThemeLook::Lantern
+            } else {
+                pp_state::ThemeLook::Pocket
+            };
+            state.select_theme_id(palette);
             let mut rt = Runtime::new(state, crate::ui::render_root, viewport, Env::new(true, 1.0));
             for _ in 0..4 {
                 rt.frame(0.25);
@@ -274,6 +279,17 @@ fn density_reflow_tracks_one_stable_column_for_tables_and_diagrams() {
                 let builds = rt.state.window_ui.builds.root.get();
                 rt.update(|s, _| s.app.density = density);
                 rt.frame(1.0 / 60.0);
+                let kit = crate::theme_kit::build_kit_cached_for_state(&rt.state);
+                let body = crate::theme_kit::conversation_font(&rt.state, &kit);
+                let leading = match (lantern, density) {
+                    (false, Density::Comfortable) => 1.56,
+                    (false, Density::Compact) => 1.50,
+                    (false, Density::Tight) => 1.40,
+                    (true, Density::Comfortable) => 1.70,
+                    (true, Density::Compact) => 1.55,
+                    (true, Density::Tight) => 1.45,
+                };
+                assert!((body.line_height - body.size * leading).abs() < 0.001);
                 let elements = rt.elements();
                 let rect = |key: &str| {
                     elements
@@ -290,11 +306,116 @@ fn density_reflow_tracks_one_stable_column_for_tables_and_diagrams() {
                     "{palette} {density:?} {viewport:?} column {width} body {body}"
                 );
                 assert!(x >= 0.0 && x + width <= viewport.0 + 0.5);
+                // Independent web formulas from Pocket theme.css and Lantern frame.css.
+                let pane = rect("primary-scroll")[2];
+                let expected = if lantern {
+                    (0.64 * pane).clamp(36.0 * rt.state.app.font_size + 56.0, 1080.0)
+                } else {
+                    (0.72 * pane).clamp(720.0, 1000.0)
+                }
+                .min(pane)
+                .round();
+                let composer = (expected - if lantern { 8.0 } else { 0.0 })
+                    .min(rect("composer-wrap")[2] - 32.0);
+                assert!(
+                    (width - expected).abs() < 1.0,
+                    "{palette} {density:?} {viewport:?}: expected {expected}, got {width}"
+                );
+                assert!(
+                    (rect("composer-column")[2] - composer).abs() < 1.0,
+                    "{palette} {density:?} {viewport:?}: expected {composer}, got {:?}",
+                    rect("composer-column")
+                );
+                for key in [
+                    "composer-wrap",
+                    "primary-col",
+                    "sidebar-panel",
+                    "status-line",
+                ] {
+                    crate::text_flow::check::assert_no_horizontal_overflow(&rt, key, palette);
+                }
                 assert_eq!(
                     rt.state.window_ui.builds.root.get() - builds,
                     1,
                     "{palette} {density:?} {viewport:?}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn web_chrome_metrics_and_overflow_across_looks_and_densities() {
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use pp_state::{Density, MotionPref, ThemeLook};
+    for (view, panel, control, hit) in [
+        (View::InspectorFiles, "inspector-header", "insp-close", 24.0),
+        (
+            View::Extensions,
+            "ext-modal-header",
+            "ext-modal-close",
+            36.0,
+        ),
+        (
+            View::Appearance,
+            "settings-workspace-panel",
+            "appearance-density",
+            38.0,
+        ),
+    ] {
+        for viewport in [(1440.0, 900.0), (800.0, 600.0)] {
+            for (palette, look) in [
+                ("pocket-dark", ThemeLook::Pocket),
+                ("pocket-light", ThemeLook::Pocket),
+                ("lantern", ThemeLook::Lantern),
+            ] {
+                let mut state = view_state(view);
+                state.app.motion = MotionPref::Reduced;
+                state.app.look = look;
+                state.select_theme_id(palette);
+                let mut rt =
+                    Runtime::new(state, crate::ui::render_root, viewport, Env::new(true, 1.0));
+                for (density, scale) in [
+                    (Density::Comfortable, 1.0),
+                    (Density::Compact, 0.85),
+                    (Density::Tight, 0.70),
+                ] {
+                    rt.update(|s, _| s.app.density = density);
+                    for _ in 0..3 {
+                        rt.frame(0.25);
+                    }
+                    let label = format!("{view:?} {palette} {density:?} {viewport:?}");
+                    let [x, y, w, h] = rect_of(&rt, panel);
+                    let [left, top, width, height] = rect_of(&rt, control);
+                    assert!(
+                        x >= -0.5
+                            && x + w <= viewport.0 + 0.5
+                            && y >= -0.5
+                            && y + h <= viewport.1 + 0.5,
+                        "{label} panel {:?}",
+                        rect_of(&rt, panel)
+                    );
+                    assert!(
+                        width >= hit
+                            && height >= hit
+                            && left >= x - 0.5
+                            && left + width <= x + w + 0.5,
+                        "{label} control {:?}",
+                        rect_of(&rt, control)
+                    );
+                    if view == View::Appearance {
+                        assert_eq!(w, (viewport.0 - 48.0).min(1040.0), "{label}");
+                        let segment = rect_of(&rt, "appearance-density-tight");
+                        let inset = left + width - segment[0] - segment[2];
+                        assert!(
+                            (inset - (16.0_f32 * scale).round() - 4.0).abs() <= 1.0,
+                            "{label}: inset {inset}"
+                        );
+                    } else {
+                        assert!(top >= y - 0.5 && top + height <= y + h + 0.5, "{label}");
+                    }
+                    assert_no_horizontal_overflow(&rt, panel, &label);
+                }
             }
         }
     }

@@ -22,7 +22,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::account::render_account_page;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
 pub(crate) use self::activity::{
     activity_boards_memo_key, activity_jobs_changed, capture_activity_jobs_before,
@@ -278,24 +278,21 @@ pub(super) fn render_show_more_btn(
     k: &Kit,
 ) -> El {
     let label = format!("Show more ({remaining} remaining)");
-    let visual = row()
-        .key(key)
+    let design = k.ext::<pp_design::DesignTokens>();
+    pp_design::Button::new(key, label)
+        .variant(pp_design::ButtonVariant::Secondary)
+        .size(pp_design::ControlSize::Sm)
+        .build(pp_design::Ds::new(k, &design), |s: &mut DesktopState| {
+            s.sidebar_limit = s.sidebar_limit.saturating_add(40);
+        })
         .w_full()
         .h(28.0)
         .px(10.0)
-        .center()
+        .py(0.0)
         .radius(t.r_row)
         .fill(t.card)
         .border(1.0, t.hair)
         .hover_fill(t.card_raised)
-        .child(
-            text(label.clone())
-                .font(k.ty.small_medium)
-                .color(t.muted),
-        );
-    sheet_button(visual, label, false, k, |s: &mut DesktopState| {
-        s.sidebar_limit = s.sidebar_limit.saturating_add(40);
-    })
 }
 
 pub(super) fn render_empty_list(message: &str, t: &PocketTokens, k: &Kit) -> El {
