@@ -388,20 +388,32 @@ impl DesktopState {
         }
     }
 
-    /// Explicit user retry. Automatic requests must not clear failure or eviction markers.
-    pub fn ensure_entry_image(&mut self, conv_id: ConversationId, entry_id: u64, index: usize) {
-        let key = format!("entry:{conv_id}:{entry_id}:{index}");
-        if self.decoded_images.contains_key(&key)
+    /// Only explicit loads may replace a failed decode or retry a failed fetch.
+    fn begin_image_retry(&mut self, key: &str) -> bool {
+        if self
+            .decoded_images
+            .get(key)
+            .is_some_and(|img| img.error().is_none())
             || self
                 .image_auto_requested
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .contains(&key)
-            || !self.image_requests_inflight.insert(key.clone())
+                .contains(key)
+            || !self.image_requests_inflight.insert(key.to_owned())
         {
+            return false;
+        }
+        self.decoded_images.remove(key);
+        self.image_fetch_failed.remove(key);
+        self.bump_image_memo_revs(key);
+        true
+    }
+
+    pub fn ensure_entry_image(&mut self, conv_id: ConversationId, entry_id: u64, index: usize) {
+        let key = format!("entry:{conv_id}:{entry_id}:{index}");
+        if !self.begin_image_retry(&key) {
             return;
         }
-        self.image_fetch_failed.remove(&key);
         self.send_command(BackendCommand::FetchEntryImage {
             conv_id,
             entry_id,
@@ -494,12 +506,7 @@ impl DesktopState {
     /// Ensures a workspace image file is fetched and decoded off-thread (deduplicated).
     pub fn ensure_file_image(&mut self, conv_id: ConversationId, path: &str) {
         let key = format!("file:{conv_id}:{path}");
-        self.image_fetch_failed.remove(&key);
-        self.image_auto_requested
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
-        if self.decoded_images.contains_key(&key) || !self.image_requests_inflight.insert(key) {
+        if !self.begin_image_retry(&key) {
             return;
         }
         self.send_command(BackendCommand::FetchFileImage {

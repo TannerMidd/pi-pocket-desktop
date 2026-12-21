@@ -334,98 +334,73 @@ pub(crate) fn render_entry_images(
                 AttachedPictureSource::File(path) => format!("file:{conv_id}:{path}"),
             };
 
-            if let Some(img) = s.decoded_images.get(&key) {
-                if img.error().is_some() {
-                    strip = strip.child(
-                        row()
-                            .key(format!("{pane_key}-eimg-err-{entry_id}-{idx}"))
-                            .fluid()
-                            .items_center()
-                            .gap(5.0)
-                            .px(9.0)
-                            .py(5.0)
-                            .radius(8.0)
-                            .fill(t.well)
-                            .border(1.0, t.hair)
-                            .child(icons::svg(&icons::ALERT, 12.5, t.muted).a11y_hidden())
-                            .child(
-                                text(format!("Couldn't display {label}"))
-                                    .font(k.ty.small)
-                                    .color(t.muted)
-                                    .flow(),
-                            ),
-                    );
-                } else {
-                    let key_press = key.clone();
-                    let title_press = match &src {
-                        AttachedPictureSource::Entry(_) if attachments_block.is_none() => {
-                            format!("Entry #{entry_id} · {label}")
-                        }
-                        _ => label.clone(),
-                    };
-                    let btn_label = format!("Open {label}");
-                    strip = strip.child(sheet_button(
-                        el().key(format!("{pane_key}-eimg-{entry_id}-{idx}"))
-                            .help(btn_label.clone())
-                            .w(180.0)
-                            .h(120.0)
-                            .radius(8.0)
-                            .clip_rounded(8.0)
-                            .fill(t.well)
-                            .border(1.0, t.hair)
-                            .pixels_fit(img.pixels(), SurfaceFit::Fit),
-                        btn_label,
-                        false,
-                        k,
-                        move |st: &mut DesktopState| {
-                            st.lightbox_image_key = Some(key_press.clone());
-                            st.lightbox_title = title_press.clone();
-                            st.open_overlay(Overlay::ImageLightbox);
-                        },
-                    ));
-                }
-            } else if s.image_fetch_failed.contains(&key) {
-                strip = strip.child(
-                    row()
-                        .key(format!("{pane_key}-eimg-err-{entry_id}-{idx}"))
-                        .fluid()
-                        .items_center()
-                        .gap(5.0)
-                        .px(9.0)
-                        .py(5.0)
-                        .radius(8.0)
-                        .fill(t.well)
-                        .border(1.0, t.hair)
-                        .child(icons::svg(&icons::ALERT, 12.5, t.muted).a11y_hidden())
-                        .child(
-                            text(format!("Couldn't load {label}"))
-                                .font(k.ty.small)
-                                .color(t.muted)
-                                .flow(),
-                        ),
-                );
-            } else if s.decoded_images.was_evicted(&key)
-                && !s.image_requests_inflight.contains(&key)
-            {
-                let reload = format!("Load {label}");
+            let image = s.decoded_images.get(&key);
+            let failure = match image {
+                Some(img) if img.error().is_some() => Some("Couldn't display image"),
+                None if s.image_fetch_failed.contains(&key) => Some("Couldn't load image"),
+                _ => None,
+            };
+            if let Some(img) = image.filter(|_| failure.is_none()) {
+                let key_press = key.clone();
+                let title_press = match &src {
+                    AttachedPictureSource::Entry(_) if attachments_block.is_none() => {
+                        format!("Entry #{entry_id} · {label}")
+                    }
+                    _ => label.clone(),
+                };
+                let btn_label = format!("Open {label}");
                 strip = strip.child(sheet_button(
-                    row()
-                        .key(format!("{pane_key}-eimg-reload-{entry_id}-{idx}"))
+                    el().key(format!("{pane_key}-eimg-{entry_id}-{idx}"))
+                        .help(btn_label.clone())
                         .w(180.0)
                         .h(120.0)
-                        .px(10.0)
-                        .center()
                         .radius(8.0)
+                        .clip_rounded(8.0)
                         .fill(t.well)
-                        .hover_fill(k.c.hover)
-                        .child(
-                            text(reload.clone())
-                                .font(k.ty.small)
-                                .color(t.text)
-                                .fluid()
-                                .truncate(),
-                        ),
-                    reload,
+                        .border(1.0, t.hair)
+                        .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                    btn_label,
+                    false,
+                    k,
+                    move |st: &mut DesktopState| {
+                        st.lightbox_image_key = Some(key_press.clone());
+                        st.lightbox_title = title_press.clone();
+                        st.open_overlay(Overlay::ImageLightbox);
+                    },
+                ));
+            } else if failure.is_some()
+                || (s.decoded_images.was_evicted(&key) && !s.image_requests_inflight.contains(&key))
+            {
+                let (suffix, action) = if failure.is_some() {
+                    ("err", format!("Retry {label}"))
+                } else {
+                    ("reload", format!("Load {label}"))
+                };
+                let mut tile = col()
+                    .key(format!("{pane_key}-eimg-{suffix}-{entry_id}-{idx}"))
+                    .w(180.0)
+                    .h(120.0)
+                    .px(10.0)
+                    .gap(5.0)
+                    .center()
+                    .radius(8.0)
+                    .fill(t.well)
+                    .hover_fill(k.c.hover);
+                if let Some(reason) = failure {
+                    tile = tile
+                        .border(1.0, t.hair)
+                        .child(icons::svg(&icons::ALERT, 12.5, t.muted).a11y_hidden())
+                        .child(text(reason).font(k.ty.small).color(t.muted));
+                }
+                strip = strip.child(sheet_button(
+                    tile.child(
+                        text(action.clone())
+                            .font(k.ty.small)
+                            .color(t.text)
+                            .max_w(160.0)
+                            .truncate(),
+                    ),
+                    action,
                     false,
                     k,
                     move |st: &mut DesktopState| match &src {
@@ -631,6 +606,106 @@ pub(crate) fn build_attachment_strip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_transcript_image_retry_by_keyboard() {
+        use crate::worker::BackendCommand;
+        use pp_protocol::types::ClientEntry;
+        use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+        for (body, key, name, activate) in [
+            ("", "entry:7:9:0", "Retry Image #1", Key::Enter),
+            (
+                "Attached files (saved on the server):\n- /a.png (a.png, image/png, 3 bytes)",
+                "file:7:/a.png",
+                "Retry a.png",
+                Key::Text(" ".into()),
+            ),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+            st.app.rooms.entry(7).or_default().entries.insert(
+                9,
+                ClientEntry::User {
+                    id: 9,
+                    text: body.into(),
+                    images: 1,
+                    from: None,
+                    files: None,
+                    at: None,
+                    presentation: None,
+                },
+            );
+            if body.is_empty() {
+                st.mark_image_fetch_failed(key);
+            } else {
+                st.cache_image_bytes(key.into(), b"bad".to_vec());
+                assert!(st.decoded_images[key].wait().is_err());
+            }
+            let rev = st.app.rooms[&7].entry_revs[&9];
+            let mut rt = Runtime::new(
+                st,
+                |s, _| {
+                    let ClientEntry::User { text: body, .. } = &s.app.rooms[&7].entries[&9] else {
+                        unreachable!()
+                    };
+                    let k = crate::theme_kit::build_kit_cached_for_state(s);
+                    let t = k.ext::<PocketTokens>();
+                    render_entry_images(s, 7, 9, 1, body, "primary", &k, &t).unwrap()
+                },
+                (390.0, 240.0),
+                Env::new(true, 1.0),
+            );
+            rt.frame(0.0);
+            let tile = "primary-eimg-err-9-0";
+            let button = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(tile))
+                .unwrap();
+            assert_eq!(button.role, "button");
+            assert_eq!(
+                button.accessible_name.or(button.label).as_deref(),
+                Some(name)
+            );
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            rt.frame(0.1);
+            assert_eq!(rt.presented_focus_key(), Some(tile));
+            assert!(rx.try_recv().is_err());
+            rt.key(KeyEvent {
+                key: activate,
+                mods: Mods::NONE,
+            });
+            rt.frame(0.2);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("primary-eimg-ph-9-0"))
+            );
+            assert!(rt.state.app.rooms[&7].entry_revs[&9] > rev);
+            assert!(rt.state.image_requests_inflight.contains(key));
+            assert!(!rt.state.image_fetch_failed.contains(key));
+            assert!(!rt.state.decoded_images.contains_key(key));
+            if body.is_empty() {
+                assert!(matches!(
+                    rx.try_recv(),
+                    Ok(BackendCommand::FetchEntryImage {
+                        conv_id: 7,
+                        entry_id: 9,
+                        index: 0
+                    })
+                ));
+            } else {
+                assert!(
+                    matches!(rx.try_recv(), Ok(BackendCommand::FetchFileImage { conv_id: 7, path }) if path == "/a.png")
+                );
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
 
     #[test]
     fn b118c_split_attachments_cases() {
