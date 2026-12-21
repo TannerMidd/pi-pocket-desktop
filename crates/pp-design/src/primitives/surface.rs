@@ -1,8 +1,10 @@
-//! Surface, container, metadata, and empty-state primitives: [`Card`], [`Well`],
-//! [`Badge`], [`TagChip`], and [`EmptyState`].
+//! Surface, container, metadata, status, banner, and empty-state primitives:
+//! [`Card`], [`SectionCard`], [`Well`], [`Badge`], [`StatusDot`], [`TagChip`], [`Banner`],
+//! and [`EmptyState`].
 
 use rune::{Color, El, col, el, row, text};
 
+use crate::a11y::{alert_region, status_region};
 use crate::icons::IconId;
 use crate::layout::TextFlow;
 use crate::tokens::composite_over;
@@ -421,5 +423,253 @@ impl EmptyState {
             stack = stack.key(k);
         }
         stack
+    }
+}
+
+/// 14b. State-free titled section container built on [`Card`] for settings and inspector panels.
+pub struct SectionCard {
+    key: Option<String>,
+    title: String,
+    description: Option<String>,
+    trailing: Option<El>,
+    tone: CardTone,
+}
+
+impl SectionCard {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            key: None,
+            title: title.into(),
+            description: None,
+            trailing: None,
+            tone: CardTone::Flat,
+        }
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn trailing(mut self, trailing: El) -> Self {
+        self.trailing = Some(trailing);
+        self
+    }
+
+    pub fn tone(mut self, tone: CardTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn build(self, ds: Ds<'_>, body: El) -> El {
+        let t = ds.tokens;
+        let divider = composite_over(t.border.hair, t.surface.card);
+        let mut titles = col().fluid().gap(2.0).child(
+            text(self.title.clone())
+                .role("heading")
+                .level(3)
+                .font(ds.ty.section)
+                .color(t.ink.text)
+                .flow(),
+        );
+        if let Some(desc) = self.description {
+            titles = titles.child(text(desc).font(ds.ty.small).color(t.ink.muted).flow());
+        }
+
+        let mut head = row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .justify_between()
+            .gap(t.space.sx(10.0).max(6.0))
+            .child(titles);
+        if let Some(tr) = self.trailing {
+            head = head.child(tr);
+        }
+
+        let inner = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(t.space.sy(10.0).max(6.0))
+            .child(head)
+            .child(el().w_full().h(1.0).fill(divider))
+            .child(body);
+
+        let mut card = Card::new().tone(self.tone);
+        if let Some(k) = self.key {
+            card = card.key(k);
+        }
+        card.build(ds, inner)
+    }
+}
+
+/// 14c. State-free circular status indicator (`radius.pill`, semantic tone color).
+pub struct StatusDot {
+    tone: BadgeTone,
+    size: f32,
+    label: Option<String>,
+}
+
+impl StatusDot {
+    pub fn new(tone: BadgeTone) -> Self {
+        Self {
+            tone,
+            size: 8.0,
+            label: None,
+        }
+    }
+
+    pub fn size(mut self, pt: f32) -> Self {
+        self.size = pt.clamp(5.0, 16.0);
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn build(self, ds: Ds<'_>) -> El {
+        let t = ds.tokens;
+        let color = match self.tone {
+            BadgeTone::Neutral => t.ink.glyph,
+            BadgeTone::Accent => t.accent.accent,
+            BadgeTone::Ok => t.status.ok,
+            BadgeTone::Warn => t.status.warn,
+            BadgeTone::Err => t.status.err,
+            BadgeTone::Spark => t.accent.spark,
+        };
+        let dot = el()
+            .size(self.size, self.size)
+            .radius(t.radius.pill)
+            .fill(color);
+        if let Some(lbl) = self.label {
+            dot.role("status").label(lbl)
+        } else {
+            dot.a11y_hidden()
+        }
+    }
+}
+
+/// Semantic tone for inline [`Banner`] callouts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BannerTone {
+    #[default]
+    Info,
+    Ok,
+    Warn,
+    Err,
+}
+
+/// 14d. State-free inline status/alert banner with tinted wash, icon, copy, and optional action.
+pub struct Banner {
+    key: Option<String>,
+    title: String,
+    description: Option<String>,
+    tone: BannerTone,
+    action: Option<El>,
+}
+
+impl Banner {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            key: None,
+            title: title.into(),
+            description: None,
+            tone: BannerTone::Info,
+            action: None,
+        }
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn tone(mut self, tone: BannerTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn action(mut self, action: El) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    pub fn build(self, ds: Ds<'_>) -> El {
+        let t = ds.tokens;
+        let (icon, accent, fill, border) = match self.tone {
+            BannerTone::Info => (IconId::Info, t.accent.link, t.accent.soft, t.accent.line),
+            BannerTone::Ok => (
+                IconId::Check,
+                t.status.ok,
+                t.status.ok_wash,
+                t.status.ok.alpha(0.42),
+            ),
+            BannerTone::Warn => (
+                IconId::Alert,
+                t.status.warn,
+                t.status.warn_wash,
+                t.status.warn_line,
+            ),
+            BannerTone::Err => (
+                IconId::Alert,
+                t.status.err,
+                t.status.err_wash,
+                t.status.err_line,
+            ),
+        };
+
+        let mut copy = col().fluid().gap(2.0).child(
+            text(self.title)
+                .font(ds.ty.ui_medium)
+                .color(t.ink.text)
+                .flow(),
+        );
+        if let Some(desc) = self.description {
+            copy = copy.child(text(desc).font(ds.ty.small).color(t.ink.body).flow());
+        }
+
+        let mut bar = row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .justify_between()
+            .gap(t.space.sx(10.0).max(6.0))
+            .px(t.space.sx(12.0).max(8.0))
+            .py(t.space.sy(10.0).max(6.0))
+            .radius(t.radius.card)
+            .fill(composite_over(fill, t.surface.pane))
+            .border(1.0, composite_over(border, t.surface.pane))
+            .child(
+                row()
+                    .fluid()
+                    .items_center()
+                    .gap(t.space.sx(10.0).max(6.0))
+                    .child(icon.render(16.0, accent))
+                    .child(copy),
+            );
+
+        if let Some(action) = self.action {
+            bar = bar.child(action);
+        }
+        if let Some(k) = self.key {
+            bar = bar.key(k);
+        }
+
+        match self.tone {
+            BannerTone::Warn | BannerTone::Err => alert_region(bar),
+            BannerTone::Info | BannerTone::Ok => status_region(bar),
+        }
     }
 }

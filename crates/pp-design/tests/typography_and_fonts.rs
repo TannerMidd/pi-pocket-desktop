@@ -6,8 +6,8 @@ use pp_design::tokens::{Density, SpacingScale, ThemeLook};
 use pp_design::typography::{
     CODE_SCALE, CORE_FONT_ASSETS, CodeLigaturesPref, DEFAULT_FAMILIES, DEFAULT_MONO_STACK,
     DEFAULT_SANS_STACK, DEFAULT_TEXT_SIZE, FontConfig, MAX_TEXT_SIZE, MIN_TEXT_SIZE, MONO_PRIMARY,
-    NERD_SYMBOLS_FAMILY, OPTIONAL_FONT_ASSETS, SANS_PRIMARY, TEXT_SIZE_STEP, TypeScale,
-    all_font_bytes, build_family_stack, conversation_text_size, core_font_bytes,
+    NERD_SYMBOLS_FAMILY, OPTIONAL_FONT_ASSETS, POCKET_CODE_SCALE, SANS_PRIMARY, TEXT_SIZE_STEP,
+    TypeScale, all_font_bytes, build_family_stack, conversation_text_size, core_font_bytes,
     map_web_font_alias,
 };
 
@@ -85,10 +85,17 @@ fn default_family_stacks_and_web_aliases_match_web_style_css() {
         build_family_stack(Some("Pocket Fira Code"), DEFAULT_MONO_STACK),
         format!("Fira Code, {DEFAULT_MONO_STACK}")
     );
-    // Sanitize quotes / semicolons / control chars
+    // Sanitize quotes / semicolons / control chars and map comma-separated web CSS stacks
     assert_eq!(
         build_family_stack(Some("\"Custom;Font\"\n"), DEFAULT_SANS_STACK),
         format!("CustomFont, {DEFAULT_SANS_STACK}")
+    );
+    assert_eq!(
+        build_family_stack(
+            Some("\"Pocket Fira Code\", \"Pocket Nerd Symbols\", monospace"),
+            DEFAULT_MONO_STACK
+        ),
+        format!("Fira Code, {DEFAULT_MONO_STACK}")
     );
 }
 
@@ -157,4 +164,10 @@ fn type_scale_and_conversation_quantization_match_web_contract() {
     let code = TypeScale::conversation_code(18.0);
     assert!((code.size - 18.0 * CODE_SCALE).abs() < 0.001);
     assert_eq!(code.line_height, (18.0_f32 * 1.25).round());
+
+    let code_pocket = TypeScale::conversation_code_for_look(15.0, ThemeLook::Pocket);
+    let code_lantern = TypeScale::conversation_code_for_look(15.0, ThemeLook::Lantern);
+    assert!((code_pocket.size - 15.0 * POCKET_CODE_SCALE).abs() < 0.001);
+    assert!((code_lantern.size - 15.0 * CODE_SCALE).abs() < 0.001);
+    assert!(code_pocket.size > code_lantern.size);
 }

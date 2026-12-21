@@ -262,11 +262,17 @@ impl ElevationLevel {
     }
 }
 
-/// Semantic elevation hierarchy (`flat`, `lift`, `pop`, `sheet`, `float`).
+/// Semantic elevation hierarchy (`flat`, `lift`, `pop`, `sheet`, `float`, plus tiled window ring).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ElevationScale {
     /// Base shadow color token (`--sh`).
     pub shadow_color: Color,
+    /// Active tiled window focus ring width (`--window-ring`: Pocket `2.0`, Lantern `0.0`).
+    pub window_ring_width: f32,
+    /// Active tiled window focus ring color (`--window-ring`: Pocket `focus_soft`, Lantern transparent).
+    pub window_ring_color: Color,
+    /// Subtle rest shadow for tiled windows on Pocket wide viewports `>= 960pt` (`0 6px 24px -14px var(--sh)`).
+    pub window_tiled_shadow: Option<Shadow>,
     /// Cards at rest (no drop shadow; subtle hairline).
     pub flat: ElevationLevel,
     /// Raised interactive surfaces such as composer (`--shadow` + `--lip`).
@@ -280,6 +286,7 @@ pub struct ElevationScale {
 }
 
 impl ElevationScale {
+    #[allow(clippy::too_many_arguments)]
     pub fn derive(
         look: ThemeLook,
         is_light: bool,
@@ -288,6 +295,7 @@ impl ElevationScale {
         hair_2: Color,
         line: Color,
         lip: Color,
+        focus_soft: Color,
     ) -> Self {
         let shadow_color = match (look, is_light, is_pocket_neutral_light) {
             (ThemeLook::Lantern, false, _) => Color::BLACK.alpha(0.45),
@@ -300,6 +308,16 @@ impl ElevationScale {
         match look {
             ThemeLook::Pocket => Self {
                 shadow_color,
+                window_ring_width: 2.0,
+                window_ring_color: focus_soft,
+                window_tiled_shadow: Some(Shadow {
+                    x: 0.0,
+                    y: 6.0,
+                    blur: 24.0,
+                    spread: -14.0,
+                    color: shadow_color,
+                    inset: false,
+                }),
                 flat: ElevationLevel {
                     shadow: None,
                     ring_color: hair,
@@ -361,6 +379,9 @@ impl ElevationScale {
             },
             ThemeLook::Lantern => Self {
                 shadow_color,
+                window_ring_width: 0.0,
+                window_ring_color: Color::TRANSPARENT,
+                window_tiled_shadow: None,
                 flat: ElevationLevel {
                     shadow: None,
                     ring_color: hair,

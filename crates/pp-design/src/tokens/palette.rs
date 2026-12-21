@@ -113,6 +113,7 @@ pub struct PaletteSpec {
     pub bg_light: u32,
     pub fg: u32,
     pub fg_dim: u32,
+    pub fg_light: u32,
     pub fg_bright: u32,
     pub accent: u32,
     pub brand: u32,
@@ -143,6 +144,7 @@ impl PaletteSpec {
             bg_light: 0x1e222a,
             fg: 0xdce1ea,
             fg_dim: 0x8991a1,
+            fg_light: 0xe8ecf4,
             fg_bright: 0xf6f8fc,
             accent: 0x7aa6e0,
             brand: 0xff7a5c,
@@ -167,6 +169,7 @@ impl PaletteSpec {
             bg_light: 0xffffff,
             fg: 0x1b2029,
             fg_dim: 0x5b6373,
+            fg_light: 0x1b2029,
             fg_bright: 0x10141c,
             accent: 0x386ab0,
             brand: 0xcc5036,
@@ -191,6 +194,7 @@ impl PaletteSpec {
             bg_light: 0x24283b,
             fg: 0xa9b1d6,
             fg_dim: 0x565f89,
+            fg_light: 0xb4bee6,
             fg_bright: 0xc0caf5,
             accent: 0x7aa2f7,
             brand: 0xeb927b,
@@ -215,6 +219,7 @@ impl PaletteSpec {
             bg_light: 0x2a2622,
             fg: 0xddd3c4,
             fg_dim: 0x8a8073,
+            fg_light: 0xe2d9cb,
             fg_bright: 0xebe3d6,
             accent: 0xd0a463,
             brand: 0xd69a6a,
@@ -239,6 +244,7 @@ impl PaletteSpec {
             bg_light: 0x313244,
             fg: 0xcdd6f4,
             fg_dim: 0x6c7086,
+            fg_light: 0xbac2de,
             fg_bright: 0xcdd6f4,
             accent: 0x89b4fa,
             brand: 0xf6b6ab,
@@ -263,6 +269,7 @@ impl PaletteSpec {
             bg_light: 0xdce0e8,
             fg: 0x4c4f69,
             fg_dim: 0x9ca0b0,
+            fg_light: 0x5c5f77,
             fg_bright: 0x4c4f69,
             accent: 0x1e66f5,
             brand: 0xd84e2b,
@@ -273,6 +280,156 @@ impl PaletteSpec {
             cyan: 0x179299,
             blue: 0x1e66f5,
             magenta: 0xea76cb,
+            is_light: true,
+            accent_hue: AccentHue::Palette,
+        }
+    }
+
+    /// Gruvbox (`web/themes.js` `gruvbox`).
+    pub const fn gruvbox() -> Self {
+        Self {
+            bg: 0x282828,
+            bg_dark: 0x1e1e1e,
+            bg_darker: 0x161616,
+            bg_light: 0x3c3836,
+            fg: 0xd4be98,
+            fg_dim: 0x7c6f64,
+            fg_light: 0xbdae93,
+            fg_bright: 0xd4be98,
+            accent: 0x7daea3,
+            brand: 0xe1875c,
+            selection: 0x504945,
+            red: 0xea6962,
+            yellow: 0xd8a657,
+            green: 0xa9b665,
+            cyan: 0x89b482,
+            blue: 0x7daea3,
+            magenta: 0xd3869b,
+            is_light: false,
+            accent_hue: AccentHue::Palette,
+        }
+    }
+
+    /// Nord (`web/themes.js` `nord`).
+    pub const fn nord() -> Self {
+        Self {
+            bg: 0x2e3440,
+            bg_dark: 0x222730,
+            bg_darker: 0x191c23,
+            bg_light: 0x3b4252,
+            fg: 0xd8dee9,
+            fg_dim: 0x667080,
+            fg_light: 0xadb5c4,
+            fg_bright: 0xd8dee9,
+            accent: 0x81a1c1,
+            brand: 0xd5967a,
+            selection: 0x434c5e,
+            red: 0xbf616a,
+            yellow: 0xebcb8b,
+            green: 0xa3be8c,
+            cyan: 0x88c0d0,
+            blue: 0x81a1c1,
+            magenta: 0xb48ead,
+            is_light: false,
+            accent_hue: AccentHue::Palette,
+        }
+    }
+
+    /// Flexoki Light (`web/themes.js` `flexoki-light`).
+    pub const fn flexoki_light() -> Self {
+        Self {
+            bg: 0xfffcf0,
+            bg_dark: 0xf2efe4,
+            bg_darker: 0xe5e2d8,
+            bg_light: 0xe6e4d9,
+            fg: 0x100f0f,
+            fg_dim: 0x878580,
+            fg_light: 0x403e3c,
+            fg_bright: 0x100f0f,
+            accent: 0x205ea6,
+            brand: 0xd0772b,
+            selection: 0xcecdc3,
+            red: 0xd14d41,
+            yellow: 0xd0a215,
+            green: 0x879a39,
+            cyan: 0x3aa99f,
+            blue: 0x205ea6,
+            magenta: 0xce5d97,
+            is_light: true,
+            accent_hue: AccentHue::Palette,
+        }
+    }
+
+    /// Rosé Pine (`web/themes.js` `rose-pine`, light mode).
+    pub const fn rose_pine() -> Self {
+        Self {
+            bg: 0xfaf4ed,
+            bg_dark: 0xede7e1,
+            bg_darker: 0xe1dbd5,
+            bg_light: 0xf2e9e1,
+            fg: 0x575279,
+            fg_dim: 0x9893a5,
+            fg_light: 0x6e6a86,
+            fg_bright: 0x575279,
+            accent: 0x56949f,
+            brand: 0xcf8057,
+            selection: 0xdfdad9,
+            red: 0xb4637a,
+            yellow: 0xea9d34,
+            green: 0x286983,
+            cyan: 0xd7827e,
+            blue: 0x56949f,
+            magenta: 0x907aa9,
+            is_light: true,
+            accent_hue: AccentHue::Palette,
+        }
+    }
+
+    /// Vantablack (`web/themes.js` `vantablack`, extreme pure-black dark palette).
+    pub const fn vantablack() -> Self {
+        Self {
+            bg: 0x000000,
+            bg_dark: 0x090909,
+            bg_darker: 0x070707,
+            bg_light: 0x1a1a1a,
+            fg: 0xffffff,
+            fg_dim: 0x505050,
+            fg_light: 0xececec,
+            fg_bright: 0xffffff,
+            accent: 0x8d8d8d,
+            brand: 0xb9b9b9,
+            selection: 0x1a1a1a,
+            red: 0xa4a4a4,
+            yellow: 0xcecece,
+            green: 0xb6b6b6,
+            cyan: 0xb0b0b0,
+            blue: 0x8d8d8d,
+            magenta: 0x9b9b9b,
+            is_light: false,
+            accent_hue: AccentHue::Palette,
+        }
+    }
+
+    /// White (`web/themes.js` `white`, extreme pure-white light palette).
+    pub const fn white() -> Self {
+        Self {
+            bg: 0xffffff,
+            bg_dark: 0xf5f5f5,
+            bg_darker: 0xe8e8e8,
+            bg_light: 0xc0c0c0,
+            fg: 0x000000,
+            fg_dim: 0xc0c0c0,
+            fg_light: 0x000000,
+            fg_bright: 0x000000,
+            accent: 0x6e6e6e,
+            brand: 0x4a4a4a,
+            selection: 0xc0c0c0,
+            red: 0x2a2a2a,
+            yellow: 0x4a4a4a,
+            green: 0x3a3a3a,
+            cyan: 0x3e3e3e,
+            blue: 0x1a1a1a,
+            magenta: 0x2e2e2e,
             is_light: true,
             accent_hue: AccentHue::Palette,
         }
@@ -293,6 +450,12 @@ impl PaletteSpec {
             "catppuccin" if light && mode == ThemeMode::Auto => Some(Self::catppuccin_latte()),
             "catppuccin" => Some(Self::catppuccin()),
             "catppuccin-latte" => Some(Self::catppuccin_latte()),
+            "gruvbox" => Some(Self::gruvbox()),
+            "nord" => Some(Self::nord()),
+            "flexoki-light" => Some(Self::flexoki_light()),
+            "rose-pine" => Some(Self::rose_pine()),
+            "vantablack" => Some(Self::vantablack()),
+            "white" => Some(Self::white()),
             _ => None,
         }
     }
@@ -342,6 +505,10 @@ impl PaletteSpec {
                 }
                 "--o-fg-dim" => {
                     self.fg_dim = rgb;
+                    true
+                }
+                "--o-fg-light" => {
+                    self.fg_light = rgb;
                     true
                 }
                 "--o-fg-bright" => {
@@ -404,6 +571,7 @@ impl PaletteSpec {
             ("--o-bg-light", hex(self.bg_light)),
             ("--o-fg", hex(self.fg)),
             ("--o-fg-dim", hex(self.fg_dim)),
+            ("--o-fg-light", hex(self.fg_light)),
             ("--o-fg-bright", hex(self.fg_bright)),
             ("--o-accent", hex(self.accent)),
             ("--o-selection", hex(self.selection)),

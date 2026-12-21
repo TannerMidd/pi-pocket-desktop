@@ -6,6 +6,7 @@
 //! `rune_kit::headless`.
 
 pub mod button;
+pub mod data;
 pub mod input;
 pub mod list;
 pub mod overlay;
@@ -19,12 +20,20 @@ use crate::typography::TypeScale;
 pub use button::{
     Button, ButtonVariant, Checkbox, IconButton, SegmentItem, SegmentedControl, Switch, Toggle,
 };
-pub use input::{SearchField, TextArea, TextField};
-pub use list::ListRow;
+pub use data::{
+    DIFF_SPLIT_MIN_WIDTH, DiffFileStatus, DiffFrame, DiffHunk, DiffLayoutMode, DiffLine,
+    DiffLineKind, MetricTile, MetricTone, ProgressBar, ProgressTone, ResolvedDiffLayout, Table,
+    TableAlign, TableColumn, TableRow,
+};
+pub use input::{Keycap, SearchField, TextArea, TextField};
+pub use list::{GroupedListIndex, ListRow, StickyGroupHeader, VirtualEntry, VirtualList};
 pub use overlay::{
     ContextMenu, MenuItem, ModalShell, Popover, Toast, ToastTone, WorkspaceShell, sheet_header,
 };
-pub use surface::{Badge, BadgeTone, Card, CardTone, EmptyState, TagChip, Well};
+pub use surface::{
+    Badge, BadgeTone, Banner, BannerTone, Card, CardTone, EmptyState, SectionCard, StatusDot,
+    TagChip, Well,
+};
 
 /// Cheap `Copy` design-system handle threaded down into primitives (zero `thread_local!` state).
 #[derive(Clone, Copy)]

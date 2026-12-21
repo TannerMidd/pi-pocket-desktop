@@ -1,4 +1,5 @@
-//! Input primitives: [`TextField`] (single-line), [`TextArea`] (multi-line), and [`SearchField`].
+//! Input primitives: [`TextField`] (single-line), [`TextArea`] (multi-line), [`SearchField`],
+//! and [`Keycap`].
 
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::headless;
@@ -410,5 +411,44 @@ impl<'a> SearchField<'a> {
         } else {
             focus_ring(bar, t)
         }
+    }
+}
+
+/// 9b. State-free keyboard shortcut cap (`radius.tag`, monospace `ty.keycap`, subtle hairline).
+pub struct Keycap {
+    keys: String,
+    a11y_label: Option<String>,
+}
+
+impl Keycap {
+    pub fn new(keys: impl Into<String>) -> Self {
+        Self {
+            keys: keys.into(),
+            a11y_label: None,
+        }
+    }
+
+    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn build(self, ds: Ds<'_>) -> El {
+        let t = ds.tokens;
+        let border = composite_over(t.border.hair_2, t.surface.pane);
+        let mut cap = row()
+            .items_center()
+            .justify_center()
+            .min_w(20.0)
+            .px(5.0)
+            .py(2.0)
+            .radius(t.radius.tag)
+            .fill(t.surface.card_2)
+            .border(1.0, border)
+            .child(text(self.keys).font(ds.ty.keycap).color(t.ink.muted));
+        if let Some(lbl) = self.a11y_label {
+            cap = cap.label(lbl);
+        }
+        cap
     }
 }

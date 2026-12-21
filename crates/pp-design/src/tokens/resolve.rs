@@ -355,8 +355,9 @@ pub fn resolve_tokens(spec: &ThemeSpec) -> DesignTokens {
         let sheet = card_2;
         let row_on = card_2;
         let rail = bg_dark;
-        let hover = raw_body.alpha(if is_light { 0.06 } else { 0.07 });
-        let pressed = raw_body.alpha(if is_light { 0.14 } else { 0.18 });
+        // Inherited from `web/style.css:195-196` (7% hover / 18% pressed in both dark and light).
+        let hover = raw_body.alpha(0.07);
+        let pressed = raw_body.alpha(0.18);
         let scrim = desk.alpha(0.60);
         let lip = Color::TRANSPARENT;
 
@@ -640,6 +641,11 @@ pub fn resolve_tokens(spec: &ThemeSpec) -> DesignTokens {
     };
 
     let window_border = hair;
+    let window_tiled = if is_pocket {
+        raw_body.alpha(0.06)
+    } else {
+        hair
+    };
     let window_active = if is_pocket { hair_2 } else { line_strong };
     let border = BorderTokens {
         hair,
@@ -649,6 +655,7 @@ pub fn resolve_tokens(spec: &ThemeSpec) -> DesignTokens {
         edge,
         control_ui,
         window: window_border,
+        window_tiled,
         window_active,
     };
 
@@ -662,6 +669,7 @@ pub fn resolve_tokens(spec: &ThemeSpec) -> DesignTokens {
         hair_2,
         line,
         lip,
+        focus_soft,
     );
     let motion = MotionPolicy::resolve(spec.motion_pref, spec.system_reduced_motion);
 

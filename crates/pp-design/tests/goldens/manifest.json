@@ -1,0 +1,329 @@
+{
+  "schema_version": 1,
+  "entries": {
+    "controls_matrix/lantern/comfortable/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 293,
+      "structure_hash": "b048e6fc24a8010d",
+      "paint_hash": "690bff0d316bc25f",
+      "surface_pane": "#211e1b",
+      "ink_text": "#ebe3d6",
+      "accent_fill": "#d0a463"
+    },
+    "controls_matrix/lantern/compact/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 293,
+      "structure_hash": "18155cd5eb99043f",
+      "paint_hash": "07085a4f54179ebe",
+      "surface_pane": "#211e1b",
+      "ink_text": "#ebe3d6",
+      "accent_fill": "#d0a463"
+    },
+    "controls_matrix/lantern/tight/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 293,
+      "structure_hash": "69f90ac1f73c530f",
+      "paint_hash": "ecd4cdbd544bb433",
+      "surface_pane": "#211e1b",
+      "ink_text": "#ebe3d6",
+      "accent_fill": "#d0a463"
+    },
+    "controls_matrix/pocket-dark/comfortable/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 304,
+      "structure_hash": "b048e6fc24a8010d",
+      "paint_hash": "2e4c5fb8f44ae1fa",
+      "surface_pane": "#14161b",
+      "ink_text": "#f6f8fc",
+      "accent_fill": "#ff7455"
+    },
+    "controls_matrix/pocket-dark/compact/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 304,
+      "structure_hash": "18155cd5eb99043f",
+      "paint_hash": "3ef205cc8dd20ead",
+      "surface_pane": "#14161b",
+      "ink_text": "#f6f8fc",
+      "accent_fill": "#ff7455"
+    },
+    "controls_matrix/pocket-dark/tight/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 304,
+      "structure_hash": "69f90ac1f73c530f",
+      "paint_hash": "5d6675fa64a65f16",
+      "surface_pane": "#14161b",
+      "ink_text": "#f6f8fc",
+      "accent_fill": "#ff7455"
+    },
+    "controls_matrix/pocket-light/comfortable/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 304,
+      "structure_hash": "b048e6fc24a8010d",
+      "paint_hash": "7c3609fd094ecd0e",
+      "surface_pane": "#f5f7fa",
+      "ink_text": "#10141c",
+      "accent_fill": "#cf3104"
+    },
+    "controls_matrix/pocket-light/compact/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 304,
+      "structure_hash": "18155cd5eb99043f",
+      "paint_hash": "b1c43436ca7379e1",
+      "surface_pane": "#f5f7fa",
+      "ink_text": "#10141c",
+      "accent_fill": "#cf3104"
+    },
+    "controls_matrix/pocket-light/tight/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 32,
+      "instance_count": 304,
+      "structure_hash": "69f90ac1f73c530f",
+      "paint_hash": "14fd3783f172ab9a",
+      "surface_pane": "#f5f7fa",
+      "ink_text": "#10141c",
+      "accent_fill": "#cf3104"
+    },
+    "data_and_diff/lantern/comfortable/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 11,
+      "instance_count": 368,
+      "structure_hash": "bc8cb6a24a921d2b",
+      "paint_hash": "9aeeda7dc4579683",
+      "surface_pane": "#211e1b",
+      "ink_text": "#ebe3d6",
+      "accent_fill": "#d0a463"
+    },
+    "data_and_diff/lantern/compact/720x720@2x": {
+      "viewport": [
+        720,
+        720
+      ],
+      "scale_x100": 200,
+      "paint_size": [
+        1440,
+        1440
+      ],
+      "keyed_elements": 11,
+      "instance_count": 346,
+      "structure_hash": "d83624279eaa7ee7",
+      "paint_hash": "71de01b26c34cd48",
+      "surface_pane": "#211e1b",
+      "ink_text": "#ebe3d6",
+      "accent_fill": "#d0a463"
+    },
+    "data_and_diff/pocket-dark/comfortable/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 11,
+      "instance_count": 368,
+      "structure_hash": "bc8cb6a24a921d2b",
+      "paint_hash": "b781e33b4752a6c1",
+      "surface_pane": "#14161b",
+      "ink_text": "#f6f8fc",
+      "accent_fill": "#ff7455"
+    },
+    "data_and_diff/pocket-dark/compact/720x720@2x": {
+      "viewport": [
+        720,
+        720
+      ],
+      "scale_x100": 200,
+      "paint_size": [
+        1440,
+        1440
+      ],
+      "keyed_elements": 11,
+      "instance_count": 346,
+      "structure_hash": "d83624279eaa7ee7",
+      "paint_hash": "b6af7a683e5e4ed9",
+      "surface_pane": "#14161b",
+      "ink_text": "#f6f8fc",
+      "accent_fill": "#ff7455"
+    },
+    "data_and_diff/pocket-light/comfortable/1024x768@1x": {
+      "viewport": [
+        1024,
+        768
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        1024,
+        768
+      ],
+      "keyed_elements": 11,
+      "instance_count": 368,
+      "structure_hash": "bc8cb6a24a921d2b",
+      "paint_hash": "9e03286ef7506c9f",
+      "surface_pane": "#f5f7fa",
+      "ink_text": "#10141c",
+      "accent_fill": "#cf3104"
+    },
+    "data_and_diff/pocket-light/compact/720x720@2x": {
+      "viewport": [
+        720,
+        720
+      ],
+      "scale_x100": 200,
+      "paint_size": [
+        1440,
+        1440
+      ],
+      "keyed_elements": 11,
+      "instance_count": 346,
+      "structure_hash": "d83624279eaa7ee7",
+      "paint_hash": "d382d9db15422240",
+      "surface_pane": "#f5f7fa",
+      "ink_text": "#10141c",
+      "accent_fill": "#cf3104"
+    },
+    "virtual_sidebar/lantern/comfortable/360x560@1x": {
+      "viewport": [
+        360,
+        560
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        360,
+        560
+      ],
+      "keyed_elements": 22,
+      "instance_count": 259,
+      "structure_hash": "b3a796eb12e780a9",
+      "paint_hash": "1c35987073904963",
+      "surface_pane": "#211e1b",
+      "ink_text": "#ebe3d6",
+      "accent_fill": "#d0a463"
+    },
+    "virtual_sidebar/pocket-dark/comfortable/360x560@1x": {
+      "viewport": [
+        360,
+        560
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        360,
+        560
+      ],
+      "keyed_elements": 22,
+      "instance_count": 259,
+      "structure_hash": "b3a796eb12e780a9",
+      "paint_hash": "20b0f37ef2d5c4e9",
+      "surface_pane": "#14161b",
+      "ink_text": "#f6f8fc",
+      "accent_fill": "#ff7455"
+    },
+    "virtual_sidebar/pocket-light/comfortable/360x560@1x": {
+      "viewport": [
+        360,
+        560
+      ],
+      "scale_x100": 100,
+      "paint_size": [
+        360,
+        560
+      ],
+      "keyed_elements": 22,
+      "instance_count": 259,
+      "structure_hash": "b3a796eb12e780a9",
+      "paint_hash": "59b3aec9cf479d64",
+      "surface_pane": "#f5f7fa",
+      "ink_text": "#10141c",
+      "accent_fill": "#cf3104"
+    }
+  }
+}

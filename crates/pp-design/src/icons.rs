@@ -340,6 +340,47 @@ lucide_dotted!(
     "M7 2h10a2 2 0 012 2v16a2 2 0 01-2 2H7a2 2 0 01-2-2V4a2 2 0 012-2z",
     "M12 18h.01",
 );
+// Additional web/ui.js canonical icons (0.36.10 parity)
+lucide!(REPLY, "reply", "M9 14L4 9l5-5M4 9h10a6 6 0 016 6v4");
+lucide!(PAUSE, "pause", "M8 5v14M16 5v14");
+lucide!(PLAY, "play", "M7 5l12 7-12 7z");
+lucide!(DOWNLOAD, "download", "M12 4v11M7 10l5 5 5-5M5 20h14");
+lucide!(
+    SWATCH,
+    "swatch",
+    "M4 4h7v16H4zM11 9l6-4 3 5-9 6M11 16h9v4h-9"
+);
+lucide!(
+    UNARCHIVE,
+    "unarchive",
+    "M3 4h18v4H3zM5 8v12h14V8M12 18v-6M9 15l3-3 3 3"
+);
+lucide_dotted!(
+    UNREAD,
+    "unread",
+    "M3 6h18v12H3zM3 7l9 5 9-5",
+    "M20.5 3.5h.01",
+);
+lucide!(LOGOUT, "logout", "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10");
+lucide!(UNDO, "undo", "M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-4");
+lucide!(
+    PHONE,
+    "phone",
+    "M8 3h8a1 1 0 011 1v16a1 1 0 01-1 1H8a1 1 0 01-1-1V4a1 1 0 011-1zM11 18h2"
+);
+lucide!(
+    TABLET,
+    "tablet",
+    "M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1zM11 17h2"
+);
+lucide!(MONITOR, "monitor", "M3 4h18v12H3zM8 20h8M12 16v4");
+lucide!(FIT, "fit", "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5");
+lucide!(COLLAPSE, "collapse", "M7 20l5-5 5 5M7 4l5 5 5-5");
+lucide!(
+    WHEEL,
+    "wheel",
+    "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4zM3.3 11.2l6.7.6M20.7 11.2l-6.7.6M12 14v6.9"
+);
 
 macro_rules! icon_registry {
     ($(($variant:ident, $static_ident:ident, $name:literal, $a11y:literal)),+ $(,)?) => {
@@ -377,10 +418,14 @@ macro_rules! icon_registry {
                 }
             }
 
-            /// Looks up an [`IconId`] by canonical kebab-case name.
+            /// Looks up an [`IconId`] by canonical kebab-case name (also accepting `web/ui.js` aliases
+            /// `"chevron"`, `"down"`, and `"up"`).
             pub fn from_name(name: &str) -> Option<Self> {
                 match name.trim() {
                     $($name => Some(Self::$variant),)+
+                    "chevron" => Some(Self::ChevronRight),
+                    "down" => Some(Self::ChevronDown),
+                    "up" => Some(Self::Send),
                     _ => None,
                 }
             }
@@ -463,6 +508,21 @@ icon_registry! {
     (Dollar, DOLLAR, "dollar", "Spend"),
     (QrCode, QR_CODE, "qr-code", "QR code"),
     (Smartphone, SMARTPHONE, "smartphone", "Mobile device"),
+    (Reply, REPLY, "reply", "Reply"),
+    (Pause, PAUSE, "pause", "Pause"),
+    (Play, PLAY, "play", "Play"),
+    (Download, DOWNLOAD, "download", "Download"),
+    (Swatch, SWATCH, "swatch", "Color palette"),
+    (Unarchive, UNARCHIVE, "unarchive", "Unarchive"),
+    (Unread, UNREAD, "unread", "Mark unread"),
+    (Logout, LOGOUT, "logout", "Sign out"),
+    (Undo, UNDO, "undo", "Undo"),
+    (Phone, PHONE, "phone", "Phone preview"),
+    (Tablet, TABLET, "tablet", "Tablet preview"),
+    (Monitor, MONITOR, "monitor", "Desktop preview"),
+    (Fit, FIT, "fit", "Fit to view"),
+    (Collapse, COLLAPSE, "collapse", "Collapse all"),
+    (Wheel, WHEEL, "wheel", "Take turns"),
 }
 
 /// Renders any static Rune [`Icon`] at `size` in `color`, preserving crisp `MORE` dot visibility

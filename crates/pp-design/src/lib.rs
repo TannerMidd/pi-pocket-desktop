@@ -27,15 +27,20 @@ pub use a11y::{
 };
 pub use icons::{IconId, IconSize};
 pub use layout::{
-    ColumnMetrics, ColumnWidth, DOCK_CONVERSATION_FLOOR, DOCK_LEAST_CONVERSATION, DOCK_SHARE,
-    DockInput, DockLayout, TextFlow, clamp_sidebar_width, fit_dock,
+    COMPOSER_POPUP_FLOAT_MIN_HEIGHT, ColumnMetrics, ColumnWidth, ComposerPopupPlacement,
+    DOCK_CONVERSATION_FLOOR, DOCK_LEAST_CONVERSATION, DOCK_SHARE, DockInput, DockLayout, TextFlow,
+    clamp_sidebar_width, fit_composer_popup, fit_dock,
 };
 pub use motion::{MotionLevel, MotionPolicy, MotionPref, RetargetableSpring};
 pub use primitives::{
-    Availability, Badge, BadgeTone, Button, ButtonVariant, Card, CardTone, Checkbox, ContextMenu,
-    ControlSize, Ds, EmptyState, IconButton, ListRow, MenuItem, ModalShell, Popover, SearchField,
-    SegmentItem, SegmentedControl, Switch, TagChip, TextArea, TextField, Toast, ToastTone, Toggle,
-    Well, WorkspaceShell, sheet_header,
+    Availability, Badge, BadgeTone, Banner, BannerTone, Button, ButtonVariant, Card, CardTone,
+    Checkbox, ContextMenu, ControlSize, DIFF_SPLIT_MIN_WIDTH, DiffFileStatus, DiffFrame, DiffHunk,
+    DiffLayoutMode, DiffLine, DiffLineKind, Ds, EmptyState, GroupedListIndex, IconButton, Keycap,
+    ListRow, MenuItem, MetricTile, MetricTone, ModalShell, Popover, ProgressBar, ProgressTone,
+    ResolvedDiffLayout, SearchField, SectionCard, SegmentItem, SegmentedControl, StatusDot,
+    StickyGroupHeader, Switch, Table, TableAlign, TableColumn, TableRow, TagChip, TextArea,
+    TextField, Toast, ToastTone, Toggle, VirtualEntry, VirtualList, Well, WorkspaceShell,
+    sheet_header,
 };
 pub use tokens::{
     AccentHue, AccentTokens, BorderTokens, ChromeThemeKey, Density, DesignTokens, ElevationLevel,
@@ -47,6 +52,6 @@ pub use tokens::{
 pub use typography::{
     CODE_SCALE, CORE_FONT_ASSETS, CodeLigaturesPref, DEFAULT_FAMILIES, DEFAULT_MONO_STACK,
     DEFAULT_SANS_STACK, DEFAULT_TEXT_SIZE, FontAsset, FontConfig, MAX_TEXT_SIZE, MIN_TEXT_SIZE,
-    MONO_PRIMARY, NERD_SYMBOLS_FAMILY, OPTIONAL_FONT_ASSETS, SANS_PRIMARY, TEXT_SIZE_STEP,
-    TypeScale, all_font_bytes, conversation_text_size, core_font_bytes,
+    MONO_PRIMARY, NERD_SYMBOLS_FAMILY, OPTIONAL_FONT_ASSETS, POCKET_CODE_SCALE, SANS_PRIMARY,
+    TEXT_SIZE_STEP, TypeScale, all_font_bytes, conversation_text_size, core_font_bytes,
 };

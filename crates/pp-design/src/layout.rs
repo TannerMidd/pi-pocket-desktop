@@ -22,6 +22,44 @@ pub const DOCK_SHARE: f32 = 0.45;
 pub const DOCK_LEAST_CONVERSATION: f32 = 0.30;
 pub const DOCK_CONVERSATION_FLOOR: f32 = 0.25;
 
+/// Minimum room above the composer box required to float slash/mention suggestions out of flow
+/// (`web/composer.js` 0.36.8 fix `#622`: prevents short-pane oscillation).
+pub const COMPOSER_POPUP_FLOAT_MIN_HEIGHT: f32 = 112.0;
+
+/// Placement decision for composer slash/mention suggestion menus (`web/composer.js` 0.36.8).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ComposerPopupPlacement {
+    /// `true` when the popup floats above the composer box out of flow; `false` when inline.
+    pub floating: bool,
+    /// Available vertical room (`--options-room`) when floating (`None` when inline).
+    pub max_height: Option<f32>,
+}
+
+/// Pure out-of-flow placement calculation for composer suggestion menus (`web/composer.js` `#622`).
+///
+/// `room_above_box` must be measured with the menu out of flow: `box.top - max(0, chat.top) - 16`.
+#[inline]
+pub fn fit_composer_popup(room_above_box: f32) -> ComposerPopupPlacement {
+    if !room_above_box.is_finite() {
+        return ComposerPopupPlacement {
+            floating: false,
+            max_height: None,
+        };
+    }
+    let room = room_above_box.floor().max(0.0);
+    if room >= COMPOSER_POPUP_FLOAT_MIN_HEIGHT {
+        ComposerPopupPlacement {
+            floating: true,
+            max_height: Some(room),
+        }
+    } else {
+        ComposerPopupPlacement {
+            floating: false,
+            max_height: None,
+        }
+    }
+}
+
 /// Conversation column width preference (`Appearance -> Width`, `web/theme.js:200-206`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -207,6 +245,17 @@ pub struct DockInput {
     pub approval_min_height: f32,
     /// Total natural height of conversation content (use `f32::INFINITY` when conversation fills pane).
     pub conversation_content_height: f32,
+    /// Reach from top of queue to bottom of an expanded queued message (`web/dock.js:246-254`, `0.0` if none open).
+    pub opened_queue_reach: f32,
+    /// Reach inside the unfolded team list to keep a waiting approval's Allow/Deny buttons visible
+    /// under `short_dock` (`web/dock.js:211-220`, `0.0` if none).
+    pub waiting_approval_reach: f32,
+    /// Whether a narrow-viewport peek strip sits inside the pane (`web/dock.js:90-97`).
+    pub has_peek_strip: bool,
+    /// Whether the active input pointer is coarse/touch (`web/dock.js:93`).
+    pub coarse_pointer: bool,
+    /// Current editor height inside `composer_chrome_height` for computing `--peek-limit` (`web/dock.js:87-97`).
+    pub editor_height: f32,
 }
 
 impl Default for DockInput {
@@ -225,6 +274,11 @@ impl Default for DockInput {
             list_min_row: 40.0,
             approval_min_height: 0.0,
             conversation_content_height: f32::INFINITY,
+            opened_queue_reach: 0.0,
+            waiting_approval_reach: 0.0,
+            has_peek_strip: false,
+            coarse_pointer: false,
+            editor_height: 44.0,
         }
     }
 }
@@ -254,6 +308,8 @@ pub struct DockLayout {
     pub list_height: f32,
     /// Reserved minimum conversation height guaranteed above the dock (unless `short_dock`).
     pub conversation_floor: f32,
+    /// Optional editor max-height (`--peek-limit`) when a peek strip shares a fine-pointer pane (`web/dock.js:89-98`).
+    pub peek_editor_limit: Option<f32>,
 }
 
 /// Pure port of `web/dock.js::fitDock`: allocates vertical space between the conversation,
@@ -362,7 +418,15 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
         } else {
             list_least
         };
-        list_height = list_height.max(minimum).min(input.list_total);
+        let answering = if short_dock {
+            input.waiting_approval_reach.max(0.0)
+        } else {
+            0.0
+        };
+        list_height = list_height
+            .max(minimum)
+            .max(answering)
+            .min(input.list_total);
     } else if has_queue {
         let conv_h = input.conversation_content_height.max(6.0 * rem);
         let spare = if conv_h.is_finite() {
@@ -379,6 +443,11 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
         queue_height = (room.max(spare) - queue_margin).clamp(floor_q, most);
         if queue_height < input.queue_total - 1.0 {
             queue_height = (room.max(spare) - queue_margin - count_h).clamp(floor_q, most);
+        }
+        if input.opened_queue_reach > 0.0 {
+            let limit = (together - fixed - queue_margin - count_h - 3.0 * rem).max(0.0);
+            queue_height =
+                queue_height.max(input.opened_queue_reach.min(input.queue_total).min(limit));
         }
     }
 
@@ -410,6 +479,18 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
             (false, None)
         };
 
+    let peek_editor_limit = if input.has_peek_strip && !input.coarse_pointer {
+        let reserve = (minimum_room + fixed).max(input.pane_height / 5.0);
+        let non_editor_chrome = (input.composer_chrome_height - input.editor_height).max(0.0);
+        Some(
+            (input.pane_height - non_editor_chrome - reserve)
+                .max(0.0)
+                .floor(),
+        )
+    } else {
+        None
+    };
+
     DockLayout {
         shared_room: together,
         compact_bars,
@@ -426,5 +507,6 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
         show_queue_count,
         list_height: list_height.ceil(),
         conversation_floor,
+        peek_editor_limit,
     }
 }

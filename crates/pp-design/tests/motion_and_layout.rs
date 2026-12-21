@@ -2,14 +2,16 @@
 //! instant behavior) and responsive column + dock budget layout tests.
 
 use pp_design::layout::{
-    ColumnMetrics, ColumnWidth, DOCK_CONVERSATION_FLOOR, DOCK_LEAST_CONVERSATION, DOCK_SHARE,
-    DockInput, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, clamp_hit_target,
-    clamp_sidebar_width, fit_dock, ideal_measure_px, line_height_px, width_bucket_8pt,
+    COMPOSER_POPUP_FLOAT_MIN_HEIGHT, ColumnMetrics, ColumnWidth, ComposerPopupPlacement,
+    DOCK_CONVERSATION_FLOOR, DOCK_LEAST_CONVERSATION, DOCK_SHARE, DockInput, SIDEBAR_DEFAULT_WIDTH,
+    SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, clamp_hit_target, clamp_sidebar_width,
+    fit_composer_popup, fit_dock, ideal_measure_px, line_height_px, width_bucket_8pt,
 };
 use pp_design::motion::{
-    CONTROL_SPRING, FLUID_SPRING, MAX_SETTLE_SECONDS, MAX_STAGGER_INDEX, MotionLevel, MotionPolicy,
-    MotionPref, POPOVER_SPRING, RetargetableSpring, STAGGER, SWITCH_SPRING, T_EXIT, T_FADE,
-    T_GLIDE, T_HOVER, T_IN, T_OUT, T_SPRING, VISIBLE_ENTRANCE_WINDOW,
+    CONTROL_SPRING, FLUID_FOLD_SPRING, FLUID_SPRING, FOLD_SPRING, MAX_SETTLE_SECONDS,
+    MAX_STAGGER_INDEX, MotionLevel, MotionPolicy, MotionPref, POPOVER_SPRING, RetargetableSpring,
+    STAGGER, SWITCH_SPRING, T_EXIT, T_FADE, T_GLIDE, T_HOVER, T_IN, T_OUT, T_SPRING,
+    VISIBLE_ENTRANCE_WINDOW,
 };
 use pp_design::tokens::{Density, SpacingScale, ThemeLook};
 use rune::Spring;
@@ -60,6 +62,13 @@ fn web_motion_durations_and_policy_matrix_match_spec() {
     assert_eq!(reduced.control_spring(), Spring::NONE);
     assert_eq!(reduced.switch_spring(), Spring::NONE);
     assert_eq!(reduced.sheet_spring(), Spring::NONE);
+    assert_eq!(reduced.fold_spring(), Spring::NONE);
+    assert!(!reduced.morphs_layout());
+    assert!(!full.morphs_layout());
+    assert_eq!(full.fold_spring(), FOLD_SPRING);
+    let fluid = MotionPolicy::fluid();
+    assert_eq!(fluid.fold_spring(), FLUID_FOLD_SPRING);
+    assert!(fluid.morphs_layout());
 }
 
 #[test]
@@ -354,4 +363,56 @@ fn dock_budget_enforces_share_compaction_folding_floor_and_short_mode() {
     });
     assert!(short.short_dock);
     assert_eq!(short.conversation_floor, 120.0);
+
+    // 5. Expanded queued message expands queue_height up to available limit (`web/dock.js:246-254`).
+    let opened_q = fit_dock(&DockInput {
+        pane_height: 700.0,
+        composer_chrome_height: 112.0,
+        queue_total: 240.0,
+        queue_row: 36.0,
+        opened_queue_reach: 210.0,
+        ..DockInput::default()
+    });
+    assert!(opened_q.queue_height >= 210.0);
+
+    // 6. Peek strip computes `--peek-limit` on fine pointers, omitted on coarse touch pointers.
+    let with_peek_fine = fit_dock(&DockInput {
+        pane_height: 720.0,
+        composer_chrome_height: 112.0,
+        editor_height: 44.0,
+        has_peek_strip: true,
+        coarse_pointer: false,
+        ..DockInput::default()
+    });
+    assert!(with_peek_fine.peek_editor_limit.is_some_and(|h| h > 200.0));
+    let with_peek_coarse = fit_dock(&DockInput {
+        has_peek_strip: true,
+        coarse_pointer: true,
+        ..DockInput::default()
+    });
+    assert_eq!(with_peek_coarse.peek_editor_limit, None);
+
+    // 7. Composer popup out-of-flow placement (`web/composer.js` 0.36.8 fix #622).
+    assert_eq!(COMPOSER_POPUP_FLOAT_MIN_HEIGHT, 112.0);
+    assert_eq!(
+        fit_composer_popup(111.9),
+        ComposerPopupPlacement {
+            floating: false,
+            max_height: None,
+        }
+    );
+    assert_eq!(
+        fit_composer_popup(112.0),
+        ComposerPopupPlacement {
+            floating: true,
+            max_height: Some(112.0),
+        }
+    );
+    assert_eq!(
+        fit_composer_popup(240.8),
+        ComposerPopupPlacement {
+            floating: true,
+            max_height: Some(240.0),
+        }
+    );
 }

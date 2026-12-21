@@ -47,6 +47,16 @@ fn theme_api_1_contract_has_108_unique_tokens_and_validates_overrides() {
             .iter()
             .any(|t| t.css_var == "--wallpaper" && t.support == TokenSupport::WebOnly)
     );
+    assert!(
+        WEB_TOKENS
+            .iter()
+            .any(|t| t.css_var == "--o-fg-light" && t.support == TokenSupport::Native)
+    );
+    assert!(
+        WEB_TOKENS
+            .iter()
+            .any(|t| t.css_var == "--window-ring" && t.support == TokenSupport::Native)
+    );
 }
 
 #[test]
@@ -156,6 +166,12 @@ fn pocket_neutral_planes_and_coral_vs_blue_link_match_web_oklab_derivation() {
     );
     assert!(t.elevation.lift.shadow.is_some());
     assert!(t.elevation.lift.top_lip.is_some());
+    // Web 0.36.10 Pocket tiled window border (6% body) and window ring (2px focus_soft + tiled rest shadow).
+    assert!((t.border.window_tiled.a - 0.06).abs() < 1e-4);
+    assert!((t.border.window.a - 0.07).abs() < 1e-4);
+    assert_eq!(t.elevation.window_ring_width, 2.0);
+    assert_eq!(t.elevation.window_ring_color, t.accent.focus_soft);
+    assert!(t.elevation.window_tiled_shadow.is_some());
 }
 
 #[test]
@@ -172,7 +188,21 @@ fn lantern_stays_flat_at_rest_and_distinct_from_pocket() {
     assert_eq!(lantern.space.gap_in, 3.0);
     assert!((lantern.space.leading - 1.70).abs() < 0.001);
     assert_eq!(lantern.accent.mark_fill, Color::TRANSPARENT);
+    assert_eq!(lantern.elevation.window_ring_width, 0.0);
+    assert_eq!(lantern.elevation.window_ring_color, Color::TRANSPARENT);
+    assert!(lantern.elevation.window_tiled_shadow.is_none());
     assert_ne!(lantern.surface.pane, pocket.surface.pane);
+
+    // Lantern light inherits web/style.css:195-196 hover 7% / pressed 18%.
+    let lantern_light = resolve_tokens(&ThemeSpec {
+        palette: PaletteSpec::pocket_neutral_light(),
+        look: ThemeLook::Lantern,
+        mode: ThemeMode::Light,
+        system_is_light: true,
+        ..ThemeSpec::lantern()
+    });
+    assert!((lantern_light.surface.hover.a - 0.07).abs() < 1e-4);
+    assert!((lantern_light.surface.pressed.a - 0.18).abs() < 1e-4);
 }
 
 #[test]
@@ -195,17 +225,31 @@ fn theme_mode_auto_tracks_system_light_without_thread_locals() {
 #[test]
 fn palette_css_overrides_and_json_roundtrip() {
     let mut spec = PaletteSpec::tokyo_night();
+    assert_eq!(spec.fg_light, 0xb4bee6);
+    assert_eq!(PaletteSpec::pocket_neutral().fg_light, 0xe8ecf4);
+    assert_eq!(PaletteSpec::lantern().fg_light, 0xe2d9cb);
     let applied = spec.apply_css_tokens([
         ("--o-bg", "#112233"),
+        ("--o-fg-light", "#ccddee"),
         ("--o-accent", "#3366ff"),
         ("--o-red", "rgb(220, 40, 60)"),
         ("--unknown", "#ffffff"),
     ]);
-    assert_eq!(applied, vec!["--o-bg", "--o-accent", "--o-red"]);
+    assert_eq!(
+        applied,
+        vec!["--o-bg", "--o-fg-light", "--o-accent", "--o-red"]
+    );
     assert_eq!(spec.bg, 0x112233);
+    assert_eq!(spec.fg_light, 0xccddee);
     assert_eq!(spec.accent, 0x3366ff);
     assert_eq!(spec.red, 0xdc283c);
     assert_eq!(spec.accent_hue, AccentHue::Palette);
+    let exported = spec.to_css_tokens();
+    assert_eq!(
+        exported.get("--o-fg-light").map(String::as_str),
+        Some("#ccddee")
+    );
+    assert_eq!(exported.len(), 17);
 
     let json = serde_json::to_string(&spec).expect("serialize PaletteSpec");
     let roundtrip: PaletteSpec = serde_json::from_str(&json).expect("deserialize PaletteSpec");
@@ -237,6 +281,7 @@ fn synthetic_adversarial_palettes() -> Vec<(&'static str, PaletteSpec)> {
                 bg_light: 0x111111,
                 fg: 0xffffff,
                 fg_dim: 0x333333,
+                fg_light: 0xeeeeee,
                 fg_bright: 0xffffff,
                 accent: 0xffff00,
                 brand: 0x00ffff,
@@ -260,6 +305,7 @@ fn synthetic_adversarial_palettes() -> Vec<(&'static str, PaletteSpec)> {
                 bg_light: 0xffffff,
                 fg: 0x000000,
                 fg_dim: 0xcccccc,
+                fg_light: 0x111111,
                 fg_bright: 0x000000,
                 accent: 0xffff00,
                 brand: 0x00ffff,
@@ -283,6 +329,7 @@ fn synthetic_adversarial_palettes() -> Vec<(&'static str, PaletteSpec)> {
                 bg_light: 0x5e5e5e,
                 fg: 0x606060,
                 fg_dim: 0x595959,
+                fg_light: 0x636363,
                 fg_bright: 0x666666,
                 accent: 0x586068,
                 brand: 0x685850,
@@ -309,6 +356,12 @@ fn wcag_aa_contrast_matrix_holds_for_all_builtin_and_adversarial_palettes() {
         ("lantern", PaletteSpec::lantern()),
         ("catppuccin", PaletteSpec::catppuccin()),
         ("catppuccin-latte", PaletteSpec::catppuccin_latte()),
+        ("gruvbox", PaletteSpec::gruvbox()),
+        ("nord", PaletteSpec::nord()),
+        ("flexoki-light", PaletteSpec::flexoki_light()),
+        ("rose-pine", PaletteSpec::rose_pine()),
+        ("vantablack", PaletteSpec::vantablack()),
+        ("white", PaletteSpec::white()),
     ];
     cases.extend(synthetic_adversarial_palettes());
 

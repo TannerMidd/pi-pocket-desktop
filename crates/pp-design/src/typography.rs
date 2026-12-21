@@ -4,7 +4,7 @@
 use rune::TextStyle;
 use serde::{Deserialize, Serialize};
 
-use crate::tokens::SpacingScale;
+use crate::tokens::{SpacingScale, ThemeLook};
 
 /// Minimum reading text size in points (`web/theme.js` `MIN_TEXT`).
 pub const MIN_TEXT_SIZE: f32 = 10.0;
@@ -14,8 +14,10 @@ pub const MAX_TEXT_SIZE: f32 = 32.0;
 pub const TEXT_SIZE_STEP: f32 = 0.5;
 /// Default reading text size in points (`web/theme.js` `DEFAULTS.text`).
 pub const DEFAULT_TEXT_SIZE: f32 = 15.0;
-/// Monospace code size ratio relative to conversation body text (`5 / 6`).
+/// Base monospace code size ratio relative to conversation body text (`web/style.css:2621`, `5 / 6`).
 pub const CODE_SCALE: f32 = 5.0 / 6.0;
+/// Pocket look reply code block size ratio (`web/themes/pocket/theme.css:2180`, `0.87`).
+pub const POCKET_CODE_SCALE: f32 = 0.87;
 
 /// Primary sans-serif family name (`Pocket Sans` in `web/style.css:55`).
 pub const SANS_PRIMARY: &str = "Geist";
@@ -295,37 +297,54 @@ pub fn map_web_font_alias(family: &str) -> Option<&'static str> {
     }
 }
 
-/// Prepends an optional sanitized family override ahead of `fallback_stack` without duplicating.
+/// Prepends one or more comma-separated sanitized family overrides ahead of `fallback_stack`
+/// without duplicating families already present in `fallback_stack`.
 pub fn build_family_stack(override_family: Option<&str>, fallback_stack: &str) -> String {
     let Some(raw) = override_family.map(str::trim).filter(|s| !s.is_empty()) else {
         return fallback_stack.to_string();
     };
-    let resolved = if let Some(mapped) = map_web_font_alias(raw) {
-        mapped.to_string()
-    } else if GENERIC_FAMILIES.contains(&raw) {
-        raw.to_string()
-    } else {
-        let clean: String = raw
-            .chars()
-            .filter(|c| !matches!(c, '"' | '\'' | ',' | ';' | '\\') && !c.is_control())
-            .collect();
-        let clean = clean.trim();
-        if clean.is_empty() {
-            return fallback_stack.to_string();
-        }
-        clean.to_string()
-    };
 
-    let already_first = fallback_stack.split(',').next().is_some_and(|first| {
-        first
-            .trim()
-            .trim_matches('"')
-            .eq_ignore_ascii_case(&resolved)
-    });
-    if already_first {
+    let fallback_items: Vec<&str> = fallback_stack
+        .split(',')
+        .map(|s| s.trim().trim_matches('"'))
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut prepended: Vec<String> = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let resolved = if let Some(mapped) = map_web_font_alias(part) {
+            mapped.to_string()
+        } else if GENERIC_FAMILIES.contains(&part) {
+            part.to_string()
+        } else {
+            let clean: String = part
+                .chars()
+                .filter(|c| !matches!(c, '"' | '\'' | ';' | '\\') && !c.is_control())
+                .collect();
+            let clean = clean.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            clean.to_string()
+        };
+
+        let already_present = fallback_items
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(&resolved))
+            || prepended.iter().any(|p| p.eq_ignore_ascii_case(&resolved));
+        if !already_present {
+            prepended.push(resolved);
+        }
+    }
+
+    if prepended.is_empty() {
         fallback_stack.to_string()
     } else {
-        format!("{resolved}, {fallback_stack}")
+        format!("{}, {fallback_stack}", prepended.join(", "))
     }
 }
 
@@ -411,12 +430,27 @@ impl TypeScale {
         TextStyle::new(size, 560.0).lh((size * space.leading).round())
     }
 
-    /// Conversation code block style (`size * 5/6`, `lh = size * 1.25`).
+    /// Conversation code block style (`size * 5/6`, `lh = size * 1.25`, matching `web/style.css:2621`).
     #[inline]
     pub fn conversation_code(raw_size: f32) -> TextStyle {
         let size = conversation_text_size(raw_size);
         TextStyle::new(size * CODE_SCALE, 440.0)
             .mono()
             .lh((size * 1.25).round())
+    }
+
+    /// Look-aware conversation code block style: Pocket uses `0.87 * size` (`web/themes/pocket/theme.css:2180`),
+    /// Lantern uses the base `5 / 6` scale (`web/style.css:2621`), both at `1.5×` line-height.
+    #[inline]
+    pub fn conversation_code_for_look(raw_size: f32, look: ThemeLook) -> TextStyle {
+        let size = conversation_text_size(raw_size);
+        let scale = match look {
+            ThemeLook::Pocket => POCKET_CODE_SCALE,
+            ThemeLook::Lantern => CODE_SCALE,
+        };
+        let code_size = size * scale;
+        TextStyle::new(code_size, 440.0)
+            .mono()
+            .lh((code_size * 1.5).round())
     }
 }

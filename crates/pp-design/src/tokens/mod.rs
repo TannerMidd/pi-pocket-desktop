@@ -99,6 +99,8 @@ pub struct BorderTokens {
     pub control_ui: Color,
     /// Inactive tiled window border (`--window-border`).
     pub window: Color,
+    /// Inactive tiled window border on wide Pocket viewports `>= 960pt` (`6%` body alpha).
+    pub window_tiled: Color,
     /// Active tiled window border (`--window-border-active`).
     pub window_active: Color,
 }

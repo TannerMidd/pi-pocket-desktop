@@ -10,13 +10,18 @@ Lean, state-free native Rust design-system foundation for Pi Pocket Desktop.
 
 ## Modules
 
-- `tokens`: Semantic tokens mirroring Pi Pocket Web Theme API 1 (`THEME_API = 1`, all 108 canonical CSS tokens), Pocket/Lantern/Base radii, OKLab/OKLCH surface & accent derivation, `ThemeMode` (`Auto` / `Light` / `Dark`), WCAG 2.1 AA contrast solver (`>= 4.5:1` text, `>= 3.0:1` UI/focus/syntax), `rune_kit::Kit` builder, and split invalidation keys (`ChromeThemeKey`, `ReadingThemeKey`, `MotionKey`).
-- `typography`: Chrome and scaled conversation `TypeScale` roles, `10..=32pt` half-point reading quantization, `FontConfig` family stack & ligature resolution, and bundled WOFF2 font contracts (`Geist`, `JetBrains Mono`, `NerdFontsSymbolsMono`, plus optional `Fira Code` and `Iosevka`).
-- `motion`: Web-aligned Hyprland/Fluid curves and durations, `MotionPref` / `MotionPolicy`, single-exit-owner overlay helpers, and `RetargetableSpring` backed by `rune_motion::Animated<f32>`.
-- `layout`: Responsive `ColumnMetrics` (Pocket, Lantern, Wide, Full), `TextFlow` (`fluid` / `flow`), sidebar width clamping, and deterministic `fit_dock` height-budgeting (`web/dock.js` / P-045).
-- `icons`: Semantic `IconId` registry (24×24 Lucide geometry, `1.85` stroke, single-segment dot capsules for crisp 11–13pt rendering at 1×) with accessible names and `IconSize`.
+- `tokens`: Semantic tokens mirroring Pi Pocket Web Theme API 1 (`THEME_API = 1`, all 108 canonical CSS tokens including `--o-fg-light` and `--window-ring`), Pocket/Lantern/Base radii, OKLab/OKLCH surface & accent derivation, built-in `web/themes.js` palettes, `ThemeMode` (`Auto` / `Light` / `Dark`), WCAG 2.1 AA contrast solver (`>= 4.5:1` text, `>= 3.0:1` UI/focus/syntax), `rune_kit::Kit` builder, and split invalidation keys (`ChromeThemeKey`, `ReadingThemeKey`, `MotionKey`).
+- `typography`: Chrome and scaled conversation `TypeScale` roles (including Pocket `0.87×` vs Lantern `5/6` code scaling), `10..=32pt` half-point reading quantization, `FontConfig` comma-separated family stack & ligature resolution, and bundled WOFF2 font contracts (`Geist`, `JetBrains Mono`, `NerdFontsSymbolsMono`, plus optional `Fira Code` and `Iosevka`).
+- `motion`: Web-aligned Hyprland/Fluid curves and durations, `MotionPref` / `MotionPolicy` (including `fold_spring` and Fluid layout-morph gating), single-exit-owner overlay helpers, and `RetargetableSpring` backed by `rune_motion::Animated<f32>`.
+- `layout`: Responsive `ColumnMetrics` (Pocket, Lantern, Wide, Full), `TextFlow` (`fluid` / `flow`), sidebar width clamping, out-of-flow composer popup placement (`fit_composer_popup`), and deterministic `fit_dock` height-budgeting (`web/dock.js` / P-045).
+- `icons`: Semantic `IconId` registry (80+ 24×24 Lucide geometries aligned with `web/ui.js` 0.36.10, `1.85` stroke, single-segment dot capsules for crisp 11–13pt rendering at 1×) with accessible names and `IconSize`.
 - `a11y`: WCAG 2.2 AA `>= 24pt` hit-target helpers, mandatory `2px` focus rings, roving keyboard navigation (`roving_key_step`, `attach_roving_keys`), live regions, and accessible name normalization.
-- `primitives`: 19 cohesive, state-free UI primitives generic over `S: 'static` (`Button`, `IconButton`, `Toggle`, `Switch`, `Checkbox`, `SegmentedControl`, `TextField`, `TextArea`, `SearchField`, `Card`, `Well`, `Badge`, `TagChip`, `EmptyState`, `ModalShell`, `WorkspaceShell`, `Popover`, `ContextMenu`, `Toast`, `ListRow`).
+- `primitives`: Cohesive, state-free UI primitives generic over `S: 'static` (`Button`, `IconButton`, `Toggle`, `Switch`, `Checkbox`, `SegmentedControl`, `TextField`, `TextArea`, `SearchField`, `Keycap`, `Card`, `SectionCard`, `Well`, `Badge`, `StatusDot`, `TagChip`, `Banner`, `EmptyState`, `ModalShell`, `WorkspaceShell`, `Popover`, `ContextMenu`, `Toast`, `ListRow`, `StickyGroupHeader`, `VirtualList`, `GroupedListIndex`, `Table`, `MetricTile`, `ProgressBar`, `DiffFrame`).
+
+## Integration & Golden Tests
+
+- **Astra integration mapping:** See `docs/ASTRA-INTEGRATION.md` for exact `pp-desktop` call-site mappings (`theme_kit.rs`, `widgets.rs`, composer, model picker, diff/tables, sidebar) and incremental migration steps.
+- **Deterministic headless golden snapshots:** `tests/golden_snapshots.rs` renders key primitive/data/virtualized scenes across `Pocket Dark`, `Pocket Light`, `Lantern`, all 3 densities, and `1×`/`2×` scales using bundled WOFF2 fonts on `RendererKind::Cpu`, verifying zero `a11y_audit` issues, zero `paint_keep_mismatches`, zero `backdrop_filters`, zero horizontal overflows, and exact match against `tests/goldens/manifest.json`.
 
 ## Font Provenance & Licenses
 

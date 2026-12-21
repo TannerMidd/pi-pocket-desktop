@@ -60,12 +60,16 @@ pub const SWITCH_SPRING: Spring = Spring::new(SWITCH_ENTER, 0.0);
 pub const POPOVER_SPRING: Spring = Spring::new(POPOVER_ENTER, 0.0);
 /// Critically damped modal/sheet spring (`220ms`).
 pub const SHEET_SPRING: Spring = Spring::new(SHEET_ENTER, 0.0);
+/// Critically damped tool/activity fold disclosure spring (`200ms`).
+pub const FOLD_SPRING: Spring = Spring::new(FOLD_ENTER, 0.0);
 /// Fluid spring (`ζ = 0.78`, exact ~2% overshoot matching `web/style.css:299`) for modals, sheets, and PiP — settles within `<= 0.65s`.
 pub const FLUID_SPRING: Spring = Spring::new(0.22, 0.22);
 /// Fluid spring for switches and segmented thumbs.
 pub const FLUID_SWITCH_SPRING: Spring = Spring::new(0.26, 0.14);
 /// Fluid spring for popovers and anchored menus.
 pub const FLUID_POPOVER_SPRING: Spring = Spring::new(0.26, 0.16);
+/// Fluid spring for tool/activity fold disclosures.
+pub const FLUID_FOLD_SPRING: Spring = Spring::new(0.28, 0.16);
 /// Fluid spring for staggered transcript arrivals.
 pub const FLUID_ARRIVAL_SPRING: Spring = Spring::new(0.38, 0.16);
 
@@ -188,6 +192,23 @@ impl MotionPolicy {
             MotionLevel::Full => SHEET_SPRING,
             MotionLevel::Fluid => FLUID_SPRING,
         }
+    }
+
+    /// Tool/activity fold disclosure spring (`Spring::NONE` under Reduced).
+    #[inline]
+    pub const fn fold_spring(self) -> Spring {
+        match self.level {
+            MotionLevel::Reduced => Spring::NONE,
+            MotionLevel::Full => FOLD_SPRING,
+            MotionLevel::Fluid => FLUID_FOLD_SPRING,
+        }
+    }
+
+    /// Whether layout-moving preference toggles (`sidebar`, `width`, `tiling`) morph smoothly
+    /// (`web/theme.js:276,288` — only in Fluid mode, never in Full or Reduced).
+    #[inline]
+    pub const fn morphs_layout(self) -> bool {
+        self.is_fluid()
     }
 
     /// Transcript/list arrival spring (`Spring::NONE` under Reduced).

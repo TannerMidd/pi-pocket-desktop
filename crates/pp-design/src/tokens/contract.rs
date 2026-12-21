@@ -59,8 +59,8 @@ pub const WEB_TOKENS: &[WebTokenMapping] = &[
     },
     WebTokenMapping {
         css_var: "--o-fg-light",
-        support: TokenSupport::Derived,
-        native_path: "PaletteSpec.fg_bright",
+        support: TokenSupport::Native,
+        native_path: "PaletteSpec.fg_light",
     },
     WebTokenMapping {
         css_var: "--o-fg-bright",
@@ -483,8 +483,8 @@ pub const WEB_TOKENS: &[WebTokenMapping] = &[
     },
     WebTokenMapping {
         css_var: "--window-ring",
-        support: TokenSupport::Derived,
-        native_path: "accent.focus_soft",
+        support: TokenSupport::Native,
+        native_path: "elevation.window_ring_color",
     },
     // Shadows
     WebTokenMapping {
