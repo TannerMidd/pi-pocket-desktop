@@ -249,6 +249,27 @@ fn t74_sh02_swi_providers_from_menu() {
 }
 
 #[test]
+fn close_updates_returns_focus_to_the_menu_opener() {
+    for home in [false, true] {
+        let mut rig = if home { Rig::home() } else { Rig::chat() };
+        let opener = if home {
+            "home-top-menu".to_string()
+        } else {
+            rig.key_with_prefix("topbar-menu-")
+        };
+        rig.click(&opener);
+        rig.click("session-menu-updates");
+        assert_eq!(rig.rt.state.overlay, Some(crate::app_state::Overlay::Updates));
+        if home {
+            rig.click("updates-close");
+        } else {
+            rig.key(Key::Escape);
+        }
+        rig.assert_focus_back(&opener, "Menu → Updates");
+    }
+}
+
+#[test]
 fn t74_sh02_swi_model_picker_click_then_escape() {
     let mut rig = Rig::chat();
     rig.click("composer-model-chip");

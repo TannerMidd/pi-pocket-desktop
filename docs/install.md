@@ -217,7 +217,9 @@ When you connect to a server through **Connect to Pi Pocket Server** (for exampl
 
 ## Updates
 
-The app checks GitHub for a newer Pi Pocket Desktop 5 seconds after it starts, then every 6 hours, and when you select **Check now**. It sends no token and no data about you. The **Pi Pocket Desktop** section of the **Update Pi Pocket** screen (in the menu, or `/updates`) shows your version and a newer one, and the menu row says when a newer version is out. If sessions are working, the app asks first. To turn the automatic check off, clear **Check for new versions automatically** there. Before anything changes, the app checks each download against the release's `SHA256SUMS`, and it accepts files only from GitHub. If a step fails, the installed app stays as it was. A newer Pi Pocket Desktop also brings a newer Pi Pocket server.
+Open **Menu → Updates** at the top right of Home or a session. The **Pi Pocket Desktop** section shows your installed version and update status. The **Updates** button shows **New** when a newer version is available. Server owners also see a separate section for the connected server. Select **Close** or press **Esc** to return.
+
+The app checks GitHub for a newer Pi Pocket Desktop 5 seconds after it starts, then every 6 hours, and when you select **Check now**. It sends no token and no data about you. If sessions are working, the app asks first. To turn the automatic check off, clear **Check for new versions automatically** there. Before anything changes, the app checks each download against the release's `SHA256SUMS`, and it accepts files only from GitHub. If a step fails, the installed app stays as it was. A newer Pi Pocket Desktop also brings a newer Pi Pocket server.
 
 What **Update and restart** does depends on how you installed the app:
 
