@@ -142,12 +142,25 @@ pub(super) fn menu(
         }
         panel = panel.child(scopes);
     }
-    let mut list = col()
-        .key("model-picker-list")
-        .role("listbox")
-        .label("Models")
-        .w_full()
-        .min_w(0.0);
+    let kit = k.clone();
+    let tokens = *design;
+    let selected_level = view.level.clone();
+    let mut list = catalog.mount(
+        s,
+        k,
+        view.candidate.as_ref(),
+        OPTION_HEIGHT,
+        move |s, key, selected, position| {
+            option(
+                s,
+                key,
+                selected,
+                &selected_level,
+                position,
+                Ds::new(&kit, &tokens),
+            )
+        },
+    );
     if catalog.entries.is_empty() {
         let message = if catalog.all_count == 0 {
             "No models available. Open Compare to add a provider."
@@ -165,16 +178,6 @@ pub(super) fn menu(
                 .padding(8.0),
         );
     }
-    let kit = k.clone();
-    let tokens = *design;
-    let selected_level = view.level.clone();
-    list = catalog.mount(
-        list,
-        s,
-        view.candidate.as_ref(),
-        OPTION_HEIGHT,
-        move |s, key, selected| option(s, key, selected, &selected_level, Ds::new(&kit, &tokens)),
-    );
     // Keep the search box in place while filtering a long list above the composer.
     let count = if view.scope == PickerScope::Scoped {
         catalog.scoped_count
@@ -216,6 +219,7 @@ fn option(
     key: &ModelKey,
     selected: bool,
     selected_level: &Option<String>,
+    position: (usize, usize),
     ds: Ds<'_>,
 ) -> El {
     let Some(model) = find_model(s, key) else {
@@ -274,6 +278,7 @@ fn option(
                 use_candidate(st);
             }
         })
+        .position_in_set(position.0, position.1)
         .h(OPTION_HEIGHT)
         .py(3.0);
     el().key(path)

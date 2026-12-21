@@ -1,6 +1,7 @@
 use super::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 const EAGER_LIMIT: usize = 32;
@@ -48,6 +49,7 @@ pub(super) struct CatalogList {
     pub(super) all_has_matches: bool,
     positions: HashMap<ModelKey, usize>,
     row_ids: Vec<String>,
+    row_version: u64,
     headers: HashMap<usize, Option<String>>,
 }
 
@@ -80,57 +82,58 @@ impl CatalogList {
     // then reveal the focus target and the filter always has a live descendant.
     pub(super) fn mount(
         self: &Rc<Self>,
-        mut list: El,
         s: &DesktopState,
+        k: &Kit,
         selected: Option<&ModelKey>,
         estimate: f32,
-        render: impl Fn(&DesktopState, &ModelKey, bool) -> El + Clone + 'static,
+        render: impl Fn(&DesktopState, &ModelKey, bool, (usize, usize)) -> El + 'static,
     ) -> El {
         let count = self.entries.len();
         if !self.windowed() {
-            for key in &self.entries {
-                list = list.child(render(s, key, selected == Some(key)));
+            let mut list = col()
+                .key("model-picker-list")
+                .role("listbox")
+                .label("Models")
+                .w_full()
+                .min_w(0.0);
+            for (i, key) in self.entries.iter().enumerate() {
+                list = list.child(render(s, key, selected == Some(key), (i + 1, count)));
             }
             return list;
         }
-        let before = if self.quick {
-            "quick-model-before"
+        let prefix = if self.quick {
+            "quick-model"
         } else {
-            "compare-model-before"
+            "compare-model"
         };
-        let after = if self.quick {
-            "quick-model-after"
-        } else {
-            "compare-model-after"
-        };
-        let window = |id: &'static str, start: usize, end: usize| {
-            let keys = self.clone();
-            let rows = self.clone();
-            let render = render.clone();
-            col()
-                .key(id)
-                .w_full()
-                .min_w(0.0)
-                .growth(rune::GrowthSpec::default())
-                .virtual_rows(
-                    end - start,
-                    estimate,
-                    move |_: &DesktopState, i| keys.row_ids[start + i].clone().into(),
-                    move |s: &DesktopState, i| rows.item(s, start + i, false, &render),
-                )
-                .virtual_overscan(0.5, 0.2)
-        };
-        let Some(i) = selected.and_then(|key| self.position(key)) else {
-            return list.child(window(before, 0, count));
-        };
-        if i > 0 {
-            list = list.child(window(before, 0, i));
-        }
-        list = list.child(self.item(s, i, true, &render));
-        if i + 1 < count {
-            list = list.child(window(after, i + 1, count));
-        }
-        list
+        let pinned = selected.and_then(|key| self.position(key));
+        let keys = self.clone();
+        let rows = self.clone();
+        let design = k.ext::<pp_design::DesignTokens>();
+        pp_design::VirtualList::new(prefix, "Models", count, estimate)
+            .role("listbox")
+            .inline(true)
+            .gap(0.0)
+            .version(self.row_version)
+            .pinned_index(pinned)
+            .overscan(0.5, 0.2)
+            .build_with_state(
+                s,
+                pp_design::Ds::new(k, &design),
+                move |_, i| keys.row_ids[i].clone().into(),
+                move |s, i| {
+                    let stop = pinned == Some(i);
+                    let item = rows.item(s, i, stop, &render);
+                    if stop {
+                        // The pin owns the slot key. Keep the option, press intent and inline
+                        // group heading keys on their original children.
+                        col().w_full().min_w(0.0).child(item)
+                    } else {
+                        item
+                    }
+                },
+            )
+            .key("model-picker-list")
     }
 
     fn item(
@@ -138,9 +141,10 @@ impl CatalogList {
         s: &DesktopState,
         i: usize,
         stop: bool,
-        render: &impl Fn(&DesktopState, &ModelKey, bool) -> El,
+        render: &impl Fn(&DesktopState, &ModelKey, bool, (usize, usize)) -> El,
     ) -> El {
-        let option = render(s, &self.entries[i], stop).position_in_set(i + 1, self.entries.len());
+        let option = render(s, &self.entries[i], stop, (i + 1, self.entries.len()));
+        // Rune cannot keep a header sticky across a pin. Attach it to the first option.
         if let Some(provider) = self.headers.get(&i) {
             let k = crate::theme_kit::build_kit_cached_for_state(s);
             let t = k.ext::<PocketTokens>();
@@ -225,6 +229,13 @@ pub(super) fn build_catalog(s: &DesktopState, scope: PickerScope, query: &str) -
     {
         entries[..=i].rotate_right(1);
     }
+    // Compute the producer revision only when the ordered catalog changes, not per frame.
+    let row_ids: Vec<_> = entries
+        .iter()
+        .map(|key| format!("slot-{}", row_key(key)))
+        .collect();
+    let mut revision = DefaultHasher::new();
+    row_ids.hash(&mut revision);
     let list = Rc::new(CatalogList {
         source,
         source_scoped,
@@ -241,7 +252,8 @@ pub(super) fn build_catalog(s: &DesktopState, scope: PickerScope, query: &str) -
         favorites,
         groups,
         all_has_matches: scope == PickerScope::Scoped && entries.is_empty() && all_has_matches,
-        row_ids: entries.iter().map(row_key).collect(),
+        row_ids,
+        row_version: revision.finish(),
         positions: entries
             .iter()
             .cloned()

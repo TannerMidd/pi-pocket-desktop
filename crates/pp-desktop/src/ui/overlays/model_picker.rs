@@ -2305,9 +2305,21 @@ fn catalog_listbox(
     if catalog.windowed() {
         let kit = k.clone();
         let tokens = *t;
-        return catalog.mount(list, s, roving_key.as_ref(), 54.0, move |s, key, stop| {
-            render_row(s, key, candidate.as_ref(), stop, &kit, &tokens).unwrap_or_else(el)
-        });
+        return catalog
+            .mount(
+                s,
+                k,
+                roving_key.as_ref(),
+                54.0,
+                move |s, key, stop, (position, count)| {
+                    render_row(s, key, candidate.as_ref(), stop, &kit, &tokens)
+                        .unwrap_or_else(el)
+                        .position_in_set(position, count)
+                },
+            )
+            .px(10.0)
+            .py(10.0)
+            .gap(2.0);
     }
     let group = |provider: Option<&str>, keys: &[ModelKey]| {
         group_header(provider, k, t).children(keys.iter().filter_map(|key| {

@@ -22,7 +22,9 @@ The adapter count includes 278 `sheet_button` and `sheet_button_tx` calls, 91 sh
 
 ## Compatibility checks
 
-- `ui/sidebar/own1_tests.rs` checks that “Working” still fits at 220 pt. The 12 pt shared small role drops this state word. Keep the same 11.5 pt style for measurement and rendering until there is an exact role.
-- The scrollbar uses shared geometry with a thumb resolved for Rune’s active blend space. Keep the horizontal diff and file checks as well as the vertical list and shortcuts checks.
+- `ui/sidebar/own1_tests.rs` checks that “Working” still fits at 220 pt. Use `TypeScale::sidebar_status()` for measurement and rendering. Its 11.5 pt sans metrics preserve the state word where the 12 pt small role does not.
+- `scroll_bar_style` now uses the shared thumb resolved for Rune’s active blend space, without a local color override. Keep the horizontal diff and file checks as well as the vertical list and shortcuts checks.
 - Palette cards and layout controls stay mounted. Keep keyboard navigation, reorder actions, focus rings and scroll-to-key working after density changes.
+- Keyed destructive actions use `DangerSoft` for the label, icon and all interaction states. The final Memory removal confirmation still uses the solid `Danger` variant.
+- Quick and Compare pin the keyboard option in `VirtualList` above 32 entries. The row revision covers the ordered keys. A separate slot key preserves the press identity and accessible option key. Compare keeps group headings inline: Rune cannot make a header sticky across the slices on either side of a pin.
 - See [performance measurements](performance.md) and [native parity](parity.md).

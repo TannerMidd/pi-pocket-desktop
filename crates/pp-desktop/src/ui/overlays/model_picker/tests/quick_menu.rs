@@ -194,6 +194,63 @@ fn large_catalog_windows_rows_but_keeps_the_filter_target_mounted() {
     assert!(drain(&mut rx).is_empty());
 }
 
+fn assert_option_position(rt: &Runtime<DesktopState>, key: &str, position: u64, size: u64) {
+    fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"] == key {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|child| find(child, key))
+    }
+    let tree: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
+    let option = find(&tree, key).unwrap_or_else(|| panic!("missing {key}"));
+    assert_eq!(option["position"], position, "{key}");
+    // Rune puts the position on the option and the total on the ordered-set container.
+    let list = find(&tree, "model-picker-list").expect("model listbox");
+    assert_eq!(list["setSize"], size, "{key}");
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .count(),
+        1,
+        "duplicate option {key}"
+    );
+}
+
+#[test]
+fn large_catalog_same_length_reorder_keeps_global_positions_and_cancels_held_press() {
+    let (mut rt, mut rx) = large_popup(false);
+    let current = "model-row-catalog-m200";
+    let first = "model-row-catalog-m300";
+    let next = "model-row-catalog-m001";
+    assert_option_position(&rt, current, 1, 400);
+    assert_option_position(&rt, first, 2, 400);
+    let [x, y, w, h] = rect_of(&rt, first);
+    let (x, y) = (x + w * 0.5, y + h * 0.5);
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    rt.update(|s, _| {
+        s.app.favorite_models.clear();
+        s.app.favorite_models.insert("catalog/m001".into());
+    });
+    settle(&mut rt, 2.0);
+    assert_filter_target(&rt, current);
+    assert_option_position(&rt, next, 2, 400);
+    assert!(find_by_key(&rt, first).is_none());
+    rt.pointer_up(x, y);
+    settle(&mut rt, 3.0);
+    assert!(drain(&mut rx).is_empty());
+    assert_filter_target(&rt, current);
+    let mut clock = 4.0;
+    press(&mut rt, Key::Up, Mods::NONE, &mut clock);
+    settle(&mut rt, clock);
+    assert_option_position(&rt, "model-row-catalog-m399", 400, 400);
+}
+
 #[test]
 fn large_catalog_reuses_streamed_rows_and_invalidates_actual_search_inputs() {
     let (mut rt, _) = large_popup(false);
@@ -239,6 +296,7 @@ fn large_catalog_compare_windows_groups_and_reveals_the_roving_choice() {
     press(&mut rt, Key::Down, Mods::NONE, &mut clock);
     settle(&mut rt, clock);
     assert_eq!(rt.presented_focus_key(), Some("model-row-catalog-m201"));
+    assert_option_position(&rt, "model-row-catalog-m201", 203, 400);
     let [_, y, _, h] = rect_of(&rt, "model-row-catalog-m201");
     let [_, top, _, height] = rect_of(&rt, "model-picker-scroll");
     assert!(y >= top - 1.0 && y + h <= top + height + 1.0);
