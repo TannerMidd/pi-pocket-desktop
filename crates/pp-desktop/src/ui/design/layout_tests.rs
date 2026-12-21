@@ -787,6 +787,35 @@ fn t138_check_preview_caption_narrow_pane(width: f32) {
 }
 
 #[test]
+fn long_decks_support_direct_slide_selection_without_exporting() {
+    let mut s = seeded_design_state(false);
+    let id = s.app.active_session.unwrap();
+    s.app.user.role = "viewer".into();
+    s.design.selected_artifact = Some("pitch".into());
+    s.design.selected_version = Some(1);
+    s.design
+        .deck_slide_count_by_key
+        .insert((id, "pitch".into(), 1), 50);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    s.cmd_tx = Some(tx);
+    s.app.demo_mode = false;
+    let mut rt = run_studio_at(s, 320.0, 1600.0);
+    assert_fits_pane(&rt, PANE_KEY, "50-slide deck");
+    a11y9_assert_button(&rt, "design-deck-go", "Go to slide");
+    rt.click("design-deck-number");
+    let mut clock = 1.0;
+    a11y9_press_key(&mut rt, rune::Key::Text("42".into()), &mut clock);
+    a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+    assert_eq!(rt.state.design.deck_slide, 42);
+    rt.click("design-deck-number");
+    a11y9_press_key(&mut rt, rune::Key::Text("51".into()), &mut clock);
+    rt.click("design-deck-go");
+    rt.frame(2.0);
+    assert_eq!(rt.state.design.deck_slide, 42, "reject out-of-range input");
+    assert!(rx.try_recv().is_err(), "navigation must not write a file");
+}
+
+#[test]
 fn compare_zoom_scales_both_saved_previews_without_growing_the_inspector() {
     use crate::app_state::DesignZoom;
     for width in [320.0, 720.0] {

@@ -383,6 +383,7 @@ pub type DesignArtifactsSignature = Vec<(String, u32, u32)>;
 /// Local input belongs to the same session, artifact and version as its submission.
 #[derive(Default)]
 pub struct DesignReviewDraft {
+    pub slide_number: TextEdit,
     pub comment: TextEdit,
     pub comment_selector: TextEdit,
     pub selector: TextEdit,
@@ -915,6 +916,47 @@ impl DesktopState {
         self.design.compare.active = false;
     }
 
+    pub fn design_selection_matches(
+        &self,
+        conv_id: ConversationId,
+        artifact_id: &str,
+        version: u32,
+    ) -> bool {
+        self.app.active_session == Some(conv_id)
+            && self.design.selected_artifact.as_deref() == Some(artifact_id)
+            && self.design.selected_version == Some(version)
+    }
+
+    pub fn jump_to_design_slide(&mut self, key: &(ConversationId, String, u32)) {
+        if !self.design_selection_matches(key.0, &key.1, key.2) {
+            return;
+        }
+        let Some(&count) = self.design.deck_slide_count_by_key.get(key) else {
+            return;
+        };
+        let field = &mut self
+            .design
+            .review_drafts
+            .entry(key.clone())
+            .or_default()
+            .slide_number;
+        let Some(slide) = field
+            .text
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=count).contains(n))
+        else {
+            self.app.push_notice(
+                "warning",
+                format!("Enter a slide number from 1 to {count}."),
+            );
+            return;
+        };
+        field.clear();
+        self.select_design_slide(slide);
+    }
+
     /// Steps to 1-based slide `slide` on the active deck artifact (P-222).
     pub fn select_design_slide(&mut self, slide: u32) {
         let Some(conv_id) = self.app.active_session else {
@@ -1023,12 +1065,12 @@ impl DesktopState {
             .insert((conv_id, artifact_id.clone(), version), knobs);
         let slides = count_deck_slides_in_html(html);
         if slides > 0 {
+            if self.design_selection_matches(conv_id, &artifact_id, version) {
+                self.design.deck_slide = self.design.deck_slide.min(slides);
+            }
             self.design
                 .deck_slide_count_by_key
                 .insert((conv_id, artifact_id, version), slides);
-            if self.design.deck_slide > slides {
-                self.design.deck_slide = slides;
-            }
         }
     }
 
@@ -1411,6 +1453,13 @@ impl DesktopState {
         if changed_artifact {
             self.design.compare.active = false;
             self.design.deck_slide = 1;
+        } else if let Some(version) = resolved_ver
+            && let Some(&slides) =
+                self.design
+                    .deck_slide_count_by_key
+                    .get(&(conv_id, artifact_id.clone(), version))
+        {
+            self.design.deck_slide = self.design.deck_slide.min(slides);
         }
         self.send_command(BackendCommand::LoadDesignDetail {
             conv_id,
@@ -2232,6 +2281,31 @@ mod t139_tests {
         let (mut viewer, _rx2) = editor_state("viewer");
         assert!(!viewer.publish_design_system_docs(CONV));
         assert!(!viewer.export_design_system_code(CONV));
+    }
+
+    #[test]
+    fn deck_source_only_clamps_the_matching_slide_selection() {
+        let (mut st, _rx) = editor_state("owner");
+        st.app.active_session = Some(CONV);
+        st.design.selected_artifact = Some("pitch".into());
+        st.design.selected_version = Some(3);
+        st.design.deck_slide = 22;
+        let short = r#"<section class="slide">Intro</section>"#;
+        for (room, id, version) in [
+            (CONV + 1, "pitch", 3),
+            (CONV, "other", 3),
+            (CONV, "pitch", 2),
+        ] {
+            st.ingest_design_source(room, id.into(), version, short);
+            assert_eq!(st.design.deck_slide, 22);
+        }
+        st.ingest_design_source(CONV, "pitch".into(), 3, &short.repeat(20));
+        assert_eq!(st.design.deck_slide, 20);
+        st.select_design_artifact("pitch".into(), Some(2));
+        assert_eq!(
+            st.design.deck_slide, 1,
+            "use the cached count before the reply"
+        );
     }
 
     #[test]

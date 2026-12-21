@@ -422,6 +422,42 @@ pub(super) fn render_deck_bar(
                 },
             ));
         }
+    } else if total.is_some_and(|n| n > 12) {
+        let key = (conv_id, art.id.clone(), active_version);
+        let field_key = key.clone();
+        let submit_key = key.clone();
+        let empty = TextEdit::default();
+        let value = s
+            .design
+            .review_drafts
+            .get(&key)
+            .map_or(&empty, |d| &d.slide_number);
+        let number = TextInput::new(value)
+            .label("Slide number")
+            .placeholder("Slide #")
+            .width(Some(84.0))
+            .on_edit(move |st: &mut DesktopState| {
+                &mut st
+                    .design
+                    .review_drafts
+                    .entry(field_key.clone())
+                    .or_default()
+                    .slide_number
+            })
+            .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                st.jump_to_design_slide(&submit_key);
+            })
+            .build(k)
+            .key("design-deck-number");
+        nav = nav.child(number).child(small_action_btn(
+            "design-deck-go",
+            &icons::CHEVRON_RIGHT,
+            "Go to slide",
+            false,
+            k,
+            t,
+            move |st| st.jump_to_design_slide(&key),
+        ));
     }
 
     nav = nav.child(next_btn);
