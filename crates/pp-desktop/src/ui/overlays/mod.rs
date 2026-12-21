@@ -28,6 +28,8 @@ pub(crate) use self::model_picker::{
     init_model_picker_state, push_model_picker,
 };
 use self::new_session::push_new_session;
+#[cfg(test)]
+pub(crate) use self::session_menu::filter_menu;
 use self::session_menu::push_session_menu;
 pub(crate) use self::shortcuts::push_shortcuts;
 pub(crate) use self::widgets::{
@@ -405,7 +407,7 @@ pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> 
                 );
             }
             ActiveModal::SessionMenu => {
-                push_session_menu(&mut overlays, s, k, &t, geometry.window.0)
+                push_session_menu(&mut overlays, s, k, &t, geometry)
             }
         }
     }
@@ -434,7 +436,7 @@ pub(crate) fn run_parity_or_named_action(st: &mut DesktopState, action_id: &str)
         "export-markdown" => {
             if let Some(id) = st.app.active_session {
                 st.send_command(BackendCommand::ExportMarkdown { id });
-                st.app.active_modal = Some(ActiveModal::SessionMenu);
+                st.open_session_menu();
             } else {
                 st.app
                     .push_notice("info", "Open a session to export as Markdown");
@@ -921,7 +923,8 @@ mod scroll_tests {
             // Session Menu, Artifacts, Pi Sessions, Launcher
             {
                 let mut st = make_rich_state();
-                st.app.active_modal = Some(ActiveModal::SessionMenu);
+                st.open_session_menu();
+                super::filter_menu(&mut st, "e");
                 verify_scrolls(
                     st,
                     viewport,

@@ -201,13 +201,21 @@ fn t74_sh02_swi_connect_click_then_close_button() {
     rig.assert_focus_back("status-connection-pill", "Connect, click, Close");
 }
 
+fn click_menu_row(rig: &mut Rig, row: &str) {
+    assert_eq!(rig.rt.state.app.active_modal, Some(ActiveModal::SessionMenu));
+    if row == "smenu-act-providers" {
+        rig.rt.update(|s, _| crate::ui::overlays::filter_menu(s, "Providers"));
+        rig.frames(3);
+    }
+    rig.click(row);
+}
+
 #[inline(never)]
 fn menu_then_sheet(row: &str, modal: ActiveModal, close_key: Option<&str>, label: &str) {
     let mut rig = Rig::chat();
     let menu = rig.key_with_prefix("topbar-menu-");
     rig.click(&menu);
-    assert_eq!(rig.rt.state.app.active_modal, Some(ActiveModal::SessionMenu));
-    rig.click(row);
+    click_menu_row(&mut rig, row);
     assert_eq!(rig.rt.state.app.active_modal, Some(modal), "{label}: the sheet opens");
     match close_key {
         Some(close) => rig.click(close),
@@ -561,8 +569,7 @@ fn t74_sh02_home_menu_then_sheet_returns_focus_to_menu_button() {
         let mut rig = Rig::home();
         assert!(rig.live("home-top-menu").is_some_and(|e| e.focusable));
         rig.click("home-top-menu");
-        assert_eq!(rig.rt.state.app.active_modal, Some(ActiveModal::SessionMenu));
-        rig.click(row);
+        click_menu_row(&mut rig, row);
         assert_eq!(rig.rt.state.app.active_modal, Some(modal), "{row}: the sheet opens");
         match close {
             Some(close) => rig.click(close),
