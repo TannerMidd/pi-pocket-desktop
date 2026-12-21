@@ -7,12 +7,61 @@ use pp_protocol::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc, watch};
+
+// The client request id never goes on the server wire.
+pub type LiveCommand = (u64, Value);
+
+// A replacement stage cannot create until its predecessor's DELETE has succeeded.
+#[derive(Clone, Debug, Default)]
+pub struct LiveGate(Arc<Mutex<Option<(ConversationId, String)>>>);
+
+#[derive(Clone, Debug)]
+pub struct DesignLiveLease {
+    gate: LiveGate,
+    cancelled: watch::Receiver<()>,
+}
+
+impl LiveGate {
+    pub fn lease(&self) -> (watch::Sender<()>, DesignLiveLease) {
+        let (owner, cancelled) = watch::channel(());
+        (
+            owner,
+            DesignLiveLease {
+                gate: self.clone(),
+                cancelled,
+            },
+        )
+    }
+}
+
+async fn release(
+    client: &PocketClient,
+    active: &mut Option<(ConversationId, String)>,
+) -> Result<(), String> {
+    if let Some((room, id)) = active {
+        match client.stop_design_session(*room, id).await {
+            // A restart can erase both the session and its short-lived tombstone.
+            Ok(())
+            | Err(pp_protocol::ProtocolError::Api {
+                status: 404 | 410, ..
+            }) => *active = None,
+            Err(e) => {
+                return Err(format!(
+                    "Could not close the previous live preview: {}",
+                    user_facing_error(&e)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug)]
 pub enum DesignLiveUpdate {
     Frame {
-        input: Option<mpsc::Sender<Value>>,
+        input: Option<mpsc::Sender<LiveCommand>>,
+        request_id: u64,
         image: rune::Image,
         snapshot: Box<DesignSnapshot>,
         seq: u64,
@@ -22,11 +71,17 @@ pub enum DesignLiveUpdate {
     FollowUp(String),
     StateSaved,
     Error(String),
+    Rejected {
+        request_id: u64,
+        reason: String,
+    },
     Closed(Option<String>),
 }
 
 type Notify = Arc<dyn Fn(BackendEvent) + Send + Sync>;
 
+#[cfg(test)]
+const TEST_SESSIONS: &str = "/api/x/design/c/12/render/sessions";
 #[cfg(test)]
 mod design;
 
@@ -37,6 +92,7 @@ pub(super) async fn start(
     serial: u64,
     request: DesignRenderRequest,
     present: bool,
+    mut lease: DesignLiveLease,
 ) {
     let notify = move |update| {
         emit(BackendEvent::DesignLive {
@@ -45,6 +101,18 @@ pub(super) async fn start(
             update: Box::new(update),
         })
     };
+    let mut active = lease.gate.0.lock_owned().await;
+    if lease.cancelled.has_changed().is_err() {
+        return;
+    }
+    if let Err(error) = release(&client, &mut active).await {
+        notify(DesignLiveUpdate::Closed(Some(error)));
+        return;
+    }
+    if lease.cancelled.has_changed().is_err() {
+        return;
+    }
+    // Always collect the id of an in-flight create, even after the user leaves.
     let first = match client
         .create_design_session(conv_id, &request, present)
         .await
@@ -56,6 +124,7 @@ pub(super) async fn start(
         }
     };
     let id = first.session_id.clone();
+    *active = Some((conv_id, id.clone()));
     tokio::spawn(async move {
         let result = if first.capabilities != if present { "present" } else { "edit" }
             || first.snapshot.artifact.as_ref().is_none_or(|a| {
@@ -64,16 +133,21 @@ pub(super) async fn start(
             }) {
             Err("Live preview returned a different design or permission level.".into())
         } else {
-            run(&client, conv_id, &id, first, &notify).await
+            tokio::select! {
+                biased;
+                _ = lease.cancelled.changed() => Ok(()),
+                result = run(&client, conv_id, &id, first, &notify) => result,
+            }
         };
-        let _ = client.stop_design_session(conv_id, &id).await;
-        notify(DesignLiveUpdate::Closed(result.err()));
+        let cleanup = release(&client, &mut active).await;
+        notify(DesignLiveUpdate::Closed(cleanup.and(result).err()));
     });
 }
 
 async fn decode(
     frame: DesignSessionFrame,
-    input: Option<mpsc::Sender<Value>>,
+    input: Option<mpsc::Sender<LiveCommand>>,
+    request_id: u64,
     action: String,
 ) -> Result<DesignLiveUpdate, String> {
     let (image, snapshot) = tokio::task::spawn_blocking(move || decode_snapshot(frame.snapshot))
@@ -84,6 +158,7 @@ async fn decode(
         snapshot,
         seq: frame.seq,
         input,
+        request_id,
         action,
         result: frame.result,
     })
@@ -96,10 +171,10 @@ async fn run(
     first: DesignSessionFrame,
     notify: &(impl Fn(DesignLiveUpdate) + Sync),
 ) -> Result<(), String> {
-    let (tx, mut rx) = mpsc::channel::<Value>(32);
+    let (tx, mut rx) = mpsc::channel::<LiveCommand>(32);
     let mut seq = first.seq;
     let mut revision = first.snapshot.revision.clone();
-    let initial = decode(first, Some(tx), String::new()).await?;
+    let initial = decode(first, Some(tx), 0, String::new()).await?;
     let stream = client
         .stream_design_session(room, id, Some(seq))
         .await
@@ -112,7 +187,7 @@ async fn run(
         if rx.is_closed() {
             return Ok(());
         }
-        let mut command = if let Some(command) = next.take() {
+        let (request_id, mut command) = if let Some(command) = next.take() {
             command
         } else {
             tokio::select! {
@@ -136,10 +211,10 @@ async fn run(
         if action == "input" {
             let mut events = vec![command["event"].take()];
             while events.len() < 16
-                && let Ok(mut more) = rx.try_recv()
+                && let Ok((more_id, mut more)) = rx.try_recv()
             {
                 if more["type"] != "input" {
-                    next = Some(more);
+                    next = Some((more_id, more));
                     break;
                 }
                 let event = more["event"].take();
@@ -166,7 +241,7 @@ async fn run(
                 }
                 seq = frame.seq;
                 revision = frame.snapshot.revision.clone();
-                notify(decode(frame, None, action).await?);
+                notify(decode(frame, None, request_id, action).await?);
             }
             Err(e) => {
                 let error = user_facing_error(&e);
@@ -179,7 +254,10 @@ async fn run(
                 ) {
                     return Err(error);
                 }
-                notify(DesignLiveUpdate::Error(error));
+                notify(DesignLiveUpdate::Rejected {
+                    request_id,
+                    reason: error,
+                });
             }
         }
     }

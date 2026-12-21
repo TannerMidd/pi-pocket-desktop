@@ -41,10 +41,11 @@ impl Stage {
         })
         .unwrap();
         let room = var("PPD_DESIGN_ROOM").unwrap().parse().unwrap();
-        let client = PocketClient::new(base, token).unwrap();
+        let client = PocketClient::new(base.clone(), token).unwrap();
         let (tx, commands) = mpsc::unbounded_channel();
         let (out, events) = mpsc::unbounded_channel();
         let mut st = DesktopState::new(Some(tx), None);
+        st.app.connection = pp_state::ConnectionStatus::Connected { url: base };
         st.app.user.role = role.into();
         st.app.active_session = Some(room);
         st.app.rooms.entry(room).or_default();
@@ -135,7 +136,9 @@ impl Stage {
                 DesignLiveUpdate::StateSaved => ("saved", Value::Null),
                 DesignLiveUpdate::FollowUp(text) => ("follow-up", json!(text)),
                 DesignLiveUpdate::Closed(None) => ("closed", Value::Null),
-                DesignLiveUpdate::Closed(Some(reason)) | DesignLiveUpdate::Error(reason) => {
+                DesignLiveUpdate::Closed(Some(reason))
+                | DesignLiveUpdate::Error(reason)
+                | DesignLiveUpdate::Rejected { reason, .. } => {
                     panic!("{reason}")
                 }
             };
@@ -397,10 +400,21 @@ async fn variants_and_present() {
     );
     let mut deck = Stage::open("owner", false, "pitch").await;
     deck.apply().await;
-    deck.rt.click("design-deck-present-native");
-    deck.frame();
-    deck.dispatch().await;
-    deck.live("").await;
+    // Exercise both directions with no wait for the old stage's Closed event.
+    deck.run().await;
+    for pass in 0..2 {
+        deck.rt.click("design-deck-present-native");
+        deck.frame();
+        deck.dispatch().await;
+        deck.live("").await;
+        assert!(deck.rt.state.design.render.live.as_ref().unwrap().present);
+        if pass == 0 {
+            deck.rt.click("design-present-exit");
+            deck.frame();
+            deck.run().await;
+        }
+    }
+    eprintln!("Run → Present → Run → Present without waiting for Closed");
     deck.rt.click("design-present-next");
     deck.frame();
     deck.live("slide").await;

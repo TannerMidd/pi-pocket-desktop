@@ -1,10 +1,15 @@
 use super::{
     DesignFrame, DesignPick, DesignSlot, DesignTab, DesktopState, RenderSpec, matches_snapshot,
 };
-use crate::worker::{BackendCommand, DesignLiveUpdate};
+use crate::worker::{BackendCommand, DesignLiveUpdate, LiveCommand};
 use pp_protocol::types::{ConversationId, DesignPoint};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+
+enum Change {
+    Slide(u32),
+    Tweaks(Option<Value>),
+}
 
 pub(crate) struct Session {
     pub serial: u64,
@@ -16,8 +21,10 @@ pub(crate) struct Session {
     pub saved: bool,
     pub highlighted: bool,
     seq: Option<u64>,
-    input: Option<mpsc::Sender<Value>>,
-    pending: Option<DesignPick>,
+    _owner: watch::Sender<()>,
+    input: Option<mpsc::Sender<LiveCommand>>,
+    pending: Option<(u64, DesignPick)>,
+    syncing: Option<(u64, Change)>,
 }
 
 impl Session {
@@ -36,8 +43,9 @@ impl Session {
     }
     pub fn needs_sync(&self, spec: &RenderSpec) -> bool {
         self.input.is_some()
+            && self.syncing.is_none()
             && (self.spec.request.slide != spec.request.slide
-                || self.spec.request.tweaks != spec.request.tweaks)
+                || (!self.present && self.spec.request.tweaks != spec.request.tweaks))
     }
 }
 
@@ -81,7 +89,10 @@ impl DesktopState {
         self.design.render.page.clear();
         self.design.render.pending = None;
         self.design.render.selected = None;
+        let (owner, lease) = self.design.render.live_gate.lease();
         self.design.render.live = Some(Session {
+            _owner: owner,
+            syncing: None,
             serial,
             spec,
             present,
@@ -99,6 +110,7 @@ impl DesktopState {
             serial,
             request,
             present,
+            lease,
         });
     }
 
@@ -144,7 +156,38 @@ impl DesktopState {
                 }
             }
             DesignLiveUpdate::Error(reason) => {
-                session.pending = None;
+                self.app.push_notice("warning", reason);
+            }
+            DesignLiveUpdate::Rejected { request_id, reason } => {
+                session.pending.take_if(|(id, _)| *id == request_id);
+                if let Some((_, change)) = session.syncing.take_if(|(id, _)| *id == request_id) {
+                    let old = session.spec.request.clone();
+                    // Never undo an edit that was made while this request was in flight.
+                    match change {
+                        Change::Slide(index) if self.design.deck_slide == index => {
+                            self.design.deck_slide = old.slide.unwrap_or(1);
+                        }
+                        Change::Tweaks(wanted)
+                            if self
+                                .design
+                                .active_tweaks_value(room, old.id.as_deref().unwrap())
+                                == wanted =>
+                        {
+                            let key = (room, old.id.unwrap());
+                            self.design
+                                .tweaks_text_edits
+                                .retain(|(r, id, _), _| (*r, id) != (room, &key.1));
+                            self.design.tweaks_draft_by_key.insert(
+                                key,
+                                old.tweaks
+                                    .and_then(|v| v.as_object().cloned())
+                                    .unwrap_or_default(),
+                            );
+                        }
+                        _ => {}
+                    }
+                    self.sync_design_live(serial);
+                }
                 self.app.push_notice("warning", reason);
             }
             DesignLiveUpdate::StateSaved => session.saved = true,
@@ -154,6 +197,7 @@ impl DesktopState {
                 }
             }
             DesignLiveUpdate::Frame {
+                request_id,
                 seq,
                 input,
                 image,
@@ -174,6 +218,13 @@ impl DesktopState {
                     return;
                 }
                 session.seq = Some(seq);
+                let synced = session.syncing.take_if(|(id, _)| *id == request_id);
+                if let Some((_, change)) = synced {
+                    match change {
+                        Change::Slide(index) => session.spec.request.slide = Some(index),
+                        Change::Tweaks(values) => session.spec.request.tweaks = values,
+                    }
+                }
                 if let Some(deck) = snapshot.deck.as_ref()
                     && let Some(total) = deck["count"].as_u64().filter(|n| (1..=100).contains(n))
                 {
@@ -192,21 +243,28 @@ impl DesktopState {
                     session.highlighted = result["count"].as_u64().unwrap_or(0) > 0;
                 }
                 if action == "pick"
-                    && let Some(kind) = session.pending.take()
+                    && let Some((_, kind)) = session.pending.take_if(|(id, _)| *id == request_id)
                     && session.inspect == Some(kind)
                 {
                     let spec = session.spec.clone();
                     let target = serde_json::from_value(result["target"].clone()).ok();
                     let block = serde_json::from_value(result["textBlock"].clone()).ok();
                     self.apply_design_pick(spec, serial, kind, target, block);
+                } else if matches!(action.as_str(), "slide" | "tweak-set") {
+                    self.sync_design_live(serial);
                 }
             }
         }
     }
 
     pub fn design_live_command(&mut self, serial: u64, command: Value) -> bool {
+        self.queue_live(serial, command).is_some()
+    }
+
+    fn queue_live(&mut self, serial: u64, command: Value) -> Option<u64> {
+        let request_id = self.design.render.serial();
         if !self.current_live(serial) {
-            return false;
+            return None;
         }
         let session = self.design.render.live.as_ref().unwrap();
         if session.present
@@ -215,24 +273,22 @@ impl DesktopState {
                 Some("input" | "slide" | "goto" | "highlight")
             )
         {
-            return false;
+            return None;
         }
-        let Some(input) = session.input.as_ref() else {
-            return false;
-        };
+        let input = session.input.as_ref()?;
         let transient = command["event"]["kind"] == "move" || command.get("hoverPoint").is_some();
         if transient && input.capacity() < 30 {
-            return false;
+            return None;
         }
-        if input.try_send(command).is_err() {
+        if input.try_send((request_id, command)).is_err() {
             self.stop_design_live(serial);
             self.app.push_notice(
                 "warning",
                 "Live preview stopped. Its input queue was unavailable.",
             );
-            return false;
+            return None;
         }
-        true
+        Some(request_id)
     }
 
     pub fn sync_design_live(&mut self, serial: u64) {
@@ -250,12 +306,9 @@ impl DesktopState {
         };
         let old = session.spec.request.clone();
         let req = &next.request;
-        if old.slide != req.slide
-            && let Some(index) = req.slide
-        {
-            self.design_live_command(serial, json!({"type":"slide","index":index}));
-        }
-        if old.tweaks != req.tweaks {
+        let (change, command) = if let Some(index) = req.slide.filter(|s| old.slide != Some(*s)) {
+            (Change::Slide(index), json!({"type":"slide","index":index}))
+        } else {
             let mut values = req
                 .tweaks
                 .as_ref()
@@ -267,16 +320,13 @@ impl DesktopState {
                     values.entry(key.clone()).or_insert(Value::Null);
                 }
             }
-            self.design_live_command(serial, json!({"type":"tweak-set","values":values}));
-        }
-        if let Some(l) = self
-            .design
-            .render
-            .live
-            .as_mut()
-            .filter(|l| l.serial == serial)
-        {
-            l.spec = next;
+            (
+                Change::Tweaks(req.tweaks.clone()),
+                json!({"type":"tweak-set","values":values}),
+            )
+        };
+        if let Some(request_id) = self.queue_live(serial, command) {
+            self.design.render.live.as_mut().unwrap().syncing = Some((request_id, change));
         }
     }
 
@@ -323,12 +373,13 @@ impl DesktopState {
         let Some(session) = self.design.render.live.as_ref() else {
             return;
         };
-        if session.pending.is_some() || session.inspect.is_none() {
+        let Some(action) = session.inspect else {
             return;
-        }
-        let action = session.inspect;
-        if self.design_live_command(serial, json!({"type":"pick","point":point})) {
-            self.design.render.live.as_mut().unwrap().pending = action;
+        };
+        if session.pending.is_none()
+            && let Some(request_id) = self.queue_live(serial, json!({"type":"pick","point":point}))
+        {
+            self.design.render.live.as_mut().unwrap().pending = Some((request_id, action));
         }
     }
 

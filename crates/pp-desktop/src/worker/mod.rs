@@ -48,7 +48,7 @@ mod spawn;
 mod tests;
 
 pub(crate) use cmd_artifacts::default_downloads_dir;
-pub use cmd_design_live::DesignLiveUpdate;
+pub use cmd_design_live::{DesignLiveLease, DesignLiveUpdate, LiveCommand, LiveGate};
 pub use commands::{BackendCommand, BackendEvent, DesignCheckTarget, DesignSaveKind, HiddenToken};
 pub use spawn::{LaunchConfig, QUIT_SERVER_WAIT, QuitSignal, spawn_backend_worker};
 #[cfg(test)]

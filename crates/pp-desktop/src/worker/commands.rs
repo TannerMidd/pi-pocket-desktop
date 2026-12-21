@@ -751,6 +751,7 @@ pub enum BackendCommand {
         serial: u64,
         request: Box<pp_protocol::types::DesignRenderRequest>,
         present: bool,
+        lease: super::DesignLiveLease,
     },
     RenderDesign {
         conv_id: ConversationId,

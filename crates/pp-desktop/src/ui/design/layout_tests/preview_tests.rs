@@ -3,6 +3,7 @@ mod live_tests;
 use crate::app_state::{DesignPick, DesignSlot, DesignViewport};
 use crate::worker::{BackendCommand, BackendEvent};
 use pp_protocol::types::{DesignHit, DesignPoint, DesignRenderRequest, DesignSnapshot};
+use pp_state::ConnectionStatus;
 use serde_json::json;
 
 type Rx = tokio::sync::mpsc::UnboundedReceiver<BackendCommand>;
@@ -13,6 +14,9 @@ fn connected(role: &str) -> (DesktopState, u64, Rx) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     s.cmd_tx = Some(tx);
     s.app.demo_mode = false;
+    s.app.connection = ConnectionStatus::Connected {
+        url: s.app.server_url.clone(),
+    };
     s.app.user.role = role.into();
     s.app.user.sessions = None;
     (s, id, rx)
@@ -196,6 +200,56 @@ fn compare_uses_distinct_read_only_requests_and_components_have_no_artifact_fiel
         .design_component_spec(id, "action", None, Some("dark"));
     assert!(rt.state.design.render.frame(&grid).is_none());
     assert_eq!(grid.request.component, Some(json!({"slug":"action"})));
+}
+
+#[test]
+fn offline_preview_with_open_worker_waits_for_connection_without_becoming_busy() {
+    let (mut s, id, mut rx) = connected("owner");
+    let art = s.design_artifacts_for(id).remove(0);
+    let spec = s.design_artifact_spec(id, &art, 3, DesignSlot::Canvas);
+    let online = s.app.connection.clone();
+    for status in [
+        ConnectionStatus::Disconnected,
+        ConnectionStatus::Reconnecting {
+            url: s.app.server_url.clone(),
+            attempt: 1,
+            reason: "offline".into(),
+        },
+    ] {
+        s.app.connection = status;
+        assert!(!s.design_render_available());
+        s.request_design_render(spec.clone());
+        s.start_design_live();
+        assert!(!s.design.render.busy(DesignSlot::Canvas));
+        assert!(s.design.render.live.is_none());
+        assert!(rx.try_recv().is_err());
+    }
+    s.app.connection = online;
+    s.request_design_render(spec.clone());
+    let (serial, _, _) = request(&mut rx);
+    provide(&mut s, id, serial, snapshot());
+    assert!(s.design.render.frame(&spec).is_some());
+}
+
+#[test]
+fn refresh_retries_a_pending_preview_without_waiting_for_the_lost_reply() {
+    let (mut s, id, mut rx) = connected("viewer");
+    let art = s.design_artifacts_for(id).remove(0);
+    let old = s.design_artifact_spec(id, &art, 3, DesignSlot::Canvas);
+    s.request_design_render(old.clone());
+    let (lost, _, _) = request(&mut rx);
+    s.design.render.refresh();
+    assert!(!s.design.render.busy(DesignSlot::Canvas));
+    s.request_design_render(old);
+    assert!(rx.try_recv().is_err());
+    let spec = s.design_artifact_spec(id, &art, 3, DesignSlot::Canvas);
+    s.request_design_render(spec.clone());
+    let (retry, _, _) = request(&mut rx);
+    assert_ne!(lost, retry);
+    provide(&mut s, id, lost, snapshot());
+    assert!(s.design.render.busy(DesignSlot::Canvas));
+    provide(&mut s, id, retry, snapshot());
+    assert_eq!(s.design.render.frame(&spec).unwrap().serial, retry);
 }
 
 #[test]

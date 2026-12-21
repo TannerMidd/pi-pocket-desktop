@@ -54,6 +54,40 @@ pub(super) fn decode_snapshot(
     Ok((image, Box::new(snapshot)))
 }
 
+pub(super) fn offline(cmd: &BackendCommand) -> Option<BackendEvent> {
+    let error = "Not connected to a Pi Pocket server".to_owned();
+    match *cmd {
+        BackendCommand::RenderDesign {
+            conv_id,
+            serial,
+            point: None,
+            ..
+        } => Some(BackendEvent::DesignRendered {
+            conv_id,
+            serial,
+            result: Err(error),
+        }),
+        BackendCommand::RenderDesign {
+            conv_id,
+            serial,
+            point: Some(_),
+            ..
+        } => Some(BackendEvent::DesignHitTested {
+            conv_id,
+            serial,
+            result: Err(error),
+        }),
+        BackendCommand::StartDesignLive {
+            conv_id, serial, ..
+        } => Some(BackendEvent::DesignLive {
+            conv_id,
+            serial,
+            update: Box::new(super::DesignLiveUpdate::Closed(Some(error))),
+        }),
+        _ => None,
+    }
+}
+
 /// Runs the `BackendCommand`s of the `design` area.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle(
@@ -68,9 +102,18 @@ pub(super) async fn handle(
             serial,
             request,
             present,
+            lease,
         } => {
-            super::cmd_design_live::start(client, emit.clone(), conv_id, serial, *request, present)
-                .await;
+            super::cmd_design_live::start(
+                client,
+                emit.clone(),
+                conv_id,
+                serial,
+                *request,
+                present,
+                lease,
+            )
+            .await;
         }
         BackendCommand::RenderDesign {
             conv_id,
@@ -549,6 +592,44 @@ mod t139_tests {
     use tokio::net::TcpListener;
 
     use crate::worker::{BackendCommand, BackendEvent, DesignSaveKind, dispatch::execute_command};
+
+    #[test]
+    fn design_offline_completes_every_pending_request() {
+        let render = |point| BackendCommand::RenderDesign {
+            conv_id: 7,
+            serial: 12,
+            request: Box::default(),
+            point,
+        };
+        assert!(matches!(
+            super::offline(&render(None)),
+            Some(BackendEvent::DesignRendered {
+                conv_id: 7,
+                serial: 12,
+                result: Err(_)
+            })
+        ));
+        let point = pp_protocol::types::DesignPoint { x: 2., y: 4. };
+        assert!(matches!(
+            super::offline(&render(Some(point))),
+            Some(BackendEvent::DesignHitTested {
+                conv_id: 7,
+                serial: 12,
+                result: Err(_)
+            })
+        ));
+        let (_, lease) = crate::worker::LiveGate::default().lease();
+        let start = BackendCommand::StartDesignLive {
+            conv_id: 7,
+            serial: 13,
+            request: Box::default(),
+            present: false,
+            lease,
+        };
+        assert!(
+            matches!(super::offline(&start), Some(BackendEvent::DesignLive { conv_id: 7, serial: 13, update }) if matches!(*update, crate::worker::DesignLiveUpdate::Closed(Some(_))))
+        );
+    }
 
     /// A server that answers 1 request with `status` and `body`, and gives back the JSON body
     /// that it got.

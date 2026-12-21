@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 
 fn update(
     seq: u64,
-    input: Option<mpsc::Sender<Value>>,
+    input: Option<mpsc::Sender<crate::worker::LiveCommand>>,
     action: &str,
     result: Value,
 ) -> DesignLiveUpdate {
@@ -16,6 +16,7 @@ fn update(
     DesignLiveUpdate::Frame {
         image,
         seq,
+        request_id: 0,
         input,
         action: action.into(),
         result,
@@ -37,6 +38,7 @@ fn live_run_picks_text_previews_reverts_and_stops_without_artifact_writes() {
         request,
         present: false,
         conv_id,
+        ..
     } = rx.try_recv().unwrap()
     else {
         panic!("missing Run")
@@ -52,30 +54,31 @@ fn live_run_picks_text_previews_reverts_and_stops_without_artifact_writes() {
     rt.pointer_up(x + w / 2.0, y + h / 2.0);
     rt.frame(3.2);
     let mut command = || loop {
-        let message = input.try_recv().expect("live command");
+        let (id, message) = input.try_recv().expect("live command");
         if message["event"]["kind"] != "move" && message.get("hoverPoint").is_none() {
-            break message;
+            break (id, message);
         }
     };
-    assert_eq!(command()["event"]["kind"], "down");
-    assert_eq!(command()["event"]["kind"], "up");
+    assert_eq!(command().1["event"]["kind"], "down");
+    assert_eq!(command().1["event"]["kind"], "up");
     rt.click("design-live-mode-Pick text");
     rt.frame(3.3);
-    assert_eq!(command(), json!({"type":"inspect","enabled":true}));
-    assert_eq!(command(), json!({"type":"edit-text","enabled":true}));
+    assert_eq!(command().1, json!({"type":"inspect","enabled":true}));
+    assert_eq!(command().1, json!({"type":"edit-text","enabled":true}));
     rt.update(|st, _| st.design_live_pick(serial, DesignPoint { x: 200.0, y: 120.0 }));
-    assert_eq!(command()["type"], "pick");
+    let (pick_id, pick) = command();
+    assert_eq!(pick["type"], "pick");
     rt.update(|st, _| {
-        st.finish_design_live(
-            id,
-            serial,
-            update(
-                2,
-                None,
-                "pick",
-                json!({"textBlock":{"selector":"h1","pid":"hero","text":"Title"}}),
-            ),
-        )
+        let mut frame = update(
+            2,
+            None,
+            "pick",
+            json!({"textBlock":{"selector":"h1","pid":"hero","text":"Title"}}),
+        );
+        if let DesignLiveUpdate::Frame { request_id, .. } = &mut frame {
+            *request_id = pick_id;
+        }
+        st.finish_design_live(id, serial, frame)
     });
     rt.frame(3.4);
     let key = (id, "landing".to_owned(), 3);
@@ -101,11 +104,11 @@ fn live_run_picks_text_previews_reverts_and_stops_without_artifact_writes() {
     rt.frame(3.5);
     rt.click("design-live-preview-text");
     assert_eq!(
-        command(),
+        command().1,
         json!({"type":"edit-text","selector":"h1","pid":"hero","text":"A & <B>"})
     );
     rt.click("design-live-revert-text");
-    assert_eq!(command(), json!({"type":"edit-text","revert":true}));
+    assert_eq!(command().1, json!({"type":"edit-text","revert":true}));
     rt.update(|st, _| {
         st.finish_design_live(
             id,
@@ -128,6 +131,106 @@ fn live_run_picks_text_previews_reverts_and_stops_without_artifact_writes() {
 }
 
 #[test]
+fn older_pick_cannot_fill_or_clear_the_new_mode_request() {
+    let (mut s, id, mut rx) = connected("owner");
+    s.start_design_live();
+    let BackendCommand::StartDesignLive { serial, .. } = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let (tx, mut input) = mpsc::channel(32);
+    s.finish_design_live(id, serial, update(0, Some(tx), "", Value::Null));
+    let mut pick = |mode, x| {
+        s.design_live_mode(serial, Some(mode));
+        s.design_live_pick(serial, DesignPoint { x, y: 30. });
+        loop {
+            let (rid, cmd) = input.try_recv().unwrap();
+            if cmd["type"] == "pick" {
+                break rid;
+            }
+        }
+    };
+    let old = pick(DesignPick::Comment, 1.);
+    let current = pick(DesignPick::Text, 2.);
+    assert_ne!(old, current);
+    let result = |seq, rid, text: &str| {
+        let mut event = update(
+            seq,
+            None,
+            "pick",
+            json!({"textBlock":{"selector":"h1","text":text}}),
+        );
+        if let DesignLiveUpdate::Frame { request_id, .. } = &mut event {
+            *request_id = rid;
+        }
+        event
+    };
+    s.finish_design_live(id, serial, result(1, old, "Wrong"));
+    assert!(s.design.render.selected.is_none());
+    s.finish_design_live(
+        id,
+        serial,
+        DesignLiveUpdate::Rejected {
+            request_id: old,
+            reason: "old".into(),
+        },
+    );
+    s.finish_design_live(id, serial, result(2, current, "Right"));
+    assert_eq!(
+        s.design.review_drafts[&(id, "landing".into(), 3)]
+            .before
+            .text,
+        "Right"
+    );
+}
+
+#[test]
+fn rejected_tweaks_restore_the_last_ack_but_keep_a_newer_edit() {
+    let (mut s, id, mut rx) = connected("owner");
+    s.set_design_tweak_value(id, "landing".into(), "spacing".into(), json!(1));
+    s.start_design_live();
+    let BackendCommand::StartDesignLive { serial, .. } = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let (tx, mut input) = mpsc::channel(32);
+    s.finish_design_live(id, serial, update(0, Some(tx), "", Value::Null));
+    let edit = |st: &mut DesktopState, value| {
+        st.set_design_tweak_value(id, "landing".into(), "spacing".into(), json!(value));
+        st.sync_design_live(serial);
+    };
+    let reject = |st: &mut DesktopState, request_id| {
+        st.finish_design_live(
+            id,
+            serial,
+            DesignLiveUpdate::Rejected {
+                request_id,
+                reason: "invalid".into(),
+            },
+        );
+    };
+    edit(&mut s, 2);
+    let (first, _) = input.try_recv().unwrap();
+    edit(&mut s, 3);
+    assert!(input.try_recv().is_err());
+    reject(&mut s, first);
+    let (next, command) = input.try_recv().unwrap();
+    assert_eq!(command["values"]["spacing"], 3);
+    let mut ack = update(1, None, "tweak-set", Value::Null);
+    if let DesignLiveUpdate::Frame { request_id, .. } = &mut ack {
+        *request_id = next;
+    }
+    s.finish_design_live(id, serial, ack);
+    edit(&mut s, 4);
+    reject(&mut s, input.try_recv().unwrap().0);
+    assert_eq!(
+        s.design.active_tweaks_value(id, "landing").unwrap()["spacing"],
+        3
+    );
+    assert!(input.try_recv().is_err());
+    edit(&mut s, 4);
+    assert_eq!(input.try_recv().unwrap().1["values"]["spacing"], 4);
+}
+
+#[test]
 fn live_sync_uses_the_current_session_and_releases_input_on_unmount() {
     let (mut s, id, mut rx) = connected("owner");
     s.start_design_live();
@@ -140,7 +243,7 @@ fn live_sync_uses_the_current_session_and_releases_input_on_unmount() {
     rt.update(|st, _| st.set_design_tweak_value(id, "landing".into(), "spacing".into(), json!(7)));
     rt.frame(2.0);
     assert_eq!(
-        input.try_recv().unwrap(),
+        input.try_recv().unwrap().1,
         json!({"type":"tweak-set","values":{"spacing":7}})
     );
     rt.update(|st, _| st.design.tab = DesignTab::Versions);
@@ -196,7 +299,24 @@ fn live_present_sends_slide_only_and_viewers_never_create_sessions() {
     );
     rt.click("design-present-next");
     rt.frame(2.0);
-    assert_eq!(input.try_recv().unwrap(), json!({"type":"slide","index":2}));
+    let (request_id, command) = input.try_recv().unwrap();
+    assert_eq!(command, json!({"type":"slide","index":2}));
+    rt.update(|st, _| {
+        st.finish_design_live(
+            id,
+            serial,
+            DesignLiveUpdate::Rejected {
+                request_id,
+                reason: "invalid slide".into(),
+            },
+        )
+    });
+    rt.frame(2.1);
+    assert_eq!(rt.state.design.deck_slide, 1);
+    assert!(input.try_recv().is_err());
+    rt.click("design-present-next");
+    rt.frame(2.2);
+    assert_eq!(input.try_recv().unwrap().1, command);
     rt.click("design-present-exit");
     rt.frame(2.5);
     assert!(input.is_closed() && input.try_recv().is_err());

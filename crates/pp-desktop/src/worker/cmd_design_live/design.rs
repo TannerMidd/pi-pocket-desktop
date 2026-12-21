@@ -54,7 +54,7 @@ fn frame(seq: u64, rev: &str) -> Value {
 }
 
 async fn server(listener: TcpListener, stale: bool) {
-    let base = "/api/x/design/c/12/render/sessions";
+    let base = TEST_SESSIONS;
     let (conn, body) = accept(&listener, &format!("POST {base} ")).await;
     assert_eq!(body["capabilities"], "edit");
     let mut first = frame(0, "art:1");
@@ -90,6 +90,97 @@ async fn live_bridges_follow_up_advances_revision_and_deletes_on_drop_or_stale_c
     }
 }
 
+#[tokio::test]
+async fn a_quick_switch_drains_creates_and_cancels_in_flight_commands_before_reuse() {
+    timeout(Duration::from_secs(6), exercise_switch())
+        .await
+        .unwrap();
+}
+
+async fn exercise_switch() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = PocketClient::new(
+        format!("http://{}", listener.local_addr().unwrap()),
+        "test-token",
+    )
+    .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let emit: Notify = Arc::new(move |event| {
+        if let BackendEvent::DesignLive { serial, update, .. } = event {
+            tx.send((serial, *update)).unwrap();
+        }
+    });
+    let base = TEST_SESSIONS;
+    let gate = LiveGate::default();
+    let launch = |serial, present| {
+        let (owner, lease) = gate.lease();
+        let request = DesignRenderRequest {
+            id: Some("card".into()),
+            version: Some(1),
+            ..Default::default()
+        };
+        tokio::spawn(start(
+            client.clone(),
+            emit.clone(),
+            12,
+            serial,
+            request,
+            present,
+            lease,
+        ));
+        owner
+    };
+    let mut first = frame(0, "art:1");
+    first["sessionId"] = json!(ID);
+    first["capabilities"] = json!("edit");
+    first["artifact"] = json!({"id":"card","version":1});
+    let owner = launch(1, false);
+    let (pending, _) = accept(&listener, &format!("POST {base} ")).await;
+    drop(owner);
+    let present = launch(2, true);
+    reply(pending, "200 OK", first.clone()).await;
+    let (delete, _) = accept(&listener, &format!("DELETE {base}/{ID} ")).await;
+    assert!(gate.0.try_lock().is_err());
+    reply(delete, "200 OK", json!({"closed":true})).await;
+    let (create, request) = accept(&listener, &format!("POST {base} ")).await;
+    assert_eq!(request["capabilities"], "present");
+    first["capabilities"] = json!("present");
+    reply(create, "200 OK", first).await;
+    let (mut stream, _) = accept(&listener, &format!("GET {base}/{ID}/events?since=0 ")).await;
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx.recv().await,
+        Some((1, DesignLiveUpdate::Closed(None)))
+    ));
+    let Some((
+        2,
+        DesignLiveUpdate::Frame {
+            input: Some(input), ..
+        },
+    )) = rx.recv().await
+    else {
+        panic!("missing Present frame")
+    };
+    input
+        .send((3, json!({"type":"slide","index":2})))
+        .await
+        .unwrap();
+    let (_unanswered, _) = accept(&listener, &format!("POST {base}/{ID}/commands ")).await;
+    drop(present);
+    let (delete, _) = accept(&listener, &format!("DELETE {base}/{ID} ")).await;
+    reply(delete, "200 OK", json!({"closed":true})).await;
+    assert!(matches!(
+        rx.recv().await,
+        Some((2, DesignLiveUpdate::Closed(None)))
+    ));
+    assert!(gate.0.lock().await.is_none());
+}
+
 async fn exercise_session(stale: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = PocketClient::new(
@@ -114,7 +205,8 @@ async fn exercise_session(stale: bool) {
             tx.send(*update).unwrap();
         }
     });
-    start(client, emit, 12, 22, request, false).await;
+    let (_owner, lease) = LiveGate::default().lease();
+    start(client, emit, 12, 22, request, false, lease).await;
     let DesignLiveUpdate::Frame {
         input: Some(input),
         seq: 0,
@@ -127,20 +219,24 @@ async fn exercise_session(stale: bool) {
         matches!(rx.recv().await,Some(DesignLiveUpdate::FollowUp(text)) if text=="Inspect this")
     );
     input
-        .send(json!({"type":"input","event":{"kind":"click","x":0,"y":0}}))
+        .send((
+            11,
+            json!({"type":"input","event":{"kind":"click","x":0,"y":0}}),
+        ))
         .await
         .unwrap();
     assert!(matches!(
         rx.recv().await,
         Some(DesignLiveUpdate::Frame {
             seq: 2,
+            request_id: 11,
             input: None,
             ..
         })
     ));
     if stale {
         input
-            .send(json!({"type":"edit-text","text":"New","selector":"h1"}))
+            .send((12, json!({"type":"edit-text","text":"New","selector":"h1"})))
             .await
             .unwrap();
     } else {

@@ -70,6 +70,7 @@ pub(crate) struct DesignRender {
     pub component: Option<(String, Option<String>)>,
     pub variation: Option<String>,
     pub present: bool,
+    live_gate: crate::worker::LiveGate,
     pub live: Option<live::Session>,
     pub page: TextEdit,
     pub size: HashMap<DesignSlot, [f32; 2]>,
@@ -83,7 +84,7 @@ impl DesignRender {
     pub fn refresh(&mut self) {
         self.live = None;
         self.generation = self.generation.wrapping_add(1);
-        self.entries.retain(|_, entry| entry.result.is_none());
+        self.entries.clear();
         self.pending = None;
         self.selected = None;
     }
@@ -232,6 +233,7 @@ impl DesktopState {
 
     pub fn design_render_available(&self) -> bool {
         !self.app.demo_mode
+            && self.app.connection.is_connected()
             && self.app.user.sessions.is_none()
             && self.cmd_tx.as_ref().is_some_and(|tx| !tx.is_closed())
     }
