@@ -22,6 +22,7 @@ pub(super) struct Action<'a> {
     key: Option<String>,
     icon: Option<(&'static Icon, f32)>,
     trailing: bool,
+    truncate: bool,
     variant: ButtonVariant,
     size: ControlSize,
     disabled: bool,
@@ -34,6 +35,7 @@ impl<'a> Action<'a> {
             key: None,
             icon: None,
             trailing: false,
+            truncate: false,
             variant: ButtonVariant::Secondary,
             size: ControlSize::Lg,
             disabled: false,
@@ -66,6 +68,11 @@ impl<'a> Action<'a> {
 
     pub(super) fn trailing(mut self) -> Self {
         self.trailing = true;
+        self
+    }
+
+    pub(super) fn truncate_label(mut self) -> Self {
+        self.truncate = true;
         self
     }
 
@@ -103,6 +110,7 @@ impl<'a> Action<'a> {
         let gap = design.space.sx(if small { 4.0 } else { 6.0 }).max(3.0);
         let mut button = if let Some(key) = self.key.as_ref()
             && !self.trailing
+            && !self.truncate
             && !danger
             && (self.icon.is_none() || id.is_some())
         {
@@ -131,6 +139,11 @@ impl<'a> Action<'a> {
                     ds.ty.ui_medium
                 })
                 .color(ink);
+            let label = if self.truncate {
+                label.fluid().truncate()
+            } else {
+                label
+            };
             let icon = self.icon.map(|(glyph, pt)| {
                 icons::svg(
                     glyph,
@@ -254,6 +267,76 @@ pub(super) fn badge(
                 .color(fg)
                 .truncate(),
         )
+}
+
+#[cfg(test)]
+#[test]
+fn shared_actions_activate_once_paint_focus_and_suppress_disabled_presses() {
+    use rune::{Env, Key, KeyEvent, Mods, PaintCommand, Runtime, col};
+    let mut rt = Runtime::new(
+        DesktopState::default(),
+        |s, _| {
+            let kit = crate::theme_kit::build_kit_cached_for_state(s);
+            let tokens = kit.ext::<PocketTokens>();
+            let mut stack = col().items_start().gap(8.0).padding(12.0);
+            for (key, action) in [
+                ("apply", Action::primary("Apply")),
+                (
+                    "inspect",
+                    Action::secondary("Inspect")
+                        .icon(&icons::ARROW_UP_RIGHT, 12.0)
+                        .trailing(),
+                ),
+                ("remove", Action::danger("Remove").truncate_label()),
+                ("unavailable", Action::primary("Unavailable").disabled(true)),
+                ("blocked", Action::danger("Blocked").disabled(true)),
+            ] {
+                stack = stack.child(
+                    action
+                        .key(key)
+                        .build(&kit, &tokens, |st| st.app.switch_seq += 1),
+                );
+            }
+            stack
+        },
+        (360.0, 340.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.25);
+    let mut expected = rt.state.app.switch_seq;
+    for target in ["apply", "inspect", "remove"] {
+        rt.update(|_, tx| tx.focus(target, true));
+        rt.frame(0.25);
+        assert_eq!(rt.presented_focus_key(), Some(target));
+        assert!(rt.frame_snapshot(0.25).snapshot.commands.iter().any(|cmd| matches!(cmd,
+            PaintCommand::Outline { width, offset, color, .. } if *width == pp_design::FOCUS_RING_WIDTH && *offset == pp_design::FOCUS_RING_OFFSET && color.a > 0.0
+        )), "missing painted ring on {target}");
+        for key in [Key::Enter, Key::Text(" ".into())] {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::NONE,
+            });
+            rt.frame(0.25);
+            expected += 1;
+            assert_eq!(rt.state.app.switch_seq, expected, "{target}");
+        }
+        rt.click(target);
+        expected += 1;
+        assert_eq!(rt.state.app.switch_seq, expected, "{target}");
+    }
+    for target in ["unavailable", "blocked"] {
+        let element = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(target))
+            .unwrap();
+        assert!(!element.focusable);
+        let [x, y, w, h] = element.rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.25);
+        assert_eq!(rt.state.app.switch_seq, expected, "{target}");
+    }
 }
 
 #[cfg(test)]

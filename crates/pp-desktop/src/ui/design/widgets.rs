@@ -104,6 +104,7 @@ pub(super) fn small_action_btn(
     action
         .key(key)
         .icon(icon, 12.5)
+        .truncate_label()
         .small()
         .build(k, t, on_click)
         .min_h(26.0)
