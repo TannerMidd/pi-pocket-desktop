@@ -2316,7 +2316,9 @@ mod t96_tests {
     fn shipped_font_files_match_the_app_and_third_party_notices() {
         use std::{fs, path::Path};
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let notices = fs::read_to_string(root.join("THIRD-PARTY-NOTICES")).unwrap();
+        let notices = fs::read_to_string(root.join("THIRD-PARTY-NOTICES"))
+            .unwrap()
+            .replace("\r\n", "\n");
         let mut files: Vec<_> = fs::read_dir(root.join("assets/fonts"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
