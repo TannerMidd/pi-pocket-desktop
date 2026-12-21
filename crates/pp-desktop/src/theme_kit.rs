@@ -344,90 +344,9 @@ impl PocketScrollBar for El {
     }
 }
 
-/// Decodes a packed 24-bit sRGB `0xRRGGBB` integer into a linear-light [`rune::Color`].
-#[inline]
-pub fn color_u32(rgb: u32) -> Color {
-    Color::srgb(rgb)
-}
-
-/// WCAG 2.1 relative luminance for a linear-light [`rune::Color`].
-#[inline]
-pub fn relative_luminance(c: Color) -> f32 {
-    0.2126 * c.r.clamp(0.0, 1.0)
-        + 0.7152 * c.g.clamp(0.0, 1.0)
-        + 0.0722 * c.b.clamp(0.0, 1.0)
-}
-
-/// WCAG 2.1 contrast ratio (`1.0..=21.0`) between two opaque linear-light colors.
-#[inline]
-pub fn contrast_ratio(a: Color, b: Color) -> f32 {
-    let la = relative_luminance(a);
-    let lb = relative_luminance(b);
-    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-    (hi + 0.05) / (lo + 0.05)
-}
-
-/// Chooses a high-contrast foreground ink (`>= 4.5:1`) for any filled `surface`.
-///
-/// Prefers the palette's own dark (`dark_candidate`) or light (`light_candidate`) ink
-/// when it already reaches `4.5:1`, falling back to crisp near-black (`#0c0e12`) or
-/// `Color::WHITE` (mathematically guaranteed `>= 4.58:1` on every sRGB color).
-pub fn contrasting_ink(surface: Color, dark_candidate: Color, light_candidate: Color) -> Color {
-    const MIN_AA: f32 = 4.5;
-    let pure_dark = color_u32(0x0c0e12);
-    let pure_light = Color::WHITE;
-
-    let dark_cr = contrast_ratio(surface, dark_candidate);
-    let light_cr = contrast_ratio(surface, light_candidate);
-    let pure_dark_cr = contrast_ratio(surface, pure_dark);
-    let pure_light_cr = contrast_ratio(surface, pure_light);
-
-    if pure_light_cr >= pure_dark_cr {
-        if light_cr >= MIN_AA {
-            light_candidate
-        } else {
-            pure_light
-        }
-    } else if dark_cr >= MIN_AA {
-        dark_candidate
-    } else {
-        pure_dark
-    }
-}
-
-/// Adjusts `fg` in OKLab by shifting lightness (while preserving hue and vividness)
-/// by the minimum amount required to achieve `min_contrast` against `surface`.
-pub fn ensure_contrast(fg: Color, surface: Color, min_contrast: f32, darken: bool) -> Color {
-    if contrast_ratio(fg, surface) >= min_contrast {
-        return fg;
-    }
-    let lab = fg.to_oklab();
-    let target_l = if darken { 0.16_f32 } else { 0.94_f32 };
-    let mut lo = 0.0_f32;
-    let mut hi = 1.0_f32;
-    let mut best = fg;
-    for _ in 0..14 {
-        let mid = 0.5 * (lo + hi);
-        let l = lab[0] + (target_l - lab[0]) * mid;
-        let chroma_scale = 1.0 - 0.28 * mid;
-        let cand = Color::from_oklab([l, lab[1] * chroma_scale, lab[2] * chroma_scale, lab[3]]);
-        if contrast_ratio(cand, surface) >= min_contrast {
-            best = cand;
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    if contrast_ratio(best, surface) < min_contrast {
-        let fallback = if darken {
-            color_u32(0x0c0e12)
-        } else {
-            Color::WHITE
-        };
-        return mix(fg, fallback, 0.85);
-    }
-    best
-}
+pub use pp_design::tokens::{
+    color_u32, contrast_ratio, contrasting_ink, ensure_contrast, relative_luminance,
+};
 
 /// Perceptually interpolates `t` (`0.0..=1.0`) of the way from `a` to `b` in OKLab.
 #[inline]
@@ -828,6 +747,8 @@ fn desktop_tokens(
         bg_darker: spec.bg_darker,
         bg_light: spec.bg_light,
         fg: spec.fg,
+        // State palettes have no distinct light ink, as in a theme without light_foreground.
+        fg_light: spec.fg,
         fg_dim: spec.fg_dim,
         fg_bright: spec.fg_bright,
         accent: spec.accent,
@@ -1155,6 +1076,18 @@ mod tests {
         let b = color_u32(0xdce1ea);
         assert_eq!(mix(a, b, 0.0), a);
         assert_eq!(mix(a, b, 1.0), b);
+    }
+
+    #[test]
+    fn middle_greys_keep_aa_ink_when_neither_theme_candidate_is_readable() {
+        for grey in 0..=255 {
+            let bg = color_u32(grey * 0x010101);
+            let ink = contrasting_ink(bg, bg, bg);
+            assert!(
+                contrast_ratio(bg, ink) >= pp_design::WCAG_AA_TEXT,
+                "grey {grey}"
+            );
+        }
     }
 
     #[test]
@@ -2352,6 +2285,55 @@ mod t96_tests {
     }
 
     #[test]
+    fn shipped_font_files_match_the_app_and_third_party_notices() {
+        use std::{fs, path::Path};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let notices = fs::read_to_string(root.join("THIRD-PARTY-NOTICES")).unwrap();
+        let mut files: Vec<_> = fs::read_dir(root.join("assets/fonts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "woff2"))
+            .map(|p| fs::read(p).unwrap())
+            .collect();
+        let mut shipped = crate::app_fonts()
+            .iter()
+            .copied()
+            .filter(|b| rune::text::is_woff2(b))
+            .collect::<Vec<_>>();
+        for asset in pp_design::CORE_FONT_ASSETS
+            .iter()
+            .chain(pp_design::OPTIONAL_FONT_ASSETS)
+        {
+            let license = fs::read_to_string(root.join(asset.license_file)).unwrap();
+            let normalized = license
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(asset.license, "SIL Open Font License 1.1");
+            assert!(
+                notices.contains(normalized.trim_end()),
+                "missing {}",
+                asset.license_file
+            );
+            files.swap_remove(
+                files
+                    .iter()
+                    .position(|f| f.as_slice() == asset.bytes)
+                    .expect(asset.id),
+            );
+            shipped.swap_remove(
+                shipped
+                    .iter()
+                    .position(|b| *b == asset.bytes)
+                    .expect(asset.id),
+            );
+        }
+        assert!(files.is_empty() && shipped.is_empty(), "unlisted font");
+        assert!(!pp_design::DEFAULT_MONO_STACK.contains("Nerd"));
+    }
+
+    #[test]
     fn t96_x217_theme_font_resolves_to_bundled_family() {
         let fonts = crate::app_fonts();
         let woff2_count = fonts
@@ -2359,8 +2341,8 @@ mod t96_tests {
             .filter(|bytes| rune::text::is_woff2(bytes))
             .count();
         assert_eq!(
-            woff2_count, 11,
-            "X-217: bundle core and optional fonts, including Nerd Symbols"
+            woff2_count, 10,
+            "X-217: bundle the 10 OFL faces, plus Rune’s native fallback fonts"
         );
         for (idx, bytes) in fonts.iter().enumerate() {
             if rune::text::is_woff2(bytes) {
@@ -2402,7 +2384,6 @@ mod t96_tests {
 
         let mono_cases = [
             ("Pocket Mono", "JetBrains Mono"),
-            ("Pocket Nerd Symbols", pp_design::NERD_SYMBOLS_FAMILY),
             ("Pocket Fira Code", "Fira Code"),
             ("Pocket Iosevka", "Iosevka"),
             ("Pocket IBM Plex Mono", "IBM Plex Mono"),

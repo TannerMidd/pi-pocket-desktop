@@ -2,7 +2,8 @@
 # Writes THIRD-PARTY-NOTICES: the licences of everything that the release bundles ship besides
 # this app's own code. `--check` writes nothing and fails when the committed file is stale.
 #
-# Needs cargo-about 0.9 (`cargo install cargo-about --locked --features cli`) and python3.
+# --check-fonts compares the local font section without cargo-about or network access.
+# The complete report needs cargo-about 0.9 (`cargo install cargo-about --locked --features cli`) and python3.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,9 +13,10 @@ CHECK=0
 
 case "${1:-}" in
     --check) CHECK=1 ;;
+    --check-fonts) CHECK=2 ;;
     "") ;;
     -h|--help)
-        echo "Usage: notices.sh [--check]"
+        echo "Usage: notices.sh [--check|--check-fonts]"
         exit 0
         ;;
     *)
@@ -22,6 +24,36 @@ case "${1:-}" in
         exit 1
         ;;
 esac
+
+# Derive the four OFL families from the face files, not from whatever licence
+# files happen to remain. Desktop tests compare these bytes with app_fonts().
+FONT_SECTION="$(python3 - "$REPO_ROOT/assets/fonts" <<'PY'
+from pathlib import Path
+import sys
+
+fonts = Path(sys.argv[1])
+families = {face.stem.split("-", 1)[0] for face in fonts.glob("*.woff2")}
+licensed = {p.name.removesuffix("-OFL.txt") for p in fonts.glob("*-OFL.txt")}
+if not families or families != licensed:
+    raise SystemExit(f"Bundled fonts and OFL notices differ: {sorted(families ^ licensed)}")
+for family in sorted(families):
+    licence = (fonts / f"{family}-OFL.txt").read_text(encoding="utf-8")
+    print(f"--- {family} (SIL Open Font License 1.1) ---\n")
+    print("\n".join(line.rstrip() for line in licence.rstrip().splitlines()), end="\n\n")
+PY
+)"
+if [[ "$CHECK" -eq 2 ]]; then
+    python3 - "$OUT" "$FONT_SECTION" <<'PY'
+from pathlib import Path
+import sys
+
+sections = Path(sys.argv[1]).read_text(encoding="utf-8").split("=" * 80 + "\n")
+if len(sections) < 4 or sections[2].strip() != sys.argv[2]:
+    raise SystemExit("Font notices are stale. Run scripts/notices.sh.")
+print("Bundled font notices match the shipped families.")
+PY
+    exit 0
+fi
 
 if ! command -v cargo-about >/dev/null 2>&1; then
     echo "Error: cargo-about is required: cargo install cargo-about --locked --features cli" >&2
@@ -36,7 +68,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
     -c "$SCRIPT_DIR/notices/about.toml" -o "$TMP_DIR/about.json")
 (cd "$REPO_ROOT" && cargo metadata --locked --format-version 1 >"$TMP_DIR/metadata.json")
 
-python3 - "$REPO_ROOT" "$TMP_DIR/about.json" "$TMP_DIR/metadata.json" >"$TMP_DIR/notices" <<'PY'
+python3 - "$REPO_ROOT" "$TMP_DIR/about.json" "$TMP_DIR/metadata.json" "$FONT_SECTION" >"$TMP_DIR/notices" <<'PY'
 import json
 import pathlib
 import re
@@ -85,10 +117,7 @@ out += [
 ]
 
 section("1. Fonts embedded in the app (assets/fonts)")
-fonts = repo / "assets" / "fonts"
-for licence in sorted(fonts.glob("*-OFL.txt")):
-    family = licence.name[: -len("-OFL.txt")]
-    verbatim(f"{family} (SIL Open Font License 1.1)", licence)
+out.extend([sys.argv[4], ""])
 
 section(f"2. The Rune UI toolkit (rev {rune_rev}) and the assets that it embeds")
 out += [
