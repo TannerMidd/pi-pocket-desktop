@@ -36,6 +36,10 @@ pub(super) fn conversation_columns(
     })
 }
 
+fn registered_icon((icon, _): (&'static Icon, f32)) -> Option<IconId> {
+    IconId::from_name(icon.name).filter(|id| std::ptr::eq(id.glyph(), icon))
+}
+
 /// Legacy inspectors and overlays assign the key *after* building a button.
 /// Do not invent a label-derived key for those controls: labels can repeat.
 pub(super) struct Action<'a> {
@@ -118,9 +122,7 @@ impl<'a> Action<'a> {
         let small = self.size == ControlSize::Sm;
         let primary = self.variant == ButtonVariant::Primary;
         let danger = self.variant == ButtonVariant::DangerSoft;
-        let id = self.icon.and_then(|(icon, _)| {
-            IconId::from_name(icon.name).filter(|id| std::ptr::eq(id.glyph(), icon))
-        });
+        let id = self.icon.and_then(registered_icon);
         let height = if small {
             self.size.min_height()
         } else {
@@ -237,10 +239,10 @@ pub(super) fn choice(
         .build(ds, on_press)
 }
 
-/// Legacy callers supply a foreground and a surface. Only use a semantic badge
-/// if it preserves the requested ink; arbitrary palette and link colors stay custom.
-pub(super) fn badge_tone(fg: Color, d: &DesignTokens) -> Option<BadgeTone> {
+// The link and accent can coincide. Calibrate the ink against the link wash in that case.
+fn badge_tone(fg: Color, d: &DesignTokens) -> Option<BadgeTone> {
     [
+        (d.accent.link, BadgeTone::Link),
         (d.ink.muted, BadgeTone::Neutral),
         (d.status.ok, BadgeTone::Ok),
         (d.status.warn, BadgeTone::Warn),
@@ -262,16 +264,20 @@ pub(super) fn badge(
     let d = k.ext::<DesignTokens>();
     let label = label.into();
     let px = d.space.sx(7.0).max(5.0);
-    if icon.is_none()
-        && let Some(tone) = badge_tone(fg, &d)
+    let id = icon.and_then(registered_icon);
+    if let Some(tone) = badge_tone(fg, &d)
+        && (icon.is_none() || id.is_some())
     {
-        return Badge::new(label)
-            .tone(tone)
-            .truncate_label(true)
-            .build(Ds::new(k, &d))
-            .fill(bg)
-            .border(0.0, Color::TRANSPARENT)
-            .px(px);
+        let mut badge = Badge::new(label).tone(tone).truncate_label(true);
+        if let Some(id) = id {
+            badge = badge.icon(id);
+        }
+        let pill = badge.build(Ds::new(k, &d)).px(px);
+        return if tone == BadgeTone::Link {
+            pill
+        } else {
+            pill.fill(bg).border(0.0, Color::TRANSPARENT)
+        };
     }
     row()
         .px(px)
@@ -322,7 +328,20 @@ fn desktop_adapters_keep_full_names_and_one_target_per_narrow_action() {
                     s.app.switch_seq += 1
                 }))
                 .child(badge(LONG, None, t.ok, t.ok_soft, &kit).key("status"))
-                .child(badge(LONG, Some((&icons::CHECK, 12.0)), t.link, t.card, &kit).key("custom"))
+                .child(badge(LONG, None, t.link, t.card, &kit).key("link"))
+                .child(
+                    badge(LONG, Some((&icons::BRANCH, 11.5)), t.link, t.card, &kit).key("branch"),
+                )
+                .child(
+                    badge(
+                        LONG,
+                        Some((&icons::CHECK, 12.0)),
+                        t.link.alpha(0.8),
+                        t.card,
+                        &kit,
+                    )
+                    .key("custom"),
+                )
         },
         (320.0, 320.0),
         Env::new(true, 1.0),
@@ -337,7 +356,10 @@ fn desktop_adapters_keep_full_names_and_one_target_per_narrow_action() {
             .count(),
         2
     );
-    for key in ["inspect", "choose", "status", "custom"] {
+    let k = crate::theme_kit::build_kit_cached_for_state(&rt.state);
+    let d = k.ext::<DesignTokens>();
+    let (wash, ink, border) = BadgeTone::Link.badge_colors(&d, false);
+    for key in ["inspect", "choose", "status", "link", "branch", "custom"] {
         let root = elements
             .iter()
             .find(|e| e.key.as_deref() == Some(key))
@@ -347,6 +369,12 @@ fn desktop_adapters_keep_full_names_and_one_target_per_narrow_action() {
             .find(|e| e.path.starts_with(&root.path) && e.text.as_deref() == Some(LONG))
             .unwrap();
         assert!(label.truncate && label.text_cut, "{key}");
+        if matches!(key, "link" | "branch") {
+            assert!(!root.focusable);
+            assert_eq!(root.fill, wash, "{key}");
+            assert_eq!(root.border_color, Some(border), "{key}");
+            assert_eq!(label.text_color, Some(ink), "{key}");
+        }
         if root.focusable {
             assert_eq!(root.label.as_deref(), Some(LONG));
             let before = rt.state.app.switch_seq;
