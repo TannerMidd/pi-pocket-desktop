@@ -419,6 +419,13 @@ fn web_chrome_metrics_and_overflow_across_looks_and_densities() {
                     );
                     if view == View::Appearance {
                         assert_eq!(w, (viewport.0 - 48.0).min(1040.0), "{label}");
+                        let up = rect_of(&rt, "appearance-status-up-core-spend");
+                        let down = rect_of(&rt, "appearance-status-down-core-spend");
+                        let toggle = rect_of(&rt, "appearance-status-toggle-core-spend");
+                        assert_eq!([up[2], down[2], toggle[2]], [36.0, 36.0, 44.0], "{label}");
+                        for (a, b) in [(up, down), (down, toggle)] {
+                            assert!((b[0] - a[0] - a[2] - 4.0).abs() <= 1.0, "{label}");
+                        }
                         let segment = rect_of(&rt, "appearance-density-tight");
                         let inset = left + width - segment[0] - segment[2];
                         assert!(
@@ -429,6 +436,8 @@ fn web_chrome_metrics_and_overflow_across_looks_and_densities() {
                         assert!(top >= y - 0.5 && top + height <= y + h + 0.5, "{label}");
                     }
                     assert_no_horizontal_overflow(&rt, panel, &label);
+                    let issues = collect(&rt);
+                    assert!(issues.is_empty(), "{label}: {issues:?}");
                 }
             }
         }
@@ -1156,6 +1165,20 @@ fn wp40_a11y_budget_pkg_16() {
 #[test]
 fn wp40_a11y_budget_pkg_18() {
     check_pkg("A11Y-18", &BUDGET_A11Y_18);
+}
+
+/// Catch controls with a known prefix on a view outside their package's test matrix.
+#[test]
+fn wp40_a11y_whole_view_has_no_debt() {
+    prefetch(&BUDGET_OTHER.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>());
+    let mut failures = Vec::new();
+    for &(view, size, _) in BUDGET_OTHER {
+        let issues = items(view, size);
+        if !issues.is_empty() {
+            failures.push(format!("{view:?} {}: {issues:?}", size_label(size)));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
