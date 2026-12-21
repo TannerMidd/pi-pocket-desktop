@@ -19,6 +19,8 @@ use super::parse_hex_color;
 use super::system_edit;
 use super::widgets::{pill_badge, small_action_btn, token_color_hex, token_display_value};
 
+const COMPARE_MODES: &str = crate::app_state::DesignStudioState::COMPARE_MODES;
+
 fn token_matches(tok: &DesignResolvedToken, words: &[&str]) -> bool {
     if words.is_empty() {
         return true;
@@ -220,6 +222,8 @@ fn render_populated_design_system(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let compare =
+        sys.modes.len() > 1 && s.design.system_selected_mode.as_deref() == Some(COMPARE_MODES);
     let active_mode = s
         .design
         .system_selected_mode
@@ -311,10 +315,15 @@ fn render_populated_design_system(
     }
 
     if sys.modes.len() > 1 {
-        let nav = TabNav::new(sys.modes.iter().map(|m| format!("design-sys-mode-{m}")));
+        let nav = TabNav::new(
+            sys.modes
+                .iter()
+                .map(|m| format!("design-sys-mode-{m}"))
+                .chain(std::iter::once("design-sys-compare-modes".to_string())),
+        );
         let mut tabs = row().gap(4.0).items_center().flex_wrap().min_w(0.0);
         for (index, mode) in sys.modes.iter().enumerate() {
-            let is_on = active_mode == Some(mode.as_str());
+            let is_on = !compare && active_mode == Some(mode.as_str());
             let m_owned = mode.clone();
             tabs = tabs.child(nav.tab(
                 index,
@@ -327,6 +336,15 @@ fn render_populated_design_system(
                 },
             ));
         }
+        let label = if sys.modes.len() == 2 { "Both" } else { "All" };
+        tabs = tabs.child(nav.tab(
+            sys.modes.len(),
+            mode_tab(label, compare, k, t).key("design-sys-compare-modes"),
+            label,
+            compare,
+            k,
+            |st| st.design.system_selected_mode = Some(COMPARE_MODES.into()),
+        ));
         summary = summary.child(
             row()
                 .w_full()
@@ -482,6 +500,11 @@ fn render_populated_design_system(
         }
         if tok.token_type.eq_ignore_ascii_case("color")
             || token_color_hex(tok, active_mode).is_some()
+            || (compare
+                && sys
+                    .modes
+                    .iter()
+                    .any(|m| token_color_hex(tok, Some(m)).is_some()))
         {
             swatches.push(i);
         } else {
@@ -493,6 +516,7 @@ fn render_populated_design_system(
         conv_id,
         sys,
         active_mode,
+        compare,
         k,
         t,
     };
@@ -735,6 +759,7 @@ struct TokenView<'a> {
     conv_id: ConversationId,
     sys: &'a DesignSystemData,
     active_mode: Option<&'a str>,
+    compare: bool,
     k: &'a Kit,
     t: &'a PocketTokens,
 }
@@ -747,7 +772,7 @@ impl TokenView<'_> {
             TokenKind::Swatch => (
                 "Color Swatches",
                 SWATCH_LIMIT,
-                if count <= SWATCH_LIMIT {
+                if count <= SWATCH_LIMIT && !self.compare {
                     row().flex_wrap()
                 } else {
                     col()
@@ -817,6 +842,7 @@ impl TokenView<'_> {
                 .map_or("", |tok| tok.name.as_str());
             kind.key(name)
         };
+        let compare = self.compare;
         let mode = self.active_mode.map(str::to_owned);
         let k = self.k.clone();
         let t = *self.t;
@@ -832,6 +858,7 @@ impl TokenView<'_> {
                 conv_id,
                 sys,
                 active_mode: mode.as_deref(),
+                compare,
                 k: &k,
                 t: &t,
             };
@@ -843,6 +870,20 @@ impl TokenView<'_> {
                 .focusable(true);
             kit_focus_ring_inset(item, &k)
         };
+        if compare {
+            // The mode cells wrap. Use measured rows rather than a fixed swatch grid.
+            let height = if self.s.design_system_can_edit() {
+                132.0
+            } else {
+                78.0
+            };
+            return list.growth(GrowthSpec::default()).virtual_rows(
+                count,
+                height,
+                move |s, i| key(s, i).into(),
+                build,
+            );
+        }
         match kind {
             TokenKind::Swatch => {
                 let height = if self.s.design_system_can_edit() {
@@ -868,7 +909,88 @@ impl TokenView<'_> {
         }
     }
 
+    fn comparison(self, kind: TokenKind, tok: &DesignResolvedToken) -> El {
+        let Self {
+            s,
+            conv_id,
+            sys,
+            k,
+            t,
+            ..
+        } = self;
+        let can_edit = s.design_system_can_edit();
+        let mut header = row()
+            .key(format!("design-compare-heading-{}", tok.name))
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .items_center()
+            .child(
+                text(&tok.name)
+                    .font(k.ty.small_medium)
+                    .color(t.text)
+                    .truncate()
+                    .grow(1.0)
+                    .fluid(),
+            );
+        if matches!(kind, TokenKind::Scale) {
+            header = header.child(pill_badge(&tok.token_type, t.faint, t.well, t.hair, k, t));
+        }
+        let mut cells = row()
+            .key(format!("design-compare-cells-{}", tok.name))
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .gap(8.0);
+        for mode in &sys.modes {
+            let mut cell = col()
+                .key(format!("design-compare-{mode}-{}", tok.name))
+                .w(148.0)
+                .min_w(148.0)
+                .grow(1.0)
+                .gap(4.0)
+                .child(
+                    text(mode)
+                        .font(k.ty.small_medium)
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                );
+            if matches!(kind, TokenKind::Swatch) {
+                let edited = can_edit
+                    .then(|| system_edit::edited_hex(s, conv_id, tok, mode))
+                    .flatten();
+                let color = edited
+                    .as_deref()
+                    .or_else(|| token_color_hex(tok, Some(mode)))
+                    .and_then(parse_hex_color)
+                    .unwrap_or(t.card_raised);
+                cell = cell.child(el().w_full().h(36.0).fill(color));
+            }
+            cells = cells.child(cell.child(if can_edit {
+                swatch_editor(s, conv_id, sys, tok, mode, k, t)
+            } else {
+                text(token_display_value(tok, Some(mode)))
+                    .font(k.ty.small.mono())
+                    .color(t.muted)
+                    .w_full()
+                    .flow()
+            }));
+        }
+        col()
+            .w_full()
+            .min_w(0.0)
+            .padding(8.0)
+            .gap(4.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+            .child(header)
+            .child(cells)
+    }
+
     fn item(self, kind: TokenKind, tok: &DesignResolvedToken) -> El {
+        if self.compare {
+            return self.comparison(kind, tok);
+        }
         let Self {
             s,
             conv_id,
@@ -876,6 +998,7 @@ impl TokenView<'_> {
             active_mode,
             k,
             t,
+            ..
         } = self;
         let edit_mode = active_mode.unwrap_or_default();
         let can_edit = s.design_system_can_edit();
@@ -1284,6 +1407,115 @@ mod t139_dump {
         rt.frame(0.4);
         assert!(mounted(&rt, "design-swatch-color.0"));
         assert!(rt.state.design.system_drafts.is_empty());
+    }
+
+    #[test]
+    fn both_keeps_virtual_tokens_searchable_and_read_only_for_viewers() {
+        let mut rt = token_runtime("viewer", 300);
+        rt.click("design-sys-compare-modes");
+        rt.frame(0.2);
+        assert!(!mounted(&rt, "design-swatch-color.299"));
+        assert!(!mounted(&rt, "design-scale-space.299"));
+        rt.click("design-sys-search");
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("color.299".into()),
+            mods: rune::Mods::NONE,
+        });
+        rt.frame(0.4);
+        assert!(mounted(&rt, "design-swatch-color.299"));
+        let elements = rt.elements();
+        for value in ["Both", "#e85d3c", "#f07a5c"] {
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(value))
+            );
+        }
+        assert!(
+            !elements.iter().any(|e| e
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("design-sys-value-")
+                    || key.starts_with("design-sys-reset-")))
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "design-system-scroll",
+            "viewer comparison",
+        );
+    }
+
+    #[test]
+    fn all_modes_wrap_and_edit_independently() {
+        let mut rt = token_runtime("owner", 1);
+        let id = rt.state.app.active_session.unwrap();
+        rt.update(move |s, _| {
+            let sys = s
+                .design
+                .system_by_room
+                .get_mut(&id)
+                .unwrap()
+                .system
+                .as_mut()
+                .unwrap();
+            sys.modes.push("both".into());
+            for tok in &mut sys.tokens {
+                tok.modes.insert("both".into(), tok.modes["light"].clone());
+            }
+        });
+        rt.frame(0.1);
+        rt.click("design-sys-compare-modes");
+        rt.frame(0.2);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("All"))
+        );
+        for width in [420.0, 840.0] {
+            rt.set_viewport((width, 1000.0), 1.0);
+            rt.frame(0.4);
+            let elements = rt.elements();
+            for name in ["color.0", "space.0"] {
+                let field = |mode: &str| {
+                    let key = format!("design-sys-value-{mode}-{name}");
+                    elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some(&key))
+                        .unwrap()
+                        .rect
+                };
+                let [x, y, w, _] = field("light");
+                assert!(field("dark")[0] >= x + w && field("dark")[1] == y);
+                assert_eq!(
+                    field("both")[1] > y,
+                    width == 420.0,
+                    "width {width}, token {name}, light {:?}, dark {:?}, third {:?}",
+                    field("light"),
+                    field("dark"),
+                    field("both")
+                );
+                assert!(!mounted(&rt, &format!("design-sys-reset-light-{name}")));
+                assert!(mounted(&rt, &format!("design-sys-reset-dark-{name}")));
+            }
+            crate::text_flow::check::assert_no_horizontal_overflow(
+                &rt,
+                "design-system-scroll",
+                "owner comparison",
+            );
+        }
+        rt.click("design-sys-value-dark-space.0");
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("9".into()),
+            mods: rune::Mods::NONE,
+        });
+        rt.frame(0.6);
+        let draft = rt.state.design_system_draft(id).unwrap();
+        assert_eq!(draft.values.len(), 1);
+        assert!(draft.values[&("dark".into(), "space.0".into())].contains('9'));
+        rt.click("design-sys-mode-both");
+        rt.frame(0.8);
+        assert!(mounted(&rt, "design-sys-value-both-space.0"));
+        assert!(!mounted(&rt, "design-sys-value-dark-space.0"));
     }
 
     #[test]

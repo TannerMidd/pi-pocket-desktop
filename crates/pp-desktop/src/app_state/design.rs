@@ -20,6 +20,7 @@ pub struct DesignCheck {
     pub result: Option<Result<DesignCheckResponse, String>>,
 }
 
+mod history;
 pub(crate) mod render;
 
 use super::DesktopState;
@@ -176,6 +177,7 @@ impl PartialEq for DesignSaveStatus {
 /// The unsaved edits of the design system of one conversation (P-226).
 #[derive(Debug, Clone, Default)]
 pub struct DesignSystemDraft {
+    history: history::History,
     /// The value text typed for a token in a mode, by `(mode, token)`.
     pub values: BTreeMap<(String, String), String>,
     /// Tokens of a mode that is not the default that go back to the default's value.
@@ -527,6 +529,17 @@ impl Default for DesignStudioState {
 }
 
 impl DesignStudioState {
+    // ':' cannot occur in a mode slug. A real mode named 'both' stays selectable.
+    pub(crate) const COMPARE_MODES: &str = ":both";
+
+    pub(super) fn retain_system_mode(&mut self, modes: &[String]) {
+        if self.system_selected_mode.as_ref().is_none_or(|mode| {
+            !(modes.contains(mode) || (mode == Self::COMPARE_MODES && modes.len() > 1))
+        }) {
+            self.system_selected_mode = modes.first().cloned();
+        }
+    }
+
     /// Active viewport dimensions in CSS pixels after applying `viewport_swapped` or `Custom`.
     pub fn effective_viewport_dimensions(&self) -> (u32, u32) {
         let (w, h) = match self.viewport {
@@ -689,6 +702,7 @@ impl DesktopState {
         });
         let key = (mode.to_string(), token.to_string());
         let draft = self.design_system_draft_for_edit(conv_id);
+        draft.record(Some(&key), (!same).then_some(text.as_str()), false, true);
         draft.resets.remove(&key);
         if same {
             draft.values.remove(&key);
@@ -711,6 +725,7 @@ impl DesktopState {
             .system_value_edits
             .remove(&(conv_id, key.0.clone(), key.1.clone()));
         let draft = self.design_system_draft_for_edit(conv_id);
+        draft.record(Some(&key), None, overridden, false);
         draft.values.remove(&key);
         if overridden {
             draft.resets.insert(key);
@@ -726,7 +741,9 @@ impl DesktopState {
             return;
         };
         let draft = self.design_system_draft_for_edit(conv_id);
-        draft.guidelines = (text != saved).then_some(text);
+        let value = (text != saved).then_some(text);
+        draft.record(None, value.as_deref(), false, true);
+        draft.guidelines = value;
     }
 
     /// Sends the edits of `conv_id` with `baseRevision`. Nothing happens for a viewer, while a
@@ -768,6 +785,7 @@ impl DesktopState {
             if draft.status == DesignSaveStatus::Saving {
                 return;
             }
+            draft.clear_history();
             draft.values.clear();
             draft.resets.clear();
             draft.guidelines = None;
@@ -782,6 +800,7 @@ impl DesktopState {
     pub fn reload_design_system_keeping_edits(&mut self, conv_id: ConversationId) {
         let draft = self.design.system_drafts.entry(conv_id).or_default();
         draft.status = DesignSaveStatus::Idle;
+        draft.clear_history();
         draft.reload_keeps_edits = true;
         self.design.system_loading = true;
         self.design.system_error = None;
@@ -1167,14 +1186,8 @@ impl DesktopState {
     ) {
         let new_revision = system.revision.clone();
         let css = system.dist.get("tokens.css").copied().unwrap_or(0);
-        if self.app.active_session == Some(conv_id)
-            && self
-                .design
-                .system_selected_mode
-                .as_deref()
-                .is_none_or(|m| !system.modes.iter().any(|x| x == m))
-        {
-            self.design.system_selected_mode = system.modes.first().cloned();
+        if self.app.active_session == Some(conv_id) {
+            self.design.retain_system_mode(&system.modes);
         }
         self.design.system_by_room.insert(
             conv_id,
@@ -1184,6 +1197,7 @@ impl DesktopState {
             },
         );
         let draft = self.design.system_drafts.entry(conv_id).or_default();
+        draft.clear_history();
         let (name, removed) = match kind {
             DesignSaveKind::Edits { count } => {
                 draft.values.clear();

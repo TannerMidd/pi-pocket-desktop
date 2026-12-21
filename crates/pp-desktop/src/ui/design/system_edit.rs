@@ -545,7 +545,13 @@ pub(super) fn save_bar(
         .design_system_draft(conv_id)
         .map(|d| d.status.clone())
         .unwrap_or_default();
+    let can_history = |redo| {
+        s.design_system_draft(conv_id)
+            .is_some_and(|draft| draft.history_available(redo))
+    };
     let shows = count > 0
+        || can_history(false)
+        || can_history(true)
         || matches!(
             status,
             DesignSaveStatus::Saved { .. }
@@ -640,6 +646,20 @@ pub(super) fn save_bar(
         .flex_wrap()
         .child(col().grow(1.0).fluid().child(summary.truncate().fluid()));
 
+    if can_history(false) || can_history(true) {
+        for (redo, label) in [(false, "Undo"), (true, "Redo")] {
+            line = line.child(edit_btn(
+                format!("design-sys-{}", label.to_lowercase()),
+                label,
+                format!("{label} design edit"),
+                Look::Plain,
+                !can_history(redo),
+                k,
+                t,
+                move |st| st.design_system_history(conv_id, redo),
+            ));
+        }
+    }
     if count > 0 {
         let saving = status == DesignSaveStatus::Saving;
         let asking = count > 1 && s.design.system_discard_asked == Some(count);
@@ -975,6 +995,43 @@ mod t139_tests {
         rt.click("design-sys-discard");
         rt.frame(3.5);
         assert_eq!(rt.state.design_system_unsaved_count(conv_id), 0);
+    }
+
+    #[test]
+    fn undo_and_redo_span_modes_guidelines_and_resets_but_not_discards_or_sessions() {
+        let (mut s, id) = editor_state("owner");
+        let key = ("dark".to_string(), "color.brand".to_string());
+        s.design_system_set_value(id, "dark", "color.brand", "#ab".into());
+        s.design_system_set_value(id, "dark", "color.brand", "#abcdef".into());
+        s.design_system_set_guidelines(id, "Use this color".into());
+        s.design_system_reset_value(id, "dark", "color.brand");
+        let mut rt = run(s, 420.0);
+        assert_inside_pane(&rt, "history controls");
+        rt.click("design-sys-undo");
+        rt.frame(2.0);
+        assert_eq!(rt.state.design.system_drafts[&id].values[&key], "#abcdef");
+        rt.click("design-sys-undo");
+        rt.frame(2.25);
+        assert!(rt.state.design.system_drafts[&id].guidelines.is_none());
+        rt.click("design-sys-undo");
+        rt.frame(2.5);
+        assert_eq!(rt.state.design_system_unsaved_count(id), 0);
+        rt.click("design-sys-redo");
+        rt.frame(2.75);
+        assert_eq!(rt.state.design.system_drafts[&id].values[&key], "#abcdef");
+        rt.state
+            .design_system_set_value(id, "light", "color.brand", "#ffffff".into());
+        assert!(!rt.state.design.system_drafts[&id].history_available(true));
+        rt.state.app.user.role = "viewer".into();
+        rt.state.design_system_history(id, false);
+        assert_eq!(rt.state.design_system_unsaved_count(id), 2);
+        rt.state.app.user.role = "owner".into();
+        rt.state.app.active_session = Some(id + 1);
+        rt.state.design_system_history(id, false);
+        assert_eq!(rt.state.design_system_unsaved_count(id), 2);
+        rt.state.app.active_session = Some(id);
+        rt.state.discard_design_system_edits(id);
+        assert!(!rt.state.design.system_drafts[&id].history_available(false));
     }
 
     #[test]
