@@ -407,7 +407,7 @@ pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> 
                 );
             }
             ActiveModal::SessionMenu => {
-                push_session_menu(&mut overlays, s, k, &t, geometry.window.1)
+                push_session_menu(&mut overlays, s, k, &t, geometry)
             }
         }
     }

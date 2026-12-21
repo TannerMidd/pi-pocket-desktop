@@ -634,14 +634,15 @@ fn menu_rows(s: &DesktopState, access: &MenuAccess, query: &str) -> Vec<MenuRowS
             "Go to the start screen",
         ));
     }
-    if query.is_empty() || !access.has_session {
-        rows.push(MenuRowSpec::action(
+    let palette = || {
+        MenuRowSpec::action(
             "launcher",
             "Command palette",
             "Find sessions, commands and themes",
-        ));
-    }
+        )
+    };
     if query.is_empty() {
+        rows.push(palette());
         rows.push(MenuRowSpec::action(
             "appearance",
             "Appearance",
@@ -661,6 +662,17 @@ fn menu_rows(s: &DesktopState, access: &MenuAccess, query: &str) -> Vec<MenuRowS
         }
     } else {
         rows.extend(build_session_rows(s, access));
+        if !rows.iter().any(|row| {
+            matches!(
+                row,
+                MenuRowSpec::Action {
+                    action_id: "launcher",
+                    ..
+                }
+            )
+        }) {
+            rows.push(palette());
+        }
         rows.extend(build_app_rows(s, access));
         let query = query.to_lowercase();
         rows.retain(|spec| spec.matches(&query));
@@ -701,8 +713,9 @@ pub(super) fn push_session_menu(
     s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
-    window_height: f32,
+    geometry: super::OverlayGeometry,
 ) {
+    let (window_width, window_height) = geometry.window;
     let access = MenuAccess::from_state(s);
     let fallback = TextEdit::default();
     let edit = s.surface_text_edits.get(MENU_FILTER).unwrap_or(&fallback);
@@ -710,6 +723,12 @@ pub(super) fn push_session_menu(
     let specs = menu_rows(s, &access, query);
     let mut keys: Vec<_> = specs.iter().map(MenuRowSpec::key).collect();
     keys.push("session-menu-updates".into());
+    let nav = |index: usize| RowNav {
+        next: keys[(index + 1) % keys.len()].clone(),
+        prev: keys[(index + keys.len() - 1) % keys.len()].clone(),
+        first: keys[0].clone(),
+        last: "session-menu-updates".into(),
+    };
     let first = keys[0].clone();
     let search = TextInput::new(edit)
         .label("Search menu actions")
@@ -733,10 +752,16 @@ pub(super) fn push_session_menu(
             if query.is_empty() {
                 return;
             }
+            if query.eq_ignore_ascii_case("updates")
+                || query.eq_ignore_ascii_case("check for updates")
+            {
+                return open_updates(st);
+            }
+            let updates = matches_updates(query);
             match menu_rows(st, &MenuAccess::from_state(st), query).as_slice() {
-                [] if matches_updates(query) => open_updates(st),
+                [] if updates => open_updates(st),
                 [] => {}
-                [only] => only.run(st, tx),
+                [only] if !updates => only.run(st, tx),
                 [first, ..] => {
                     tx.focus(first.key(), true);
                     tx.scroll_into_view_in("session-menu-scroll", first.key());
@@ -776,11 +801,17 @@ pub(super) fn push_session_menu(
                 .min_w(0.0)
                 .child(search),
         )
-        .child(crate::ui::modal::close_button(
-            "session-menu-close",
-            "Close menu",
-            k,
-            close_active_modal,
+        .child(attach_row_nav(
+            crate::ui::modal::close_button(
+                "session-menu-close",
+                "Close menu",
+                k,
+                close_active_modal,
+            ),
+            RowNav {
+                next: keys[0].clone(),
+                ..nav(0)
+            },
         ));
     let mut scroll_inner = col().w_full().padding(6.0);
 
@@ -837,12 +868,6 @@ pub(super) fn push_session_menu(
         );
     }
 
-    let nav = |index: usize| RowNav {
-        next: keys[(index + 1) % keys.len()].clone(),
-        prev: keys[(index + keys.len() - 1) % keys.len()].clone(),
-        first: keys[0].clone(),
-        last: "session-menu-updates".into(),
-    };
     if specs.is_empty() && !matches_updates(query) {
         scroll_inner = scroll_inner.child(
             el().padding(12.0)
@@ -863,16 +888,25 @@ pub(super) fn push_session_menu(
         }
         scroll_inner = scroll_inner.child(render_menu_row(spec, nav(index), k, t));
     }
-    let anchor = if s.workspace_board.is_none()
-        && let Some(room) = s.app.active_room()
-    {
-        format!("topbar-menu-{}", room.header.id)
+    let panel = col().key("session-menu-panel");
+    let menu = if s.workspace_board.is_some() {
+        panel.anchored_rect(
+            [window_width - 24.0, geometry.top_inset + 16.0, 1.0, 1.0],
+            Side::Bottom,
+            Align::End,
+            6.0,
+        )
+    } else if let Some(room) = s.app.active_room() {
+        panel.anchored(
+            format!("topbar-menu-{}", room.header.id),
+            Side::Bottom,
+            Align::End,
+            6.0,
+        )
     } else {
-        "home-top-menu".to_string()
+        panel.anchored("home-top-menu", Side::Bottom, Align::End, 6.0)
     };
-    let menu = col()
-        .key("session-menu-panel")
-        .anchored(anchor, Side::Bottom, Align::End, 6.0)
+    let menu = menu
         .raise()
         .modal(true, close_active_modal)
         .role("dialog")
@@ -1399,6 +1433,44 @@ mod b223c_tests {
     }
 
     #[test]
+    fn menu_from_a_board_shows_export_controls_without_a_topbar() {
+        let (mut st, _rx) = menu_state("owner", true);
+        st.open_workspace_board(crate::app_state::WorkspaceBoard::Running);
+        st.exported_markdown_preview = Some("# Example".into());
+        st.run_named_action("session-menu");
+        let rt = run(st, VIEW);
+        let rect = find_el(&rt, "exported-md-copy").rect;
+        assert!(
+            rect[0] > VIEW.0 - 380.0 && rect[1] > 0.0 && rect[2] > 0.0,
+            "{rect:?}"
+        );
+        assert!(has_key(&rt, "session-menu-updates"));
+    }
+
+    #[test]
+    fn updates_search_never_submits_a_matching_extension_command() {
+        let (mut st, mut rx) = menu_state("owner", true);
+        st.app.server_meta.extension_commands = vec![pp_protocol::types::ExtensionCommandInfo {
+            id: "sync".into(),
+            name: "sync-updates".into(),
+            description: "Sync".into(),
+            scope: "conversation".into(),
+            args: None,
+        }];
+        let mut rt = run(st, VIEW);
+        let mut clock = 2.0;
+        key_press(&mut rt, Key::Text("updates".into()), &mut clock);
+        assert!(has_key(&rt, "smenu-ext-cmd-sync-updates"));
+        drain_cmds(&mut rx);
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(rt.state.overlay, Some(crate::app_state::Overlay::Updates));
+        assert!(!drain_cmds(&mut rx).iter().any(|cmd| matches!(
+            cmd,
+            BackendCommand::App(AppAction::RunExtensionCommand { .. })
+        )));
+    }
+
+    #[test]
     fn filtered_enter_runs_one_result_and_does_not_guess_between_matches() {
         let (st, _rx) = menu_state("owner", true);
         let mut rt = run(st, VIEW);
@@ -1628,10 +1700,11 @@ mod b223c_tests {
             "need multiple menu rows to test arrows"
         );
 
-        // Focus first row, then ArrowDown -> row 1 -> ArrowDown -> row 2 -> ArrowUp -> row 1.
-        rt.update(|_, tx| tx.focus(row_keys[0].clone(), true));
+        rt.update(|_, tx| tx.focus("session-menu-close", true));
         clock += 0.05;
         rt.frame(clock);
+        assert_eq!(rt.presented_focus_key(), Some("session-menu-close"));
+        key_press(&mut rt, Key::Down, &mut clock);
         assert_eq!(rt.presented_focus_key(), Some(row_keys[0].as_str()));
 
         key_press(&mut rt, Key::Down, &mut clock);
@@ -1682,6 +1755,14 @@ mod b223c_tests {
             Some(opener_key.as_str()),
             "X-159: Escape must return focus to the opener `{opener_key}`"
         );
+    }
+
+    #[test]
+    fn search_finds_the_primary_palette_even_when_hidden_in_places() {
+        let (mut st, _rx) = menu_state("owner", true);
+        st.app.places_layout.hidden.insert("core:launcher".into());
+        super::filter_menu(&mut st, "command palette");
+        assert!(has_key(&run(st, VIEW), "smenu-act-launcher"));
     }
 
     #[test]
