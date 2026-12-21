@@ -171,13 +171,17 @@ pub(super) fn icon_secondary_button(
 }
 
 pub(super) fn icon_danger_button(
+    key: impl Into<String>,
     icon: &'static Icon,
     label: &str,
     k: &Kit,
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    Action::danger(label).icon(icon, 15.0).build(k, t, on_press)
+    Action::danger(label)
+        .key(key)
+        .icon(icon, 15.0)
+        .build(k, t, on_press)
 }
 
 pub(super) fn kbd_hint(key_label: &str, desc: &str, k: &Kit, t: &PocketTokens) -> El {
@@ -381,7 +385,7 @@ mod t105_tests {
                 icon_secondary_button(&icons::RELOAD, expected_name, &k, &t, on_press).key(key)
             }
             HelperCase::IconDanger => {
-                icon_danger_button(&icons::TRASH, expected_name, &k, &t, on_press).key(key)
+                icon_danger_button(key, &icons::TRASH, expected_name, &k, &t, on_press)
             }
             HelperCase::SheetActionRow => sheet_action_row(
                 key,

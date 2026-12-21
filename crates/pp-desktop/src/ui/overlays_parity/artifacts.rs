@@ -141,12 +141,16 @@ pub(super) fn push_artifact_confirmation(
             })
             .key("artifact-cancel"),
         )
-        .child(
-            icon_danger_button(&icons::TRASH, label, k, t, move |st| {
+        .child(icon_danger_button(
+            "artifact-confirm",
+            &icons::TRASH,
+            label,
+            k,
+            t,
+            move |st| {
                 finish_confirmation(st, &confirm, true);
-            })
-            .key("artifact-confirm"),
-        );
+            },
+        ));
     let card = col()
         .w_full()
         .min_h(0.0)
@@ -473,12 +477,16 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
                 from_list: false,
             },
         };
-        ver_row = ver_row.child(
-            icon_danger_button(&icons::TRASH, "Delete", k, t, move |st| {
+        ver_row = ver_row.child(icon_danger_button(
+            "artifact-delete",
+            &icons::TRASH,
+            "Delete",
+            k,
+            t,
+            move |st| {
                 st.open_overlay(Overlay::ArtifactConfirm(target.clone()));
-            })
-            .key("artifact-delete"),
-        );
+            },
+        ));
     }
 
     ver_row = ver_row.child(
@@ -1037,12 +1045,16 @@ fn render_artifact_share_panel(
                         })
                         .build(),
                     )
-                    .child(
-                        icon_danger_button(&icons::TRASH, "Revoke", k, t, move |st| {
+                    .child(icon_danger_button(
+                        format!("share-revoke-{}", sh.token),
+                        &icons::TRASH,
+                        "Revoke",
+                        k,
+                        t,
+                        move |st| {
                             st.open_overlay(Overlay::ArtifactConfirm(target.clone()));
-                        })
-                        .key(format!("share-revoke-{}", sh.token)),
-                    ),
+                        },
+                    )),
             );
         }
     }

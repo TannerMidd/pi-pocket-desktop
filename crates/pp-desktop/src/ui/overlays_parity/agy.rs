@@ -212,12 +212,19 @@ fn render_agy_run_card(
 
     let mut actions = row().gap(6.0).items_center();
     if running {
-        actions = actions.child(icon_danger_button(&icons::STOP, "Stop", k, t, move |st| {
-            st.send_command(BackendCommand::StopAgyRun {
-                conv_id,
-                run_id: run_id_stop.clone(),
-            });
-        }));
+        actions = actions.child(icon_danger_button(
+            format!("agy-stop-run-{run_id_stop}"),
+            &icons::STOP,
+            "Stop",
+            k,
+            t,
+            move |st| {
+                st.send_command(BackendCommand::StopAgyRun {
+                    conv_id,
+                    run_id: run_id_stop.clone(),
+                });
+            },
+        ));
     }
     actions = actions.child(trailing_icon_primary_button(
         "Open",
@@ -1144,6 +1151,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         if s.agy_stop_armed {
             toolbar_right = toolbar_right
                 .child(icon_danger_button(
+                    "agy-stop-confirm",
                     &icons::STOP,
                     "Confirm Stop",
                     k,
@@ -1170,6 +1178,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
                 ));
         } else {
             toolbar_right = toolbar_right.child(icon_danger_button(
+                "agy-stop-arm",
                 &icons::STOP,
                 "Stop",
                 k,

@@ -289,12 +289,19 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                                     })
                                     .build(),
                                 )
-                                .child(icon_danger_button(&icons::CLOSE, "End link", k, t, move |st| {
-                                    st.send_command(BackendCommand::DeleteAskSomeoneLink {
-                                        conv_id,
-                                        qid: qid_end.clone(),
-                                    });
-                                })),
+                                .child(icon_danger_button(
+                                    format!("ask-end-{qid_end}"),
+                                    &icons::CLOSE,
+                                    "End link",
+                                    k,
+                                    t,
+                                    move |st| {
+                                        st.send_command(BackendCommand::DeleteAskSomeoneLink {
+                                            conv_id,
+                                            qid: qid_end.clone(),
+                                        });
+                                    },
+                                )),
                         ),
                 );
             }
@@ -363,12 +370,19 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                                 .items_center()
                                 .child(life_row)
                                 .child(el().grow(1.0))
-                                .child(icon_danger_button(&icons::TRASH, "Delete", k, t, move |st| {
-                                    st.send_command(BackendCommand::DeleteAskSomeone {
-                                        conv_id,
-                                        qid: qid_del.clone(),
-                                    });
-                                }))
+                                .child(icon_danger_button(
+                                    format!("ask-delete-{qid_del}"),
+                                    &icons::TRASH,
+                                    "Delete",
+                                    k,
+                                    t,
+                                    move |st| {
+                                        st.send_command(BackendCommand::DeleteAskSomeone {
+                                            conv_id,
+                                            qid: qid_del.clone(),
+                                        });
+                                    },
+                                ))
                                 .child(icon_primary_button(
                                     &icons::EXTERNAL,
                                     "Create link",

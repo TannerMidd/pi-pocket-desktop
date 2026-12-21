@@ -1134,7 +1134,11 @@ mod t46_tests {
         assert_eq!(find_el(&rt, "w-primary").fill, t_ref.brand_fill);
         assert_eq!(find_el(&rt, "w-primary").radius, t_ref.r_control);
         assert_eq!(find_el(&rt, "w-secondary").fill, t_ref.card);
-        assert_eq!(find_el(&rt, "w-danger-icon").fill, t_ref.err_soft);
+        let design = k_ref.ext::<pp_design::DesignTokens>();
+        assert_eq!(
+            find_el(&rt, "w-danger-icon").fill,
+            pp_design::tokens::composite_over(design.status.err_soft, design.surface.pane)
+        );
         assert_eq!(find_el(&rt, "w-compact-icon").fill, t_ref.card);
         assert_eq!(find_el(&rt, "hdr-close").rect[2], 36.0);
         assert_eq!(find_el(&rt, "hdr-close").rect[3], 36.0);

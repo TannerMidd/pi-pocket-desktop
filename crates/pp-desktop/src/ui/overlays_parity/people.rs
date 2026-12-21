@@ -634,18 +634,20 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             inv_card = inv_card.child(alts);
         }
 
-        inv_card = inv_card.child(
-            row()
-                .w_full()
-                .justify_end()
-                .child(icon_danger_button(&icons::TRASH, "Cancel invite", k, t, move |st| {
-                    st.app.active_invite = None;
-                    st.invite_qr_pixels = None;
-                    st.send_command(BackendCommand::CancelInvite {
-                        code: code_cancel.clone(),
-                    });
-                })),
-        );
+        inv_card = inv_card.child(row().w_full().justify_end().child(icon_danger_button(
+            "invite-cancel",
+            &icons::TRASH,
+            "Cancel invite",
+            k,
+            t,
+            move |st| {
+                st.app.active_invite = None;
+                st.invite_qr_pixels = None;
+                st.send_command(BackendCommand::CancelInvite {
+                    code: code_cancel.clone(),
+                });
+            },
+        )));
 
         body = body.child(inv_card);
     }
@@ -1041,6 +1043,7 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
 
                 let uid_rm = person.id.clone();
                 actions = actions.child(el().grow(1.0)).child(icon_danger_button(
+                    format!("person-remove-{uid_rm}"),
                     &icons::TRASH,
                     "Remove",
                     k,

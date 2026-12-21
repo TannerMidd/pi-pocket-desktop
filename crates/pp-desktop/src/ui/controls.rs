@@ -70,7 +70,7 @@ impl<'a> Action<'a> {
 
     pub(super) fn danger(label: &'a str) -> Self {
         Self {
-            variant: ButtonVariant::Danger,
+            variant: ButtonVariant::DangerSoft,
             ..Self::secondary(label)
         }
     }
@@ -115,7 +115,7 @@ impl<'a> Action<'a> {
         let ds = Ds::new(k, &design);
         let small = self.size == ControlSize::Sm;
         let primary = self.variant == ButtonVariant::Primary;
-        let danger = self.variant == ButtonVariant::Danger;
+        let danger = self.variant == ButtonVariant::DangerSoft;
         let id = self.icon.and_then(|(icon, _)| {
             IconId::from_name(icon.name).filter(|id| std::ptr::eq(id.glyph(), icon))
         });
@@ -129,7 +129,6 @@ impl<'a> Action<'a> {
         let gap = design.space.sx(if small { 4.0 } else { 6.0 }).max(3.0);
         let mut button = if let Some(key) = self.key.as_ref()
             && !self.truncate
-            && !danger
             && (self.icon.is_none() || id.is_some())
         {
             let mut b = Button::new(key, self.label)
@@ -276,6 +275,10 @@ fn shared_actions_activate_once_paint_focus_and_suppress_disabled_presses() {
                         .trailing(),
                 ),
                 ("remove", Action::danger("Remove").truncate_label()),
+                (
+                    "discard",
+                    Action::danger("Discard").icon(&icons::TRASH, 12.0),
+                ),
                 ("unavailable", Action::primary("Unavailable").disabled(true)),
                 ("blocked", Action::danger("Blocked").disabled(true)),
             ] {
@@ -292,7 +295,7 @@ fn shared_actions_activate_once_paint_focus_and_suppress_disabled_presses() {
     );
     rt.frame(0.25);
     let mut expected = rt.state.app.switch_seq;
-    for target in ["apply", "inspect", "remove"] {
+    for target in ["apply", "inspect", "remove", "discard"] {
         rt.update(|_, tx| tx.focus(target, true));
         rt.frame(0.25);
         assert_eq!(rt.presented_focus_key(), Some(target));
