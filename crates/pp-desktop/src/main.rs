@@ -350,30 +350,13 @@ fn scene_ask(s: &mut DesktopState) {
     s.apply_scene("ask");
 }
 
-/// Bundled theme fonts (X-217): Geist, JetBrains Mono (upright + italic), Fira Code, and
-/// Iosevka (6 weights/styles), matching the web app's `web/fonts/`. Decoded via `rune/woff2`.
-const THEME_FONTS: &[&[u8]] = &[
-    include_bytes!("../../../assets/fonts/Geist.woff2"),
-    include_bytes!("../../../assets/fonts/JetBrainsMono.woff2"),
-    include_bytes!("../../../assets/fonts/JetBrainsMono-Italic.woff2"),
-    include_bytes!("../../../assets/fonts/FiraCode-VF.woff2"),
-    include_bytes!("../../../assets/fonts/Iosevka-Regular.woff2"),
-    include_bytes!("../../../assets/fonts/Iosevka-Italic.woff2"),
-    include_bytes!("../../../assets/fonts/Iosevka-SemiBold.woff2"),
-    include_bytes!("../../../assets/fonts/Iosevka-SemiBoldItalic.woff2"),
-    include_bytes!("../../../assets/fonts/Iosevka-Bold.woff2"),
-    include_bytes!("../../../assets/fonts/Iosevka-BoldItalic.woff2"),
-];
-
-/// All bundled fonts registered at startup (`AppSpec::fonts`): Inter and IBM Plex Mono from
-/// `rune_theme_opencode::FONTS` plus the 4 Pi Pocket theme families in `assets/fonts/`.
+/// Register the design fonts and keep Inter and IBM Plex Mono available to server themes.
 pub(crate) fn app_fonts() -> &'static [&'static [u8]] {
-    static FONTS: std::sync::OnceLock<&'static [&'static [u8]]> = std::sync::OnceLock::new();
+    static FONTS: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
-        let mut all = Vec::with_capacity(rune_theme_opencode::FONTS.len() + THEME_FONTS.len());
-        all.extend_from_slice(rune_theme_opencode::FONTS);
-        all.extend_from_slice(THEME_FONTS);
-        Box::leak(all.into_boxed_slice())
+        let mut fonts = pp_design::all_font_bytes();
+        fonts.extend_from_slice(rune_theme_opencode::FONTS);
+        fonts
     })
 }
 
@@ -384,7 +367,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     let spec = AppSpec {
         min_size: Some((860.0, 560.0)),
         fonts: app_fonts(),
-        families: rune_theme_opencode::FAMILIES,
+        families: pp_design::DEFAULT_FAMILIES,
         poll: Some(poll),
         on_key: Some(on_key),
         scenes: &[

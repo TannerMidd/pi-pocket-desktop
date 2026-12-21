@@ -700,6 +700,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "iana-time-zone",
+ "pp-design",
  "pp-protocol",
  "pp-state",
  "reqwest",

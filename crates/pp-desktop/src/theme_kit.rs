@@ -7,10 +7,7 @@ use pp_state::{
     palette_by_id, split_palette_id,
 };
 use rune::{Color, Cx, El, HelpLook, TextStyle, Tx};
-use rune_kit::{
-    Kit, KitExt, PaletteFocus, PaletteSeed, Radius, ScrollBar, ScrollBarStyle, StateColors,
-    TextRoles, TooltipAppearance, TooltipStyle,
-};
+use rune_kit::{Kit, KitExt, ScrollBar, ScrollBarStyle, TooltipAppearance, TooltipStyle};
 
 use crate::app_state::DesktopState;
 
@@ -675,7 +672,7 @@ impl PocketTheme {
 #[derive(Default)]
 pub(crate) struct WindowTheme {
     system_light: Cell<bool>,
-    applied_fonts: RefCell<Option<ThemeFonts>>,
+    applied_fonts: RefCell<Option<pp_design::FontConfig>>,
     kit: RefCell<Option<CachedKit>>,
 }
 
@@ -683,6 +680,8 @@ struct CachedKit {
     spec: PocketPaletteSpec,
     stamp: String,
     scale_bits: u32,
+    motion: pp_design::MotionPolicy,
+    density: pp_design::Density,
     kit: Kit,
 }
 
@@ -699,50 +698,20 @@ pub fn system_light(state: &DesktopState) -> bool {
     state.window_ui.theme.system_light.get()
 }
 
-/// The fonts of the server theme in use (X-176), as Rune family lists for the sans and mono slots,
-/// and the theme's ligatures for all text (X-218; `None`: no server theme, so no setting).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ThemeFonts {
-    pub sans: String,
-    pub mono: String,
-    pub ligatures: Option<bool>,
+pub(crate) fn theme_fonts(state: &DesktopState) -> pp_design::FontConfig {
+    let set = fonts_theme(state).and_then(|theme| theme.typography.as_ref());
+    let pref = match state.app.code_ligatures {
+        CodeLigaturesPref::On => pp_design::CodeLigaturesPref::On,
+        CodeLigaturesPref::Off => pp_design::CodeLigaturesPref::Off,
+        CodeLigaturesPref::Theme => pp_design::CodeLigaturesPref::Theme,
+    };
+    pp_design::FontConfig::resolve(
+        set.and_then(|set| set.sans.as_deref()),
+        set.and_then(|set| set.mono.as_deref()),
+        pref,
+        set.is_some_and(|set| set.ligatures),
+    )
 }
-
-impl ThemeFonts {
-    pub fn from_state(state: &DesktopState) -> Self {
-        let (app_sans, app_mono) = rune_theme_opencode::FAMILIES;
-        let set = fonts_theme(state).and_then(|theme| theme.typography.as_ref());
-        let ligatures = match state.app.code_ligatures {
-            CodeLigaturesPref::On => Some(true),
-            CodeLigaturesPref::Off => Some(false),
-            CodeLigaturesPref::Theme => Some(set.is_some_and(|set| set.ligatures)),
-        };
-        Self {
-            sans: family_stack(set.and_then(|set| set.sans.as_deref()), app_sans),
-            mono: family_stack(set.and_then(|set| set.mono.as_deref()), app_mono),
-            ligatures,
-        }
-    }
-
-    /// The named families of the sans and mono lists: the ligature setting applies to all text,
-    /// matching the web's `* { font-variant-ligatures: var(--ligatures) !important; }` (X-218).
-    fn named_families(&self) -> impl Iterator<Item = &str> {
-        self.sans
-            .split(',')
-            .chain(self.mono.split(','))
-            .map(|family| family.trim().trim_matches('"'))
-            .filter(|family| !family.is_empty() && !GENERIC_FAMILIES.contains(family))
-    }
-}
-
-const GENERIC_FAMILIES: [&str; 6] = [
-    "system-ui",
-    "ui-sans-serif",
-    "ui-monospace",
-    "sans-serif",
-    "monospace",
-    "serif",
-];
 
 /// The server theme whose fonts the app draws with: the theme whose colors are in use when it has
 /// stylesheets, else the theme of the desktop's look. A theme of colors only keeps the look's fonts.
@@ -755,44 +724,11 @@ fn fonts_theme(state: &DesktopState) -> Option<&ServerTheme> {
         .or_else(|| usable(state.active_look_id()))
 }
 
-/// A family list for a Rune slot: the family that a theme names (a web font name of
-/// `THEME_TEXT_FONTS` maps to its real family), then the bundled `app` family behind it.
-fn family_stack(family: Option<&str>, app: &str) -> String {
-    let Some(family) = family.map(str::trim).filter(|family| !family.is_empty()) else {
-        return app.to_string();
-    };
-    let named = match family {
-        "Pocket Sans" => "Geist".to_string(),
-        "Pocket Inter" => "Inter".to_string(),
-        "Pocket Mono" => "JetBrains Mono".to_string(),
-        "Pocket Fira Code" => "Fira Code".to_string(),
-        "Pocket IBM Plex Mono" => "IBM Plex Mono".to_string(),
-        "Pocket Iosevka" => "Iosevka".to_string(),
-        generic if GENERIC_FAMILIES.contains(&generic) => generic.to_string(),
-        other => {
-            let clean: String = other
-                .chars()
-                .filter(|c| !matches!(c, '"' | '\'' | ',' | ';' | '\\') && !c.is_control())
-                .collect();
-            let clean = clean.trim();
-            if clean.is_empty() {
-                return app.to_string();
-            }
-            format!("\"{clean}\"")
-        }
-    };
-    if named.trim_matches('"').eq_ignore_ascii_case(app) {
-        app.to_string()
-    } else {
-        format!("{named}, {app}")
-    }
-}
-
 /// Puts the fonts of the server theme in use behind the app's sans and mono slots, and sets the
 /// theme's ligatures on all active text and code families (X-176, X-218). The app poll calls it;
 /// it asks Rune only when the fonts change. Returns whether it asked.
 pub fn follow_theme_fonts(state: &DesktopState, tx: &mut Tx) -> bool {
-    let next = ThemeFonts::from_state(state);
+    let next = theme_fonts(state);
     let mut applied = state.window_ui.theme.applied_fonts.borrow_mut();
     if applied.as_ref() == Some(&next) {
         return false;
@@ -803,15 +739,8 @@ pub fn follow_theme_fonts(state: &DesktopState, tx: &mut Tx) -> bool {
         }
     }
     tx.set_font_families(next.sans.clone(), next.mono.clone());
-    if let Some(on) = next.ligatures {
-        let css = if on {
-            "'calt' 1, 'liga' 1"
-        } else {
-            "'calt' 0, 'liga' 0, 'clig' 0, 'dlig' 0"
-        };
-        for family in next.named_families() {
-            tx.set_family_features(family, css);
-        }
+    for family in next.named_families() {
+        tx.set_family_features(family, next.feature_settings());
     }
     *applied = Some(next);
     true
@@ -822,21 +751,27 @@ fn build_kit_cached_stamped(
     window: &WindowTheme,
     spec: &PocketPaletteSpec,
     stamp: &str,
+    motion: pp_design::MotionPolicy,
+    density: pp_design::Density,
     font_size: f32,
 ) -> Kit {
     let scale_bits = font_size.to_bits();
     if let Some(cached) = window.kit.borrow().as_ref()
         && cached.spec == *spec
         && cached.stamp == stamp
+        && cached.density == density
+        && cached.motion == motion
         && cached.scale_bits == scale_bits
     {
         return cached.kit.clone();
     }
-    let kit = build_kit(spec, font_size);
+    let kit = build_desktop_kit(spec, font_size, motion, density);
     *window.kit.borrow_mut() = Some(CachedKit {
         spec: *spec,
         stamp: stamp.to_string(),
         scale_bits,
+        motion,
+        density,
         kit: kit.clone(),
     });
     kit
@@ -851,7 +786,7 @@ pub(crate) fn conversation_font(s: &DesktopState, k: &Kit) -> TextStyle {
     }
 }
 
-pub(crate) const CODE_SCALE: f32 = 5.0 / 6.0;
+pub(crate) use pp_design::CODE_SCALE;
 
 pub(crate) fn conversation_code_font(body: TextStyle, k: &Kit) -> TextStyle {
     TextStyle {
@@ -867,330 +802,189 @@ pub fn build_kit_cached_for_state(state: &DesktopState) -> Kit {
 }
 
 pub(crate) fn build_kit_for_theme(state: &DesktopState, theme: &PocketTheme) -> Kit {
-    build_kit_cached_stamped(&state.window_ui.theme, &theme.spec, &theme.stamp, 14.0)
+    build_kit_cached_stamped(
+        &state.window_ui.theme,
+        &theme.spec,
+        &theme.stamp,
+        crate::ui::motion::policy(state),
+        match state.app.density {
+            pp_state::Density::Comfortable => pp_design::Density::Comfortable,
+            pp_state::Density::Compact => pp_design::Density::Compact,
+            pp_state::Density::Tight => pp_design::Density::Tight,
+        },
+        14.0,
+    )
 }
 
-/// Builds a [`rune_kit::Kit`] tuned to Pi Pocket's semantic tokens and aesthetic,
-/// with [`PocketTokens`] attached as a [`KitExt`] extension.
-pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
-    let bg = color_u32(spec.bg);
-    let bg_dark = color_u32(spec.bg_dark);
-    let bg_darker = color_u32(spec.bg_darker);
-    let bg_light = color_u32(spec.bg_light);
-    let body = color_u32(spec.fg);
-    let text = color_u32(spec.fg_bright);
-    let accent = color_u32(spec.accent);
-    let web = web_accent(spec);
-    let selection = color_u32(spec.selection);
-    let red = color_u32(spec.red);
-    let yellow = color_u32(spec.yellow);
-    let green = color_u32(spec.green);
-    let cyan = color_u32(spec.cyan);
-    let magenta = color_u32(spec.magenta);
-
-    let is_light = spec.is_light;
-    let is_lantern = spec.is_lantern;
-
-    let blend = |c: Color| rune::theme::for_blend(c, bg);
-
-    // Surfaces (mirrors Pi Pocket's style.css & lantern/frame.css).
-    // On Light Mode, build a crisp paper elevation hierarchy:
-    //   desk (cool/deepest) < rail < panel (subtle sidebar) < pane (reading canvas) < card (paper)
-    //   with `well` softly recessed and `card_raised` subtly tinted for bubbles/active chips.
-    let pane = bg;
-    let (desk, rail, panel, card, card_raised, well, field) = if is_light {
-        let l_bg = relative_luminance(bg);
-        let rail = if l_bg - relative_luminance(bg_dark) >= 0.015 {
-            bg_dark
-        } else {
-            mix(bg, body, 0.05)
-        };
-        let desk = if l_bg - relative_luminance(bg_darker) >= 0.03 {
-            bg_darker
-        } else {
-            mix(bg, body, 0.09)
-        };
-        let panel = if is_lantern {
-            rail
-        } else {
-            mix(bg, rail, 0.52)
-        };
-        let paper = if relative_luminance(bg_light) - l_bg >= 0.008 {
-            bg_light
-        } else {
-            mix(bg, Color::WHITE, 0.72)
-        };
-        let raised = if relative_luminance(selection) > 0.52 {
-            mix(paper, selection, 0.34)
-        } else {
-            mix(paper, rail, 0.45)
-        };
-        let well = mix(rail, desk, 0.25);
-        (desk, rail, panel, paper, raised, well, paper)
-    } else {
-        let desk = bg_darker;
-        let rail = bg_dark;
-        let panel = if is_lantern { bg_dark } else { bg };
-        let card = mix(bg, body, if is_lantern { 0.032 } else { 0.04 });
-        let card_raised = mix(bg, body, if is_lantern { 0.068 } else { 0.08 });
-        let well = bg_dark;
-        (desk, rail, panel, card, card_raised, well, card)
-    };
-
-    // Secondary text tones in OKLab for reliable contrast across every palette.
-    let muted = ensure_contrast(
-        if is_lantern {
-            mix(bg, body, if is_light { 0.80 } else { 0.78 })
-        } else if is_light {
-            mix(bg, body, 0.80)
-        } else {
-            mix(bg, body, 0.76)
+fn desktop_tokens(
+    spec: &PocketPaletteSpec,
+    motion: pp_design::MotionPolicy,
+    density: pp_design::Density,
+) -> pp_design::DesignTokens {
+    use pp_design::{PaletteSpec, ThemeLook as Look, ThemeMode, ThemeSpec};
+    let palette = PaletteSpec {
+        bg: spec.bg,
+        bg_dark: spec.bg_dark,
+        bg_darker: spec.bg_darker,
+        bg_light: spec.bg_light,
+        fg: spec.fg,
+        fg_dim: spec.fg_dim,
+        fg_bright: spec.fg_bright,
+        accent: spec.accent,
+        brand: spec.brand,
+        selection: spec.selection,
+        red: spec.red,
+        yellow: spec.yellow,
+        green: spec.green,
+        cyan: spec.cyan,
+        blue: spec.blue,
+        magenta: spec.magenta,
+        is_light: spec.is_light,
+        accent_hue: match spec.accent_hue {
+            AccentHue::Palette => pp_design::AccentHue::Palette,
+            AccentHue::PocketNeutral => pp_design::AccentHue::PocketNeutral,
+            AccentHue::PocketNeutralLight => pp_design::AccentHue::PocketNeutralLight,
         },
-        pane,
-        4.5,
-        is_light,
-    );
-    let muted = ensure_contrast(muted, card, 4.5, is_light);
-    let muted = ensure_contrast(muted, card_raised, 4.5, is_light);
-    let faint = if is_lantern {
-        mix(bg, body, if is_light { 0.64 } else { 0.66 })
-    } else if is_light {
-        mix(bg, body, 0.64)
-    } else {
-        mix(bg, body, 0.56)
     };
-
-    // Hairlines & tiled window borders (quieter & warmer in Lantern mode, crisp in Light mode).
-    let hair = blend(body.alpha(if is_lantern {
-        if is_light { 0.10 } else { 0.08 }
-    } else if is_light {
-        0.12
-    } else {
-        0.10
-    }));
-    let hair_strong = blend(body.alpha(if is_lantern {
-        if is_light { 0.18 } else { 0.145 }
-    } else if is_light {
-        0.22
-    } else {
-        0.17
-    }));
-
-    // Brand, accent & status colors: enforce crisp WCAG AA legibility against `pane`
-    // (especially on Light Mode so green/amber/red/brand are never neon pastel on white!).
-    // Web Lantern sets `--brand: var(--o-orange)` (`style.css:220`); Pocket sets `--brand: var(--accent)`.
-    let brand_src = if is_lantern {
+    let mut d = pp_design::resolve_tokens(&ThemeSpec {
+        palette,
+        look: if spec.is_lantern {
+            Look::Lantern
+        } else {
+            Look::Pocket
+        },
+        mode: if spec.is_light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        },
+        system_is_light: spec.is_light,
+        density,
+        motion_pref: motion.pref,
+        system_reduced_motion: motion.system_reduced,
+        ..Default::default()
+    });
+    // Native palette packs specify the desk, well and link directly. Apply these
+    // overrides before building either token view so old and new controls agree.
+    let desk = color_u32(spec.bg_darker);
+    if !spec.is_light || relative_luminance(desk) < relative_luminance(d.surface.panel) {
+        d.surface.desk = desk;
+    }
+    if !spec.is_light {
+        d.surface.code_bg = color_u32(spec.bg_dark);
+    }
+    let contrast = if spec.is_light { 4.6 } else { 4.5 };
+    d.accent.link = ensure_contrast(
+        color_u32(spec.accent),
+        d.surface.pane,
+        contrast,
+        spec.is_light,
+    );
+    d.accent.focus_ring = d.accent.link;
+    d.accent.focus_soft = d.accent.link.alpha(0.16);
+    let brand = if spec.is_lantern {
         color_u32(spec.brand)
     } else {
-        web.accent
+        web_accent(spec).accent
     };
-    let brand = if is_light {
-        ensure_contrast(brand_src, pane, 4.6, true)
+    d.accent.brand = ensure_contrast(brand, d.surface.pane, contrast, spec.is_light);
+    d.accent.brand_soft = d.accent.brand.alpha(d.accent.brand_soft.a);
+    d.accent.brand_ink = if spec.is_light {
+        contrasting_ink(d.accent.brand, d.ink.text, Color::WHITE)
     } else {
-        ensure_contrast(brand_src, pane, 4.5, false)
+        contrasting_ink(d.accent.brand, d.surface.desk, d.ink.text)
     };
-    let brand_fill = web.fill;
-    let brand_fill_ink = if contrast_ratio(brand_fill, web.ink) >= 4.5 {
-        web.ink
-    } else {
-        contrasting_ink(brand_fill, desk, text)
-    };
-    let dark_fill = relative_luminance(brand_fill) < relative_luminance(brand_fill_ink);
-    let brand_fill_hover = ensure_contrast(web.fill_hover, brand_fill_ink, 4.5, dark_fill);
-    let pressed_fill = if is_light {
-        mix(brand_fill, text, 0.22)
-    } else {
-        mix(brand_fill, desk, 0.14)
-    };
-    let brand_fill_pressed = ensure_contrast(pressed_fill, brand_fill_ink, 4.5, dark_fill);
-    let ok = ensure_contrast(green, pane, if is_light { 4.8 } else { 4.5 }, is_light);
-    let ok_soft = blend(ok.alpha(if is_light { 0.12 } else { 0.14 }));
-    let warn = ensure_contrast(yellow, pane, if is_light { 4.8 } else { 4.5 }, is_light);
-    let warn_soft = blend(warn.alpha(0.12));
-    let err = ensure_contrast(red, pane, if is_light { 4.8 } else { 4.5 }, is_light);
-    let err_soft = blend(err.alpha(if is_light { 0.12 } else { 0.14 }));
-    let info_fg = ensure_contrast(cyan, pane, if is_light { 4.8 } else { 4.5 }, is_light);
-    let spark = ensure_contrast(magenta, pane, if is_light { 4.6 } else { 4.5 }, is_light);
+    // Preserve the desktop's bright paper plane in light themes, including pure white palettes.
+    if spec.is_light {
+        let paper = color_u32(spec.bg_light);
+        d.surface.card = if relative_luminance(paper) > relative_luminance(d.surface.pane) {
+            paper
+        } else {
+            mix(d.surface.pane, Color::WHITE, 0.72)
+        };
+        d.surface.field = d.surface.card;
+    }
+    d
+}
 
-    let link = ensure_contrast(accent, pane, if is_light { 4.6 } else { 4.5 }, is_light);
-    let brand_soft = blend(brand.alpha(if is_light { 0.13 } else { 0.14 }));
-    let brand_ink = if is_light {
-        contrasting_ink(brand, text, Color::WHITE)
-    } else {
-        contrasting_ink(brand, bg_darker, text)
-    };
-    let focus_ring = link;
-    let hover = blend(body.alpha(if is_light { 0.06 } else { 0.07 }));
-    let (mark_fill, mark_fill_hover, mark_ink, mark_weight) = if is_lantern {
-        let orange = color_u32(spec.brand);
-        (Color::TRANSPARENT, hover, mix(orange, bg, 0.18), 400.0)
-    } else {
-        (brand_fill, brand_fill_hover, brand_fill_ink, 720.0)
-    };
-    let (count_fill, count_ink) = if is_lantern {
-        (brand_fill, brand_fill_ink)
-    } else {
-        (text, pane)
-    };
+impl From<&pp_design::DesignTokens> for PocketTokens {
+    fn from(d: &pp_design::DesignTokens) -> Self {
+        let blend = |color| rune::theme::for_blend(color, d.surface.pane);
+        // Legacy surfaces use the base scale. Migrated controls consume the look's scale.
+        let radius = match d.look {
+            pp_design::ThemeLook::Pocket => pp_design::RadiusScale::base(),
+            pp_design::ThemeLook::Lantern => d.radius,
+        };
+        Self {
+            desk: d.surface.desk,
+            rail: d.surface.rail,
+            panel: d.surface.panel,
+            pane: d.surface.pane,
+            card: d.surface.card,
+            card_raised: d.surface.card_2,
+            well: d.surface.code_bg,
+            field: d.surface.field,
+            text: d.ink.text,
+            body: d.ink.body,
+            muted: d.ink.muted,
+            faint: d.ink.faint,
+            brand: d.accent.brand,
+            brand_soft: blend(d.accent.brand_soft),
+            brand_ink: d.accent.brand_ink,
+            brand_fill: d.accent.fill,
+            brand_fill_hover: d.accent.fill_hover,
+            brand_fill_pressed: d.accent.fill_pressed,
+            brand_fill_ink: d.accent.ink,
+            mark_fill: d.accent.mark_fill,
+            mark_fill_hover: d.accent.mark_fill_hover,
+            mark_ink: d.accent.mark_ink,
+            mark_weight: d.accent.mark_weight,
+            count_fill: d.accent.count_fill,
+            count_ink: d.accent.count_ink,
+            link: d.accent.link,
+            focus_ring: d.accent.focus_ring,
+            spark: d.accent.spark,
+            hair: blend(d.border.hair),
+            hair_strong: blend(d.border.hair_2),
+            window_border: blend(d.border.window),
+            window_border_active: blend(d.border.window_active),
+            ok: d.status.ok,
+            ok_soft: blend(d.status.ok_soft),
+            warn: d.status.warn,
+            warn_soft: blend(d.status.warn_soft),
+            err: d.status.err,
+            err_soft: blend(d.status.err_soft),
+            r_window: radius.window,
+            r_card: radius.card,
+            r_control: radius.control,
+            r_row: radius.row,
+            r_pill: radius.pill,
+            is_light: d.is_light,
+            is_lantern: d.look == pp_design::ThemeLook::Lantern,
+        }
+    }
+}
 
-    let window_border = hair;
-    let window_border_active = if is_lantern {
-        mix(hair_strong, brand, if is_light { 0.32 } else { 0.34 })
-    } else {
-        blend(focus_ring.alpha(if is_light { 0.45 } else { 0.50 }))
-    };
+/// Keep existing call sites on the same palette as new design-system controls.
+pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
+    build_desktop_kit(
+        spec,
+        font_size,
+        pp_design::MotionPolicy::default(),
+        pp_design::Density::Comfortable,
+    )
+}
 
-    let r_window = 10.0;
-    let r_card = 8.0;
-    let r_control = if is_lantern { 8.0 } else { 7.0 };
-    let r_row = 6.0;
-    let r_pill = 999.0;
-
-    let tokens = PocketTokens {
-        desk,
-        rail,
-        panel,
-        pane,
-        card,
-        card_raised,
-        well,
-        field,
-        text,
-        body,
-        muted,
-        faint,
-        brand,
-        brand_soft,
-        brand_ink,
-        brand_fill,
-        brand_fill_hover,
-        brand_fill_pressed,
-        brand_fill_ink,
-        mark_fill,
-        mark_fill_hover,
-        mark_ink,
-        mark_weight,
-        count_fill,
-        count_ink,
-        link,
-        focus_ring,
-        hair,
-        hair_strong,
-        window_border,
-        window_border_active,
-        ok,
-        ok_soft,
-        warn,
-        warn_soft,
-        err,
-        err_soft,
-        spark,
-        is_light,
-        is_lantern,
-        r_window,
-        r_card,
-        r_control,
-        r_row,
-        r_pill,
-    };
-
-    let seed = PaletteSeed { bg, fg: body, accent: brand_fill };
-    let mut k = Kit::from_palette_focus(seed, PaletteFocus::Custom(focus_ring));
-    k.dark = !is_light;
+fn build_desktop_kit(
+    spec: &PocketPaletteSpec,
+    font_size: f32,
+    motion: pp_design::MotionPolicy,
+    density: pp_design::Density,
+) -> Kit {
+    let design = desktop_tokens(spec, motion, density);
+    let tokens = PocketTokens::from(&design);
+    let mut k = pp_design::build_kit(&design);
     k.glyph = rune_theme_opencode::GLYPHS;
-    k.popover_escape = true;
-
-    let layer_03 = mix(bg, body, if is_light { 0.11 } else { 0.12 });
-    let layer_04 = selection;
-    let pressed = blend(body.alpha(if is_light { 0.13 } else { 0.16 }));
-    let border_strong = blend(body.alpha(if is_light { 0.30 } else { 0.26 }));
-
-    let state_colors = |fg: Color| StateColors {
-        bg: mix(bg, fg, 0.12),
-        fg,
-        border: mix(bg, fg, 0.36),
-        icon: fg,
-    };
-
-    // Refine Palette tokens so every rune-kit component matches Pi Pocket's look.
-    k.c.page = desk;
-    k.c.bg_base = pane;
-    k.c.bg_deep = well;
-    k.c.layer_01 = card;
-    k.c.layer_02 = card_raised;
-    k.c.layer_03 = layer_03;
-    k.c.layer_04 = layer_04;
-    k.c.bg_button_neutral = card_raised;
-    k.c.bg_accent = brand_fill;
-    k.c.submit_fg = brand_fill_ink;
-    k.c.submit_icon = brand_fill_ink;
-
-    k.c.text_base = body;
-    k.c.text_strong = text;
-    k.c.text_muted = muted;
-    k.c.text_weak = muted;
-    k.c.text_faint = faint;
-    k.c.text_accent = link;
-    k.c.std_text = body;
-
-    k.c.icon_base = body;
-    k.c.icon_muted = muted;
-    k.c.icon_faint = faint;
-    k.c.icon_accent = link;
-    k.c.icon_weaker = faint;
-    k.c.std_icon = muted;
-    k.c.std_icon_strong = text;
-
-    k.c.border_muted = hair;
-    k.c.border_base = hair_strong;
-    k.c.border_strong = border_strong;
-    k.c.border_focus = focus_ring;
-    k.c.border_weak = mix(bg, body, 0.10);
-    k.c.border_hover = mix(bg, body, 0.20);
-    k.c.border_active = window_border_active;
-    k.c.std_border = mix(bg, body, 0.17);
-
-    k.c.hover = hover;
-    k.c.pressed = pressed;
-    k.c.scrim = blend(desk.alpha(0.55));
-
-    k.c.surface_base = card;
-    k.c.surface_weak = well;
-    k.c.surface_hover = hover;
-    k.c.surface_raised = card_raised;
-    k.c.surface_raised_base = card_raised;
-    k.c.surface_raised_hover = layer_03;
-
-    k.c.success = state_colors(ok);
-    k.c.warning = state_colors(warn);
-    k.c.danger = state_colors(err);
-    k.c.info = state_colors(info_fg);
-
-    k.roles = TextRoles {
-        meta: Some(muted),
-        link: Some(link),
-        code: None,
-        added: Some(ok),
-        removed: Some(err),
-        error: Some(err),
-    };
-
-    k.radius = Radius {
-        xs: 3.0,
-        sm: 5.0,
-        md: r_control,
-        lg: r_card,
-        xl: r_window,
-    };
-
-    // Match OpenCode's crisp Inter / IBM Plex Mono baseline weights before scaling.
-    k.ty.ui = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
-    k.ty.ui_medium = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
-    k.ty.ui_compact = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
-    k.ty.body = TextStyle::new(14.0, 400.0).lh(22.0);
-    k.ty.body_medium = TextStyle::new(14.0, 520.0).lh(22.0);
-    k.ty.mono = TextStyle::new(12.5, 400.0).mono().lh(19.0);
-
     let scale = if font_size.is_finite() && font_size > 0.0 {
         (font_size / 14.0).clamp(0.5, 3.0)
     } else {
@@ -1206,6 +1000,29 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+
+    #[test]
+    fn cached_kit_keeps_design_and_desktop_roles_together_across_density_changes() {
+        let mut s = DesktopState::new(None, None);
+        for (pref, want) in [
+            (
+                pp_state::Density::Comfortable,
+                pp_design::Density::Comfortable,
+            ),
+            (pp_state::Density::Tight, pp_design::Density::Tight),
+            (pp_state::Density::Compact, pp_design::Density::Compact),
+        ] {
+            s.app.density = pref;
+            let k = build_kit_cached_for_state(&s);
+            let d = k.ext_override::<pp_design::DesignTokens>().unwrap();
+            let t = k.ext_override::<PocketTokens>().unwrap();
+            assert_eq!(d.space.density, want);
+            assert_eq!(d.accent.brand, t.brand);
+            assert_eq!(d.accent.fill, k.c.bg_accent);
+            assert_eq!(d.ink.text, t.text);
+            assert_eq!(d.surface.card, t.card);
+        }
+    }
 
     #[test]
     fn pocket_dark_builds_kit_with_ext_and_scale() {
@@ -2304,7 +2121,10 @@ mod t79_tests {
         poll(&mut rt, 2.0);
         assert_eq!(
             rt.font_families(),
-            ("Geist, Inter", "Fira Code, IBM Plex Mono"),
+            (
+                pp_design::DEFAULT_SANS_STACK,
+                format!("Fira Code, {}", pp_design::DEFAULT_MONO_STACK).as_str()
+            ),
             "the theme's text and code fonts are the app's sans and mono families, with the \
              bundled ones behind them"
         );
@@ -2317,7 +2137,7 @@ mod t79_tests {
         // Colors only: the desktop's look (Pocket, no fonts of its own) gives the fonts again.
         rt.update(|s, _tx| s.use_server_theme("cat"));
         poll(&mut rt, 3.0);
-        assert_eq!(rt.font_families(), rune_theme_opencode::FAMILIES);
+        assert_eq!(rt.font_families(), pp_design::DEFAULT_FAMILIES);
         assert!(
             rt.family_features("Fira Code").is_empty(),
             "a code font no longer in use keeps no ligature setting"
@@ -2485,7 +2305,6 @@ mod t96_tests {
     use rune::text::{FontConfig, TextSystem};
     use rune::{Env, Family, Runtime};
 
-    use super::family_stack;
     use crate::app_state::DesktopState;
     use crate::worker::BackendEvent;
 
@@ -2540,8 +2359,8 @@ mod t96_tests {
             .filter(|bytes| rune::text::is_woff2(bytes))
             .count();
         assert_eq!(
-            woff2_count, 10,
-            "X-217: app_fonts must bundle all 10 theme WOFF2 files (Geist, JetBrains Mono x2, Fira Code, Iosevka x6)"
+            woff2_count, 11,
+            "X-217: bundle core and optional fonts, including Nerd Symbols"
         );
         for (idx, bytes) in fonts.iter().enumerate() {
             if rune::text::is_woff2(bytes) {
@@ -2555,7 +2374,7 @@ mod t96_tests {
             }
         }
 
-        let (app_sans, app_mono) = rune_theme_opencode::FAMILIES;
+        let (app_sans, app_mono) = pp_design::DEFAULT_FAMILIES;
         let mut ts = TextSystem::with_config(
             FontConfig::new()
                 .fonts(fonts)
@@ -2572,7 +2391,7 @@ mod t96_tests {
             ("Pocket Inter", "Inter"),
         ];
         for (web_name, expected) in sans_cases {
-            let stack = family_stack(Some(web_name), app_sans);
+            let stack = pp_design::typography::build_family_stack(Some(web_name), app_sans);
             ts.set_families(&stack, app_mono);
             assert_eq!(
                 ts.resolved_family(Family::Sans).as_deref(),
@@ -2583,12 +2402,13 @@ mod t96_tests {
 
         let mono_cases = [
             ("Pocket Mono", "JetBrains Mono"),
+            ("Pocket Nerd Symbols", pp_design::NERD_SYMBOLS_FAMILY),
             ("Pocket Fira Code", "Fira Code"),
             ("Pocket Iosevka", "Iosevka"),
             ("Pocket IBM Plex Mono", "IBM Plex Mono"),
         ];
         for (web_name, expected) in mono_cases {
-            let stack = family_stack(Some(web_name), app_mono);
+            let stack = pp_design::typography::build_family_stack(Some(web_name), app_mono);
             ts.set_families(app_sans, &stack);
             assert_eq!(
                 ts.resolved_family(Family::Mono).as_deref(),
@@ -2619,8 +2439,8 @@ mod t96_tests {
         poll(&mut rt, 3.0);
 
         assert!(
-            rt.family_features("Geist").is_empty(),
-            "X-218: sans family no longer in use must clear its ligature setting"
+            rt.family_features("Geist").contains(&(*b"calt", 0)),
+            "X-218: the default sans family must switch back to disabled ligatures"
         );
         let inter_off = rt.family_features("Inter").to_vec();
         assert!(

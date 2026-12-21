@@ -2,8 +2,10 @@
 
 use std::cell::Cell;
 
+use pp_design::motion::{EASE_EXIT, POPOVER_ENTER, SHEET_ENTER, T_EXIT};
+use pp_design::{MotionPolicy, MotionPref as DesignMotionPref};
 use pp_state::MotionPref;
-use rune::{Anim, Beat, Curve, Easing, El, Sequence, Spring, Transition};
+use rune::{Anim, Beat, Curve, El, Sequence, Spring, Transition};
 
 use crate::app_state::DesktopState;
 
@@ -39,23 +41,35 @@ impl MenuState {
     }
 }
 
-pub(crate) const FLUID_SPRING: Spring = Spring::new(0.36, 0.22);
+pub(crate) use pp_design::motion::EASE_OUT as WEB_EASE_OUT;
+#[cfg(test)]
+pub(crate) use pp_design::motion::FLUID_SPRING;
 
-pub(crate) const WEB_EASE_OUT: Easing = Easing::cubic(0.16, 0.72, 0.30, 1.0);
-const CONTROL: f32 = 0.12;
-const POPUP: f32 = 0.16;
-const PANEL: f32 = 0.24;
-const EXIT: f32 = 0.14;
+const fn resolve(pref: MotionPref, system_reduced: bool) -> MotionPolicy {
+    let pref = match pref {
+        MotionPref::Auto => DesignMotionPref::Auto,
+        MotionPref::Full => DesignMotionPref::Full,
+        MotionPref::Fluid => DesignMotionPref::Fluid,
+        MotionPref::Reduced => DesignMotionPref::Reduced,
+    };
+    MotionPolicy::resolve(pref, system_reduced)
+}
+
+pub(crate) fn policy(s: &DesktopState) -> MotionPolicy {
+    resolve(s.app.motion, s.window_ui.system_reduced.get())
+}
 
 // Stateless element builders receive only the current render's values. Poll and event
 // handlers read DesktopState, never the last view to run on this thread.
 thread_local! {
-    static FRAME: Cell<(MotionPref, bool)> = const { Cell::new((MotionPref::Auto, false)) };
+    static FRAME: Cell<(MotionPref, MotionPolicy)> = const {
+        Cell::new((MotionPref::Auto, resolve(MotionPref::Auto, false)))
+    };
 }
 
 #[must_use = "keep the guard alive until the view has been built"]
 pub(super) struct FrameGuard {
-    previous: (MotionPref, bool),
+    previous: (MotionPref, MotionPolicy),
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -72,95 +86,79 @@ pub(super) fn follow(s: &DesktopState, system_reduced: bool) -> FrameGuard {
 
 pub(super) fn enter(pref: MotionPref, system_reduced: bool) -> FrameGuard {
     FrameGuard {
-        previous: FRAME.replace((pref, effective_reduced(pref, system_reduced))),
+        previous: FRAME.replace((pref, resolve(pref, system_reduced))),
         _thread: std::marker::PhantomData,
     }
 }
 
-fn effective_reduced(pref: MotionPref, system_reduced: bool) -> bool {
-    match pref {
-        MotionPref::Reduced => true,
-        MotionPref::Full | MotionPref::Fluid => false,
-        MotionPref::Auto => system_reduced,
-    }
-}
-
 pub(crate) fn is_reduced(s: &DesktopState) -> bool {
-    effective_reduced(s.app.motion, s.window_ui.system_reduced.get())
+    policy(s).is_reduced()
 }
 
 pub(super) fn preference() -> MotionPref {
     FRAME.get().0
 }
 
-pub(super) fn reduced() -> bool {
+fn frame_policy() -> MotionPolicy {
     FRAME.get().1
 }
 
-fn ease(seconds: f32) -> Anim {
-    if reduced() {
-        Anim::INSTANT
-    } else {
-        Curve::tween(seconds, WEB_EASE_OUT).into()
-    }
+pub(super) fn reduced() -> bool {
+    frame_policy().is_reduced()
 }
 
 pub(super) fn control() -> Spring {
-    if reduced() {
-        Spring::NONE
-    } else {
-        Spring::new(CONTROL, 0.0)
-    }
+    frame_policy().control_spring()
 }
 
 // Both switch tracks have 16 pt of travel inside their padding and border.
 pub(super) fn switch_thumb(el: El, on: bool) -> El {
-    el.size(14.0, 14.0)
-        .offset(if on { 16.0 } else { 0.0 }, 0.0)
-        .offset_motion(ease(POPUP))
+    frame_policy().apply_switch_thumb(el.size(14.0, 14.0), 16.0, on)
 }
 
 pub(super) fn meter() -> Anim {
-    ease(0.18)
+    frame_policy().ease_out(0.18)
 }
 
 fn presence(el: El, transition: Transition, enter: f32, exit: f32) -> El {
-    if reduced() {
+    let policy = frame_policy();
+    if policy.is_reduced() {
         return el.transition(Transition::none()).mount_whole();
     }
     el.transition(transition)
-        .transition_motion(ease(enter), ease(exit))
+        .transition_motion(policy.ease_out(enter), policy.ease_out(exit))
 }
 
 // The outermost removed node owns the exit. Do not add a second entrance to its children.
 pub(super) fn layer(el: El) -> El {
-    if reduced() {
-        return el.transition(Transition::none()).mount_whole();
+    let policy = frame_policy();
+    let layer = policy.apply_layer(el);
+    if policy.is_fluid() {
+        // Unmount on the exit deadline rather than waiting for a spring tail.
+        layer.transition_motion(Anim::INSTANT, Curve::tween(T_EXIT, EASE_EXIT))
+    } else {
+        layer
     }
-    el.transition(Transition::asymmetric(
-        Transition::identity(),
-        Transition::scale(0.97).combined(Transition::offset(0.0, 8.0)),
-    ))
-    .transition_motion(Anim::INSTANT, Curve::tween(EXIT, Easing::EASE_IN))
 }
 
 pub(super) fn backdrop(el: El) -> El {
-    presence(el, Transition::opacity(), POPUP, EXIT)
+    frame_policy().apply_backdrop(el)
 }
 
 pub(super) fn panel(el: El) -> El {
-    if reduced() {
+    let policy = frame_policy();
+    if policy.is_reduced() {
         return el.transition(Transition::none()).mount_whole();
     }
-    let rise = if preference() == MotionPref::Fluid {
-        FLUID_SPRING.into()
+    let rise = if policy.is_fluid() {
+        policy.sheet_spring().into()
     } else {
-        ease(PANEL)
+        policy.ease_out(SHEET_ENTER)
     };
     let mut transition = Transition::scale(0.94).combined(Transition::offset(0.0, 12.0));
     transition.insertion.opacity = 1.0;
     el.transition(transition)
-        .transition_motion(rise, ease(EXIT))
+        .transition_motion(rise, policy.exit())
         .enter_in_instant()
 }
 
@@ -168,8 +166,8 @@ pub(super) fn menu(el: El, from_y: f32) -> El {
     presence(
         el,
         Transition::offset(0.0, from_y).combined(Transition::opacity()),
-        0.14,
-        EXIT,
+        POPOVER_ENTER,
+        T_EXIT,
     )
 }
 
@@ -182,7 +180,9 @@ pub(super) fn glyph(el: El) -> El {
 pub(super) fn loaded(el: El) -> El {
     const FADE: &[Beat] = &[
         Beat::new(0.0).opacity(0.0),
-        Beat::new(POPUP as f64).opacity(1.0).easing(WEB_EASE_OUT),
+        Beat::new(POPOVER_ENTER as f64)
+            .opacity(1.0)
+            .easing(WEB_EASE_OUT),
     ];
     let el = el.transition(Transition::none()).mount_whole();
     if reduced() {
@@ -193,28 +193,12 @@ pub(super) fn loaded(el: El) -> El {
 }
 
 pub(super) fn notice(el: El, alert: bool) -> El {
-    const fn beats(y: f32) -> [Beat; 2] {
-        [
-            Beat::new(0.0).opacity(0.0).translate(0.0, y),
-            Beat::new(0.18)
-                .opacity(1.0)
-                .translate(0.0, 0.0)
-                .easing(WEB_EASE_OUT),
-        ]
-    }
-    const TOP: &[Beat] = &beats(-6.0);
-    const BOTTOM: &[Beat] = &beats(6.0);
-    let el = notice_layer(el).mount_whole();
-    if reduced() {
-        el
-    } else {
-        el.sequence(Sequence::new(if alert { TOP } else { BOTTOM }))
-    }
+    frame_policy().apply_notice(el, alert)
 }
 
 pub(super) fn notice_layer(el: El) -> El {
     el.transition(Transition::opacity())
-        .transition_motion(Anim::INSTANT, ease(CONTROL))
+        .transition_motion(Anim::INSTANT, frame_policy().exit())
 }
 
 #[cfg(test)]
@@ -222,6 +206,37 @@ mod tests {
     use super::*;
     use pp_state::ActiveModal;
     use rune::{Env, Runtime, col, el, row};
+
+    #[test]
+    fn window_and_transcript_follow_the_design_motion_policy() {
+        use crate::ui::transcript::motion as transcript;
+        use pp_design::MotionLevel;
+
+        let mut state = DesktopState::default();
+        for (pref, design_pref) in [
+            (MotionPref::Auto, DesignMotionPref::Auto),
+            (MotionPref::Full, DesignMotionPref::Full),
+            (MotionPref::Fluid, DesignMotionPref::Fluid),
+            (MotionPref::Reduced, DesignMotionPref::Reduced),
+        ] {
+            state.app.motion = pref;
+            for system in [false, true] {
+                let expected = MotionPolicy::resolve(design_pref, system);
+                let mode = match expected.level {
+                    MotionLevel::Reduced => 0,
+                    MotionLevel::Full => 1,
+                    MotionLevel::Fluid => 2,
+                };
+                {
+                    let _frame = follow(&state, system);
+                    assert_eq!(frame_policy(), expected);
+                    assert_eq!(control(), expected.control_spring());
+                }
+                assert_eq!(policy(&state), expected);
+                assert_eq!(transcript::motion_mode_key(&state), mode);
+            }
+        }
+    }
 
     #[test]
     fn nested_views_restore_motion_and_poll_reads_its_own_window() {

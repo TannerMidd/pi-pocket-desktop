@@ -589,7 +589,7 @@ mod t80_tests {
 
     use crate::app_state::DesktopState;
     use crate::text_flow::check::assert_no_horizontal_overflow;
-    use crate::theme_kit::{PocketTheme, ThemeFonts};
+    use crate::theme_kit::{PocketTheme, theme_fonts};
     use crate::worker::{BackendCommand, BackendEvent};
 
     const THEMES_WITH_STYLESHEET_LOOK: &str = r##"[
@@ -721,10 +721,16 @@ mod t80_tests {
             applied.spec.fg, 0xd4be98,
             "X-181: non-overridden tokens stay from Gruvbox"
         );
-        let fonts = ThemeFonts::from_state(&rt.state);
-        assert_eq!(fonts.sans, "Inter");
-        assert_eq!(fonts.mono, "Iosevka, IBM Plex Mono");
-        assert_eq!(fonts.ligatures, Some(true));
+        let fonts = theme_fonts(&rt.state);
+        assert_eq!(
+            fonts.sans,
+            format!("Inter, {}", pp_design::DEFAULT_SANS_STACK)
+        );
+        assert_eq!(
+            fonts.mono,
+            format!("Iosevka, {}", pp_design::DEFAULT_MONO_STACK)
+        );
+        assert!(fonts.ligatures);
         assert_eq!(rt.state.theme_default_here().look, "gallery-look");
 
         // 4. Switching back to Pocket removes the stylesheet-only theme's token overrides.

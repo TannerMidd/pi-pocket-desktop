@@ -29,14 +29,15 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+pub(crate) use pp_design::motion::VISIBLE_ENTRANCE_WINDOW;
+use pp_design::motion::{self as design, EASE_GLIDE, FOLD_ENTER, T_EXIT};
+use pp_design::{MotionLevel, MotionPolicy};
 use pp_protocol::types::{ClientBlock, ClientEntry, ConversationId};
-use pp_state::{
-    ActivityItem, MotionPref, RoomState, ToolCallsPref, TranscriptPart, TranscriptSegment,
-};
-use rune::{Beat, Easing, El, GrowthSpec, Sequence, Spring, SpringPair, StreamEdge, Transition, edge};
+use pp_state::{ActivityItem, RoomState, ToolCallsPref, TranscriptPart, TranscriptSegment};
+use rune::{Beat, El, GrowthSpec, Sequence, Spring, SpringPair, StreamEdge, Transition, edge};
 
 use crate::app_state::DesktopState;
-use crate::ui::motion::{FLUID_SPRING, WEB_EASE_OUT};
+use crate::ui::motion::{WEB_EASE_OUT, policy};
 
 use super::inline_artifact;
 use super::shell::PendingShellRow;
@@ -48,32 +49,15 @@ pub(crate) const ITEM_ENTER_SECS: f64 = 0.24;
 pub(crate) const USER_ENTER_SECS: f64 = 0.26;
 
 /// Duration of a compact tool/thinking step entrance (seconds).
-pub(crate) const STEP_ENTER_SECS: f64 = 0.22;
+pub(crate) const STEP_ENTER_SECS: f64 = design::ARRIVAL_ENTER as f64;
 
-/// Stagger step between simultaneous arrivals in one frame (seconds).
-pub(crate) const STAGGER_SECS: f64 = 0.028;
-
-/// Maximum stagger index so a burst or session open cascades briskly (`<= 140 ms` delay).
-pub(crate) const MAX_STAGGER_INDEX: u8 = 5;
-
-/// Maximum number of top-level rows animated in a single bulk open / switch / history page-in
-/// batch, keeping per-frame work strictly O(visible) even on very long histories.
-pub(crate) const VISIBLE_ENTRANCE_WINDOW: usize = 12;
+const MAX_STAGGER_INDEX: u8 = design::MAX_STAGGER_INDEX as u8;
 
 /// Critically damped (bounce 0) spring for smooth tool-card and activity-group height glides.
-pub(crate) const TOOL_BODY_SPRING: Spring = Spring::new(0.20, 0.0);
-
-/// Web `--ease-glide` (`cubic-bezier(0.16, 1, 0.3, 1)`): slows smoothly to rest without overshoot.
-pub(crate) const FLUID_EASE_GLIDE: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
-
-/// Fast critically damped exit spring matching web `--t-exit: 150ms`.
-pub(crate) const FLUID_EXIT_SPRING: Spring = Spring::new(0.15, 0.0);
+pub(crate) const TOOL_BODY_SPRING: Spring = Spring::new(FOLD_ENTER, 0.0);
 
 /// Fluid spring for tool-card and activity-group height glides (gentle overshoot, settles fast).
 pub(crate) const FLUID_TOOL_BODY_SPRING: Spring = Spring::new(0.28, 0.16);
-
-/// Stagger step between simultaneous arrivals in Fluid mode (`web/style.css` `--stagger: 24ms`).
-pub(crate) const FLUID_STAGGER_SECS: f64 = 0.024;
 
 /// Standard item entrance: opacity `0 -> 1` and `+14 pt -> 0` rise.
 const ITEM_ENTER_BEATS: &[Beat] = &[
@@ -109,8 +93,8 @@ const FLUID_ITEM_ENTER_BEATS: &[Beat] = &[
         .opacity(1.0)
         .translate(0.0, -1.2)
         .scale(1.003)
-        .easing(FLUID_EASE_GLIDE),
-    Beat::new(0.42)
+        .easing(EASE_GLIDE),
+    Beat::new(design::T_GLIDE as f64)
         .opacity(1.0)
         .translate(0.0, 0.0)
         .scale(1.0)
@@ -124,7 +108,7 @@ const FLUID_USER_ENTER_BEATS: &[Beat] = &[
         .opacity(1.0)
         .translate(0.0, -1.6)
         .scale(1.005)
-        .easing(FLUID_EASE_GLIDE),
+        .easing(EASE_GLIDE),
     Beat::new(0.46)
         .opacity(1.0)
         .translate(0.0, 0.0)
@@ -139,7 +123,7 @@ const FLUID_STEP_ENTER_BEATS: &[Beat] = &[
         .opacity(1.0)
         .translate(0.0, -0.8)
         .scale(1.002)
-        .easing(FLUID_EASE_GLIDE),
+        .easing(EASE_GLIDE),
     Beat::new(0.36)
         .opacity(1.0)
         .translate(0.0, 0.0)
@@ -148,22 +132,20 @@ const FLUID_STEP_ENTER_BEATS: &[Beat] = &[
 ];
 
 pub(crate) fn is_reduced(s: &DesktopState) -> bool {
-    crate::ui::motion::is_reduced(s)
+    policy(s).is_reduced()
 }
 
 /// Whether Fluid spring motion is active (`Appearance → Motion → Fluid`, never chosen by Auto).
 pub(crate) fn is_fluid(s: &DesktopState) -> bool {
-    s.app.motion == MotionPref::Fluid
+    policy(s).is_fluid()
 }
 
 /// Compact memo key for the effective motion level (`0 = reduced`, `1 = full`, `2 = fluid`).
 pub(crate) fn motion_mode_key(s: &DesktopState) -> u8 {
-    if is_reduced(s) {
-        0
-    } else if is_fluid(s) {
-        2
-    } else {
-        1
+    match policy(s).level {
+        MotionLevel::Reduced => 0,
+        MotionLevel::Full => 1,
+        MotionLevel::Fluid => 2,
     }
 }
 
@@ -192,20 +174,19 @@ pub(crate) fn tool_card_growth_for(s: &DesktopState) -> GrowthSpec {
 
 /// Transition for the floating PiP panel (`web/style.css` `.pip-panel` / `data-motion="fluid"`):
 /// - `Reduced` (or `Auto` with OS reduced motion): `Transition::none()` (instant, zero wakes)
-/// - `Fluid`: spring float-in from bottom-right with gentle overshoot (`FLUID_SPRING`)
-/// - `Full` / `Auto`: crisp damped fade + rise (`Spring::new(0.24, 0.0)`)
+/// - Full and Fluid share the sheet spring, with a taller rise in Fluid.
 pub(crate) fn floating_pip_transition(s: &DesktopState) -> Transition {
-    if is_reduced(s) {
-        Transition::none()
-    } else if is_fluid(s) {
-        Transition::offset(0.0, 12.0)
-            .combined(Transition::scale(0.96))
-            .springs(SpringPair::new(FLUID_SPRING, FLUID_EXIT_SPRING))
-    } else {
-        Transition::offset(0.0, 8.0)
-            .combined(Transition::scale(0.96))
-            .springs(SpringPair::new(Spring::new(0.24, 0.0), FLUID_EXIT_SPRING))
+    let motion = policy(s);
+    if motion.is_reduced() {
+        return Transition::none();
     }
+    let rise = if motion.is_fluid() { 12.0 } else { 8.0 };
+    Transition::offset(0.0, rise)
+        .combined(Transition::scale(0.96))
+        .springs(SpringPair::new(
+            motion.sheet_spring(),
+            Spring::new(T_EXIT, 0.0),
+        ))
 }
 
 /// Whether `item` is an actively running tool step that should be hidden under
@@ -274,13 +255,13 @@ pub(crate) struct Arrival {
 
 impl Arrival {
     /// Builds the Rune one-shot [`Sequence`] for this arrival, using the Fluid spring-overshoot
-    /// profile when `fluid` is true.
+    /// profile when the policy selects Fluid.
     ///
     /// Uses `Hold` mode (the default) rather than `.release()` so staggered items hold opacity 0
     /// during their brief delay instead of flashing at opacity 1 before fading in; the final beat
     /// is identity `(opacity: 1.0, translate: [0, 0], scale: 1.0, rotate: 0.0)`.
-    pub(crate) fn sequence_for(self, fluid: bool) -> Sequence {
-        let beats = match (fluid, self.kind) {
+    fn sequence_for(self, motion: MotionPolicy) -> Sequence {
+        let beats = match (motion.is_fluid(), self.kind) {
             (false, EntranceKind::Item) => ITEM_ENTER_BEATS,
             (false, EntranceKind::User) => USER_ENTER_BEATS,
             (false, EntranceKind::Step) => STEP_ENTER_BEATS,
@@ -288,12 +269,7 @@ impl Arrival {
             (true, EntranceKind::User) => FLUID_USER_ENTER_BEATS,
             (true, EntranceKind::Step) => FLUID_STEP_ENTER_BEATS,
         };
-        let stagger_step = if fluid {
-            FLUID_STAGGER_SECS
-        } else {
-            STAGGER_SECS
-        };
-        let delay = f64::from(self.stagger.min(MAX_STAGGER_INDEX)) * stagger_step;
+        let delay = f64::from(motion.stagger_delay(usize::from(self.stagger)));
         if delay > 0.0 {
             Sequence::new(beats).delay(delay)
         } else {
@@ -874,11 +850,12 @@ pub(crate) fn inline_surface_key(surface_id: &str) -> String {
 /// growth inside the already-mounted element continue to animate normally.
 pub(crate) fn apply_entrance(el: El, s: &DesktopState, arrival: Option<Arrival>) -> El {
     let el = el.transition(Transition::none()).mount_whole();
-    if is_reduced(s) {
+    let motion = policy(s);
+    if motion.is_reduced() {
         return el;
     }
     match arrival {
-        Some(arr) => el.sequence(arr.sequence_for(is_fluid(s))),
+        Some(arr) => el.sequence(arr.sequence_for(motion)),
         None => el,
     }
 }

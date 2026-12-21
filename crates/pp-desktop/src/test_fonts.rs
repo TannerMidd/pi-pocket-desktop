@@ -25,7 +25,7 @@ pub(crate) fn use_app_fonts() {
     }
     // Once per thread: a test that chooses other families later keeps its choice.
     if !CHOSEN.get() {
-        let (sans, mono) = rune_theme_opencode::FAMILIES;
+        let (sans, mono) = pp_design::DEFAULT_FAMILIES;
         rune::text::choose_families(sans, mono);
         CHOSEN.set(true);
     }
