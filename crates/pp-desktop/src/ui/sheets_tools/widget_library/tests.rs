@@ -59,6 +59,8 @@ impl Native {
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
     }
     fn click(&mut self, key: &str) {
+        self.rt.update(|_, tx| tx.scroll_into_view(key.to_owned()));
+        self.settle();
         let e = self
             .rt
             .elements()

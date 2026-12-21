@@ -495,16 +495,20 @@ fn sharing(
         .child(note(permissions, k, t))
         .child(visibility);
     if let Some(session) = w.scope_session {
-        body = body.child(note(&format!("Session #{session}"), k, t));
+        body =
+            body.child(note(&format!("Session #{session}"), k, t).key("widget-scope-session-id"));
     }
     let revision = item.revision;
     if w.share_revision != Some(revision) {
         body = body
-            .child(note(
-                "Settings changed. Copy your edits before loading the current settings.",
-                k,
-                t,
-            ))
+            .child(
+                note(
+                    "Settings changed. Copy your edits before loading the current settings.",
+                    k,
+                    t,
+                )
+                .key("widget-share-conflict"),
+            )
             .child(actions().child(secondary_btn(
                 "widget-discard",
                 "Discard edits and reload",
@@ -565,7 +569,9 @@ fn sharing(
                 }
             )
         );
-        let mut line = actions().child(note(&label, k, t));
+        let mut line = actions()
+            .key(format!("widget-link-row-{idx}"))
+            .child(note(&label, k, t));
         if let Some(url) = share_url(&s.app.server_url, &token) {
             line = line.child(
                 action_tx(
@@ -606,7 +612,11 @@ fn sharing(
         }
     }
     for (person, (name, current)) in people {
-        let mut line = actions().child(note(&format!("{name} · {current}"), k, t));
+        let mut line = actions().key(format!("widget-person-{person}")).child(note(
+            &format!("{name} · {current}"),
+            k,
+            t,
+        ));
         for role in ["viewer", "participant", "editor", "admin", "none"] {
             if role == current {
                 continue;
