@@ -560,7 +560,7 @@ pub(super) fn push_session_actions(
 
 fn session_link(s: &DesktopState, session_id: ConversationId) -> Option<String> {
     let mut url = crate::links::safe_web_url(&s.app.server_url)?;
-    url.set_path(&format!("/s/{session_id}"));
+    url.set_path(&crate::ext_ui::web_app_path(Some(session_id)));
     url.set_query(None);
     url.set_fragment(None);
     Some(url.into())
