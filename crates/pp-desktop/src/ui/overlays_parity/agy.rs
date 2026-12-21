@@ -842,7 +842,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
                             .py(4.0)
                             .gap(6.0)
                             .items_center()
-                            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.spark))
+                            .child(el().size(7.0, 7.0).radius(t.r_round).fill(t.spark))
                             .child(text("Thinking…").font(k.ty.mono).color(t.spark)),
                     );
                 }

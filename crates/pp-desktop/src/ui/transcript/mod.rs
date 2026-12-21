@@ -2132,7 +2132,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
         .child(
             el().key(format!("{pane_key}-empty-dot"))
                 .size(7.0, 7.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(dot_color),
         )
         .child(

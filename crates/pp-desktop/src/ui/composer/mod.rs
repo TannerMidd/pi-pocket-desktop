@@ -15,7 +15,7 @@ use pp_state::{
     ColumnWidth, RoomState, SendMode,
 };
 use rune::{
-    AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, RichStyle, Shadow, Tx, auto_grow,
+    AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, RichStyle, Tx, auto_grow,
     col, el, row, text, text_input,
 };
 use rune_kit::{
@@ -188,25 +188,15 @@ fn render_composer_card(
         t.hair_strong
     };
 
-    let card_shadow = Shadow {
-        x: 0.0,
-        y: 3.0,
-        blur: 14.0,
-        spread: 0.0,
-        color: Color::BLACK.alpha(if t.is_light { 0.07 } else { 0.28 }),
-        inset: false,
-    };
-
     let mut card = col()
         .key("composer-card")
         .motion(crate::ui::motion::control())
         .frame_motion(rune::Anim::INSTANT)
         .busy(sending)
         .w_full()
-        .radius(14.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, border_color)
-        .box_shadow(card_shadow)
         .on_drop_files(
             move |s: &mut DesktopState, paths: &[PathBuf], _tx: &mut Tx| {
                 for path in paths {

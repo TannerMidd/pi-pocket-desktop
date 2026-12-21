@@ -730,7 +730,7 @@ fn append_subagent_models_section(
             let checkbox = el()
                 .size(16.0, 16.0)
                 .center()
-                .radius(4.0)
+                .radius(t.r_row)
                 .fill(if c.allowed { t.brand_fill } else { t.card })
                 .border(
                     1.0,

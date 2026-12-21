@@ -846,11 +846,7 @@ pub fn render_floating_pip_overlay(
         .fill(t.panel)
         .radius(t.r_window)
         .border(1.0, t.hair_strong)
-        .shadow(
-            14.0,
-            36.0,
-            Color::BLACK.alpha(if t.is_light { 0.18 } else { 0.48 }),
-        )
+        .box_shadow(t.overlay_shadow(3.0))
         .clip_rounded(t.r_window)
         .transition(crate::ui::transcript::motion::floating_pip_transition(s))
         .child(body);
@@ -1480,7 +1476,7 @@ fn pip_attach_button(pip_id: Option<ConversationId>, k: &Kit, t: &PocketTokens) 
             .hit()
             .center()
             .size(28.0, 28.0)
-            .radius(8.0)
+            .radius(t.r_control)
             .fill(Color::TRANSPARENT)
             .hover_fill(t.card_raised)
             .child(icons::svg(&icons::CLIP, 15.0, t.muted).a11y_hidden()),

@@ -68,7 +68,7 @@ fn over(bg: u32, fg: u32, share: f32) -> Color {
 }
 
 /// `.tc-desk`: two windows on the palette's darkest ground; the right one is lit by the accent.
-fn mini_desk(c: CardColors) -> El {
+fn mini_desk(c: CardColors, t: &PocketTokens) -> El {
     let bar = |frac: f32| {
         el().h(4.0)
             .w_frac(frac)
@@ -80,7 +80,7 @@ fn mini_desk(c: CardColors) -> El {
             .h_full()
             .padding(6.0)
             .gap(4.0)
-            .radius(5.0)
+            .radius(t.r_control)
             .fill(color_u32(c.bg))
             .border(
                 1.0,
@@ -96,7 +96,7 @@ fn mini_desk(c: CardColors) -> El {
             .child(
                 el().h(8.0)
                     .w_frac(0.3)
-                    .radius(3.0)
+                    .radius(t.r_row)
                     .self_end()
                     .fill(color_u32(c.accent)),
             )
@@ -106,7 +106,7 @@ fn mini_desk(c: CardColors) -> El {
         .h(62.0)
         .padding(6.0)
         .gap(5.0)
-        .radius(9.0)
+        .radius(t.r_card)
         .fill(color_u32(c.bg_darker))
         .child(window(false).w_frac(0.34))
         .child(window(true).grow(1.0).min_w(0.0))
@@ -225,7 +225,7 @@ pub(super) fn render_palette_grid(
             .child(
                 el().w_frac(0.42)
                     .min_h(70.0)
-                    .child(mini_desk(dc).h(70.0))
+                    .child(mini_desk(dc, t).h(70.0))
                     .a11y_hidden(),
             )
             .child(
@@ -319,7 +319,7 @@ fn render_palette_card(
     let card = card_frame(format!("pal-card-{}", pal.id), selected, previewed, c, t)
         .min_w(0.0)
         .help(pal.name)
-        .child(mini_desk(c).a11y_hidden())
+        .child(mini_desk(c, t).a11y_hidden())
         .child(card_name(pal.name, pal.is_light, c, k))
         .child(dot_row(c.dots).key(format!("pal-dots-{}", pal.id)).a11y_hidden());
     sheet_toggle(card, label, None, selected, k, move |st: &mut DesktopState| {
@@ -360,7 +360,7 @@ fn render_server_palette_card(
     let card = card_frame(key, selected, previewed, c, t)
         .min_w(0.0)
         .help(pal.name.clone())
-        .child(mini_desk(c).a11y_hidden())
+        .child(mini_desk(c, t).a11y_hidden())
         .child(card_name(&pal.name, pal.is_light, c, k))
         .child(dot_row(c.dots).a11y_hidden());
     sheet_toggle(card, label, None, selected, k, move |st: &mut DesktopState| {

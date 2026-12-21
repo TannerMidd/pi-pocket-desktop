@@ -199,7 +199,7 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
 
     let avatar_core = avatar_face.unwrap_or_else(|| {
         el().size(25.0, 25.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(if active { t.brand_soft } else { t.card_raised })
             .border(1.0, avatar_border)
             .center()
@@ -216,7 +216,7 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
         .child(avatar_core)
         .child(
             el().size(7.5, 7.5)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(conn_color)
                 .border(1.0, t.rail)
                 .absolute(18.0, 18.0),
@@ -294,16 +294,16 @@ fn render_folded_session_tile(
         )
     } else if mark == SessionMark::Limited {
         el().size(7.0, 7.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(Color::TRANSPARENT)
             .border(1.4, dot_color)
             .center()
-            .child(el().size(2.0, 2.0).radius(t.r_pill).fill(dot_color))
+            .child(el().size(2.0, 2.0).radius(t.r_round).fill(dot_color))
     } else if filled_dot {
-        el().size(6.5, 6.5).radius(t.r_pill).fill(dot_color)
+        el().size(6.5, 6.5).radius(t.r_round).fill(dot_color)
     } else {
         el().size(6.5, 6.5)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(Color::TRANSPARENT)
             .border(1.4, dot_color)
     };

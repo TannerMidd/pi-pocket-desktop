@@ -1633,7 +1633,7 @@ fn shortcuts_button(t: &PocketTokens) -> Pill {
             |s: &mut DesktopState| s.open_overlay(Overlay::Shortcuts),
         )
         .keyboard_button()
-        .radius(MIN_HIT / 2.0)
+        .radius(t.r_control)
         .part(Part::Icon(&icons::HELP, 13.0, t.muted));
     pill.square = Some(MIN_HIT);
     pill

@@ -282,9 +282,9 @@ pub(crate) fn render_inline_artifact_card(
         .min_w(0.0)
         .items_stretch()
         .fill(t.card)
-        .radius(12.0)
+        .radius(t.r_card)
         .border(1.0, border_color)
-        .clip_rounded(12.0)
+        .clip_rounded(t.r_card)
         .child(
             el().key(format!("{card_key}-accent"))
                 .w(3.0)

@@ -122,7 +122,7 @@ fn render_status_chip(id: &str, status: &RelayConnectorStatus, k: &Kit, t: &Pock
         .fill(bg)
         .border(1.0, border)
         .fluid()
-        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(fg))
+        .child(el().size(7.0, 7.0).radius(t.r_round).fill(fg))
         .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
@@ -141,13 +141,13 @@ pub(super) fn render_switch(
         .px(2.5)
         .items_center()
         .justify_start()
-        .radius(t.r_pill)
+        .radius(t.r_round)
         .fill(if on { t.brand_fill } else { t.well })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
         .child(if on { el().grow(1.0) } else { el() })
         .child(
             el().size(13.0, 13.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
 
@@ -187,7 +187,7 @@ pub(super) fn render_error_box(key: String, message: &str, k: &Kit, t: &PocketTo
         .w_full()
         .min_w(0.0)
         .padding(10.0)
-        .radius(8.0)
+        .radius(t.r_card)
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.45))
         .child(text(message).font(k.ty.small).color(t.err).flow())
@@ -254,7 +254,7 @@ pub(super) fn render_status_block(
             .px(10.0)
             .py(7.0)
             .gap(2.0)
-            .radius(6.0)
+            .radius(t.r_card)
             .fill(t.err_soft)
             .border_sides([0.0, 0.0, 0.0, 2.0], t.err)
             .child(text(last_err).font(k.ty.small).color(t.err).flow());
@@ -456,7 +456,7 @@ fn render_connector_card(
                 .min_w(0.0)
                 .padding(10.0)
                 .gap(8.0)
-                .radius(8.0)
+                .radius(t.r_card)
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.42))
                 .child(text(msg).font(k.ty.small).color(t.text).flow())

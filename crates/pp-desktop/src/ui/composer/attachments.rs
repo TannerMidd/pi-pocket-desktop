@@ -92,8 +92,8 @@ fn render_attachment_chip(
     {
         el().key(format!("pending-att-thumb-{local_id}"))
             .size(28.0, 28.0)
-            .radius(6.0)
-            .clip_rounded(6.0)
+            .radius(t.r_control)
+            .clip_rounded(t.r_control)
             .pixels_fit(img.pixels(), SurfaceFit::Fill)
     } else {
         let icon = if att.mime.starts_with("image/") {
@@ -105,7 +105,7 @@ fn render_attachment_chip(
             .key(format!("pending-att-icon-{local_id}"))
             .center()
             .size(28.0, 28.0)
-            .radius(6.0)
+            .radius(t.r_control)
             .fill(t.card_raised)
             .child(icons::svg(icon, 14.0, t.muted).a11y_hidden())
     };
@@ -156,7 +156,7 @@ fn render_attachment_chip(
         .pl(5.0)
         .pr(6.0)
         .py(4.0)
-        .radius(9.0)
+        .radius(t.r_card)
         .fill(if has_err { t.err_soft } else { t.well })
         .border(1.0, border_color)
         .child(thumb)

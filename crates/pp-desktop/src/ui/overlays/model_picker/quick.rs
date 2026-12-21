@@ -112,11 +112,7 @@ pub(super) fn menu(
         .radius(t.r_card)
         .fill(t.panel)
         .border(1.0, t.hair_strong)
-        .shadow(
-            8.0,
-            24.0,
-            Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-        )
+        .box_shadow(t.overlay_shadow(3.0))
         .on_key(handle_picker_container_key)
         .child(header)
         .child(search);

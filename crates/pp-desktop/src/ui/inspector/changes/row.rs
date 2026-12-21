@@ -194,7 +194,7 @@ pub(super) fn render_changed_file_row_for_state(
     let viewed_box = row()
         .size(16.0, 16.0)
         .center()
-        .radius(4.0)
+        .radius(t.r_row)
         .fill(if viewed { t.ok_soft } else { t.well })
         .border(
             1.0,
@@ -253,7 +253,7 @@ pub(super) fn render_changed_file_row_for_state(
         .child(
             el().size(18.0, 18.0)
                 .center()
-                .radius(4.0)
+                .radius(t.r_row)
                 .fill(badge_bg)
                 .child(text(badge_ch).font(k.ty.small_medium).color(badge_fg)),
         )

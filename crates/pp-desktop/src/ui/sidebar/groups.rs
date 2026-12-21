@@ -596,7 +596,7 @@ fn render_ready_section_header(
                 toggle_sidebar_group(st, READY_COLLAPSE_KEY);
             })
             .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok))
+            .child(el().size(7.0, 7.0).radius(t.r_round).fill(t.ok))
             .child(
                 text("Ready to read")
                     .font(k.ty.small_medium)
@@ -1225,7 +1225,7 @@ pub(super) fn render_grouped_sessions_list(
                         group_count,
                         is_open,
                         t.text,
-                        Some(el().size(7.0, 7.0).radius(t.r_pill).fill(dot)),
+                        Some(el().size(7.0, 7.0).radius(t.r_round).fill(dot)),
                         t,
                         k,
                     ));

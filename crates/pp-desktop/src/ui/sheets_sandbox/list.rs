@@ -68,7 +68,7 @@ fn render_error_box(key: String, message: &str, k: &Kit, t: &PocketTokens) -> El
         .w_full()
         .min_w(0.0)
         .padding(10.0)
-        .radius(8.0)
+        .radius(t.r_card)
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.45))
         .child(text(message).font(k.ty.small).color(t.err).flow())
@@ -293,7 +293,7 @@ fn render_host_readiness(
                 .min_w(0.0)
                 .padding(10.0)
                 .gap(4.0)
-                .radius(8.0)
+                .radius(t.r_card)
                 .fill(t.well)
                 .border(1.0, t.hair)
                 .child(
@@ -701,7 +701,7 @@ fn render_sandbox_state_chip(id: &str, state: &str, k: &Kit, t: &PocketTokens) -
         .fill(bg)
         .border(1.0, border)
         .fluid()
-        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(fg))
+        .child(el().size(7.0, 7.0).radius(t.r_round).fill(fg))
         .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
@@ -980,7 +980,7 @@ fn render_sandbox_card(
                 .min_w(0.0)
                 .padding(10.0)
                 .gap(8.0)
-                .radius(8.0)
+                .radius(t.r_card)
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.42))
                 .child(text(prompt).font(k.ty.small).color(t.text).flow())

@@ -359,7 +359,7 @@ fn render_source_lines(
             .items_start()
             .px(4.0)
             .py(0.5)
-            .radius(3.0);
+            .radius(t.r_row);
         if wrap_on {
             line_row = line_row.w_full().min_w(0.0);
         }

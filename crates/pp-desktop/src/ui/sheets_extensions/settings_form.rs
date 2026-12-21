@@ -10,9 +10,12 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 
-use super::widgets::{wrapped_text, badge_pill, badge_pill_icon, primary_icon_button, secondary_button, secondary_icon_button, danger_icon_button};
+use super::widgets::{
+    badge_pill, badge_pill_icon, primary_icon_button, secondary_button, secondary_icon_button,
+    wrapped_text,
+};
 
 // ---------------------------------------------------------------------------
 // Dynamic Extension Settings Schema Editor
@@ -48,7 +51,7 @@ pub(super) fn render_extension_settings_card(
                             .child(
                                 el().size(22.0, 22.0)
                                     .center()
-                                    .radius(6.0)
+                                    .radius(t.r_control)
                                     .fill(t.brand_soft)
                                     .child(icons::svg(&icons::SLIDERS, 14.0, t.brand)),
                             )
@@ -99,7 +102,7 @@ pub(super) fn render_extension_settings_card(
                         .child(
                             el().size(22.0, 22.0)
                                 .center()
-                                .radius(6.0)
+                                .radius(t.r_control)
                                 .fill(t.brand_soft)
                                 .child(icons::svg(&icons::SLIDERS, 14.0, t.brand)),
                         )
@@ -299,14 +302,14 @@ fn render_setting_field(
                 .px(2.0)
                 .items_center()
                 .justify_start()
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if effective_bool { t.brand_fill } else { t.card })
                 .border(1.0, if effective_bool { t.brand_fill } else { t.hair_strong })
                 .a11y_hidden()
                 .child(if effective_bool { el().grow(1.0) } else { el() })
                 .child(
                     el().size(12.0, 12.0)
-                        .radius(t.r_pill)
+                        .radius(t.r_round)
                         .fill(if effective_bool { t.brand_fill_ink } else { t.muted }),
                 );
 
@@ -318,7 +321,7 @@ fn render_setting_field(
                 .py(5.0)
                 .gap(8.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r_control)
                 .fill(if effective_bool { t.brand_soft } else { t.well })
                 .border(
                     1.0,
@@ -358,9 +361,7 @@ fn render_setting_field(
             let toggle_pill = toggle_sw.build();
 
             let mut ctrl_row = row().w_full().gap(8.0).items_center().child(toggle_pill);
-            if let Some(reset_btn) =
-                render_field_reset_btn(slug, &field.name, is_set, is_cleared, k, t)
-            {
+            if let Some(reset_btn) = render_field_reset_btn(slug, field, is_set, is_cleared, k, t) {
                 ctrl_row = ctrl_row.child(reset_btn);
             }
             field_col = field_col.child(ctrl_row);
@@ -459,9 +460,7 @@ fn render_setting_field(
                 .items_center()
                 .flex_wrap()
                 .child(group_el);
-            if let Some(reset_btn) =
-                render_field_reset_btn(slug, &field.name, is_set, is_cleared, k, t)
-            {
+            if let Some(reset_btn) = render_field_reset_btn(slug, field, is_set, is_cleared, k, t) {
                 ctrl_row = ctrl_row.child(reset_btn);
             }
             field_col = field_col.child(ctrl_row);
@@ -540,9 +539,7 @@ fn render_setting_field(
                         .child(input_el),
                 );
 
-            if let Some(reset_btn) =
-                render_field_reset_btn(slug, &field.name, is_set, is_cleared, k, t)
-            {
+            if let Some(reset_btn) = render_field_reset_btn(slug, field, is_set, is_cleared, k, t) {
                 input_row = input_row.child(reset_btn);
             }
 
@@ -555,56 +552,66 @@ fn render_setting_field(
 
 fn render_field_reset_btn(
     slug: &str,
-    field_name: &str,
+    field: &ExtensionSettingField,
     is_set: bool,
     is_cleared: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
+    // An explicit override can equal today's default and still block a future default.
     if !is_set && !is_cleared {
         return None;
     }
 
-    let slug_cl = slug.to_string();
-    let name_cl = field_name.to_string();
-    let edit_key = format!("{slug}:{field_name}");
-
-    if is_cleared {
-        Some(secondary_icon_button(
-            format!("ext-set-undo-{slug}-{field_name}"),
-            &icons::RELOAD,
-            12.5,
-            "Undo",
-            k,
-            t,
-            move |st| {
-                if let Some(drafts) = st.ext_setting_drafts.get_mut(&slug_cl) {
-                    drafts.remove(&name_cl);
-                    if drafts.is_empty() {
-                        st.ext_setting_drafts.remove(&slug_cl);
-                    }
-                }
-            },
-        ))
+    let name = field.name.clone();
+    let label = if field.label.trim().is_empty() {
+        &name
     } else {
-        Some(danger_icon_button(
-            format!("ext-set-clear-{slug}-{field_name}"),
-            &icons::TRASH,
-            13.0,
-            "Clear",
-            k,
-            t,
-            move |st| {
-                st.ext_setting_drafts
-                    .entry(slug_cl.clone())
-                    .or_default()
-                    .insert(name_cl.clone(), Value::Null);
-                if let Some(edit) = st.ext_setting_edits.get_mut(&edit_key) {
-                    edit.clear();
+        &field.label
+    };
+    let (action, help, content) = if is_cleared {
+        (
+            "undo",
+            format!("Undo clearing {label}"),
+            text("Undo").font(k.ty.small_medium).color(t.muted),
+        )
+    } else {
+        (
+            "clear",
+            format!("Clear {label} override on save"),
+            icons::svg(&icons::ROTATE_CCW, 14.0, t.muted).a11y_hidden(),
+        )
+    };
+    let body = el()
+        .key(format!("ext-set-{action}-{slug}-{name}"))
+        .min_w(38.0)
+        .h(38.0)
+        .center()
+        .radius(t.r_control)
+        .help(help.clone())
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .child(content);
+    let edit_key = format!("{slug}:{name}");
+    let slug = slug.to_string();
+    Some(sheet_button(body, help, false, k, move |st| {
+        if is_cleared {
+            if let Some(drafts) = st.ext_setting_drafts.get_mut(&slug) {
+                drafts.remove(&name);
+                if drafts.is_empty() {
+                    st.ext_setting_drafts.remove(&slug);
                 }
-            },
-        ))
-    }
+            }
+        } else {
+            st.ext_setting_drafts
+                .entry(slug.clone())
+                .or_default()
+                .insert(name.clone(), Value::Null);
+            if let Some(edit) = st.ext_setting_edits.get_mut(&edit_key) {
+                edit.clear();
+            }
+        }
+    }))
 }
 
 fn save_extension_settings_draft(st: &mut DesktopState, slug: &str) {
@@ -1154,6 +1161,57 @@ mod tests {
                 "log_level": "quiet",
             })),
             "X-340: Save settings must dispatch SaveExtensionSettings with both keyboard-edited values"
+        );
+    }
+
+    #[test]
+    fn saved_overrides_have_a_quiet_keyboard_reset_and_undo() {
+        let (mut st, mut rx) = settings_form_state();
+        let schema = st.app.extension_settings.get_mut("demo-ext").unwrap();
+        schema.set.push("auto_retry".into());
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+        let reset = "ext-set-clear-demo-ext-auto_retry";
+        let undo = "ext-set-undo-demo-ext-auto_retry";
+        let button = find_live(&rt, reset);
+        assert_eq!(button.role, "button");
+        assert_eq!(
+            button.accessible_name.as_deref(),
+            Some("Clear Auto-retry override on save")
+        );
+        assert!(button.focusable && button.border_color.is_none());
+        assert_eq!(&button.target[2..], &[38.0, 38.0]);
+        assert_eq!(button.fill.a, 0.0);
+        assert!(!rt.elements().iter().any(|e| {
+            !e.exiting
+                && (e.key.as_deref() == Some("ext-set-clear-demo-ext-log_level")
+                    || e.text.as_deref() == Some("Clear"))
+        }));
+        tab_to(&mut rt, reset, &mut clock, ring_color);
+        press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.ext_setting_drafts["demo-ext"]["auto_retry"],
+            json!(null)
+        );
+        assert_eq!(
+            find_live(&rt, undo).accessible_name.as_deref(),
+            Some("Undo clearing Auto-retry")
+        );
+        tab_to(&mut rt, undo, &mut clock, ring_color);
+        press(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert!(!rt.state.ext_setting_drafts.contains_key("demo-ext"));
+        rt.click(reset);
+        settle(&mut rt, &mut clock);
+        rt.click("ext-set-save-demo-ext");
+        settle(&mut rt, &mut clock);
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd| matches!(
+                cmd,
+                BackendCommand::App(AppAction::SaveExtensionSettings { slug, patch })
+                    if slug == "demo-ext" && patch == json!({ "auto_retry": null })
+            ))
         );
     }
 

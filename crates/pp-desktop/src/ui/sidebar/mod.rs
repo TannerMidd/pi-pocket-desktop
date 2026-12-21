@@ -32,7 +32,7 @@ pub(crate) use self::groups::{clear_undo_mark_read, has_undo_mark_read, undo_mar
 use self::sessions_page::render_sessions_page;
 use self::tools_page::render_tools_page;
 pub(super) use self::tools_page::{
-    ToolTrailing, render_sidebar_section_label, render_tool_row,
+    ToolTrailing, render_sidebar_section_label, render_tool_row, sidebar_action_row,
 };
 
 pub(super) fn matches_tag_filter(s: &DesktopState, sess: &SessionListItem) -> bool {
@@ -97,7 +97,7 @@ pub(super) fn render_section_header(
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
-    let dot = dot_color.map(|dot| el().size(7.0, 7.0).radius(t.r_pill).fill(dot));
+    let dot = dot_color.map(|dot| el().size(7.0, 7.0).radius(t.r_round).fill(dot));
     section_header(key, title, count, accent, dot, t, k)
 }
 

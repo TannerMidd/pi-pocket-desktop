@@ -126,9 +126,9 @@ pub fn render_surface_card(
         .min_w(0.0)
         .items_stretch()
         .fill(t.card)
-        .radius(12.0)
+        .radius(t.r_card)
         .border(1.0, border_color)
-        .clip_rounded(12.0)
+        .clip_rounded(t.r_card)
         .child(
             el().key(format!("{pane_key}-surf-{}-accent", surface.id))
                 .w(3.0)
@@ -283,7 +283,7 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
                 pill = pill.child(
                     el().key(format!("{pane_key}-surf-{}-waiting-dot", surface.id))
                         .size(5.5, 5.5)
-                        .radius(t.r_pill)
+                        .radius(t.r_round)
                         .fill(t.brand)
                         .outline(3.0, 0.0, t.brand_soft),
                 );
@@ -735,7 +735,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .disabled(true)
             .px(12.0)
             .py(9.0)
-            .radius(8.0)
+            .radius(ctx.t.r_control)
             .fill(ctx.t.well.alpha(0.5))
             .border(1.0, ctx.t.hair.alpha(0.6))
             .child(
@@ -764,25 +764,25 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
 
     let indicator = if !enabled {
         el().size(14.0, 14.0)
-            .radius(ctx.t.r_pill)
+            .radius(ctx.t.r_round)
             .border(1.25, ctx.t.faint.alpha(0.38))
     } else if style == "primary" {
         el().size(14.0, 14.0)
-            .radius(ctx.t.r_pill)
+            .radius(ctx.t.r_round)
             .border(1.5, ctx.t.brand_fill_ink.alpha(0.85))
             .center()
             .child(
                 el().size(5.0, 5.0)
-                    .radius(ctx.t.r_pill)
+                    .radius(ctx.t.r_round)
                     .fill(ctx.t.brand_fill_ink),
             )
     } else if style == "danger" {
         el().size(14.0, 14.0)
-            .radius(ctx.t.r_pill)
+            .radius(ctx.t.r_round)
             .border(1.5, ctx.t.err.alpha(0.75))
     } else {
         el().size(14.0, 14.0)
-            .radius(ctx.t.r_pill)
+            .radius(ctx.t.r_round)
             .border(1.5, ctx.t.muted.alpha(0.72))
     };
 
@@ -796,7 +796,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
         .py(9.0)
         .gap(9.0)
         .items_center()
-        .radius(8.0)
+        .radius(ctx.t.r_control)
         .fill(fill)
         .border(1.0, border)
         .child(indicator)
@@ -1269,7 +1269,7 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
 
             let radio = if active {
                 el().size(14.0, 14.0)
-                    .radius(ctx.t.r_pill)
+                    .radius(ctx.t.r_round)
                     .fill(if enabled {
                         ctx.t.brand_fill
                     } else {
@@ -1278,7 +1278,7 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                     .center()
                     .child(icons::svg(&icons::CHECK, 9.5, ctx.t.brand_fill_ink))
             } else {
-                el().size(14.0, 14.0).radius(ctx.t.r_pill).border(
+                el().size(14.0, 14.0).radius(ctx.t.r_round).border(
                     1.4,
                     if enabled {
                         ctx.t.muted.alpha(0.72)
@@ -1298,7 +1298,7 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                 .py(8.0)
                 .gap(8.0)
                 .items_center()
-                .radius(8.0)
+                .radius(ctx.t.r_control)
                 .fill(fill)
                 .border(1.0, border)
                 .child(radio)
@@ -1719,7 +1719,7 @@ fn render_status(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
     let mut status_dot = el()
         .key(ctx.key(comp_id, "status-dot"))
         .size(8.0, 8.0)
-        .radius(ctx.t.r_pill)
+        .radius(ctx.t.r_round)
         .fill(dot_color);
     if is_running {
         status_dot = status_dot.outline(3.0, 0.0, ctx.t.brand_soft);
@@ -2007,7 +2007,7 @@ fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> E
 
     el().size(16.0, 16.0)
         .center()
-        .radius(4.0)
+        .radius(t.r_row)
         .fill(fill)
         .border(1.0, border)
         .child(if checked {

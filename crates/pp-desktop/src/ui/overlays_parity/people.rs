@@ -486,7 +486,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                 col()
                     .key("invite-qr-card")
                     .padding(10.0)
-                    .radius(10.0)
+                    .radius(t.r_card)
                     .fill(Color::srgb_u8(255, 255, 255))
                     .border(1.0, t.hair_strong)
                     .center()
@@ -967,7 +967,7 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                 ))
                 .child(
                     el().size(9.0, 9.0)
-                        .radius(t.r_pill)
+                        .radius(t.r_round)
                         .fill(if person.online { t.ok } else { t.faint })
                         .border(1.5, t.card)
                         .absolute(23.0, 23.0),

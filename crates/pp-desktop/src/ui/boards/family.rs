@@ -802,11 +802,7 @@ fn render_filter_select(
             .radius(t.r_card)
             .fill(t.panel)
             .border(1.0, t.hair_strong)
-            .shadow(
-                8.0,
-                24.0,
-                Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-            );
+            .box_shadow(t.overlay_shadow(3.0));
         // X-204: match the T-74 overlay rule on the Session Index filter menu's own modal root.
         if fallback_to_composer {
             menu = menu.focus_return(super::super::COMPOSER_FOCUS);
@@ -962,11 +958,7 @@ fn render_sort_select(
             .radius(t.r_card)
             .fill(t.panel)
             .border(1.0, t.hair_strong)
-            .shadow(
-                8.0,
-                24.0,
-                Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-            );
+            .box_shadow(t.overlay_shadow(3.0));
         // X-204: match the T-74 overlay rule on the Session Index sort menu's own modal root.
         if fallback_to_composer {
             menu = menu.focus_return(super::super::COMPOSER_FOCUS);
@@ -1051,19 +1043,19 @@ fn render_index_row(
     let is_pinned = s.app.pinned_sessions.contains(&cid);
     let folder_color = color_u32(folder_color_hex(&sess.cwd));
     let dot_el = if sess.approval.is_some() || sess.waiting {
-        el().size(8.0, 8.0).radius(t.r_pill).fill(t.warn)
+        el().size(8.0, 8.0).radius(t.r_round).fill(t.warn)
     } else if priority.need_of(sess).is_some() {
-        el().size(8.0, 8.0).radius(t.r_pill).fill(t.err)
+        el().size(8.0, 8.0).radius(t.r_round).fill(t.err)
     } else if at_work(sess) {
-        el().size(8.0, 8.0).radius(t.r_pill).fill(t.brand)
+        el().size(8.0, 8.0).radius(t.r_round).fill(t.brand)
     } else if sess.is_archived() {
         el().size(8.0, 8.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(Color::TRANSPARENT)
             .border(1.5, t.faint)
     } else {
         el().size(8.0, 8.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(Color::TRANSPARENT)
             .border(1.5, folder_color.alpha(0.75))
     }

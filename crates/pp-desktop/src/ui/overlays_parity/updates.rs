@@ -1037,7 +1037,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                         .child(
                             el().mt(6.0)
                                 .size(4.5, 4.5)
-                                .radius(t.r_pill)
+                                .radius(t.r_round)
                                 .fill(t.err),
                         )
                         .child(
@@ -1076,7 +1076,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                         .child(
                             el().mt(6.0)
                                 .size(4.5, 4.5)
-                                .radius(t.r_pill)
+                                .radius(t.r_round)
                                 .fill(t.warn),
                         )
                         .child(

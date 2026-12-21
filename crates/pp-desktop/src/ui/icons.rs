@@ -152,6 +152,7 @@ lucide!(STAR, "star", "M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8
 lucide!(ARCHIVE, "archive", "M3 4h18v4H3zM5 8v12h14V8M10 12h4");
 lucide!(TRASH, "trash", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6");
 lucide!(RELOAD, "reload", "M20 12a8 8 0 11-2.3-5.7M20 4v5h-5");
+lucide!(ROTATE_CCW, "rotate-ccw", "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5");
 lucide!(EDIT, "edit", "M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z");
 lucide!(EYE, "eye", "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z");
 lucide!(COMPACT, "compact", "M4 3h16M4 21h16M12 6v5M9 8l3 3 3-3M12 18v-5M9 16l3-3 3 3");

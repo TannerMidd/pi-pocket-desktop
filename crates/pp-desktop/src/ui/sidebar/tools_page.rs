@@ -32,34 +32,50 @@ pub(crate) fn render_sidebar_section_label(label: &str, top_pad: bool, t: &Pocke
         )
 }
 
-pub(crate) fn render_tool_row(
+pub(crate) fn sidebar_action_row(
     key: &'static str,
     icon: &'static Icon,
     title: &str,
-    subtitle: &str,
-    trailing: ToolTrailing,
+    subtitle: Option<&str>,
+    is_active: bool,
     t: &PocketTokens,
-    on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let toggle_state = match trailing {
-        ToolTrailing::Toggle { active, .. } => Some(active),
-        _ => None,
-    };
-    let is_active = toggle_state == Some(true);
     let icon_color = if is_active { t.brand } else { t.muted };
-    let shortcut = match &trailing {
-        ToolTrailing::Keycap(chord) => Some(chord.clone()),
-        _ => None,
+    let title = text(title)
+        .font(TextStyle::new(12.5, 540.0).lh(16.0))
+        .color(t.text)
+        .truncate()
+        .shrink()
+        .min_w(0.0);
+    let label = if let Some(subtitle) = subtitle {
+        col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(1.5)
+            .child(title)
+            .child(
+                text(subtitle)
+                    .font(TextStyle::new(11.0, 420.0).lh(14.5))
+                    .color(t.muted)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0)
+                    .a11y_hidden(),
+            )
+    } else {
+        title.grow(1.0)
     };
 
-    let mut r = row()
+    row()
         .key(key)
         .w_full()
+        .min_h(46.0) // Keep the original two-line hit target.
         .px(10.0)
         .py(7.0)
         .gap(10.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_row)
         .fill(if is_active {
             t.card
         } else {
@@ -74,30 +90,29 @@ pub(crate) fn render_tool_row(
                 .center()
                 .child(icons::svg(icon, 15.0, icon_color).a11y_hidden()),
         )
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(1.5)
-                .child(
-                    text(title)
-                        .font(TextStyle::new(12.5, 540.0).lh(16.0))
-                        .color(t.text)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                )
-                .child(
-                    text(subtitle)
-                        .font(TextStyle::new(11.0, 420.0).lh(14.5))
-                        .color(t.muted)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0)
-                        .a11y_hidden(),
-                ),
-        );
+        .child(label)
+}
+
+pub(crate) fn render_tool_row(
+    key: &'static str,
+    icon: &'static Icon,
+    title: &str,
+    description: &str,
+    trailing: ToolTrailing,
+    t: &PocketTokens,
+    on_click: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let toggle_state = match trailing {
+        ToolTrailing::Toggle { active, .. } => Some(active),
+        _ => None,
+    };
+    let is_active = toggle_state == Some(true);
+    let shortcut = match &trailing {
+        ToolTrailing::Keycap(chord) => Some(chord.clone()),
+        _ => None,
+    };
+
+    let mut r = sidebar_action_row(key, icon, title, None, is_active, t);
 
     match trailing {
         ToolTrailing::None => {}
@@ -119,7 +134,7 @@ pub(crate) fn render_tool_row(
             r = r.child(
                 el().px(6.0)
                     .py(2.0)
-                    .radius(5.0)
+                    .radius(t.r_pill)
                     .fill(t.well)
                     .border(1.0, t.hair)
                     .a11y_hidden()
@@ -144,7 +159,7 @@ pub(crate) fn render_tool_row(
                         .radius(t.r_pill)
                         .fill(t.brand_soft)
                         .a11y_hidden()
-                        .child(el().size(5.5, 5.5).radius(t.r_pill).fill(t.brand))
+                        .child(el().size(5.5, 5.5).radius(t.r_round).fill(t.brand))
                         .child(
                             text(active_label)
                                 .font(TextStyle::new(10.5, 560.0).lh(13.0))
@@ -173,7 +188,7 @@ pub(crate) fn render_tool_row(
     // sheet they open returns focus to the row on close.
     let mut btn = headless::Button::new(r)
         .label(title)
-        .description(subtitle)
+        .description(description)
         .press_on_return(true)
         .on_press(on_click);
     if let Some(pressed) = toggle_state {
@@ -477,7 +492,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
                 .py(4.0)
                 .gap(9.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r_row)
                 .child(icons::svg(icon, 14.0, t.muted).a11y_hidden())
                 .child(
                     text(label)
@@ -606,12 +621,94 @@ mod t135_tests {
             .and_then(|kids| kids.iter().find_map(|c| find_a11y_node(c, key)))
     }
 
+    #[test]
+    fn tools_on_home_and_chat_show_titles_and_trailing_controls_without_descriptions() {
+        for home in [true, false] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            if home {
+                st.app.active_session = None;
+            }
+            st.app.sidebar_folded = false;
+            st.app.rail_dest = RailDestination::Tools;
+            st.app.show_session_tabs = true;
+            let mut rt = Runtime::new(
+                st,
+                crate::ui::render_root,
+                (1280.0, 800.0),
+                Env::new(true, 1.0),
+            );
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.25);
+            }
+            let all = rt.elements();
+            let a11y: Value = serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
+            let page = all
+                .iter()
+                .position(|e| !e.exiting && e.key.as_deref() == Some("sidebar-tools-page"))
+                .unwrap();
+            let mut rows = std::collections::HashMap::new();
+            for (i, row) in all.iter().enumerate() {
+                let Some(key) = row.key.as_deref().filter(|key| key.starts_with("tool-")) else {
+                    continue;
+                };
+                if row.exiting || !is_descendant_of(&all, i, page) {
+                    continue;
+                }
+                assert!(row.focusable && row.target[3] >= 46.0, "{key}");
+                assert_eq!(row.radius, 2.0, "{key}");
+                let node = find_a11y_node(&a11y, key).unwrap();
+                let desc = node["description"].as_str().unwrap();
+                let texts: Vec<_> = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, e)| !e.exiting && is_descendant_of(&all, *j, i))
+                    .filter_map(|(_, e)| e.text.as_deref())
+                    .collect();
+                assert_eq!(
+                    texts.first().copied(),
+                    row.accessible_name.as_deref(),
+                    "{key}"
+                );
+                assert!(!texts.contains(&desc), "{key}: {texts:?}");
+                rows.insert(key, texts);
+            }
+            assert_eq!(rows["tool-settings"], ["Settings & Auto-Compact"]);
+            assert_eq!(rows["tool-shortcuts"], ["Keyboard Shortcuts", "?"]);
+            assert_eq!(rows["tool-tabs"], ["Session Tabs", "On"]);
+            assert_eq!(rows["tool-providers"].len(), 2);
+            assert_eq!(rows["tool-thinking"].len(), 2);
+        }
+    }
+
+    #[test]
+    fn account_keeps_the_switch_server_subtitle() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_folded = false;
+        st.app.rail_dest = RailDestination::Account;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        assert!(rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.path.contains("account-connect-server")
+                && e.text.as_deref() == Some("Choose local or remote Pi Pocket server")
+        }));
+    }
+
     #[inline(never)]
-    fn rendered_tools_appearance_subtitle(
+    fn rendered_tools_appearance_description(
         look: Result<ThemeLook, &str>,
         theme_id: &str,
         desktop: Option<DesktopTheme>,
-    ) -> (String, String) {
+    ) -> String {
         let mut st = DesktopState::new_with_demo(None, None, true);
         st.apply_scene("chat");
         st.app.sidebar_folded = false;
@@ -635,27 +732,25 @@ mod t135_tests {
             .iter()
             .position(|e| !e.exiting && e.key.as_deref() == Some("tool-appearance"))
             .expect("tool-appearance row rendered");
-        let subtitle = all
+        let visible = all
             .iter()
             .enumerate()
             .filter(|(idx, e)| !e.exiting && is_descendant_of(&all, *idx, row_idx))
-            .filter_map(|(_, e)| e.text.clone())
-            .find(|txt| txt != "Appearance & Themes")
-            .expect("tool-appearance subtitle text present");
+            .filter_map(|(_, e)| e.text.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(visible, ["Appearance & Themes"]);
 
         let a11y: Value = serde_json::from_str(&rt.accessibility_json().to_string())
             .expect("valid accessibility json");
-        let a11y_desc = find_a11y_node(&a11y, "tool-appearance")
+        find_a11y_node(&a11y, "tool-appearance")
             .and_then(|n| n.get("description"))
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-
-        (subtitle, a11y_desc)
+            .expect("appearance description")
+            .to_string()
     }
 
     #[test]
-    fn t135_x295_tools_appearance_subtitle_names_active_theme() {
+    fn t135_x295_tools_appearance_description_names_active_theme() {
         struct Case {
             look: Result<ThemeLook, &'static str>,
             theme_id: &'static str,
@@ -710,15 +805,10 @@ mod t135_tests {
         ];
 
         for case in &cases {
-            let (subtitle, a11y_desc) = rendered_tools_appearance_subtitle(
+            let a11y_desc = rendered_tools_appearance_description(
                 case.look,
                 case.theme_id,
                 case.desktop.clone(),
-            );
-            assert_eq!(
-                subtitle, case.expected,
-                "X-295 ({}): Tools Appearance subtitle must name active look and palette",
-                case.label
             );
             assert_eq!(
                 a11y_desc, case.expected,

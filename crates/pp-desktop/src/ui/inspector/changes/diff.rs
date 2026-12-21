@@ -174,7 +174,7 @@ fn render_diff_file_header(st: &DesktopState, file_idx: usize, collapsed: bool) 
         .key("toggle")
         .size(24.0, 24.0)
         .center()
-        .radius(6.0)
+        .radius(tok.r_control)
         .hover_fill(k.c.hover)
         .child(icons::svg(toggle_icon, 13.0, tok.muted).a11y_hidden());
     let toggle = sheet_button(toggle_body, toggle_label, false, &k, move |st| {
@@ -288,7 +288,7 @@ fn render_diff_file_header(st: &DesktopState, file_idx: usize, collapsed: bool) 
             let check_box = row()
                 .size(13.0, 13.0)
                 .center()
-                .radius(3.0)
+                .radius(tok.r_row)
                 .fill(if viewed { tok.ok } else { Color::TRANSPARENT })
                 .border(1.0, if viewed { tok.ok } else { tok.hair_strong })
                 .child(if viewed {
@@ -367,7 +367,7 @@ fn render_diff_gap_row(st: &DesktopState, file_idx: usize, gap: usize) -> Option
             .key(key)
             .size(24.0, 24.0)
             .center()
-            .radius(6.0)
+            .radius(tok.r_control)
             .hover_fill(k.c.hover)
             .child(icon(glyph, 16.0).color(tok.muted).a11y_hidden());
         sheet_button(body, label, false, &k, move |st: &mut DesktopState| {
@@ -442,7 +442,7 @@ fn render_diff_gap_row(st: &DesktopState, file_idx: usize, gap: usize) -> Option
                 .min_w(24.0)
                 .min_h(24.0)
                 .items_center()
-                .radius(6.0)
+                .radius(tok.r_control)
                 .hover_fill(k.c.hover)
                 .child(count);
             sheet_button(

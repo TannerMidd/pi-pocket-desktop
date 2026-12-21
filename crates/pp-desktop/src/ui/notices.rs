@@ -217,7 +217,7 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
     } else {
         el().key("notice-lead").pt(5.0).child(
             el().size(8.0, 8.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(accent)
                 .border(2.0, accent.alpha(0.22)),
         )
@@ -535,11 +535,7 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         .radius(t.r_card)
         .fill(t.panel)
         .border(1.0, border)
-        .shadow(
-            8.0,
-            24.0,
-            Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-        )
+        .box_shadow(t.overlay_shadow(3.0))
         .hit()
         .on_hover_change(move |st: &mut DesktopState, inside: bool, tx: &mut Tx| {
             if notice_id != 0 {

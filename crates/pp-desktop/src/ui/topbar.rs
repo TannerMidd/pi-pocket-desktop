@@ -58,14 +58,14 @@ fn tab_status_dot(
     t: &PocketTokens,
 ) -> El {
     match mark {
-        SessionMark::Waiting => el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn),
+        SessionMark::Waiting => el().size(7.0, 7.0).radius(t.r_round).fill(t.warn),
         SessionMark::Limited => el()
             .size(7.5, 7.5)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(Color::TRANSPARENT)
             .border(1.4, t.warn)
             .center()
-            .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
+            .child(el().size(2.5, 2.5).radius(t.r_round).fill(t.warn)),
         // OWN-1c: the web's working square (`web/style.css:8823-8859`), not a dot that reads as
         // "not read".
         SessionMark::Working => working_mark(
@@ -75,16 +75,16 @@ fn tab_status_dot(
             &format!("tab-working-{sess_id}"),
             t,
         ),
-        SessionMark::Failed => el().size(7.0, 7.0).radius(t.r_pill).fill(t.err),
+        SessionMark::Failed => el().size(7.0, 7.0).radius(t.r_round).fill(t.err),
         SessionMark::FailedSeen => el()
             .size(7.0, 7.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(Color::TRANSPARENT)
             .border(1.4, t.err.alpha(0.65)),
-        SessionMark::Fresh => el().size(7.0, 7.0).radius(t.r_pill).fill(folder_color),
+        SessionMark::Fresh => el().size(7.0, 7.0).radius(t.r_round).fill(folder_color),
         SessionMark::Seen => el()
             .size(7.0, 7.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(Color::TRANSPARENT)
             .border(1.5, folder_color.alpha(0.65)),
     }
@@ -200,7 +200,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                     .h(16.0)
                     .px(4.0)
                     .center()
-                    .radius(4.0)
+                    .radius(t.r_pill)
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.5))
                     .a11y_hidden()
@@ -371,7 +371,7 @@ impl IconButton {
             .px(if has_extra { 7.0 } else { 0.0 })
             .gap(4.5)
             .center()
-            .radius(7.0)
+            .radius(t.r_control)
             .fill(fill)
             .border(1.0, border)
             .hover_fill(hover)
@@ -381,7 +381,7 @@ impl IconButton {
         if let Some(dot_color) = self.dot {
             btn = btn.child(
                 el().size(6.0, 6.0)
-                    .radius(t.r_pill)
+                    .radius(t.r_round)
                     .fill(dot_color)
                     .a11y_hidden(),
             );
@@ -455,18 +455,18 @@ fn room_status_dot(
     match room_status_mark(s, room) {
         SessionMark::Waiting => el()
             .size(14.0, 14.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(t.warn_soft)
             .border(1.0, t.warn.alpha(0.55))
             .center()
-            .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.warn)),
+            .child(el().size(6.0, 6.0).radius(t.r_round).fill(t.warn)),
         SessionMark::Limited => el().size(14.0, 14.0).center().child(
             el().size(8.0, 8.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(Color::TRANSPARENT)
                 .border(1.4, t.warn)
                 .center()
-                .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
+                .child(el().size(2.5, 2.5).radius(t.r_round).fill(t.warn)),
         ),
         // OWN-1c: the web's working square (`web/style.css:8823-8859`), in the folder's colour, as the web
         // `.state-mark.working` (`currentColor`, X-125).
@@ -479,24 +479,24 @@ fn room_status_dot(
         )),
         SessionMark::Failed => el()
             .size(14.0, 14.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(t.err_soft)
             .border(1.0, t.err.alpha(0.55))
             .center()
-            .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.err)),
+            .child(el().size(6.0, 6.0).radius(t.r_round).fill(t.err)),
         SessionMark::FailedSeen => el().size(14.0, 14.0).center().child(
             el().size(7.5, 7.5)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(Color::TRANSPARENT)
                 .border(1.4, t.err.alpha(0.65)),
         ),
         SessionMark::Fresh => el()
             .size(14.0, 14.0)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(folder_color)),
+            .child(el().size(7.0, 7.0).radius(t.r_round).fill(folder_color)),
         SessionMark::Seen => el()
             .size(8.0, 8.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(Color::TRANSPARENT)
             .border(1.5, t.muted.alpha(0.65)),
     }
@@ -775,11 +775,7 @@ fn render_more_menu(
         .radius(t.r_card)
         .fill(t.panel)
         .border(1.0, t.hair_strong)
-        .shadow(
-            8.0,
-            24.0,
-            Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-        );
+        .box_shadow(t.overlay_shadow(3.0));
     // X-203: match the T-74 overlay rule on the More menu's own modal root: when nothing had
     // focus before it opened, return focus to the composer; with an opener, Rune's modal layer
     // gives focus back to it.
@@ -1785,7 +1781,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             .px(8.0)
             .gap(5.0)
             .center()
-            .radius(7.0)
+            .radius(t.r_control)
             .fill(Color::TRANSPARENT)
             .hover_fill(t.card_raised)
             .help("Session & App Menu (Settings, Extensions, Memory, Schedules, Providers)")
@@ -1807,7 +1803,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .key(format!("topbar-pip-close-{room_id}"))
                 .size(28.0, 28.0)
                 .center()
-                .radius(7.0)
+                .radius(t.r_control)
                 .fill(Color::TRANSPARENT)
                 .hover_fill(t.card_raised)
                 .help("Close PiP")
@@ -1861,7 +1857,7 @@ fn render_changes_pill(
         .px(9.0)
         .gap(5.5)
         .items_center()
-        .radius(7.0)
+        .radius(t.r_control)
         .fill(if active { t.brand_soft } else { t.card })
         .border(1.0, if active { t.brand.alpha(0.38) } else { t.hair })
         .hover_fill(if active {
@@ -1941,7 +1937,7 @@ fn render_subagents_pill(
         .px(8.0)
         .gap(5.0)
         .items_center()
-        .radius(7.0)
+        .radius(t.r_control)
         .fill(if bar_open {
             t.brand_soft
         } else if waiting > 0 {
@@ -2066,7 +2062,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
         if lead_unread {
             lead_btn = lead_btn.child(
                 el().size(6.0, 6.0)
-                    .radius(t.r_pill)
+                    .radius(t.r_round)
                     .fill(t.brand)
                     .a11y_hidden(),
             );

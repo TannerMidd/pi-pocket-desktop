@@ -823,10 +823,10 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
             .h(280.0)
             .shrink()
             .min_h(0.0)
-            .radius(10.0)
+            .radius(t.r_card)
             .fill(t.well)
             .border(1.0, t.hair_strong)
-            .clip_rounded(10.0)
+            .clip_rounded(t.r_card)
             .scroll(ScrollSpec { stick_bottom: true })
             .on_scroll_tail_gap_if(AT_END_PX, |st: &mut DesktopState, away| {
                 let next_follow = !away;
@@ -862,7 +862,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
             .min_h(0.0)
             .center()
             .padding(12.0)
-            .radius(10.0)
+            .radius(t.r_card)
             .fill(t.well)
             .border(1.0, t.hair_strong)
             .child(text(empty_msg).font(k.ty.small).color(empty_color).flow())
@@ -886,7 +886,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
                 .min_w(0.0)
                 .px(8.0)
                 .py(4.0)
-                .radius(6.0)
+                .radius(t.r_row)
                 .fill(t.card)
                 .border(1.0, t.hair)
                 .child(
@@ -909,7 +909,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
                 .min_w(0.0)
                 .px(8.0)
                 .py(4.0)
-                .radius(6.0)
+                .radius(t.r_row)
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.35))
                 .child(text(err.clone()).font(k.ty.small).color(t.err).flow()),
@@ -1030,7 +1030,7 @@ fn render_job_status_section(
                 .min_w(0.0)
                 .px(8.0)
                 .py(6.0)
-                .radius(6.0)
+                .radius(t.r_row)
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.35))
                 .child(text(err.clone()).font(k.ty.small).color(t.err).flow()),

@@ -924,7 +924,7 @@ fn render_author_header(
         .key(format!("{pane_key}-user-{id}-avatar"))
         .size(20.0, 20.0)
         .center()
-        .radius(t.r_pill)
+        .radius(t.r_round)
         .fill(color.alpha(0.20))
         .child(
             text(author_initials(author))

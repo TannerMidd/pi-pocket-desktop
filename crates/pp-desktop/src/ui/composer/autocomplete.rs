@@ -6,7 +6,7 @@ use pp_state::{
     AppAction, AppState, RoomState, SendMode, filter_slash_commands,
 };
 use rune::{
-    Align, Color, Cursor, El, Key, KeyEvent, ScrollSpec, Shadow, Side, TextEdit, Tx, col, row, text,
+    Align, Color, Cursor, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, row, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Kit,
@@ -820,15 +820,6 @@ pub(super) fn render_autocomplete_popup(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let shadow = Shadow {
-        x: 0.0,
-        y: -4.0,
-        blur: 16.0,
-        spread: 0.0,
-        color: Color::BLACK.alpha(if t.is_light { 0.08 } else { 0.32 }),
-        inset: false,
-    };
-
     let scroll_key = ac.scroll_key();
 
     let (title, list_el) = match ac {
@@ -985,7 +976,7 @@ pub(super) fn render_autocomplete_popup(
             .radius(t.r_card)
             .fill(t.card_raised)
             .border(1.0, t.hair_strong)
-            .box_shadow(shadow)
+            .box_shadow(t.overlay_shadow(-3.0))
             .child(
                 row()
                     .w_full()

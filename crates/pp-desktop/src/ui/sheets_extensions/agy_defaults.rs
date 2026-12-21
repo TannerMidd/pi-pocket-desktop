@@ -144,14 +144,14 @@ fn agy_switch(
         .px(2.0)
         .items_center()
         .justify_start()
-        .radius(t.r_pill)
+        .radius(t.r_round)
         .fill(if on { t.brand_fill } else { t.card })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
         .a11y_hidden()
         .child(if on { el().grow(1.0) } else { el() })
         .child(
             el().size(12.0, 12.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
     let visual = row()

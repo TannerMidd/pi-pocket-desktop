@@ -274,10 +274,10 @@ fn state_icon_for_derived(state: &str, size: f32, t: &PocketTokens) -> El {
             .center()
             .child(
                 el().size((size * 0.92).max(12.0), (size * 0.92).max(12.0))
-                    .radius(t.r_pill)
+                    .radius(t.r_round)
                     .fill(t.brand_soft)
                     .center()
-                    .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand)),
+                    .child(el().size(7.0, 7.0).radius(t.r_round).fill(t.brand)),
             ),
         "queued" | "pending" => icons::svg(&icons::CLOCK, (size - 0.5).max(11.0), t.muted),
         "failed" | "error" => icons::svg(&icons::CLOSE, size, t.err),
@@ -296,7 +296,7 @@ fn row_open_icon_shortcut(
         .key(key)
         .size(24.0, 24.0)
         .center()
-        .radius(5.0)
+        .radius(t.r_control)
         .hover_fill(t.well)
         .help(tooltip)
         .cursor(Cursor::Pointer)
@@ -357,7 +357,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
             .min_h(24.0)
             .gap(6.0)
             .items_start()
-            .radius(4.0)
+            .radius(t.r_row)
             .child(
                 el().size(16.0, 16.0)
                     .mt(1.0)
@@ -500,7 +500,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
             .min_h(24.0)
             .gap(6.0)
             .items_start()
-            .radius(4.0)
+            .radius(t.r_row)
             .child(
                 el().size(16.0, 16.0)
                     .mt(1.0)
@@ -671,7 +671,7 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
             .min_h(24.0)
             .gap(6.0)
             .items_start()
-            .radius(4.0)
+            .radius(t.r_row)
             .child(
                 el().size(16.0, 16.0)
                     .mt(1.0)

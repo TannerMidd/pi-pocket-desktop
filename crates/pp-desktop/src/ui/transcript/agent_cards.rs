@@ -1683,7 +1683,7 @@ pub(crate) fn render_agent_cards(
                 .min_w(24.0)
                 .px(6.0)
                 .center()
-                .radius(6.0)
+                .radius(t.r_control)
                 .hover_fill(t.card_raised)
                 .child(icons::svg(&icons::MORE, 13.0, t.muted).a11y_hidden()),
             "Message actions",

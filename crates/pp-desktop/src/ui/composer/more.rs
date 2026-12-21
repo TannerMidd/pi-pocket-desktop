@@ -147,7 +147,7 @@ pub(super) fn render_more_control(
         .hit()
         .center()
         .size(btn_size, btn_size)
-        .radius(8.0)
+        .radius(t.r_control)
         .motion(crate::ui::motion::control())
         .fill(if open {
             t.card_raised
@@ -175,7 +175,7 @@ pub(super) fn render_more_control(
         trigger_body = trigger_body.child(
             el().key("composer-more-dot")
                 .size(5.0, 5.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(t.brand)
                 .a11y_hidden(),
         );
@@ -208,11 +208,7 @@ pub(super) fn render_more_control(
             .radius(t.r_card)
             .fill(t.panel)
             .border(1.0, t.hair_strong)
-            .shadow(
-                8.0,
-                24.0,
-                Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-            );
+            .box_shadow(t.overlay_shadow(3.0));
 
         for entry in entries {
             let item_label = more_item_label(&entry);

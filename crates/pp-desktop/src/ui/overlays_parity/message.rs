@@ -1021,7 +1021,7 @@ pub(super) fn push_message_actions(
             .py(12.0)
             .gap(10.0)
             .items_center()
-            .radius(8.0)
+            .radius(t.r_row)
             .hover_fill(t.card_raised)
             .cursor(Cursor::Pointer)
             .hit()

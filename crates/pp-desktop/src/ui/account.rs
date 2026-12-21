@@ -15,7 +15,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
-use crate::ui::sidebar::{ToolTrailing, render_sidebar_section_label, render_tool_row};
+use crate::ui::sidebar::{render_sidebar_section_label, sidebar_action_row};
 use crate::worker::BackendCommand;
 use crate::worker::cmd_account::normalize_account_name;
 
@@ -803,7 +803,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                         .items_center()
                         .radius(t.r_pill)
                         .fill(conn_bg)
-                        .child(el().size(6.0, 6.0).radius(t.r_pill).fill(conn_color))
+                        .child(el().size(6.0, 6.0).radius(t.r_round).fill(conn_color))
                         .child(
                             text(s.app.connection.label())
                                 .font(k.ty.small_medium)
@@ -886,7 +886,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
             .py(7.0)
             .gap(10.0)
             .items_center()
-            .radius(8.0)
+            .radius(t.r_row)
             .fill(Color::TRANSPARENT)
             .hover_fill(k.c.hover)
             .child(
@@ -920,18 +920,25 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
         |st: &mut DesktopState| st.sign_out(),
     );
 
+    let title = "Connect / Switch Server";
+    let subtitle = "Choose local or remote Pi Pocket server";
+    let connect = headless::Button::new(sidebar_action_row(
+        "account-connect-server",
+        &icons::GLOBE,
+        title,
+        Some(subtitle),
+        false,
+        t,
+    ))
+    .label(title)
+    .description(subtitle)
+    .press_on_return(true)
+    .on_press(|st: &mut DesktopState| st.run_named_action("connect"))
+    .build();
     body_inner = body_inner
         .child(el().w_full().h(1.0).fill(t.hair))
         .child(render_sidebar_section_label("ACTIONS", true, t))
-        .child(render_tool_row(
-            "account-connect-server",
-            &icons::GLOBE,
-            "Connect / Switch Server",
-            "Choose local or remote Pi Pocket server",
-            ToolTrailing::None,
-            t,
-            |st: &mut DesktopState| st.run_named_action("connect"),
-        ))
+        .child(connect)
         .child(sign_out_row);
 
     if can_restart_server(s) {
@@ -943,7 +950,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                 .py(7.0)
                 .gap(10.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r_row)
                 .fill(Color::TRANSPARENT)
                 .hover_fill(t.err_soft)
                 .child(

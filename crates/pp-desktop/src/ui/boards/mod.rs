@@ -95,10 +95,10 @@ pub(super) fn work_state_icon(state: WorkState, size: f32, t: &PocketTokens) -> 
             .center()
             .child(
                 el().size((size * 0.92).max(12.0), (size * 0.92).max(12.0))
-                    .radius(t.r_pill)
+                    .radius(t.r_round)
                     .fill(t.brand_soft)
                     .center()
-                    .child(el().size(7.5, 7.5).radius(t.r_pill).fill(t.brand)),
+                    .child(el().size(7.5, 7.5).radius(t.r_round).fill(t.brand)),
             ),
         WorkState::Queued => icons::svg(&icons::CLOCK, (size - 0.5).max(11.0), t.muted),
         WorkState::Failed => icons::svg(&icons::CLOSE, size, t.err),
@@ -425,7 +425,7 @@ pub(super) fn model_badge(name: String, other: bool, t: &PocketTokens) -> El {
         .py(1.5)
         .gap(3.5)
         .items_center()
-        .radius(5.0)
+        .radius(t.r_pill)
         .fill(t.well)
         .border(1.0, t.hair)
         .fluid()

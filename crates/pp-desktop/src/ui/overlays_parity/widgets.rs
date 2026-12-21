@@ -233,7 +233,7 @@ pub(super) fn kbd_hint(key_label: &str, desc: &str, k: &Kit, t: &PocketTokens) -
         .child(
             el().px(5.0)
                 .py(1.5)
-                .radius(4.0)
+                .radius(t.r_pill)
                 .fill(t.well)
                 .border(1.0, t.hair)
                 .child(
@@ -267,7 +267,7 @@ pub(super) fn sheet_action_row(
         .py(10.0)
         .gap(12.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_row)
         .hover_fill(hover)
         .press_fill(k.c.pressed)
         .motion(motion::control())

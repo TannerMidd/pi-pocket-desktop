@@ -969,14 +969,14 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
                 .px(3.0)
                 .items_center()
                 .justify_start()
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if on_state { t.brand_fill } else { t.card })
                 .border(1.0, if on_state { t.brand_fill } else { t.hair_strong })
                 .a11y_hidden()
                 .child(if on_state { el().grow(1.0) } else { el() })
                 .child(
                     el().size(12.0, 12.0)
-                        .radius(t.r_pill)
+                        .radius(t.r_round)
                         .fill(if on_state { t.brand_fill_ink } else { t.muted }),
                 );
             let state_pill = el()

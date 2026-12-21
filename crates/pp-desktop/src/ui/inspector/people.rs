@@ -123,7 +123,7 @@ fn render_presence_strip(room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
                     .fill(t.card)
                     .border(1.0, t.hair)
                     .fluid()
-                    .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok))
+                    .child(el().size(7.0, 7.0).radius(t.r_round).fill(t.ok))
                     .child(text(viewer).font(k.ty.small_medium).color(t.text).truncate()),
             );
         }
@@ -185,7 +185,7 @@ fn presence_pill(p: &PresencePerson, k: &Kit, t: &PocketTokens) -> El {
         .fill(t.card)
         .border(1.0, t.hair)
         .fluid()
-        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot_color))
+        .child(el().size(7.0, 7.0).radius(t.r_round).fill(dot_color))
         .child(
             text(&p.name)
                 .font(k.ty.small_medium)

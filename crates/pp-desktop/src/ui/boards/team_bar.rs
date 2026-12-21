@@ -807,7 +807,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     &t,
                 )
             } else {
-                el().size(7.0, 7.0).radius(t.r_pill).fill(dot_col)
+                el().size(7.0, 7.0).radius(t.r_round).fill(dot_col)
             });
         }
         if active_items.len() > 6 {
@@ -991,10 +991,10 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     let mut card = col()
         .key(format!("team-bar-{conv_id}"))
         .w_full()
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, border_color)
-        .clip_rounded(10.0);
+        .clip_rounded(t.r_card);
 
     match s.app.column_width {
         ColumnWidth::Comfortable => card = card.max_w(860.0),
@@ -1840,7 +1840,7 @@ fn render_team_item_row(
                 .size(14.0, 14.0)
                 .mt(1.0)
                 .center()
-                .radius(3.5)
+                .radius(t.r_row)
                 .fill(if checked { t.brand_fill } else { t.card })
                 .border(1.0, if checked { t.brand_fill } else { t.hair_strong });
             if checked {

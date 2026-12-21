@@ -112,11 +112,7 @@ pub fn render_inspector(s: &DesktopState, k: &Kit, frame: InspectorFrame) -> El 
     let window = if frame.overlay {
         window
             .border_sides([0.0, 0.0, 0.0, 1.0], t.window_border)
-            .shadow(
-                0.0,
-                24.0,
-                rune::Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.45 }),
-            )
+            .box_shadow(t.overlay_shadow(0.0))
             .clip_x()
     } else if s.app.tiling {
         window

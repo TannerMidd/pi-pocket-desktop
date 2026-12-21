@@ -245,7 +245,7 @@ fn render_keycap(label: &str, t: &PocketTokens, k: &Kit) -> El {
         .px(6.0)
         .py(2.0)
         .center()
-        .radius(5.0)
+        .radius(t.r_pill)
         .fill(t.well)
         .border(1.0, t.hair)
         .a11y_hidden()
@@ -265,17 +265,17 @@ fn render_status_dot(
     match mark {
         SessionMark::Waiting => el()
             .size(14.0, 14.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(t.warn_soft)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn)),
+            .child(el().size(7.0, 7.0).radius(t.r_round).fill(t.warn)),
         SessionMark::Limited => el().size(14.0, 14.0).center().child(
             el().size(8.0, 8.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(Color::TRANSPARENT)
                 .border(1.4, t.warn)
                 .center()
-                .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
+                .child(el().size(2.5, 2.5).radius(t.r_round).fill(t.warn)),
         ),
         // OWN-1c: Home's "Jump back in" draws the web's working square (`web/home.js:69`,
         // `web/style.css:8823-8859`).
@@ -290,23 +290,23 @@ fn render_status_dot(
         ),
         SessionMark::Failed => el()
             .size(14.0, 14.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(t.err_soft)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.err)),
+            .child(el().size(7.0, 7.0).radius(t.r_round).fill(t.err)),
         SessionMark::FailedSeen => el().size(14.0, 14.0).center().child(
             el().size(7.5, 7.5)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(Color::TRANSPARENT)
                 .border(1.4, t.err.alpha(0.65)),
         ),
         SessionMark::Fresh => el()
             .size(14.0, 14.0)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(folder_color)),
+            .child(el().size(7.0, 7.0).radius(t.r_round).fill(folder_color)),
         SessionMark::Seen => el().size(14.0, 14.0).center().child(
             el().size(7.0, 7.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(Color::TRANSPARENT)
                 .border(1.4, t.faint.alpha(0.75)),
         ),
@@ -451,7 +451,7 @@ fn render_session_row(
         }
 
         if is_unread && status_note.is_none() {
-            meta_row = meta_row.child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.ok));
+            meta_row = meta_row.child(el().size(6.0, 6.0).radius(t.r_round).fill(t.ok));
         }
 
         if !age.is_empty() {
@@ -551,7 +551,7 @@ fn render_session_row(
     }
 
     if is_unread && status_note.is_none() {
-        row_el = row_el.child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.ok));
+        row_el = row_el.child(el().size(6.0, 6.0).radius(t.r_round).fill(t.ok));
     }
 
     if !age.is_empty() {
@@ -589,7 +589,7 @@ fn render_meta_kv(
     let tooltip = format!("{label}: {value}");
     let mut val_row = row().grow(1.0).fluid().gap(6.0).items_center();
     if let Some(c) = dot {
-        val_row = val_row.child(el().size(6.5, 6.5).radius(t.r_pill).fill(c));
+        val_row = val_row.child(el().size(6.5, 6.5).radius(t.r_round).fill(c));
     }
     val_row = val_row.child(
         text(value)
