@@ -648,7 +648,7 @@ impl DesktopState {
             "export-markdown" => {
                 if let Some(id) = self.app.active_session {
                     self.send_command(BackendCommand::ExportMarkdown { id });
-                    self.app.active_modal = Some(ActiveModal::SessionMenu);
+                    self.open_session_menu();
                 } else {
                     self.app
                         .push_notice("info", "Open a session to export as Markdown");
@@ -764,9 +764,7 @@ impl DesktopState {
                 }
             }
             "launcher" => self.open_launcher(""),
-            "session-menu" => {
-                self.app.active_modal = Some(ActiveModal::SessionMenu);
-            }
+            "session-menu" => self.open_session_menu(),
             "home" | "go-home" => {
                 self.close_workspace_board();
                 self.dispatch(AppAction::SwitchSession(None));

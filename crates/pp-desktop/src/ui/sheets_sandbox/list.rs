@@ -1618,6 +1618,7 @@ mod tests {
     fn b333a_p231_menu_entry_point_and_keyboard_a11y() {
         let (mut st, mut rx) = sandbox_state(Some(GondolinStatus::default()));
         st.app.active_modal = Some(ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut st, "sandbox");
         let mut rt = run(st, VIEW);
         while rx.try_recv().is_ok() {}
         let mut clock = 2.0;
