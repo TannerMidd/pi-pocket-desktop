@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{Anim, Color, Cursor, Curve, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Anim, Cursor, Curve, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{AssistantPhase, DesktopState, HoldSource};
@@ -765,7 +765,7 @@ pub fn render_assistant_overlay(s: &DesktopState, k: &Kit) -> Option<El> {
         .h_full()
         .padding(24.0)
         .center()
-        .fill(Color::srgba_u8(0, 0, 0, 143))
+        .fill(k.c.scrim)
         .hit()
         .on_press(|st: &mut DesktopState| st.close_assistant())
         .child(card.hit().on_press(|_: &mut DesktopState| {}));

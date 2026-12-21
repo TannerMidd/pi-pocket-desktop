@@ -117,7 +117,7 @@ pub(super) fn render_send_mode_segment(s: &DesktopState, k: &Kit, t: &PocketToke
         .child(trigger);
 
     if open {
-        let mut menu = col()
+        let menu = col()
             .key("composer-send-mode-menu")
             .anchored("composer-send-mode-segment", Side::Top, Align::End, 6.0)
             .raise()
@@ -128,13 +128,8 @@ pub(super) fn render_send_mode_segment(s: &DesktopState, k: &Kit, t: &PocketToke
             .padding(5.0)
             .gap(2.0)
             .radius(t.r_card)
-            .fill(t.panel)
-            .border(1.0, t.hair_strong)
-            .shadow(
-                8.0,
-                24.0,
-                Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-            );
+            .fill(t.panel);
+        let mut menu = k.ext::<pp_design::DesignTokens>().elevation.pop.apply(menu);
         // X-202: match the T-74 overlay rule on the send-mode menu's own modal root.
         if s.window_ui.mode_menu_fallback.get() {
             menu = menu.focus_return(crate::ui::COMPOSER_FOCUS);

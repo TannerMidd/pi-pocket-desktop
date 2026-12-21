@@ -746,7 +746,7 @@ fn render_more_menu(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let mut menu = col()
+    let menu = col()
         .key(format!("topbar-more-menu-{room_id}"))
         .anchored(anchor, Side::Bottom, Align::End, 6.0)
         .raise()
@@ -772,13 +772,8 @@ fn render_more_menu(
         .padding(5.0)
         .gap(1.0)
         .radius(t.r_card)
-        .fill(t.panel)
-        .border(1.0, t.hair_strong)
-        .shadow(
-            8.0,
-            24.0,
-            Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-        );
+        .fill(t.panel);
+    let mut menu = k.ext::<pp_design::DesignTokens>().elevation.pop.apply(menu);
     // X-203: match the T-74 overlay rule on the More menu's own modal root: when nothing had
     // focus before it opened, return focus to the composer; with an opener, Rune's modal layer
     // gives focus back to it.

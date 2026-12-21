@@ -6,7 +6,7 @@ use pp_state::{
     AppAction, AppState, RoomState, SendMode, filter_slash_commands,
 };
 use rune::{
-    Align, Color, Cursor, El, Key, KeyEvent, ScrollSpec, Shadow, Side, TextEdit, Tx, col, row, text,
+    Align, Color, Cursor, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, row, text,
 };
 use rune_kit::Kit;
 
@@ -818,15 +818,6 @@ pub(super) fn render_autocomplete_popup(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let shadow = Shadow {
-        x: 0.0,
-        y: -4.0,
-        blur: 16.0,
-        spread: 0.0,
-        color: Color::BLACK.alpha(if t.is_light { 0.08 } else { 0.32 }),
-        inset: false,
-    };
-
     let scroll_key = ac.scroll_key();
     let design = k.ext::<pp_design::DesignTokens>();
     let ds = pp_design::Ds::new(k, &design);
@@ -971,40 +962,41 @@ pub(super) fn render_autocomplete_popup(
         .child(list_el)
         .pocket_scroll_bar(k);
 
-    crate::ui::motion::menu(
-        col()
-            .key("composer-autocomplete-popup")
-            .anchored_fit("composer-card", Side::Top, Align::Start, 6.0)
-            .instant_changes()
-            .shrink()
-            .w_full()
-            .min_h(0.0)
-            .padding(6.0)
-            .gap(4.0)
-            .radius(t.r_card)
-            .fill(t.card_raised)
-            .border(1.0, t.hair_strong)
-            .box_shadow(shadow)
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .px(8.0)
-                    .py(2.0)
-                    .gap(8.0)
-                    .child(text(title).font(k.ty.small_medium).color(t.muted).truncate())
-                    .child(
-                        text("↑↓ select · Tab / ↵ insert")
-                            .font(k.ty.small)
-                            .color(t.muted)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .justify_between(),
-            )
-            .child(scrollable_list),
-        5.0,
-    )
+    let menu = col()
+        .key("composer-autocomplete-popup")
+        .anchored_fit("composer-card", Side::Top, Align::Start, 6.0)
+        .instant_changes()
+        .shrink()
+        .w_full()
+        .min_h(0.0)
+        .padding(6.0)
+        .gap(4.0)
+        .radius(t.r_card)
+        .fill(t.card_raised)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .px(8.0)
+                .py(2.0)
+                .gap(8.0)
+                .child(
+                    text(title)
+                        .font(k.ty.small_medium)
+                        .color(t.muted)
+                        .truncate(),
+                )
+                .child(
+                    text("↑↓ select · Tab / ↵ insert")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .justify_between(),
+        )
+        .child(scrollable_list);
+    crate::ui::motion::menu(design.elevation.pop.apply(menu), 5.0)
 }
 
 #[cfg(test)]

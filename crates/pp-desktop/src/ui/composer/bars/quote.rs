@@ -239,7 +239,7 @@ pub(crate) fn render_reply_pill(
     let (rect, side, align) = pill_anchor(rects, view)?;
     let entry_id = pick.entry_id;
     let passage = pick.text.clone();
-    let mut bar = row()
+    let bar = row()
         .key("reply-quote-bar")
         .keeps_text_selection()
         .anchored_rect(rect, side, align, PILL_GAP)
@@ -249,9 +249,8 @@ pub(crate) fn render_reply_pill(
         .gap(2.0)
         .padding(2.0)
         .radius(t.r_control)
-        .fill(t.card_raised)
-        .border(1.0, t.hair_strong)
-        .shadow(4.0, 12.0, rune::Color::BLACK.alpha(if t.is_light { 0.10 } else { 0.35 }));
+        .fill(t.card_raised);
+    let mut bar = k.ext::<pp_design::DesignTokens>().elevation.pop.apply(bar);
     if reply {
         let passage = passage.clone();
         bar = bar.child(pill_button(

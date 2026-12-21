@@ -775,7 +775,7 @@ fn render_filter_select(
         fallback_to_composer,
     } = menu_state
     {
-        let mut menu = col()
+        let menu = col()
             .key("family-filter-menu")
             .anchored("family-filter-select", Side::Bottom, Align::Start, 6.0)
             .raise()
@@ -801,13 +801,8 @@ fn render_filter_select(
             .padding(5.0)
             .gap(2.0)
             .radius(t.r_card)
-            .fill(t.panel)
-            .border(1.0, t.hair_strong)
-            .shadow(
-                8.0,
-                24.0,
-                Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-            );
+            .fill(t.panel);
+        let mut menu = k.ext::<pp_design::DesignTokens>().elevation.pop.apply(menu);
         // X-204: match the T-74 overlay rule on the Session Index filter menu's own modal root.
         if fallback_to_composer {
             menu = menu.focus_return(super::super::COMPOSER_FOCUS);
@@ -935,7 +930,7 @@ fn render_sort_select(
         fallback_to_composer,
     } = menu_state
     {
-        let mut menu = col()
+        let menu = col()
             .key("family-sort-menu")
             .anchored("family-sort-select", Side::Bottom, Align::Start, 6.0)
             .raise()
@@ -961,13 +956,8 @@ fn render_sort_select(
             .padding(5.0)
             .gap(2.0)
             .radius(t.r_card)
-            .fill(t.panel)
-            .border(1.0, t.hair_strong)
-            .shadow(
-                8.0,
-                24.0,
-                Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-            );
+            .fill(t.panel);
+        let mut menu = k.ext::<pp_design::DesignTokens>().elevation.pop.apply(menu);
         // X-204: match the T-74 overlay rule on the Session Index sort menu's own modal root.
         if fallback_to_composer {
             menu = menu.focus_return(super::super::COMPOSER_FOCUS);

@@ -523,7 +523,7 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
 
     top_row = top_row.child(dismiss_btn);
 
-    let mut card = col()
+    let card = col()
         .key(format!("notice-{notice_id}"))
         .min_w(card_min_w)
         .max_w(card_max_w)
@@ -533,13 +533,13 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         .py(9.0)
         .gap(6.0)
         .radius(t.r_card)
-        .fill(t.panel)
+        .fill(t.panel);
+    let mut card = k
+        .ext::<pp_design::DesignTokens>()
+        .elevation
+        .float
+        .apply(card)
         .border(1.0, border)
-        .shadow(
-            8.0,
-            24.0,
-            Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-        )
         .hit()
         .on_hover_change(move |st: &mut DesktopState, inside: bool, tx: &mut Tx| {
             if notice_id != 0 {
