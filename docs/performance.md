@@ -52,21 +52,21 @@ The 4 cases below also had zero committed column and row rebuilds over 300 measu
 | 1,000 | Quick, 200 models | 5.608 | 6.222 | 6.400 | 6.520 |
 | 1,000 | Compare, 200 models | 6.848 | 7.643 | 8.102 | 8.700 |
 
-## Strict gate at `fc47f88`
+## Strict gate at `ba0f1eb`
 
 The unoptimized test build passed all 9 p99 checks. Each stream had 0 committed transcript column and row rebuilds in 300 frames. Quick and Compare used 1,000 turns. All 5 density cases were below their original p99.
 
 | Case | p50 ms | p95 ms | p99 ms | Max ms |
 |---|---:|---:|---:|---:|
-| Session | 4.327 | 4.728 | 4.891 | 4.927 |
-| Files inspector | 5.584 | 6.296 | 6.742 | 6.970 |
-| Appearance | 8.889 | 9.702 | 10.620 | 11.072 |
-| Extensions | 4.927 | 5.402 | 5.554 | 5.562 |
-| Running board | 2.406 | 2.759 | 2.989 | 3.454 |
-| Stream · 10 turns | 3.800 | 4.412 | 4.552 | 5.094 |
-| Stream · 1,000 turns | 4.511 | 5.264 | 5.872 | 6.317 |
-| Quick · 200 models | 5.622 | 6.414 | 6.926 | 7.705 |
-| Compare · 200 models | 6.748 | 7.703 | 8.181 | 8.779 |
+| Session | 4.287 | 4.768 | 5.242 | 5.445 |
+| Files inspector | 5.410 | 5.797 | 6.176 | 6.481 |
+| Appearance | 8.804 | 9.266 | 9.750 | 10.130 |
+| Extensions | 4.941 | 5.680 | 5.892 | 5.899 |
+| Running board | 2.414 | 2.650 | 2.842 | 2.894 |
+| Stream · 10 turns | 3.719 | 4.374 | 4.519 | 4.715 |
+| Stream · 1,000 turns | 4.641 | 5.190 | 5.367 | 5.825 |
+| Quick · 200 models | 5.558 | 6.334 | 6.664 | 9.153 |
+| Compare · 200 models | 6.856 | 7.575 | 8.200 | 8.844 |
 
 ## Separate optimized measurement at `c61d3f1`
 
@@ -79,7 +79,7 @@ cargo test --locked -p pp-desktop --bin pi-pocket-desktop -- \
   density_reflow_tracks web_chrome_metrics wp40_a11y_whole_view picker_stream_tests t82_x97 t82_x184 --test-threads=1
 ```
 
-The desktop structural goldens record 180 cases (10 views × 2 viewports × 3 looks × 3 densities). They run with the CPU renderer, bundled fonts and reduced motion. Each line in `crates/pp-desktop/tests/goldens/desktop.txt` records keyed roles, half-point bounds, radius, sRGB fill and, where present, border and text metrics. They do not compare screenshots. The same cases check all mounted controls for the 7 tracked accessibility issues.
+The desktop structural goldens record 486 landmarks across 180 cases (10 views × 2 viewports × 3 looks × 3 densities). They run with the CPU renderer, bundled fonts and reduced motion. Each line in `crates/pp-desktop/tests/goldens/desktop.txt` records keyed roles, half-point bounds, radius, sRGB fill and, where present, border and text metrics. They do not compare screenshots. The same cases check all mounted controls for the 7 tracked accessibility issues.
 
 ```sh
 cargo test --locked -p pp-desktop --bin pi-pocket-desktop -- desktop_chrome_goldens --test-threads=1
