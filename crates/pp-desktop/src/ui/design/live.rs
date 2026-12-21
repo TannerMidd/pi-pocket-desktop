@@ -196,19 +196,7 @@ pub(super) fn controls(s: &DesktopState, spec: &RenderSpec, k: &Kit, t: &PocketT
                 false,
                 k,
                 t,
-                move |st| {
-                    if st.design_system_can_edit()
-                        && let Some(live) = st
-                            .design
-                            .render
-                            .live
-                            .as_mut()
-                            .filter(|l| l.serial == serial)
-                        && let Some(prompt) = live.follow_up.take()
-                    {
-                        st.insert_into_composer(prompt);
-                    }
-                },
+                move |st| insert_follow_up(st, serial),
             ));
     }
     let path = TextInput::new(&s.design.render.page)
@@ -241,6 +229,22 @@ pub(super) fn controls(s: &DesktopState, spec: &RenderSpec, k: &Kit, t: &PocketT
     )
 }
 
+fn insert_follow_up(st: &mut DesktopState, serial: u64) {
+    if st.design_system_can_edit()
+        && let Some(id) = st.app.active_session
+        && !st.is_sending(id)
+        && let Some(live) = st
+            .design
+            .render
+            .live
+            .as_mut()
+            .filter(|l| l.serial == serial)
+        && let Some(prompt) = live.follow_up.take()
+    {
+        st.insert_into_composer(prompt);
+    }
+}
+
 pub(super) fn text_controls(serial: u64, k: &Kit, t: &PocketTokens) -> El {
     row()
         .w_full()
@@ -268,3 +272,6 @@ pub(super) fn text_controls(serial: u64, k: &Kit, t: &PocketTokens) -> El {
             },
         ))
 }
+
+#[cfg(test)]
+mod follow_up_tests;

@@ -7,7 +7,7 @@ The [published parity table](parity.md) describes alpha.9 against server 0.36.7.
 | Action | Desktop behavior |
 |---|---|
 | Select a design, version, slide or device | Request a PNG and page geometry. Changes to size, rotation, mode, slide or tweaks select a different preview. Refresh retries without exporting. |
-| Compare or preview a variation | Request the chosen versions independently. Compare panes have separate zoom and scroll controls. These are not live browser sessions. |
+| Compare or preview a variation | Request the chosen versions independently. Compare panes share one zoom level and scroll independently. These are not live browser sessions. |
 | Inspect, Comment or Pick text | Select a point in the preview. The server resolves the element or enclosing editable text block. A stale response cannot populate a different version's draft. |
 | Run | Start an isolated interactive page. Interact sends pointer, wheel and keyboard input to the page. Inspect and the pick tools do not click through. Go opens a bundle HTML path; a blank path returns to the root. |
 | Preview text | In Run, choose Pick text, select a text block, enter replacement text and select Preview text. Revert all previews or Stop removes the overrides. Queue edit records a separate request for Pi. |
@@ -19,9 +19,9 @@ The [published parity table](parity.md) describes alpha.9 against server 0.36.7.
 
 Opening a preview does not create a session file. **Export** writes a file in the session folder; **Save locally** downloads the result. Comment submission, saving tweaks and saving System edits are separate actions. Live text overrides do not change the saved design or its exports.
 
-In Run, a page can save personal state while it loads, navigates or handles input. Present cannot save state. A failed destination lookup leaves the current page open. Navigation clears the previous page’s permission to ask a follow-up, even if the lookup fails. A follow-up after a fresh gesture appears in the Design tool. **Copy to composer** inserts it for review and never sends it. Stop, leaving the live stage, or switching the design closes its command channel. The server also enforces idle and lifetime limits.
+In Run, a page can save personal state while it loads, navigates or handles input. Present cannot save state. A failed destination lookup leaves the current page open. Navigation clears the previous page’s permission to ask a follow-up, even if the lookup fails. A follow-up after a fresh gesture appears in the Design tool. **Copy to composer** inserts it for review and never sends it. If the composer is sending, the prompt stays available for a retry. Stop, leaving the live stage, or switching the design ends the live session. A replacement Run or Present waits for the previous session to close. The server also enforces idle and lifetime limits.
 
-Older servers do not have the snapshot or session routes. An existing exported PNG and **Open in Browser** remain available when applicable. A person who can steer can run the older preset-based check when the snapshot request fails. It uses the nearest preset for custom and rotated sizes. Viewers cannot start an interactive session or use the preset write-permission routes.
+When disconnected, reconnect before requesting a preview. Use **Refresh** to retry if an earlier request lost its response. Older servers do not have the snapshot or session routes. An existing exported PNG and **Open in Browser** remain available when applicable. A person who can steer can run the older preset-based check when the snapshot request fails. It uses the nearest preset for custom and rotated sizes. Viewers cannot start an interactive session or use the preset write-permission routes.
 
 The native stage shows frames returned by the server after commands, not a continuously streaming browser. Page animations between commands and clipboard paste into the live page are not covered by this input path. When comparing multiple token modes, component previews use the default mode.
 
