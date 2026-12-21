@@ -148,7 +148,7 @@ const FLUID_STEP_ENTER_BEATS: &[Beat] = &[
 ];
 
 pub(crate) fn is_reduced(s: &DesktopState) -> bool {
-    crate::ui::motion::is_reduced(s.app.motion)
+    crate::ui::motion::is_reduced(s)
 }
 
 /// Whether Fluid spring motion is active (`Appearance → Motion → Fluid`, never chosen by Auto).
@@ -420,18 +420,6 @@ impl TranscriptMotionState {
         // Collect all live/outer item keys currently visible on this frame.
         let mut current_live: Vec<(String, EntranceKind)> = Vec::new();
         let mut has_live_text = false;
-        let mut paired_calls: HashSet<&str> = HashSet::new();
-        for entry in room.entries.values() {
-            if let ClientEntry::Assistant { blocks, .. } = entry {
-                for b in blocks {
-                    if let ClientBlock::ToolCall { id, .. } = b
-                        && !id.is_empty()
-                    {
-                        paired_calls.insert(id.as_str());
-                    }
-                }
-            }
-        }
 
         for (idx, block) in room.live_blocks.iter().enumerate() {
             match block {
@@ -465,7 +453,7 @@ impl TranscriptMotionState {
         }
 
         for (idx, tool_slot) in room.live.tools.iter().enumerate() {
-            if !tool_slot.call_id.is_empty() && paired_calls.contains(tool_slot.call_id.as_str()) {
+            if room.entries.has_paired_call(&tool_slot.call_id) {
                 continue;
             }
             let is_shell = tool_slot.task_id.is_some()
@@ -805,31 +793,13 @@ impl TranscriptMotionState {
             .is_some_and(|slot| slot.ran_pending_shells.contains(&task_id))
     }
 
-    /// Counts actively running tool calls in `room` (both unpaired `live.tools` slots and
-    /// committed `ToolCall` blocks whose `ToolResult` has not arrived yet while the room is busy).
+    /// Counts all active slots, plus committed calls without results while the room is busy.
     pub(crate) fn active_running_tool_count(room: &RoomState) -> usize {
-        let mut finished_call_ids: HashSet<&str> = HashSet::new();
-        for entry in room.entries.values() {
-            if let ClientEntry::ToolResult { call_id, .. } = entry
-                && !call_id.is_empty()
-            {
-                finished_call_ids.insert(call_id.as_str());
-            }
-        }
-        let mut running = 0usize;
-        if room.live.busy {
-            for entry in room.entries.values() {
-                if let ClientEntry::Assistant { blocks, .. } = entry {
-                    for b in blocks {
-                        if let ClientBlock::ToolCall { id, .. } = b
-                            && (id.is_empty() || !finished_call_ids.contains(id.as_str()))
-                        {
-                            running += 1;
-                        }
-                    }
-                }
-            }
-        }
+        let mut running = if room.live.busy {
+            room.entries.unfinished_call_count()
+        } else {
+            0
+        };
         for slot in &room.live.tools {
             let done = matches!(
                 slot.status.trim().to_ascii_lowercase().as_str(),
@@ -933,4 +903,32 @@ pub(crate) fn with_live_entrance(el: El, s: &DesktopState, pane_key: &str, item_
         .then(|| s.transcript_motion.live_arrival(pane_key, item_key))
         .flatten();
     apply_entrance(el, s, arrival)
+}
+
+#[test]
+fn paired_slots_skip_entrance_but_still_count_for_fold_motion() {
+    let mut state = pp_state::AppState::default();
+    pp_state::apply_demo_scene(&mut state, "chat");
+    let room = state.rooms.get_mut(&101).expect("demo room");
+    room.live.tools[0].call_id = "call_read_1".into();
+    room.entries.remove(&3);
+    let motion = TranscriptMotionState::default();
+    motion.begin_pane_frame(room, "main", &[], false, ToolCallsPref::StayOpen);
+    assert!(
+        motion
+            .live_arrival("main", "live-slot:call_read_1")
+            .is_none()
+    );
+    assert_eq!(TranscriptMotionState::active_running_tool_count(room), 2);
+    room.live.busy = false;
+    assert_eq!(TranscriptMotionState::active_running_tool_count(room), 1);
+    room.entries.remove(&2);
+    motion.begin_pane_frame(room, "main", &[], false, ToolCallsPref::StayOpen);
+    assert!(
+        motion
+            .live_arrival("main", "live-slot:call_read_1")
+            .is_some()
+    );
+    room.live.tools[0].status = "  DONE  ".into();
+    assert_eq!(TranscriptMotionState::active_running_tool_count(room), 0);
 }

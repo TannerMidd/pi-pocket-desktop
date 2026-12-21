@@ -616,7 +616,7 @@ impl PocketTheme {
             .app
             .server_themes
             .as_deref()
-            .and_then(|themes| pp_state::server_palette(themes, id, system_light()))?;
+            .and_then(|themes| pp_state::server_palette(themes, id, system_light(state)))?;
         Some(Self {
             spec: palette_spec_from_palette(&pal, state.app.look),
             stamp: format!("server:{}", pal.id),
@@ -642,7 +642,7 @@ impl PocketTheme {
             Self::resolve_desktop(state)
         } else if palette_by_id(&state.theme_id).is_none()
             && let Some(pal) = state.app.server_themes.as_deref().and_then(|themes| {
-                pp_state::server_palette(themes, &state.theme_id, system_light())
+                pp_state::server_palette(themes, &state.theme_id, system_light(state))
             })
         {
             Self {
@@ -672,24 +672,31 @@ impl PocketTheme {
     }
 }
 
-thread_local! {
-    /// The system is light, as the last view frame read it (`Cx::system_dark`). Dark until then.
-    static SYSTEM_LIGHT: Cell<bool> = const { Cell::new(false) };
-    /// The theme fonts last given to Rune ([`follow_theme_fonts`]).
-    static APPLIED_FONTS: RefCell<Option<ThemeFonts>> = const { RefCell::new(None) };
+#[derive(Default)]
+pub(crate) struct WindowTheme {
+    system_light: Cell<bool>,
+    applied_fonts: RefCell<Option<ThemeFonts>>,
+    kit: RefCell<Option<CachedKit>>,
+}
+
+struct CachedKit {
+    spec: PocketPaletteSpec,
+    stamp: String,
+    scale_bits: u32,
+    kit: Kit,
 }
 
 /// Notes the system's light or dark setting before the view resolves the theme (X-178). Rune reads
 /// it on its own thread (the XDG portal `org.freedesktop.appearance` `color-scheme` on Linux, the
 /// platform setting elsewhere) and draws every window again when it changes.
-pub fn follow_system_scheme(cx: &Cx<DesktopState>) {
-    SYSTEM_LIGHT.with(|light| light.set(!cx.system_dark()));
+pub fn follow_system_scheme(state: &DesktopState, cx: &Cx<DesktopState>) {
+    state.window_ui.theme.system_light.set(!cx.system_dark());
 }
 
 /// The system is light: a palette pair chosen by its id (`<id>`, no half) shows its light half,
 /// as the web app follows `prefers-color-scheme`.
-pub fn system_light() -> bool {
-    SYSTEM_LIGHT.with(Cell::get)
+pub fn system_light(state: &DesktopState) -> bool {
+    state.window_ui.theme.system_light.get()
 }
 
 /// The fonts of the server theme in use (X-176), as Rune family lists for the sans and mono slots,
@@ -786,58 +793,53 @@ fn family_stack(family: Option<&str>, app: &str) -> String {
 /// it asks Rune only when the fonts change. Returns whether it asked.
 pub fn follow_theme_fonts(state: &DesktopState, tx: &mut Tx) -> bool {
     let next = ThemeFonts::from_state(state);
-    APPLIED_FONTS.with_borrow_mut(|applied| {
-        if applied.as_ref() == Some(&next) {
-            return false;
-        }
-        if let Some(before) = applied.as_ref() {
-            for family in before.named_families() {
-                tx.clear_family_features(family);
-            }
-        }
-        tx.set_font_families(next.sans.clone(), next.mono.clone());
-        if let Some(on) = next.ligatures {
-            let css = if on {
-                "'calt' 1, 'liga' 1"
-            } else {
-                "'calt' 0, 'liga' 0, 'clig' 0, 'dlig' 0"
-            };
-            for family in next.named_families() {
-                tx.set_family_features(family, css);
-            }
-        }
-        *applied = Some(next);
-        true
-    })
-}
-
-/// Cached wrapper around [`build_kit`] that reuses the last built [`Kit`] whenever
-/// `(spec, font_size)` hasn't changed, avoiding per-frame OKLab palette derivation.
-pub fn build_kit_cached(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
-    build_kit_cached_stamped(spec, "", font_size)
-}
-
-/// Cached wrapper around [`build_kit`] that keys on `(spec, stamp, font_size)` so
-/// live Omarchy desktop theme reloads with updated `dt.stamp` invalidate cleanly.
-pub fn build_kit_cached_stamped(spec: &PocketPaletteSpec, stamp: &str, font_size: f32) -> Kit {
-    use std::cell::RefCell;
-    thread_local! {
-        static CACHE: RefCell<Option<(PocketPaletteSpec, String, u32, Kit)>> =
-            const { RefCell::new(None) };
+    let mut applied = state.window_ui.theme.applied_fonts.borrow_mut();
+    if applied.as_ref() == Some(&next) {
+        return false;
     }
-    let scale_bits = font_size.to_bits();
-    CACHE.with(|cell| {
-        if let Some((cached_spec, cached_stamp, cached_bits, cached_kit)) = cell.borrow().as_ref()
-            && cached_spec == spec
-            && cached_stamp == stamp
-            && *cached_bits == scale_bits
-        {
-            return cached_kit.clone();
+    if let Some(before) = applied.as_ref() {
+        for family in before.named_families() {
+            tx.clear_family_features(family);
         }
-        let kit = build_kit(spec, font_size);
-        *cell.borrow_mut() = Some((*spec, stamp.to_string(), scale_bits, kit.clone()));
-        kit
-    })
+    }
+    tx.set_font_families(next.sans.clone(), next.mono.clone());
+    if let Some(on) = next.ligatures {
+        let css = if on {
+            "'calt' 1, 'liga' 1"
+        } else {
+            "'calt' 0, 'liga' 0, 'clig' 0, 'dlig' 0"
+        };
+        for family in next.named_families() {
+            tx.set_family_features(family, css);
+        }
+    }
+    *applied = Some(next);
+    true
+}
+
+/// Key the window's kit by palette, live Omarchy theme stamp and font size.
+fn build_kit_cached_stamped(
+    window: &WindowTheme,
+    spec: &PocketPaletteSpec,
+    stamp: &str,
+    font_size: f32,
+) -> Kit {
+    let scale_bits = font_size.to_bits();
+    if let Some(cached) = window.kit.borrow().as_ref()
+        && cached.spec == *spec
+        && cached.stamp == stamp
+        && cached.scale_bits == scale_bits
+    {
+        return cached.kit.clone();
+    }
+    let kit = build_kit(spec, font_size);
+    *window.kit.borrow_mut() = Some(CachedKit {
+        spec: *spec,
+        stamp: stamp.to_string(),
+        scale_bits,
+        kit: kit.clone(),
+    });
+    kit
 }
 
 pub(crate) fn conversation_font(s: &DesktopState, k: &Kit) -> TextStyle {
@@ -861,8 +863,11 @@ pub(crate) fn conversation_code_font(body: TextStyle, k: &Kit) -> TextStyle {
 
 /// The shell keeps its own metrics. Only conversation text uses the reading preference.
 pub fn build_kit_cached_for_state(state: &DesktopState) -> Kit {
-    let theme = PocketTheme::from_state(state);
-    build_kit_cached_stamped(&theme.spec, &theme.stamp, 14.0)
+    build_kit_for_theme(state, &PocketTheme::from_state(state))
+}
+
+pub(crate) fn build_kit_for_theme(state: &DesktopState, theme: &PocketTheme) -> Kit {
+    build_kit_cached_stamped(&state.window_ui.theme, &theme.spec, &theme.stamp, 14.0)
 }
 
 /// Builds a [`rune_kit::Kit`] tuned to Pi Pocket's semantic tokens and aesthetic,
@@ -2274,6 +2279,23 @@ mod t79_tests {
             crate::poll(s, now, tx);
         });
         rt.frame(now);
+    }
+
+    #[test]
+    fn windows_keep_their_scheme_cache_and_first_font_update() {
+        let mut light = run(themed_state("cat"), false);
+        let mut dark = run(themed_state("cat"), true);
+        assert_eq!(PocketTheme::from_state(&light.state).spec.bg, 0xeff1f5);
+        assert_eq!(PocketTheme::from_state(&dark.state).spec.bg, 0x1e1e2e);
+        for rt in [&mut light, &mut dark] {
+            let theme = &rt.state.window_ui.theme;
+            let bg = theme.kit.borrow().as_ref().unwrap().spec.bg;
+            assert_eq!(bg, PocketTheme::from_state(&rt.state).spec.bg);
+            rt.update(|s, tx| {
+                assert!(super::follow_theme_fonts(s, tx));
+                assert!(!super::follow_theme_fonts(s, tx));
+            });
+        }
     }
 
     #[test]

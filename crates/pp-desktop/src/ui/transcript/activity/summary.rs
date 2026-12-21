@@ -73,18 +73,17 @@ fn entry_at_ms(entry: &ClientEntry) -> Option<u64> {
     }
 }
 
-/// Computes `(start_ms, end_ms)` for an activity group, matching Web `ActivityGroup`
-/// (`pi-pocket/web/transcript-activity.js:1380-1403`):
-/// - `start_ms`: timestamp of the first item's entry.
-/// - `end_ms`: maximum timestamp across every item's entry and paired tool result.
-fn group_time_bounds(room: &RoomState, items: &[ActivityItem<'_>]) -> (Option<u64>, Option<u64>) {
-    let start = items.first().and_then(|item| match item {
+/// ActivityGroup starts at the first item, not the smallest timestamp.
+pub(super) fn group_start(room: &RoomState, items: &[ActivityItem<'_>]) -> Option<u64> {
+    items.first().and_then(|item| match item {
         ActivityItem::Thinking { entry_id, .. } | ActivityItem::Tool { entry_id, .. } => {
             room.entries.get(entry_id).and_then(entry_at_ms)
         }
         ActivityItem::OrphanToolResult { entry } => entry_at_ms(entry),
-    });
+    })
+}
 
+fn group_end(room: &RoomState, items: &[ActivityItem<'_>]) -> Option<u64> {
     let mut end: Option<u64> = None;
     for item in items {
         match item {
@@ -111,7 +110,7 @@ fn group_time_bounds(room: &RoomState, items: &[ActivityItem<'_>]) -> (Option<u6
         }
     }
 
-    (start, end)
+    end
 }
 
 /// Formats the activity group's duration matching Web `GroupTime`
@@ -126,8 +125,7 @@ pub(super) fn format_group_duration(
     items: &[ActivityItem<'_>],
     is_live: bool,
 ) -> Option<String> {
-    let (start, end) = group_time_bounds(room, items);
-    let start = start?;
+    let start = group_start(room, items)?;
     let until = if is_live {
         let local_now = live_now_ms(s, room);
         let server_now = s.app.seen_clock.server_now(local_now).unwrap_or(local_now);
@@ -136,7 +134,7 @@ pub(super) fn format_group_duration(
         }
         server_now
     } else {
-        let end = end?;
+        let end = group_end(room, items)?;
         if end <= start {
             return None;
         }

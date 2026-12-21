@@ -281,7 +281,9 @@ pub(super) fn render_palette_grid(
         && s.app
             .server_themes
             .as_deref()
-            .and_then(|themes| server_palette(themes, &s.theme_id, crate::theme_kit::system_light()))
+            .and_then(|themes| {
+                server_palette(themes, &s.theme_id, crate::theme_kit::system_light(s))
+            })
             .is_some();
     for (idx, pal) in PALETTES.iter().enumerate() {
         let selected = !is_desktop_theme && !is_server_theme && s.app.palette_index == idx;
@@ -295,7 +297,7 @@ pub(super) fn render_palette_grid(
             if palette_by_id(&id).is_some() {
                 continue;
             }
-            if let Some(pal) = server_palette(themes, &id, crate::theme_kit::system_light()) {
+            if let Some(pal) = server_palette(themes, &id, crate::theme_kit::system_light(s)) {
                 let selected = s.theme_id == id;
                 let previewed = s.app.preview_palette_id.as_deref() == Some(id.as_str());
                 cards = cards.child(render_server_palette_card(id, &pal, selected, previewed, k, t));

@@ -561,7 +561,7 @@ fn t43_p005_mark_all_read_notice_has_working_undo() {
         before,
         "P-005: Undo puts the read marks back"
     );
-    assert!(!crate::ui::sidebar::has_undo_mark_read());
+    assert!(!crate::ui::sidebar::has_undo_mark_read(&rt.state));
     assert!(!has_text(&rt, "Marked "), "Undo closes the toast");
 }
 
@@ -570,7 +570,7 @@ fn t43_p005_dismissing_mark_read_notice_drops_its_undo() {
     let mut rt = view_runtime(mark_read_state(), (1280.0, 800.0));
     rt.click("sec-ready-mark-all-read");
     settle(&mut rt, 3);
-    assert!(crate::ui::sidebar::has_undo_mark_read());
+    assert!(crate::ui::sidebar::has_undo_mark_read(&rt.state));
     let id = rt
         .state
         .app
@@ -582,7 +582,7 @@ fn t43_p005_dismissing_mark_read_notice_drops_its_undo() {
     rt.click(&format!("notice-dismiss-{id}"));
     settle(&mut rt, 2);
     assert!(
-        !crate::ui::sidebar::has_undo_mark_read(),
+        !crate::ui::sidebar::has_undo_mark_read(&rt.state),
         "P-005: a dismissed notice must drop its Undo snapshot"
     );
 }

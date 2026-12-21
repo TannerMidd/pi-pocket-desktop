@@ -208,6 +208,7 @@ pub(crate) fn render_held_bar_for_state(
         item_row = item_row.child(dismiss_icon_button(
             format!("held-drop-{}", item.key),
             "Remove held message",
+            false,
             k,
             t,
             move |s: &mut DesktopState| {

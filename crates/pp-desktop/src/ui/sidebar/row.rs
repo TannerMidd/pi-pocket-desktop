@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ConversationId, SessionListItem};
@@ -31,8 +30,7 @@ struct SelectionDrag {
 }
 
 #[derive(Default)]
-struct SelectionTrack {
-    state_ptr: usize,
+pub(crate) struct SelectionTrack {
     last_rev: u64,
     last_now_secs: f64,
     last_selected_nonempty: bool,
@@ -42,40 +40,33 @@ struct SelectionTrack {
     active_drag: Option<SelectionDrag>,
 }
 
-thread_local! {
-    static SELECTION_TRACK: RefCell<SelectionTrack> = RefCell::new(SelectionTrack::default());
-}
-
-pub(super) fn clear_selection_anchor() {
-    SELECTION_TRACK.with(|cell| {
-        let mut track = cell.borrow_mut();
-        track.anchor = None;
-        track.last_selected_nonempty = false;
-        track.active_drag = None;
-    });
-}
-
-fn sync_track(track: &mut SelectionTrack, st: &DesktopState) {
-    let ptr = st as *const DesktopState as usize;
-    if track.state_ptr != ptr
-        || st.app.sessions_rev < track.last_rev
-        || st.now_secs < track.last_now_secs
-    {
-        *track = SelectionTrack {
-            state_ptr: ptr,
-            last_rev: st.app.sessions_rev,
-            last_now_secs: st.now_secs,
-            ..SelectionTrack::default()
-        };
-    } else {
-        if track.last_selected_nonempty && st.app.multi_selected.is_empty() {
-            track.anchor = None;
-            track.active_drag = None;
-            track.last_selected_nonempty = false;
-        }
-        track.last_rev = st.app.sessions_rev;
-        track.last_now_secs = st.now_secs;
+impl SelectionTrack {
+    fn drag_seq(&self, id: ConversationId) -> Option<u64> {
+        self.active_drag
+            .as_ref()
+            .filter(|drag| drag.start_id == id)
+            .map(|drag| drag.seq)
     }
+}
+
+pub(super) fn clear_selection_anchor(st: &mut DesktopState) {
+    let track = &mut st.window_ui.selection;
+    track.anchor = None;
+    track.last_selected_nonempty = false;
+    track.active_drag = None;
+}
+
+fn sync_track(st: &mut DesktopState) {
+    let track = &mut st.window_ui.selection;
+    if st.app.sessions_rev < track.last_rev || st.now_secs < track.last_now_secs {
+        *track = SelectionTrack::default();
+    } else if track.last_selected_nonempty && st.app.multi_selected.is_empty() {
+        track.anchor = None;
+        track.active_drag = None;
+        track.last_selected_nonempty = false;
+    }
+    track.last_rev = st.app.sessions_rev;
+    track.last_now_secs = st.now_secs;
 }
 
 struct VisibleSidebarRows {
@@ -176,60 +167,47 @@ fn select_range_to(st: &mut DesktopState, target_id: ConversationId, elements: &
     let VisibleSidebarRows { rows, .. } = visible_sidebar_rows(elements);
     let is_visible = |id: ConversationId| rows.iter().any(|&(rid, _)| rid == id);
 
-    let anchor = SELECTION_TRACK.with(|cell| {
-        let mut track = cell.borrow_mut();
-        sync_track(&mut track, st);
-        match track.anchor {
-            Some(a) if is_visible(a) => a,
-            _ => {
-                let single_selected = if st.app.multi_selected.len() == 1 {
-                    st.app
-                        .multi_selected
-                        .iter()
-                        .copied()
-                        .next()
-                        .filter(|&id| is_visible(id))
-                } else {
-                    None
-                };
-                let chosen = single_selected
-                    .or_else(|| st.app.active_session.filter(|&id| is_visible(id)))
-                    .unwrap_or(target_id);
-                track.anchor = Some(chosen);
-                chosen
-            }
+    sync_track(st);
+    let track = &mut st.window_ui.selection;
+    let anchor = match track.anchor {
+        Some(a) if is_visible(a) => a,
+        _ => {
+            let single_selected = if st.app.multi_selected.len() == 1 {
+                st.app
+                    .multi_selected
+                    .iter()
+                    .copied()
+                    .next()
+                    .filter(|&id| is_visible(id))
+            } else {
+                None
+            };
+            let chosen = single_selected
+                .or_else(|| st.app.active_session.filter(|&id| is_visible(id)))
+                .unwrap_or(target_id);
+            track.anchor = Some(chosen);
+            chosen
         }
-    });
+    };
 
     for id in visible_span(&rows, anchor, target_id) {
         st.app.multi_selected.insert(id);
     }
     st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-    SELECTION_TRACK.with(|cell| {
-        let mut track = cell.borrow_mut();
-        track.last_rev = st.app.sessions_rev;
-        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
-    });
+    track.last_rev = st.app.sessions_rev;
+    track.last_selected_nonempty = !st.app.multi_selected.is_empty();
 }
 
 fn toggle_row_selection(st: &mut DesktopState, id: ConversationId) {
     toggle_multi_select(st, id);
-    SELECTION_TRACK.with(|cell| {
-        let mut track = cell.borrow_mut();
-        sync_track(&mut track, st);
-        track.anchor = Some(id);
-        track.last_rev = st.app.sessions_rev;
-        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
-    });
+    sync_track(st);
+    let track = &mut st.window_ui.selection;
+    track.anchor = Some(id);
+    track.last_selected_nonempty = !st.app.multi_selected.is_empty();
 }
 
 fn handle_row_plain_press(st: &mut DesktopState, sess_id: ConversationId) {
-    let suppressed = SELECTION_TRACK.with(|cell| {
-        let mut track = cell.borrow_mut();
-        let hit = track.suppress_press == Some(sess_id);
-        track.suppress_press = None;
-        hit
-    });
+    let suppressed = st.window_ui.selection.suppress_press.take() == Some(sess_id);
     if suppressed {
         return;
     }
@@ -237,7 +215,7 @@ fn handle_row_plain_press(st: &mut DesktopState, sess_id: ConversationId) {
         st.app.multi_selected.clear();
         st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
     }
-    clear_selection_anchor();
+    clear_selection_anchor(st);
     st.select_session(sess_id);
 }
 
@@ -256,32 +234,26 @@ fn apply_mod_drag_at(st: &mut DesktopState, seq: u64, wy: f32, elements: &[Eleme
     let Some(target_id) = row_at_window_y(&rows, scroll_rect, wy) else {
         return;
     };
-    let updated = SELECTION_TRACK.with(|cell| {
-        let mut track = cell.borrow_mut();
-        let drag = track.active_drag.as_mut()?;
-        if drag.seq != seq || drag.reached == Some(target_id) {
-            return None;
-        }
-        drag.reached = Some(target_id);
-        let mut next = drag.before.clone();
-        for id in visible_span(&rows, drag.start_id, target_id) {
-            if drag.adding {
-                next.insert(id);
-            } else {
-                next.remove(&id);
-            }
-        }
-        Some(next)
-    });
-    if let Some(next) = updated {
-        st.app.multi_selected = next;
-        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-        SELECTION_TRACK.with(|cell| {
-            let mut track = cell.borrow_mut();
-            track.last_rev = st.app.sessions_rev;
-            track.last_selected_nonempty = !st.app.multi_selected.is_empty();
-        });
+    let track = &mut st.window_ui.selection;
+    let Some(drag) = track.active_drag.as_mut() else {
+        return;
+    };
+    if drag.seq != seq || drag.reached == Some(target_id) {
+        return;
     }
+    drag.reached = Some(target_id);
+    let mut next = drag.before.clone();
+    for id in visible_span(&rows, drag.start_id, target_id) {
+        if drag.adding {
+            next.insert(id);
+        } else {
+            next.remove(&id);
+        }
+    }
+    st.app.multi_selected = next;
+    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    track.last_rev = st.app.sessions_rev;
+    track.last_selected_nonempty = !st.app.multi_selected.is_empty();
 }
 
 fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag, tx: &mut Tx) {
@@ -289,9 +261,7 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
     if is_mac_ctrl_click(d, platform) {
         match d.phase {
             Phase::Down => {
-                SELECTION_TRACK.with(|cell| {
-                    cell.borrow_mut().suppress_press = Some(sess_id);
-                });
+                st.window_ui.selection.suppress_press = Some(sess_id);
             }
             Phase::Move => {}
             Phase::Up => {
@@ -302,9 +272,7 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
                         session_id: sess_id,
                     });
                 } else {
-                    SELECTION_TRACK.with(|cell| {
-                        cell.borrow_mut().suppress_press = None;
-                    });
+                    st.window_ui.selection.suppress_press = None;
                 }
             }
         }
@@ -313,9 +281,7 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
 
     if !is_mod_drag(d, platform) {
         if d.phase == Phase::Down {
-            SELECTION_TRACK.with(|cell| {
-                cell.borrow_mut().suppress_press = None;
-            });
+            st.window_ui.selection.suppress_press = None;
         }
         return;
     }
@@ -330,32 +296,23 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
                 st.app.multi_selected.remove(&sess_id);
             }
             st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-            SELECTION_TRACK.with(|cell| {
-                let mut track = cell.borrow_mut();
-                sync_track(&mut track, st);
-                track.next_drag_seq = track.next_drag_seq.wrapping_add(1);
-                let seq = track.next_drag_seq;
-                track.anchor = Some(sess_id);
-                track.suppress_press = Some(sess_id);
-                track.last_rev = st.app.sessions_rev;
-                track.last_selected_nonempty = !st.app.multi_selected.is_empty();
-                track.active_drag = Some(SelectionDrag {
-                    seq,
-                    start_id: sess_id,
-                    adding,
-                    before,
-                    reached: Some(sess_id),
-                });
+            sync_track(st);
+            let track = &mut st.window_ui.selection;
+            track.next_drag_seq = track.next_drag_seq.wrapping_add(1);
+            let seq = track.next_drag_seq;
+            track.anchor = Some(sess_id);
+            track.suppress_press = Some(sess_id);
+            track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+            track.active_drag = Some(SelectionDrag {
+                seq,
+                start_id: sess_id,
+                adding,
+                before,
+                reached: Some(sess_id),
             });
         }
         Phase::Move => {
-            let seq = SELECTION_TRACK.with(|cell| {
-                cell.borrow()
-                    .active_drag
-                    .as_ref()
-                    .filter(|drag| drag.start_id == sess_id)
-                    .map(|drag| drag.seq)
-            });
+            let seq = st.window_ui.selection.drag_seq(sess_id);
             if let Some(seq) = seq {
                 let wy = d.window_point()[1];
                 tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
@@ -365,44 +322,28 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
         }
         Phase::Up => {
             if d.cancelled() {
-                let restore = SELECTION_TRACK.with(|cell| {
-                    let mut track = cell.borrow_mut();
-                    track.suppress_press = None;
-                    track
-                        .active_drag
-                        .take_if(|drag| drag.start_id == sess_id)
-                        .map(|drag| drag.before)
-                });
-                if let Some(before) = restore {
-                    st.app.multi_selected = before;
+                let track = &mut st.window_ui.selection;
+                track.suppress_press = None;
+                if let Some(drag) = track.active_drag.take_if(|drag| drag.start_id == sess_id) {
+                    st.app.multi_selected = drag.before;
                     st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                    SELECTION_TRACK.with(|cell| {
-                        let mut track = cell.borrow_mut();
-                        track.last_rev = st.app.sessions_rev;
-                        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
-                    });
+                    track.last_rev = st.app.sessions_rev;
+                    track.last_selected_nonempty = !st.app.multi_selected.is_empty();
                 }
                 return;
             }
 
             let moved_past_slop = d.dx.abs() > 4.0 || d.dy.abs() > 4.0;
-            let seq = SELECTION_TRACK.with(|cell| {
-                let mut track = cell.borrow_mut();
-                if moved_past_slop {
-                    track.suppress_press = None;
-                }
-                track
-                    .active_drag
-                    .as_ref()
-                    .filter(|drag| drag.start_id == sess_id)
-                    .map(|drag| drag.seq)
-            });
+            if moved_past_slop {
+                st.window_ui.selection.suppress_press = None;
+            }
+            let seq = st.window_ui.selection.drag_seq(sess_id);
             if let Some(seq) = seq {
                 let wy = d.window_point()[1];
-                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
-                    apply_mod_drag_at(st, seq, wy, elements);
-                    SELECTION_TRACK.with(|cell| {
-                        let mut track = cell.borrow_mut();
+                tx.read_elements(
+                    move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                        apply_mod_drag_at(st, seq, wy, elements);
+                        let track = &mut st.window_ui.selection;
                         if track
                             .active_drag
                             .as_ref()
@@ -410,8 +351,8 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
                         {
                             track.active_drag = None;
                         }
-                    });
-                });
+                    },
+                );
             }
         }
     }
@@ -1983,6 +1924,23 @@ mod tests {
     use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
     use crate::theme_kit::build_kit_cached_for_state;
     use crate::worker::BackendCommand;
+
+    #[test]
+    fn selection_anchor_and_suppressed_press_belong_to_one_window() {
+        let mut a = DesktopState::default();
+        let mut b = DesktopState::default();
+        super::toggle_row_selection(&mut a, 101);
+        a.window_ui.selection.suppress_press = Some(101);
+        super::toggle_row_selection(&mut b, 102);
+        super::clear_selection_anchor(&mut b);
+        super::sync_track(&mut a);
+        assert_eq!(a.window_ui.selection.anchor, Some(101));
+        assert_eq!(b.window_ui.selection.anchor, None);
+        assert_eq!(b.window_ui.selection.suppress_press, None);
+        super::handle_row_plain_press(&mut a, 101);
+        assert!(a.app.multi_selected.contains(&101));
+        assert_eq!(a.window_ui.selection.suppress_press, None);
+    }
 
     fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
         let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));

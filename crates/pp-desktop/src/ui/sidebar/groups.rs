@@ -51,9 +51,10 @@ struct SeenBefore {
     was_marked: bool,
 }
 
-thread_local! {
-    static PRIORITY_HOLD: RefCell<PriorityHold> = RefCell::new(PriorityHold::default());
-    static UNDO_MARK_READ: RefCell<Vec<SeenBefore>> = const { RefCell::new(Vec::new()) };
+#[derive(Default)]
+pub(crate) struct GroupState {
+    priority: RefCell<PriorityHold>,
+    undo: Vec<SeenBefore>,
 }
 
 static RECENT_LOCAL_TZ: OnceLock<&'static TzData> = OnceLock::new();
@@ -95,20 +96,20 @@ fn recent_local_tz(s: &DesktopState) -> &TzData {
 }
 
 /// Whether a bulk "Mark all read" Undo snapshot is currently available.
-pub(crate) fn has_undo_mark_read() -> bool {
-    UNDO_MARK_READ.with(|cell| !cell.borrow().is_empty())
+pub(crate) fn has_undo_mark_read(s: &DesktopState) -> bool {
+    !s.window_ui.groups.undo.is_empty()
 }
 
 /// Clears any stored "Mark all read" Undo snapshot (called when its notice is dismissed).
-pub(crate) fn clear_undo_mark_read() {
-    UNDO_MARK_READ.with(|cell| cell.borrow_mut().clear());
+pub(crate) fn clear_undo_mark_read(s: &mut DesktopState) {
+    s.window_ui.groups.undo.clear();
 }
 
 /// Restores seen marks changed by the last "Mark all read", leaving alone any session whose
 /// seen mark moved forward since then (web `restoreSeen`). Returns how many sessions were
 /// restored.
 pub(crate) fn undo_mark_all_read(st: &mut DesktopState) -> usize {
-    let entries = UNDO_MARK_READ.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    let entries = std::mem::take(&mut st.window_ui.groups.undo);
     let mut restored = 0usize;
     for entry in entries {
         let current = st.app.seen_at.get(&entry.id).copied().unwrap_or(0);
@@ -161,9 +162,7 @@ pub(super) fn mark_group_all_read(st: &mut DesktopState, ids: &[ConversationId])
     if marked == 0 {
         return;
     }
-    UNDO_MARK_READ.with(|cell| {
-        *cell.borrow_mut() = snapshots;
-    });
+    st.window_ui.groups.undo = snapshots;
     st.app
         .push_action_notice("info", format!("Marked {marked} read."), "Undo");
 }
@@ -473,8 +472,8 @@ fn apply_priority_hold<'a>(
 ) {
     let open_id = s.app.active_session;
 
-    PRIORITY_HOLD.with(|cell| {
-        let mut hold = cell.borrow_mut();
+    {
+        let mut hold = s.window_ui.groups.priority.borrow_mut();
         if s.app.sessions_rev < hold.last_rev || s.now_secs < hold.last_now_secs {
             *hold = PriorityHold {
                 last_rev: s.app.sessions_rev,
@@ -565,7 +564,7 @@ fn apply_priority_hold<'a>(
         for sess in quiet.iter() {
             hold.slots_shown.insert(sess.id, Slot::Quiet);
         }
-    });
+    }
 }
 
 fn render_ready_section_header(
@@ -823,7 +822,13 @@ pub(super) fn render_grouped_sessions_list(
                         working.len(),
                         working_open,
                         t.brand,
-                        Some(working_head_mark("sec-working", t)),
+                        // Priority can hold the open session here after its last job ends.
+                        working
+                            .iter()
+                            .any(|sess| {
+                                priority.work_state(sess) == Some(pp_state::priority::Work::Working)
+                            })
+                            .then(|| working_head_mark("sec-working", t)),
                         t,
                         k,
                     ));
@@ -1631,7 +1636,8 @@ mod tests {
             "Mark all read must push exactly one Undo notice"
         );
         assert_eq!(undo_notices[0].message, "Marked 2 read.");
-        assert!(has_undo_mark_read());
+        assert!(has_undo_mark_read(&rt.state));
+        assert!(!has_undo_mark_read(&DesktopState::new(None, None)));
 
         // Undo restores seen marks, except any session whose seen mark moved forward since.
         let newer = rt.state.app.seen_at[&104] + 1_000;
@@ -1639,7 +1645,7 @@ mod tests {
         let restored = undo_mark_all_read(&mut rt.state);
         assert_eq!(restored, 1, "only the unchanged session (105) should restore");
         assert_eq!(rt.state.app.ready_to_read_count(), 1);
-        assert!(!has_undo_mark_read());
+        assert!(!has_undo_mark_read(&rt.state));
     }
 
     /// T-05 follow-up: the active indicator bar in `row.rs` must have a `.key(...)` so switching

@@ -13,6 +13,8 @@ default = []
 # Opt-in Rune dev tooling (`--inspect-socket`, `RUNE_INSPECT_SOCKET`, headless `--scene`/`--tree`
 # in release builds). Off by default so release builds never expose the inspect socket (SEC-03).
 dev-tooling = ["rune/tooling"]
+# Explicit developer builds only: Rune frame profiling also enables its inspect tooling.
+perf = ["dev-tooling", "rune/frame-profile"]
 
 [dependencies]
 pp-protocol = { path = "../pp-protocol" }

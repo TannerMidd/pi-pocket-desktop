@@ -85,7 +85,7 @@ impl DesktopState {
             crate::ext_ui::dismiss_unsupported_modules(self, server_origin.as_deref(), &modules);
         }
         match undo_of {
-            Some((true, _)) => crate::ui::sidebar::clear_undo_mark_read(),
+            Some((true, _)) => crate::ui::sidebar::clear_undo_mark_read(self),
             Some((_, true)) => self.undo_dismiss_seen.clear(),
             Some(_) => self.undo_archive_ids.clear(),
             None => {}
@@ -105,7 +105,7 @@ impl DesktopState {
     pub(crate) fn forget_server_notices(&mut self) {
         self.undo_archive_ids.clear();
         self.undo_dismiss_seen.clear();
-        crate::ui::sidebar::clear_undo_mark_read();
+        crate::ui::sidebar::clear_undo_mark_read(self);
         if let Some(id) = self.notice_hovered_id
             && !self.app.notices.iter().any(|n| n.id == id)
         {
@@ -139,7 +139,7 @@ impl DesktopState {
         }
         self.undo_archive_ids.clear();
         self.undo_dismiss_seen.clear();
-        crate::ui::sidebar::clear_undo_mark_read();
+        crate::ui::sidebar::clear_undo_mark_read(self);
         self.notice_hovered_id = None;
         self.notice_active_id = None;
         self.notice_active_deadline = None;

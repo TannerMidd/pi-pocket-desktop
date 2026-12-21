@@ -272,7 +272,7 @@ mod tests {
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
     fn fixture(s: &DesktopState, cx: &mut rune::Cx<DesktopState>) -> El {
-        motion::follow(s.app.motion, cx.system_reduced_motion());
+        let _motion = motion::follow(s, cx.system_reduced_motion());
         cx.reduced_motion(motion::reduced());
         let k = build_kit_cached_for_state(s);
         let t = k.ext::<PocketTokens>();

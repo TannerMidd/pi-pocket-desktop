@@ -18,9 +18,7 @@ use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 
 use super::mode::render_send_mode_segment;
-use super::more::{
-    ComposerMoreAction, ComposerMoreEntry, render_more_control, set_more_menu_open,
-};
+use super::more::{ComposerMoreAction, ComposerMoreEntry, render_more_control};
 use super::{has_blocking_attachments, short_model_label};
 
 const TOOLBAR_KEY: &str = "composer-toolbar";
@@ -695,9 +693,9 @@ pub(super) fn render_composer_toolbar(
     }
 
     if !folded_entries.is_empty() {
-        left = left.child(render_more_control(folded_entries, ICON_BTN_SIZE, k, t));
+        left = left.child(render_more_control(s, folded_entries, ICON_BTN_SIZE, k, t));
     } else {
-        set_more_menu_open(false);
+        s.window_ui.more_menu.set(false);
     }
 
     // Right controls: (when busy: Steer/Queue toggle + circular Stop) + circular coral Send
@@ -707,7 +705,7 @@ pub(super) fn render_composer_toolbar(
         .gap(RIGHT_GAP);
 
     if busy {
-        right = right.child(render_send_mode_segment(s.app.send_mode, k, t));
+        right = right.child(render_send_mode_segment(s, k, t));
 
         let stop_body = row()
             .key("composer-stop-btn")

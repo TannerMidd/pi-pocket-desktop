@@ -6,8 +6,6 @@
 //! disappearing. Items keep their slot order and expose toggle/badge state in both the trigger's
 //! accessible label and the menu rows.
 
-use std::cell::Cell;
-use std::rc::Rc;
 
 use pp_protocol::types::ConversationId;
 use pp_state::AppAction;
@@ -28,22 +26,6 @@ static MORE_HORIZ: Icon = Icon {
     view: 24.0,
     body: r#"<circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/><circle cx="5" cy="12" r="1.6" fill="currentColor"/>"#,
 };
-
-thread_local! {
-    static MORE_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
-    static MORE_MENU_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-}
-
-pub(super) fn is_more_menu_open() -> bool {
-    MORE_MENU_GEN.with(rune::memo::track_generation);
-    MORE_MENU_OPEN.get()
-}
-
-pub(super) fn set_more_menu_open(open: bool) {
-    if MORE_MENU_OPEN.replace(open) != open {
-        MORE_MENU_GEN.with(|g| g.set(g.get().wrapping_add(1)));
-    }
-}
 
 /// Action performed when a folded item inside the `⋯` menu is activated.
 #[derive(Clone)]
@@ -99,7 +81,7 @@ fn more_item_label(entry: &ComposerMoreEntry) -> String {
 }
 
 fn run_more_action(st: &mut DesktopState, tx: &mut Tx, action: &ComposerMoreAction) {
-    set_more_menu_open(false);
+    st.window_ui.more_menu.set(false);
     match action {
         ComposerMoreAction::Attach(room_id) => {
             open_attach_file_dialog(*room_id, st, tx);
@@ -124,17 +106,18 @@ fn run_more_action(st: &mut DesktopState, tx: &mut Tx, action: &ComposerMoreActi
 
 /// Renders the `⋯` overflow trigger and its anchored menu when open (`web/composer-more.js:171-251`).
 pub(super) fn render_more_control(
+    s: &DesktopState,
     entries: Vec<ComposerMoreEntry>,
     btn_size: f32,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
     if entries.is_empty() {
-        set_more_menu_open(false);
+        s.window_ui.more_menu.set(false);
         return el();
     }
 
-    let open = is_more_menu_open();
+    let open = s.window_ui.more_menu.open();
     let has_news = entries
         .iter()
         .any(|entry| entry.on || entry.badge.as_deref().is_some_and(|b| !b.is_empty()));
@@ -186,7 +169,7 @@ pub(super) fn render_more_control(
         .press_on_return(true)
         .expanded(open)
         .has_popup(HasPopup::Menu)
-        .on_press(|_: &mut DesktopState| set_more_menu_open(!MORE_MENU_OPEN.get()))
+        .on_press(|s: &mut DesktopState| s.window_ui.more_menu.set(!s.window_ui.more_menu.open()))
         .build();
 
     let mut wrap = row()
@@ -199,7 +182,9 @@ pub(super) fn render_more_control(
             .key("composer-more-menu")
             .anchored("composer-more-btn", Side::Top, Align::Start, 6.0)
             .raise()
-            .modal(true, |_: &mut DesktopState| set_more_menu_open(false))
+            .modal(true, |s: &mut DesktopState| {
+                s.window_ui.more_menu.set(false)
+            })
             .role("menu")
             .label("More actions")
             .w(232.0)
@@ -284,7 +269,7 @@ pub(super) fn render_more_control(
                     entry.on,
                     k,
                     move |st: &mut DesktopState| {
-                        set_more_menu_open(false);
+                        st.window_ui.more_menu.set(false);
                         match &action {
                             ComposerMoreAction::TogglePlan { room_id, next_on } => {
                                 st.dispatch(AppAction::SetPlan {

@@ -3,6 +3,8 @@ mod groups;
 #[cfg(test)]
 mod own1_tests;
 mod row;
+pub(super) use self::groups::GroupState;
+pub(crate) use self::row::SelectionTrack;
 mod search;
 mod select_bar;
 mod sessions_page;

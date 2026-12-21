@@ -364,6 +364,7 @@ fn own1c_app_animates_only_while_work_runs_and_never_rebuilds_per_beat() {
         false,
     ));
     assert!(has(&rt, &format!("topbar-working-{OPEN}")));
+    assert!(has(&rt, "head-working-sec-working-lit"));
     for _ in 0..20 {
         rt.frame(1.0 / 20.0);
     }
@@ -398,6 +399,11 @@ fn own1c_app_animates_only_while_work_runs_and_never_rebuilds_per_beat() {
     assert!(
         !has(&rt, &format!("topbar-working-{OPEN}")),
         "the mark goes when the work ends"
+    );
+    assert!(has(&rt, "sec-working"), "the open session keeps its slot");
+    assert!(
+        !has(&rt, "head-working-sec-working-lit"),
+        "the held row must not keep the header animation alive"
     );
     assert!(!rt.animating(), "the animation stops when the work ends");
     assert!(

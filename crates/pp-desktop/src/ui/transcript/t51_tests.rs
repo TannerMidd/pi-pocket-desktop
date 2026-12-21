@@ -8,6 +8,9 @@ use serde_json::json;
 use crate::app_state::DesktopState;
 use crate::text_flow::check::rect_of;
 
+#[path = "perf_tests.rs"]
+mod perf_tests;
+
 const START_MS: u64 = 1_700_000_000_000;
 
 fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
@@ -386,6 +389,7 @@ fn t51_x127_live_group_time_ticks_when_only_the_clock_moves() {
         Some("3s"),
         "setup: the live group shows its time"
     );
+    let builds = rt.state.transcript_inputs.columns.get();
     // Only the frame clock moves, as on the idle 1 s redraws of `poll`.
     rt.update(|st, _| st.now_secs = 7.0);
     advance(&mut rt, 7.0, 3);
@@ -394,6 +398,7 @@ fn t51_x127_live_group_time_ticks_when_only_the_clock_moves() {
         Some("7s"),
         "X-127: the live group time must tick each second"
     );
+    assert_eq!(builds, rt.state.transcript_inputs.columns.get());
 }
 
 // ── X-128: a Thought in a history entry toggles ─────────────────────────────────────────────

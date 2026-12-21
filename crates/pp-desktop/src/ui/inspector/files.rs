@@ -494,7 +494,7 @@ pub(super) fn render_files_tab(
         );
     };
     let cid = room.header.id;
-    let theme_key = s.theme_memo_key();
+    let theme_key = s.chrome_memo_key();
     let needle = s.file_filter_edit.text.trim().to_ascii_lowercase();
     let has_expanded = s.has_expanded_file_dirs(cid);
 

@@ -12,7 +12,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
-use super::{dismiss_icon_button, format_byte_size, is_dismiss_disabled, truncate_chars};
+use super::{dismiss_icon_button, format_byte_size, truncate_chars};
 
 /// Pending attachment chips of conversation `conv_id`, for a surface that is not the main composer
 /// (PiP, P-213).
@@ -32,7 +32,7 @@ pub(crate) fn render_attachment_chips_for(
         .gap(6.0)
         .pb(6.0);
     for att in s.pending_attachments.of(conv_id) {
-        chips = chips.child(render_attachment_chip(s, conv_id, att, k, t));
+        chips = chips.child(render_attachment_chip(s, conv_id, att, false, k, t));
     }
     chips
 }
@@ -40,6 +40,7 @@ pub(crate) fn render_attachment_chips_for(
 pub(super) fn render_pending_attachments_row(
     s: &DesktopState,
     room_id: ConversationId,
+    sending: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -53,7 +54,7 @@ pub(super) fn render_pending_attachments_row(
         .pb(6.0);
 
     for att in &s.pending_attachments {
-        chips = chips.child(render_attachment_chip(s, room_id, att, k, t));
+        chips = chips.child(render_attachment_chip(s, room_id, att, sending, k, t));
     }
 
     chips
@@ -63,6 +64,7 @@ fn render_attachment_chip(
     s: &DesktopState,
     room_id: ConversationId,
     att: &PendingAttachment,
+    disabled: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -163,7 +165,6 @@ fn render_attachment_chip(
         .child(info);
 
     if has_err && !att.uploading {
-        let disabled = is_dismiss_disabled();
         let retry_label = format!("Retry {}", att.filename);
         let retry_base = row()
             .key(format!("pending-att-retry-{local_id}"))
@@ -207,6 +208,7 @@ fn render_attachment_chip(
     crate::ui::motion::loaded(chip.child(dismiss_icon_button(
         format!("pending-att-remove-{local_id}"),
         "Remove attachment",
+        disabled,
         k,
         t,
         move |s: &mut DesktopState| {

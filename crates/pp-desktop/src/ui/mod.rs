@@ -39,7 +39,9 @@ use rune_kit::Kit;
 
 use crate::app_state::{ActiveResizeGuide, DesktopState, ResizeKind};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
+use crate::theme_kit::PocketTokens;
+#[cfg(test)]
+use crate::theme_kit::build_kit_cached_for_state;
 use inspector::peeks;
 
 /// Memo version of `sidebar-panel` (`render_sidebar`). Kept cheap so unchanged poll ticks
@@ -60,6 +62,8 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
             place.action.hash(&mut h);
         }
         (s.app.inspector as u8, s.is_pip_shown(), s.peeks_enabled).hash(&mut h);
+        // The Tools destination, unlike the session list, displays this setting.
+        s.app.thinking_mode.label().hash(&mut h);
     }
     (
         (
@@ -140,25 +144,44 @@ pub(crate) fn mac_titlebar_band(
     })
 }
 
+#[cfg(any(test, feature = "perf"))]
+#[derive(Default)]
+pub(crate) struct MemoBuilds {
+    pub(crate) chrome: std::cell::Cell<u64>,
+    pub(crate) root: std::cell::Cell<u64>,
+}
+
+#[cfg(any(test, feature = "perf"))]
+impl MemoBuilds {
+    fn chrome_miss(&self) {
+        self.chrome.set(self.chrome.get().wrapping_add(1));
+    }
+}
+
 /// Root view of Pi Pocket Desktop (`AppSpec::view`).
 pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     render_root_for_platform(s, cx, cfg!(target_os = "macos"))
 }
 
 fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_macos: bool) -> El {
-    crate::theme_kit::follow_system_scheme(cx);
+    crate::theme_kit::follow_system_scheme(s, cx);
     let sys_reduced = cx.system_reduced_motion();
     match s.app.motion {
         pp_state::MotionPref::Auto => {}
         pp_state::MotionPref::Full | pp_state::MotionPref::Fluid => cx.reduced_motion(false),
         pp_state::MotionPref::Reduced => cx.reduced_motion(true),
     }
-    working_mark::follow_motion(s.app.motion);
-    motion::follow(s.app.motion, sys_reduced);
-    let k = build_kit_cached_for_state(s);
+    let _motion = motion::follow(s, sys_reduced);
+    #[cfg(any(test, feature = "perf"))]
+    {
+        let root = &s.window_ui.builds.root;
+        root.set(root.get().wrapping_add(1));
+    }
+    let theme = crate::theme_kit::PocketTheme::from_state(s);
+    let k = crate::theme_kit::build_kit_for_theme(s, &theme);
     crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();
-    let theme_key = (s.theme_memo_key(), motion::reduced());
+    let theme_key = (s.chrome_key_for(&theme), motion::reduced());
     // The view reads the window width (not the height) to place the inspector.
     let window_w = cx.window_width();
     let tiled = s.app.tiling;
@@ -221,7 +244,11 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     } else {
         nav_window.border_sides([0.0, 1.0, 0.0, 0.0], t.hair)
     };
-    nav_window = nav_window.child(memo("rail", rail_ver, || rail::render_rail(s, &k)));
+    nav_window = nav_window.child(memo("rail", rail_ver, || {
+        #[cfg(any(test, feature = "perf"))]
+        s.window_ui.builds.chrome_miss();
+        rail::render_rail(s, &k)
+    }));
 
     // The sidebar gives way before the conversation column gets under its floor (the saved
     // width stays as it is).
@@ -282,6 +309,8 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                 .h_full()
                 .min_h(0.0)
                 .child(memo("sidebar-panel", sidebar_ver, || {
+                    #[cfg(any(test, feature = "perf"))]
+                    s.window_ui.builds.chrome_miss();
                     sidebar::render_sidebar(s, &k)
                 })),
         );
@@ -373,6 +402,8 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         let linked_ver = (s.app.sessions_rev, rid, theme_key);
         main_pane = main_pane
             .child(memo(format!("topbar-{rid}"), topbar_ver, || {
+                #[cfg(any(test, feature = "perf"))]
+                s.window_ui.builds.chrome_miss();
                 topbar::render_topbar(s, room, &k)
             }))
             .child(memo(
@@ -409,7 +440,13 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .grow(1.0)
             .w_full()
             .min_h(0.0)
-            .child(transcript::render_transcript_pane(s, room, "primary", &k));
+            .child(transcript::render_transcript_pane(
+                s,
+                room,
+                "primary",
+                theme_key.0,
+                &k,
+            ));
 
         let mut sub_done_count = 0usize;
         let mut sub_stopped_count = 0usize;
@@ -482,6 +519,8 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     let active_room_ref = s.app.active_room();
     let status_ver = (memo_versions::status_version(s, active_room_ref), theme_key);
     main_pane = main_pane.child(memo("status-line", status_ver, || {
+        #[cfg(any(test, feature = "perf"))]
+        s.window_ui.builds.chrome_miss();
         status_line::render_status_line(s, active_room_ref, &k)
     }));
 
@@ -537,7 +576,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                     s.app.viewed_diffs.len(),
                     s.app.peeks_rev,
                     s.app.subagents_board.len(),
-                    s.decoded_images.len(),
+                    (s.decoded_images.len(), s.file_viewer_ui_gen.get()),
                 ),
                 (
                     insp_room_sig,
@@ -547,6 +586,14 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                     s.app.user.id.as_str(),
                     s.file_filter_edit.text.as_str(),
                     theme_key,
+                    matches!(
+                        s.app.inspector,
+                        pp_state::InspectorTab::Changes | pp_state::InspectorTab::Files
+                    )
+                    .then(|| s.app.diff_layout.label()),
+                    (s.app.inspector == pp_state::InspectorTab::Files).then(|| {
+                        memo_versions::code_version(s, |id| id.starts_with("file-viewer-md-"))
+                    }),
                 ),
             );
             memo("inspector-window", insp_ver, || {

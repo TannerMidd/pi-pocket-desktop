@@ -30,6 +30,31 @@ use super::{TranscriptMetrics, activity_group_is_live};
 // Activity Groups & Rich Tool Cards
 // ---------------------------------------------------------------------------
 
+// If the server clock is ahead, bind an empty readout until the first valid tick.
+fn duration_label(
+    s: &DesktopState,
+    room: &RoomState,
+    items: &[ActivityItem<'_>],
+    live: bool,
+) -> Option<String> {
+    format_group_duration(s, room, items, live)
+        .or_else(|| (live && summary::group_start(room, items).is_some()).then(String::new))
+}
+
+fn elapsed_text(
+    s: &DesktopState,
+    room: &RoomState,
+    items: &[ActivityItem<'_>],
+    live: bool,
+    duration: String,
+) -> El {
+    if live && let Some(start) = summary::group_start(room, items) {
+        let timer = s.transcript_inputs.timer(start, &duration);
+        return text(duration).live_text_reflow(&timer);
+    }
+    text(duration)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_activity_group(
     s: &DesktopState,
@@ -141,7 +166,7 @@ pub(crate) fn render_activity_group(
         s.app.thinking_mode,
     );
     let is_live = activity_group_is_live(&summary_items, visible_has_running);
-    let group_time = format_group_duration(s, room, &summary_items, is_live);
+    let group_time = duration_label(s, room, &summary_items, is_live);
 
     // Pending lessons saved/changed/forgotten in this folded group (`web/transcript-activity.js`
     // `lessonAt`, `web/sheets/memory.js` `FoldedLessons`, P-055).
@@ -203,6 +228,7 @@ pub(crate) fn render_activity_group(
         });
 
     let mut hdr_label = match &group_time {
+        Some(_) if is_live => format!("{summary_text} · Running"),
         Some(dur) => format!("{summary_text} {dur}"),
         None => summary_text.clone(),
     };
@@ -268,7 +294,7 @@ pub(crate) fn render_activity_group(
 
     if let Some(dur) = group_time {
         header_pill = header_pill.child(
-            text(dur)
+            elapsed_text(s, room, &summary_items, is_live, dur)
                 .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-time"))
                 .font(k.ty.small)
                 .color(if is_live { t.muted } else { t.faint }),
@@ -541,8 +567,8 @@ fn render_lone_thought(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let time = format_group_duration(s, room, items, partial).map(|dur| {
-        text(dur)
+    let time = duration_label(s, room, items, partial).map(|dur| {
+        elapsed_text(s, room, items, partial, dur)
             .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-time"))
             .font(k.ty.small)
             .color(if partial { t.muted } else { t.faint })

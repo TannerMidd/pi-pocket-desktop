@@ -387,11 +387,143 @@ impl UiNotice {
     }
 }
 
+/// Providers can reuse a call id, even within one answer. Count each occurrence.
+#[derive(Debug, Clone, Default)]
+struct CallCounts {
+    calls: usize,
+    results: usize,
+}
+
+impl CallCounts {
+    // For fold motion, any result ends all calls with its id. Transcript pairing is ordered separately.
+    fn unfinished(&self) -> usize {
+        if self.results == 0 { self.calls } else { 0 }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct CallIndex {
+    by_id: HashMap<String, CallCounts>,
+    unfinished: usize,
+}
+
+impl CallIndex {
+    fn update(&mut self, id: &str, change: impl FnOnce(&mut CallCounts)) {
+        let counts = match self.by_id.get_mut(id) {
+            Some(counts) => counts,
+            None => self.by_id.entry(id.to_owned()).or_default(),
+        };
+        self.unfinished -= counts.unfinished();
+        change(counts);
+        self.unfinished += counts.unfinished();
+        if counts.calls == 0 && counts.results == 0 {
+            self.by_id.remove(id);
+        }
+    }
+
+    fn adjust(&mut self, entry: &ClientEntry, change: fn(&mut usize)) {
+        match entry {
+            ClientEntry::Assistant { blocks, .. } => {
+                for block in blocks {
+                    if let ClientBlock::ToolCall { id, .. } = block {
+                        if id.is_empty() {
+                            // Anonymous calls count as running but never pair with slots or results.
+                            change(&mut self.unfinished);
+                        } else {
+                            self.update(id, |counts| change(&mut counts.calls));
+                        }
+                    }
+                }
+            }
+            ClientEntry::ToolResult { call_id, .. } if !call_id.is_empty() => {
+                self.update(call_id, |counts| change(&mut counts.results));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Loaded entries and the assistant calls that already have a place in the transcript.
+#[derive(Debug, Clone, Default)]
+pub struct RoomEntries {
+    by_id: HashMap<u64, ClientEntry>,
+    calls: CallIndex,
+}
+
+// Read-only map access: all writes must also update the call counts.
+impl std::ops::Deref for RoomEntries {
+    type Target = HashMap<u64, ClientEntry>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_id
+    }
+}
+
+impl FromIterator<(u64, ClientEntry)> for RoomEntries {
+    fn from_iter<T: IntoIterator<Item = (u64, ClientEntry)>>(iter: T) -> Self {
+        let iter = iter.into_iter();
+        let mut entries = Self::default();
+        entries.by_id.reserve(iter.size_hint().0);
+        for (id, entry) in iter {
+            entries.insert(id, entry);
+        }
+        entries
+    }
+}
+
+impl RoomEntries {
+    pub fn has_paired_call(&self, call_id: &str) -> bool {
+        self.calls
+            .by_id
+            .get(call_id)
+            .is_some_and(|counts| counts.calls > 0)
+    }
+
+    pub fn unfinished_call_count(&self) -> usize {
+        self.calls.unfinished
+    }
+
+    pub fn insert(&mut self, id: u64, entry: ClientEntry) -> Option<ClientEntry> {
+        self.calls.adjust(&entry, |n| *n += 1);
+        let previous = self.by_id.insert(id, entry);
+        if let Some(old) = &previous {
+            self.calls.adjust(old, |n| *n -= 1);
+        }
+        previous
+    }
+
+    pub fn remove(&mut self, id: &u64) -> Option<ClientEntry> {
+        let entry = self.by_id.remove(id)?;
+        self.calls.adjust(&entry, |n| *n -= 1);
+        Some(entry)
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&u64, &ClientEntry) -> bool) {
+        self.by_id.retain(|id, entry| {
+            if keep(id, entry) {
+                return true;
+            }
+            self.calls.adjust(entry, |n| *n -= 1);
+            false
+        });
+    }
+
+    pub fn clear(&mut self) {
+        self.by_id.clear();
+        self.calls = CallIndex::default();
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.by_id.shrink_to_fit();
+        self.calls.by_id.shrink_to_fit();
+    }
+}
+
 /// Full projected view of a single conversation room.
 #[derive(Debug, Clone, Default)]
 pub struct RoomState {
     pub header: ConversationHeader,
-    pub entries: HashMap<u64, ClientEntry>,
+    pub entries: RoomEntries,
     pub entry_revs: HashMap<u64, u64>,
     pub entries_rev: u64,
     /// Incremented whenever a full view snapshot replaces or resyncs this room (`view.full == true`,

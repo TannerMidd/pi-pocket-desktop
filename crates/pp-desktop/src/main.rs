@@ -116,7 +116,23 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
         })
     })
     .flatten();
-    let drained = s.drain_events();
+    #[cfg(feature = "perf")]
+    let drain_start = std::time::Instant::now();
+    let drained = s.poll_events(tx);
+    #[cfg(feature = "perf")]
+    if s.event_drain.has_pending() || drain_start.elapsed().as_millis() >= 1 {
+        tracing::debug!(target: "pp_desktop::perf",
+            drain_us = drain_start.elapsed().as_micros() as u64,
+            events = s.event_drain.processed,
+            coalesced = s.event_drain.coalesced,
+            backlog = s.event_drain.has_pending(),
+            views = s.window_ui.builds.root.get(),
+            chrome_builds = s.window_ui.builds.chrome.get(),
+            transcript_builds = s.transcript_inputs.columns.get(),
+            row_builds = s.transcript_inputs.rows.get(),
+            "worker drain exceeded one millisecond or yielded"
+        );
+    }
     let mut changed = trace.note("drain_events", drained);
     if drained
         && let Some((prev_cid, prev_running)) = fold_check_before
@@ -133,7 +149,7 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
         tx.animated();
     }
     let expired = s.tick_notices(now, tx);
-    if expired && !drained && s.active_resize.is_none() && !crate::ui::motion::reduced() {
+    if expired && !drained && s.active_resize.is_none() && !crate::ui::motion::is_reduced(s) {
         tx.animated();
     }
     changed |= trace.note("tick_notices", expired);

@@ -351,7 +351,9 @@ pub(crate) fn render_quote_strips(
         .min_w(0.0)
         .gap(4.0);
     for (index, (entry_id, excerpt)) in quotes.iter().enumerate() {
-        strips = strips.child(render_quote_strip(room_id, index, *entry_id, excerpt, k, t));
+        strips = strips.child(render_quote_strip(
+            room_id, index, *entry_id, excerpt, sending, k, t,
+        ));
     }
     if quotes.len() > 1 {
         let content = row()
@@ -372,6 +374,7 @@ fn render_quote_strip(
     index: usize,
     entry_id: u64,
     excerpt: &str,
+    sending: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -389,6 +392,7 @@ fn render_quote_strip(
         dismiss_key,
         entry_id,
         excerpt,
+        sending,
         k,
         t,
         on_dismiss,
@@ -406,6 +410,7 @@ pub(crate) fn render_pip_quote_strip(s: &DesktopState, k: &Kit, t: &PocketTokens
         "pip-quote-dismiss".to_string(),
         NO_ENTRY,
         &quote.text,
+        false,
         k,
         t,
         |s: &mut DesktopState| {
@@ -497,15 +502,14 @@ pub(crate) fn inline_quote_controls(
             .find(|r| (r.start..=r.end + 1).contains(&s.composer_edit.focus))
             .map(|r| r.start)
     {
-        controls = controls.child(super::super::with_dismiss_disabled(sending, || {
-            dismiss_icon_button(
-                "inline-quote-dismiss".into(),
-                "Remove this quote",
-                k,
-                t,
-                move |s| s.remove_inline_quotes(Some(at)),
-            )
-        }));
+        controls = controls.child(dismiss_icon_button(
+            "inline-quote-dismiss".into(),
+            "Remove this quote",
+            sending,
+            k,
+            t,
+            move |s| s.remove_inline_quotes(Some(at)),
+        ));
     }
     Some(
         controls.child(sheet_button(button, action, sending, k, move |s| {
@@ -523,6 +527,7 @@ fn quote_strip_row(
     dismiss_key: String,
     entry_id: u64,
     excerpt: &str,
+    disabled: bool,
     k: &Kit,
     t: &PocketTokens,
     on_dismiss: impl Fn(&mut DesktopState) + 'static,
@@ -555,7 +560,14 @@ fn quote_strip_row(
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(dismiss_icon_button(dismiss_key, "Remove the quote", k, t, on_dismiss))
+        .child(dismiss_icon_button(
+            dismiss_key,
+            "Remove the quote",
+            disabled,
+            k,
+            t,
+            on_dismiss,
+        ))
 }
 
 #[cfg(test)]

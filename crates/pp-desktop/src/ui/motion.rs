@@ -5,6 +5,40 @@ use std::cell::Cell;
 use pp_state::MotionPref;
 use rune::{Anim, Beat, Curve, Easing, El, Sequence, Spring, Transition};
 
+use crate::app_state::DesktopState;
+
+#[derive(Default)]
+pub(crate) struct WindowUi {
+    pub(crate) theme: crate::theme_kit::WindowTheme,
+    pub(super) selection: super::sidebar::SelectionTrack,
+    pub(super) groups: super::sidebar::GroupState,
+    pub(super) mode_menu: MenuState,
+    pub(super) more_menu: MenuState,
+    pub(super) mode_menu_fallback: Cell<bool>,
+    #[cfg(any(test, feature = "perf"))]
+    pub(crate) builds: super::MemoBuilds,
+    system_reduced: Cell<bool>,
+}
+
+#[derive(Default)]
+pub(super) struct MenuState {
+    open: Cell<bool>,
+    generation: std::rc::Rc<Cell<u64>>,
+}
+
+impl MenuState {
+    pub(super) fn open(&self) -> bool {
+        rune::memo::track_generation(&self.generation);
+        self.open.get()
+    }
+
+    pub(super) fn set(&self, open: bool) {
+        if self.open.replace(open) != open {
+            self.generation.set(self.generation.get().wrapping_add(1));
+        }
+    }
+}
+
 pub(crate) const FLUID_SPRING: Spring = Spring::new(0.36, 0.22);
 
 pub(crate) const WEB_EASE_OUT: Easing = Easing::cubic(0.16, 0.72, 0.30, 1.0);
@@ -13,26 +47,54 @@ const POPUP: f32 = 0.16;
 const PANEL: f32 = 0.24;
 const EXIT: f32 = 0.14;
 
+// Stateless element builders receive only the current render's values. Poll and event
+// handlers read DesktopState, never the last view to run on this thread.
 thread_local! {
-    static SYSTEM_REDUCED: Cell<bool> = const { Cell::new(false) };
-    static CURRENT_MOTION: Cell<MotionPref> = const { Cell::new(MotionPref::Auto) };
+    static FRAME: Cell<(MotionPref, bool)> = const { Cell::new((MotionPref::Auto, false)) };
 }
 
-pub(super) fn follow(pref: MotionPref, system_reduced: bool) {
-    SYSTEM_REDUCED.set(system_reduced);
-    CURRENT_MOTION.set(pref);
+#[must_use = "keep the guard alive until the view has been built"]
+pub(super) struct FrameGuard {
+    previous: (MotionPref, bool),
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
-pub(super) fn is_reduced(pref: MotionPref) -> bool {
-    match pref {
-        MotionPref::Reduced => true,
-        MotionPref::Full | MotionPref::Fluid => false,
-        MotionPref::Auto => SYSTEM_REDUCED.get(),
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        FRAME.set(self.previous);
     }
 }
 
-pub(crate) fn reduced() -> bool {
-    is_reduced(CURRENT_MOTION.get())
+pub(super) fn follow(s: &DesktopState, system_reduced: bool) -> FrameGuard {
+    s.window_ui.system_reduced.set(system_reduced);
+    enter(s.app.motion, system_reduced)
+}
+
+pub(super) fn enter(pref: MotionPref, system_reduced: bool) -> FrameGuard {
+    FrameGuard {
+        previous: FRAME.replace((pref, effective_reduced(pref, system_reduced))),
+        _thread: std::marker::PhantomData,
+    }
+}
+
+fn effective_reduced(pref: MotionPref, system_reduced: bool) -> bool {
+    match pref {
+        MotionPref::Reduced => true,
+        MotionPref::Full | MotionPref::Fluid => false,
+        MotionPref::Auto => system_reduced,
+    }
+}
+
+pub(crate) fn is_reduced(s: &DesktopState) -> bool {
+    effective_reduced(s.app.motion, s.window_ui.system_reduced.get())
+}
+
+pub(super) fn preference() -> MotionPref {
+    FRAME.get().0
+}
+
+pub(super) fn reduced() -> bool {
+    FRAME.get().1
 }
 
 fn ease(seconds: f32) -> Anim {
@@ -90,7 +152,7 @@ pub(super) fn panel(el: El) -> El {
     if reduced() {
         return el.transition(Transition::none()).mount_whole();
     }
-    let rise = if CURRENT_MOTION.get() == MotionPref::Fluid {
+    let rise = if preference() == MotionPref::Fluid {
         FLUID_SPRING.into()
     } else {
         ease(PANEL)
@@ -158,9 +220,35 @@ pub(super) fn notice_layer(el: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_state::DesktopState;
     use pp_state::ActiveModal;
     use rune::{Env, Runtime, col, el, row};
+
+    #[test]
+    fn nested_views_restore_motion_and_poll_reads_its_own_window() {
+        let mut a = DesktopState::default();
+        let mut b = DesktopState::default();
+        a.app.motion = MotionPref::Auto;
+        b.app.motion = MotionPref::Auto;
+        {
+            let _outer = follow(&a, true);
+            assert!(reduced());
+            {
+                let _inner = follow(&b, false);
+                assert!(!reduced());
+                assert!(is_reduced(&a));
+            }
+            assert!(reduced());
+            assert!(!is_reduced(&b));
+            {
+                let _inner = enter(MotionPref::Fluid, true);
+                assert_eq!(preference(), MotionPref::Fluid);
+            }
+            assert_eq!(preference(), MotionPref::Auto);
+        }
+        assert!(!reduced());
+        assert!(is_reduced(&a));
+        assert!(!is_reduced(&b));
+    }
 
     #[test]
     fn dialogs_enter_once_and_restore_the_settled_workspace() {
@@ -243,7 +331,7 @@ mod tests {
             let mut rt = Runtime::new(
                 (pref, false),
                 |&(pref, open), cx| {
-                    follow(pref, cx.system_reduced_motion());
+                    let _motion = enter(pref, cx.system_reduced_motion());
                     cx.reduced_motion(reduced());
                     let bar = el()
                         .key("meter")

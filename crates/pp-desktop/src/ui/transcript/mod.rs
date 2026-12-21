@@ -6,6 +6,8 @@ mod assistant;
 mod dividers;
 mod entry;
 mod inline_artifact;
+mod inputs;
+pub(crate) use inputs::TranscriptInputs;
 mod live;
 pub(crate) mod motion;
 #[cfg(test)]
@@ -81,8 +83,7 @@ impl StartedShell {
     }
 }
 
-/// The frame clock's whole second while the room runs a turn, else `None` (X-127). Memo keys of
-/// rows that show a live time take it, so they draw again each second of a turn only.
+/// Whole-second tick for the live elapsed labels. The committed column does not depend on it.
 pub(crate) fn live_memo_second(s: &DesktopState, room: &RoomState) -> Option<i64> {
     (room.is_busy() && s.now_secs.is_finite()).then(|| s.now_secs.floor() as i64)
 }
@@ -302,7 +303,13 @@ impl TranscriptMetrics {
 /// Renders the scrollable conversation transcript, collapsible activity timelines,
 /// GPU-accelerated Markdown, ANSI terminal output, live streaming state, rich agent/task
 /// cards, inline images, AskCard forms, and Lancet Guard approval cards.
-pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str, k: &Kit) -> El {
+pub fn render_transcript_pane(
+    s: &DesktopState,
+    room: &RoomState,
+    pane_key: &str,
+    chrome: u64,
+    k: &Kit,
+) -> El {
     let t = *k.ext::<PocketTokens>();
     let metrics = TranscriptMetrics::from_density(s.app.density);
     let conv_id = room.header.id;
@@ -378,22 +385,10 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
     if room.order.is_empty() && room.history_entries.is_empty() && !has_live {
         content = content.child(render_empty_state(room, pane_key, k, &t));
     } else {
-        let theme_key = s.theme_memo_key();
+        let theme_key = (chrome, s.app.font_size.to_bits(), s.app.column_width as u8);
         let has_ask_someone = has_ask_someone_extension(s);
-        let has_inline_surfaces = room.surfaces.values().any(|sv| !sv.call_id.is_empty());
-
-        let segments_el = if has_inline_surfaces {
-            render_transcript_segments_col(
-                s,
-                room,
-                pane_key,
-                metrics,
-                theme_key,
-                has_ask_someone,
-                k,
-                &t,
-            )
-        } else {
+        s.transcript_inputs.tick(s, room);
+        let segments_el = {
             let pins_sig: (usize, u64) = (
                 room.pins.len(),
                 room.pins
@@ -419,7 +414,21 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
                 users_sig(s),
                 room.files.len(),
                 room.prompts.len(),
-                live_memo_second(s, room),
+                inputs::surfaces_key(s, room, |_| true),
+                inputs::tool_slots_key(room),
+                (
+                    s.transcript_inputs.settings_key(s),
+                    s.app.fold_activity,
+                    crate::ui::memo_versions::code_version(s, |key| {
+                        key.strip_prefix(pane_key)
+                            .is_some_and(|key| !key.starts_with("-live-"))
+                            || key
+                                .strip_prefix("step:")
+                                .and_then(|key| key.split_once(':'))
+                                .and_then(|(id, _)| id.parse().ok())
+                                == Some(conv_id)
+                    }),
+                ),
                 extras_sig,
             );
             let is_collab = s.is_collab_mode();
@@ -746,20 +755,14 @@ fn render_transcript_segments_col(
     room: &RoomState,
     pane_key: &str,
     metrics: TranscriptMetrics,
-    theme_key: (
-        crate::theme_kit::PocketPaletteSpec,
-        u32,
-        u8,
-        u8,
-        u8,
-        bool,
-        u64,
-    ),
+    theme_key: (u64, u32, u8),
     has_ask_someone: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
     let conv_id = room.header.id;
+    let inputs = &s.transcript_inputs;
+    inputs.begin_column();
     // History, ordinary entries and split assistant runs each have their own memo.
     let mut reply_hasher = std::collections::hash_map::DefaultHasher::new();
     (has_ask_someone, &s.app.reply_layout).hash(&mut reply_hasher);
@@ -921,6 +924,7 @@ fn render_transcript_segments_col(
                     img_sig,
                     user_sig,
                     pres_sig,
+                    inputs.entry_key(s, pane_key, hist_entry, None),
                     reply_key,
                     is_collab,
                     theme_key,
@@ -934,6 +938,7 @@ fn render_transcript_segments_col(
                 format!("{pane_key}-gap-hist-{eid}"),
                 is_hidden_anchor,
                 rune::memo(format!("{pane_key}-memo-hist-{eid}"), memo_ver, || {
+                    inputs.built_row();
                     let rendered = render_entry(
                         s,
                         room,
@@ -995,7 +1000,7 @@ fn render_transcript_segments_col(
             _ => None,
         });
     let room_busy = room.is_busy();
-    let live_second = live_memo_second(s, room);
+    let slot_key = inputs::tool_slots_key(room);
     let artifacts_sig = artifacts_state_sig(room);
     let extras_sig = step_extras_sig(s, room);
 
@@ -1065,6 +1070,7 @@ fn render_transcript_segments_col(
                         motion_mode,
                         s.app.tool_calls,
                         stay_open_shell,
+                        inputs.entry_key(s, pane_key, entry, None),
                     ),
                 );
                 seg_col = push_seg(
@@ -1073,6 +1079,7 @@ fn render_transcript_segments_col(
                     format!("{pane_key}-gap-entry-{eid}"),
                     is_hidden_anchor,
                     rune::memo(format!("{pane_key}-memo-entry-{eid}"), memo_ver, || {
+                        inputs.built_row();
                         let rendered = render_entry(
                             s,
                             room,
@@ -1158,6 +1165,7 @@ fn render_transcript_segments_col(
                         format!("{pane_key}-r{tag}"),
                     )
                 };
+                let slice = blocks.get(range.clone()).unwrap_or(&[]);
                 let arrival = s
                     .transcript_motion
                     .segment_arrival(pane_key, &motion::reply_item_key(eid, range.start));
@@ -1180,12 +1188,12 @@ fn render_transcript_segments_col(
                         reply_key,
                         is_collab,
                         subagents_len,
+                        inputs.entry_key(s, &run_pane_key, entry, Some(slice)),
                         theme_key,
                         arrival,
                         motion_mode,
                     ),
                 );
-                let slice = blocks.get(range.clone()).unwrap_or(&[]);
                 let run_stop_reason = if is_last_run {
                     stop_reason.as_deref()
                 } else {
@@ -1198,6 +1206,7 @@ fn render_transcript_segments_col(
                     format!("{pane_key}-gap-reply-{eid}-r{}", range.start),
                     false,
                     rune::memo(memo_key, memo_ver, || {
+                        inputs.built_row();
                         let rendered = render_assistant_entry(
                             s,
                             room,
@@ -1244,32 +1253,87 @@ fn render_transcript_segments_col(
                 }
                 let toggle_key = format!("{conv_id}:{id}");
                 let group_open = s.app.expanded_groups.contains(&toggle_key);
-                let has_inline_surface = !room.surfaces.is_empty()
-                    && items.iter().any(|item| {
-                        matches!(
-                            item,
-                            ActivityItem::Tool {
-                                call_id,
-                                name,
-                                is_error,
-                                ..
-                            } if *name == "ui"
-                                && !*is_error
-                                && room
-                                    .surfaces
-                                    .values()
-                                    .any(|sv| !sv.call_id.is_empty() && sv.call_id == *call_id)
-                        )
-                    });
+                let surface_key = inputs::surfaces_key(s, room, |call| {
+                    items.iter().any(|item| matches!(item,
+                        ActivityItem::Tool { call_id, name: "ui", is_error: false, .. } if *call_id == call))
+                });
                 let group_arrival = s
                     .transcript_motion
                     .segment_arrival(pane_key, &motion::group_item_key(id));
-                if has_inline_surface {
-                    seg_col = push_seg(
-                        seg_col,
-                        &mut has_visible_child,
-                        format!("{pane_key}-gap-grp-{id}"),
-                        false,
+                let img_sig = activity_group_image_sig(s, conv_id, items);
+                let thinking = inputs.thinking_key(
+                    s,
+                    items
+                        .iter()
+                        .any(|i| matches!(i, ActivityItem::Thinking { .. })),
+                );
+                let slots = items
+                    .iter()
+                    .any(|i| {
+                        matches!(
+                            i,
+                            ActivityItem::Tool {
+                                live_slot: Some(_),
+                                ..
+                            }
+                        )
+                    })
+                    .then_some(slot_key);
+                let stay_open_group = s.app.tool_calls == pp_state::ToolCallsPref::StayOpen
+                    && items.iter().enumerate().any(|(idx, item)| match item {
+                        ActivityItem::Tool {
+                            entry_id, call_id, ..
+                        } => {
+                            let sk = motion::tool_step_key(*entry_id, idx, call_id);
+                            s.transcript_motion
+                                .should_stay_open_call(pane_key, call_id, &sk)
+                        }
+                        _ => false,
+                    });
+                let visible_item_count = items
+                    .iter()
+                    .filter(|item| !motion::is_hidden_running_tool(room, s.app.tool_calls, item))
+                    .count();
+                let memo_ver = (
+                    (
+                        conv_id,
+                        room.entries_rev,
+                        group_open,
+                        s.app.expanded_tools.len(),
+                        s.app.expanded_thoughts.len(),
+                        *total_tools,
+                        *has_error,
+                        *has_running,
+                    ),
+                    (
+                        room.subagents.len(),
+                        img_sig,
+                        artifacts_sig,
+                        extras_sig,
+                        theme_key,
+                        (
+                            room.full_view_rev,
+                            seg_idx,
+                            slots,
+                            surface_key,
+                            thinking,
+                            s.app.fold_activity,
+                            inputs::tool_copy_key(s, conv_id, items),
+                        ),
+                        group_arrival,
+                        motion_mode,
+                        s.app.tool_calls,
+                        stay_open_group,
+                        visible_item_count,
+                    ),
+                );
+                seg_col = push_seg(
+                    seg_col,
+                    &mut has_visible_child,
+                    format!("{pane_key}-gap-grp-{id}"),
+                    false,
+                    rune::memo(format!("{pane_key}-seg-grp-{id}"), memo_ver, || {
+                        inputs.built_row();
                         motion::apply_entrance(
                             render_activity_group(
                                 s,
@@ -1287,82 +1351,9 @@ fn render_transcript_segments_col(
                             ),
                             s,
                             group_arrival,
-                        ),
-                    );
-                } else {
-                    let img_sig = activity_group_image_sig(s, conv_id, items);
-                    // A live group's time ticks each second of the turn (P-089, X-127).
-                    let group_second =
-                        live_second.filter(|_| activity_group_is_live(items, *has_running));
-                    let stay_open_group = s.app.tool_calls == pp_state::ToolCallsPref::StayOpen
-                        && items.iter().enumerate().any(|(idx, item)| match item {
-                            ActivityItem::Tool {
-                                entry_id, call_id, ..
-                            } => {
-                                let sk = motion::tool_step_key(*entry_id, idx, call_id);
-                                s.transcript_motion
-                                    .should_stay_open_call(pane_key, call_id, &sk)
-                            }
-                            _ => false,
-                        });
-                    let visible_item_count = items
-                        .iter()
-                        .filter(|item| {
-                            !motion::is_hidden_running_tool(room, s.app.tool_calls, item)
-                        })
-                        .count();
-                    let memo_ver = (
-                        (
-                            conv_id,
-                            room.entries_rev,
-                            group_open,
-                            s.app.expanded_tools.len(),
-                            s.app.expanded_thoughts.len(),
-                            *total_tools,
-                            *has_error,
-                            *has_running,
-                        ),
-                        (
-                            room.subagents.len(),
-                            img_sig,
-                            artifacts_sig,
-                            extras_sig,
-                            theme_key,
-                            group_second,
-                            group_arrival,
-                            motion_mode,
-                            s.app.tool_calls,
-                            stay_open_group,
-                            visible_item_count,
-                        ),
-                    );
-                    seg_col = push_seg(
-                        seg_col,
-                        &mut has_visible_child,
-                        format!("{pane_key}-gap-grp-{id}"),
-                        false,
-                        rune::memo(format!("{pane_key}-seg-grp-{id}"), memo_ver, || {
-                            motion::apply_entrance(
-                                render_activity_group(
-                                    s,
-                                    room,
-                                    id,
-                                    seg_idx,
-                                    items,
-                                    *total_tools,
-                                    *has_error,
-                                    *has_running,
-                                    pane_key,
-                                    metrics,
-                                    k,
-                                    t,
-                                ),
-                                s,
-                                group_arrival,
-                            )
-                        }),
-                    );
-                }
+                        )
+                    }),
+                );
             }
         }
     }

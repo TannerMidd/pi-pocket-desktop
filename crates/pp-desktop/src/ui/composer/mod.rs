@@ -8,7 +8,6 @@ mod more;
 mod toolbar;
 mod trust_bar;
 
-use std::cell::Cell;
 use std::path::PathBuf;
 
 use pp_state::{
@@ -44,24 +43,6 @@ pub(crate) use self::bars::{note_quote_selection, render_pip_quote_strip, render
 pub(crate) use self::toolbar::render_mic_button;
 use self::toolbar::render_composer_toolbar;
 use self::trust_bar::render_trust_bar;
-
-thread_local! {
-    /// Scopes [`dismiss_icon_button`] to a disabled state while rendering quote and attachment
-    /// strips during an in-flight send (X-71).
-    static DISMISS_DISABLED: Cell<bool> = const { Cell::new(false) };
-}
-
-fn with_dismiss_disabled<R>(disabled: bool, f: impl FnOnce() -> R) -> R {
-    struct Guard(bool);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            DISMISS_DISABLED.with(|flag| flag.set(self.0));
-        }
-    }
-    let prev = DISMISS_DISABLED.with(|flag| flag.replace(disabled));
-    let _guard = Guard(prev);
-    f()
-}
 
 /// Renders the floating Pi Pocket message composer, stacked context strips
 /// (plan mode, turn-taking driver, goal/watch pills, held messages, queued inbox,
@@ -133,9 +114,7 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     {
         column = column.child(strip);
     }
-    if let Some(strips) =
-        with_dismiss_disabled(sending, || render_quote_strips(s, room_id, sending, k, &t))
-    {
+    if let Some(strips) = render_quote_strips(s, room_id, sending, k, &t) {
         column = column.child(strips);
     }
 
@@ -267,9 +246,7 @@ fn render_composer_card(
 
     // Pending attachment chips row above input
     if !s.pending_attachments.is_empty() {
-        inner = inner.child(with_dismiss_disabled(sending, || {
-            render_pending_attachments_row(s, room_id, k, t)
-        }));
+        inner = inner.child(render_pending_attachments_row(s, room_id, sending, k, t));
     }
 
     // Native Rune multi-line TextArea
@@ -382,10 +359,6 @@ pub(super) fn status_tint(status: &str, t: &PocketTokens) -> (Color, Color) {
     } else {
         (t.warn, t.warn_soft)
     }
-}
-
-pub(super) fn is_dismiss_disabled() -> bool {
-    DISMISS_DISABLED.with(Cell::get)
 }
 
 /// Minimum hit height of the composer editor (`A11Y-18`): at least 24 pt when empty so the
@@ -519,11 +492,11 @@ fn render_composer_editor(
 pub(super) fn dismiss_icon_button(
     key: String,
     a11y_label: &'static str,
+    disabled: bool,
     k: &Kit,
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let disabled = DISMISS_DISABLED.with(Cell::get);
     let base = row()
         .key(key)
         .help(a11y_label)
@@ -1317,6 +1290,37 @@ mod a11y18_tests {
         }
 
         failures
+    }
+
+    #[test]
+    fn sending_disables_attachment_retry_but_not_held_message_dismissal() {
+        let (mut st, _rx) = connected_owner_state();
+        st.composer_edit.replace_text("in flight");
+        st.submit_composer();
+        st.app.rooms.get_mut(&101).unwrap().held = vec![HeldItem {
+            key: "prior".into(),
+            mode: "steer".into(),
+            by: Some("u-jordan".into()),
+            text: "Hold this message".into(),
+        }];
+        st.pending_attachments.of_mut(101).push(PendingAttachment {
+            local_id: 3,
+            filename: "retry.md".into(),
+            mime: "text/markdown".into(),
+            size: 64,
+            uploading: false,
+            error: Some("Failed".into()),
+            uploaded: None,
+            preview_key: None,
+        });
+        st.pending_attachments.show(Some(101));
+        let mut rt = Runtime::new(st, composer_only_view, (720.0, 520.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(find_by_key(&rt, "pending-att-retry-3").unwrap().disabled);
+        assert!(!find_by_key(&rt, "held-drop-prior").unwrap().disabled);
+        rt.update(|s, _| s.sending_messages.clear());
+        rt.frame(0.25);
+        assert!(!find_by_key(&rt, "pending-att-retry-3").unwrap().disabled);
     }
 
     #[inline(never)]

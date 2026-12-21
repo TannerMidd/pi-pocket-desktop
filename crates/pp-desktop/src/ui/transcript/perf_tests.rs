@@ -1,0 +1,208 @@
+use super::*;
+use pp_protocol::types::SurfaceView;
+use pp_state::DiffLayout;
+
+fn streaming(history: u64) -> DesktopState {
+    let mut entries = Vec::new();
+    for id in 1..=history {
+        entries.push(user(id * 2, "Check the build."));
+        entries.push(assistant(
+            id * 2 + 1,
+            vec![words("The build passed.")],
+            "stop",
+        ));
+    }
+    let id = history * 2 + 2;
+    entries.push(assistant(id, vec![call("card", "ui")], "toolUse"));
+    entries.push(result(id + 1, "card", "ui"));
+    entries.push(assistant(id + 2, vec![call("build", "bash")], "toolUse"));
+    let mut st = room_state(entries);
+    let room = st.app.rooms.get_mut(&101).unwrap();
+    room.live.busy = true;
+    room.live.tools = vec![ClientToolSlot {
+        call_id: "build".into(),
+        task_id: None,
+        name: "bash".into(),
+        status: "running".into(),
+        output: None,
+        details: None,
+    }];
+    room.live_blocks = vec![words("Streaming")];
+    room.surfaces.insert(
+        "test".into(),
+        SurfaceView {
+            id: "test".into(),
+            title: "Build settings".into(),
+            status: "open".into(),
+            call_id: "card".into(),
+            rev: 1,
+            root: "status".into(),
+            components: [(
+                "status".into(),
+                json!({"type":"Text", "text":{"@path":"/status"}}),
+            )]
+            .into(),
+            data: json!({"status":"waiting"}),
+            ..Default::default()
+        },
+    );
+    st.live_clock_anchor
+        .set(Some((START_MS + 1000 * (id + 2), 0.0)));
+    st.now_secs = 3.0;
+    st
+}
+
+fn delta(rt: &mut Runtime<DesktopState>, i: usize) {
+    let time = 3.0 + i as f64 / 60.0;
+    rt.update(|st, _| {
+        st.now_secs = time;
+        if let ClientBlock::Text { text } = &mut st.app.rooms.get_mut(&101).unwrap().live_blocks[0]
+        {
+            text.push_str(" one");
+        }
+    });
+    rt.frame(time);
+}
+
+#[test]
+fn streaming_does_not_rebuild_the_inline_card_but_server_and_local_edits_do() {
+    let mut rt = run(streaming(3), (1280.0, 800.0));
+    assert!(has_key(&rt, "primary-surf-test"));
+    let before = rt.state.transcript_inputs.columns.get();
+    for i in [1, 2, 60, 61, 120] {
+        delta(&mut rt, i);
+    }
+    assert!(has_text(&rt, "Streaming one one"));
+    assert_eq!(rt.state.transcript_inputs.columns.get(), before);
+    rt.update(|st, _| {
+        let card = st
+            .app
+            .rooms
+            .get_mut(&101)
+            .unwrap()
+            .surfaces
+            .get_mut("test")
+            .unwrap();
+        card.rev += 1;
+        card.title = "Build approved".into();
+        card.data = json!({"status":"changed"});
+    });
+    rt.frame(5.1);
+    assert!(has_text(&rt, "Build approved"));
+    assert!(has_text(&rt, "changed"));
+    rt.update(|st, _| {
+        st.surface_pending
+            .entry("test".into())
+            .or_default()
+            .insert("/status".into(), json!("pending"));
+    });
+    rt.frame(5.2);
+    assert!(has_text(&rt, "pending"));
+    rt.update(|st, _| {
+        st.surface_error.insert("test".into(), "Try again".into());
+        st.surface_pending.clear();
+    });
+    rt.frame(5.3);
+    assert!(has_text(&rt, "Try again"));
+    rt.update(|st, _| {
+        st.app.rooms.get_mut(&101).unwrap().surfaces.clear();
+    });
+    rt.frame(5.4);
+    assert!(!has_key(&rt, "primary-surf-test"));
+}
+
+#[test]
+fn only_the_target_code_row_rebuilds_and_unused_preferences_do_not_invalidate() {
+    let mut rt = run(
+        room_state(vec![
+            user(1, "An example?"),
+            assistant(2, vec![words("```rust\nfn demo() {}\n```")], "stop"),
+            user(3, "Thanks"),
+        ]),
+        (1280.0, 800.0),
+    );
+    let chrome = rt.state.window_ui.builds.chrome.get();
+    let column = rt.state.transcript_inputs.columns.get();
+    let rows = rt.state.transcript_inputs.rows.get();
+    assert!(chrome >= 4 && column > 0 && rows >= 3);
+    rt.update(|st, _| {
+        st.app.thinking_mode = ThinkingMode::Open;
+        st.app.diff_layout = DiffLayout::Split;
+    });
+    rt.frame(2.0);
+    assert_eq!(rt.state.transcript_inputs.columns.get(), column);
+    rt.update(|st, _| st.code_copied = Some(("primary-md-2-0#code-0".into(), 10.0)));
+    rt.frame(2.1);
+    assert_eq!(rt.state.transcript_inputs.rows.get(), rows + 1);
+    assert_eq!(rt.state.window_ui.builds.chrome.get(), chrome);
+    rt.update(|st, _| st.now_secs = 11.0);
+    rt.frame(2.2);
+    assert_eq!(rt.state.transcript_inputs.rows.get(), rows + 2);
+    assert_eq!(rt.state.window_ui.builds.chrome.get(), chrome);
+}
+
+#[test]
+fn thinking_and_diff_layout_rebuild_only_their_readers() {
+    let mut rt = run(
+        room_state(vec![
+            user(1, "Update"),
+            assistant(
+                2,
+                vec![thought("Details"), words("Unrelated prose")],
+                "stop",
+            ),
+            assistant(
+                3,
+                vec![words("```diff\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n```")],
+                "stop",
+            ),
+        ]),
+        (1280.0, 800.0),
+    );
+    let before = rt.state.transcript_inputs.rows.get();
+    let chrome = rt.state.window_ui.builds.chrome.get();
+    rt.update(|st, _| st.app.thinking_mode = ThinkingMode::Open);
+    rt.frame(2.0);
+    assert!(has_text(&rt, "Details"));
+    assert_eq!(rt.state.transcript_inputs.rows.get(), before + 1);
+    rt.update(|st, _| st.app.diff_layout = DiffLayout::Split);
+    rt.frame(2.1);
+    assert_eq!(rt.state.transcript_inputs.rows.get(), before + 2);
+    assert_eq!(rt.state.window_ui.builds.chrome.get(), chrome);
+}
+
+/// Run with cargo test -p pp-desktop perf_baseline -- --ignored --nocapture.
+/// Measures headless update + Rune frame work, not GPU completion or display latency.
+#[test]
+#[ignore = "local benchmark; timings depend on the machine and build profile"]
+fn perf_baseline() {
+    for history in [10, 1000] {
+        let mut rt = run(streaming(history), (1440.0, 900.0));
+        for i in 1..=20 {
+            delta(&mut rt, i);
+        }
+        let columns = rt.state.transcript_inputs.columns.get();
+        let rows = rt.state.transcript_inputs.rows.get();
+        let views = rt.state.window_ui.builds.root.get();
+        let mut samples = Vec::with_capacity(300);
+        for i in 21..=320 {
+            let start = std::time::Instant::now();
+            delta(&mut rt, i);
+            samples.push(start.elapsed().as_micros() as u64);
+        }
+        samples.sort_unstable();
+        let percentile = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
+        eprintln!(
+            "{}",
+            json!({
+                "scenario":"stream_inline_card", "turns":history, "frames":samples.len(),
+                "p50_us":percentile(50), "p95_us":percentile(95), "p99_us":percentile(99),
+                "max_us":samples.last(), "views":rt.state.window_ui.builds.root.get()-views,
+                "column_builds":rt.state.transcript_inputs.columns.get()-columns,
+                "row_builds":rt.state.transcript_inputs.rows.get()-rows
+            })
+        );
+        assert_eq!(rt.state.transcript_inputs.columns.get(), columns);
+        assert_eq!(rt.state.transcript_inputs.rows.get(), rows);
+    }
+}

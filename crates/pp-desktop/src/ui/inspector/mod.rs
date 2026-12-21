@@ -52,7 +52,7 @@ pub fn header_version(s: &DesktopState, frame: InspectorFrame) -> (u8, [usize; 4
 pub fn render_inspector(s: &DesktopState, k: &Kit, frame: InspectorFrame) -> El {
     let t = k.ext::<PocketTokens>();
     let room = s.app.active_room();
-    let theme_key = s.theme_memo_key();
+    let theme_key = s.chrome_memo_key();
 
     let counts = HeaderCounts::of(s, room);
     let header_room_sig = room.map(|r| {

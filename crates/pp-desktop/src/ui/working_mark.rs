@@ -17,6 +17,7 @@
 //! for the pulses). The pulse dots carry a soft ring, so a still pulse dot differs in shape from
 //! the solid "not read" dot. Every mark is hidden from assistive technology: its owner element
 //! says the state in words.
+#[cfg(test)]
 use std::cell::Cell;
 use std::sync::LazyLock;
 
@@ -25,16 +26,9 @@ use rune::{Color, Cycle, DotCycle, DotCycleDot, Easing, El, Shadow, col, el, row
 
 use crate::theme_kit::PocketTokens;
 
+#[cfg(test)]
 thread_local! {
-    /// Whether this thread draws the marks still: their first step, with no cycle.
     static STILL: Cell<bool> = const { Cell::new(false) };
-    /// The app's Appearance motion setting, updated each frame in `ui::render_root` (P-054).
-    static MOTION_PREF: Cell<MotionPref> = const { Cell::new(MotionPref::Auto) };
-}
-
-/// Applies the user's Appearance motion setting for this frame (P-054).
-pub(crate) fn follow_motion(motion: MotionPref) {
-    MOTION_PREF.set(motion);
 }
 
 /// Makes this thread draw the marks still (`true`) or moving (`false`).
@@ -48,7 +42,11 @@ pub(crate) fn draw_still(still: bool) {
     STILL.set(still);
 }
 
-/// Whether this thread draws the marks still.
+#[cfg(not(test))]
+fn draws_still() -> bool {
+    false
+}
+
 #[cfg(test)]
 pub(crate) fn draws_still() -> bool {
     STILL.get()
@@ -106,10 +104,25 @@ const fn one_of_four(off: f32) -> [(f32, f32); 6] {
 /// shows).
 static STEP_STOPS: [(f32, f32); 6] = one_of_four(0.0);
 
+/// A static pair supplies Rune with a slice for either motion setting.
+struct MarkDots {
+    moving: [DotCycleDot; 1],
+    still: [DotCycleDot; 1],
+}
+
+impl MarkDots {
+    const fn new(dot: DotCycleDot) -> Self {
+        Self {
+            still: [DotCycleDot { cycle: None, ..dot }],
+            moving: [dot],
+        }
+    }
+}
+
 /// A dot that fills its element's box (`view` 1), lit in step `step` of 4 of a `period`.
-const fn step_dot(period: f32, step: u8, stops: &'static [(f32, f32)], fps: f32) -> DotCycleDot {
+const fn step_dot(period: f32, step: u8, stops: &'static [(f32, f32)], fps: f32) -> MarkDots {
     let still = if step == 0 { 1.0 } else { stops[2].1 };
-    DotCycleDot {
+    MarkDots::new(DotCycleDot {
         x: 0.0,
         y: 0.0,
         size: 1.0,
@@ -122,25 +135,25 @@ const fn step_dot(period: f32, step: u8, stops: &'static [(f32, f32)], fps: f32)
             still,
             fps,
         }),
-    }
+    })
 }
 
 /// The square's quadrants in their order: top-left (the web's reduced-motion pose), top-right,
 /// bottom-right, bottom-left (clockwise). The web starts the same cycle 1 step earlier, on the
 /// bottom-left quadrant; nobody can see the difference.
-static QUADRANT_DOTS: [[DotCycleDot; 1]; 4] = [
-    [step_dot(1.6, 0, &STEP_STOPS, QUADRANT_FPS)],
-    [step_dot(1.6, 1, &STEP_STOPS, QUADRANT_FPS)],
-    [step_dot(1.6, 2, &STEP_STOPS, QUADRANT_FPS)],
-    [step_dot(1.6, 3, &STEP_STOPS, QUADRANT_FPS)],
+static QUADRANT_DOTS: [MarkDots; 4] = [
+    step_dot(1.6, 0, &STEP_STOPS, QUADRANT_FPS),
+    step_dot(1.6, 1, &STEP_STOPS, QUADRANT_FPS),
+    step_dot(1.6, 2, &STEP_STOPS, QUADRANT_FPS),
+    step_dot(1.6, 3, &STEP_STOPS, QUADRANT_FPS),
 ];
 /// The spinner's quadrants from the first step: top-right (the web's reduced-motion pose),
 /// bottom-right, bottom-left, top-left.
-static SPINNER_DOTS: [[DotCycleDot; 1]; 4] = [
-    [step_dot(0.8, 0, &STEP_STOPS, SPINNER_FPS)],
-    [step_dot(0.8, 1, &STEP_STOPS, SPINNER_FPS)],
-    [step_dot(0.8, 2, &STEP_STOPS, SPINNER_FPS)],
-    [step_dot(0.8, 3, &STEP_STOPS, SPINNER_FPS)],
+static SPINNER_DOTS: [MarkDots; 4] = [
+    step_dot(0.8, 0, &STEP_STOPS, SPINNER_FPS),
+    step_dot(0.8, 1, &STEP_STOPS, SPINNER_FPS),
+    step_dot(0.8, 2, &STEP_STOPS, SPINNER_FPS),
+    step_dot(0.8, 3, &STEP_STOPS, SPINNER_FPS),
 ];
 
 /// The opacity of a pulse that goes from 1 to `low` and back with `ease` in `period` seconds,
@@ -161,8 +174,8 @@ fn pulse_stops(period: f32, low: f32, ease: Easing) -> Vec<(f32, f32)> {
 }
 
 /// A round dot that fills its element's box and pulses its opacity on `stops`.
-fn pulse_dot_of(period: f32, stops: &'static [(f32, f32)]) -> [DotCycleDot; 1] {
-    [DotCycleDot {
+fn pulse_dot_of(period: f32, stops: &'static [(f32, f32)]) -> MarkDots {
+    MarkDots::new(DotCycleDot {
         x: 0.0,
         y: 0.0,
         size: 1.0,
@@ -175,53 +188,26 @@ fn pulse_dot_of(period: f32, stops: &'static [(f32, f32)]) -> [DotCycleDot; 1] {
             still: 1.0,
             fps: PULSE_FPS,
         }),
-    }]
+    })
 }
 
 /// Web `@keyframes pulse { 50% { opacity: 0.35 } }` with the default `ease`, 1.4 s.
 static PULSE_STOPS: LazyLock<Vec<(f32, f32)>> =
     LazyLock::new(|| pulse_stops(1.4, 0.35, Easing::EASE));
-static PULSE_DOTS: LazyLock<[DotCycleDot; 1]> = LazyLock::new(|| pulse_dot_of(1.4, &PULSE_STOPS));
+static PULSE_DOTS: LazyLock<MarkDots> = LazyLock::new(|| pulse_dot_of(1.4, &PULSE_STOPS));
 /// Web `@keyframes live-pulse { 50% { opacity: 0.58; scale: 0.88 } }`, `--ease-in-out`, 1.8 s.
 /// The opacity only: on the 8 pt dot the web's scale is 1 pt.
 static LIVE_PULSE_STOPS: LazyLock<Vec<(f32, f32)>> =
     LazyLock::new(|| pulse_stops(1.8, 0.58, WEB_EASE_IN_OUT));
-static LIVE_PULSE_DOTS: LazyLock<[DotCycleDot; 1]> =
-    LazyLock::new(|| pulse_dot_of(1.8, &LIVE_PULSE_STOPS));
-
-/// The same dots, held at their first step (`still`), in a still thread.
-fn still_dots(dots: &'static [DotCycleDot; 1]) -> &'static [DotCycleDot] {
-    thread_local! {
-        static STILL_DOTS: std::cell::RefCell<Vec<(usize, &'static [DotCycleDot])>> =
-            const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let id = dots.as_ptr() as usize;
-    STILL_DOTS.with_borrow_mut(|known| {
-        if let Some((_, still)) = known.iter().find(|(k, _)| *k == id) {
-            return *still;
-        }
-        let still: &'static [DotCycleDot] = Box::leak(Box::new([DotCycleDot {
-            cycle: None,
-            ..dots[0]
-        }]));
-        known.push((id, still));
-        still
-    })
-}
+static LIVE_PULSE_DOTS: LazyLock<MarkDots> = LazyLock::new(|| pulse_dot_of(1.8, &LIVE_PULSE_STOPS));
 
 /// `e` drawing `dots` in `color` at `fps`, respecting test stillness and the Appearance
 /// motion setting (`Auto` follows OS reduced-motion, `Full` always animates, `Reduced` holds still).
-fn animate(e: El, dots: &'static [DotCycleDot; 1], color: Color, fps: f32) -> El {
-    let motion = MOTION_PREF.get();
-    let (dots, essential): (&'static [DotCycleDot], bool) =
-        if STILL.get() || motion == MotionPref::Reduced {
-            (still_dots(dots), false)
-        } else {
-            (
-                dots,
-                matches!(motion, MotionPref::Full | MotionPref::Fluid),
-            )
-        };
+fn animate(e: El, dots: &'static MarkDots, color: Color, fps: f32) -> El {
+    let motion = super::motion::preference();
+    let still = draws_still() || motion == MotionPref::Reduced;
+    let dots = if still { &dots.still } else { &dots.moving };
+    let essential = !still && matches!(motion, MotionPref::Full | MotionPref::Fluid);
     e.dot_cycle(DotCycle {
         view: 1.0,
         color,
@@ -328,7 +314,7 @@ fn spinner(size: f32, key: &str, t: &PocketTokens) -> El {
         )
 }
 
-fn pulse_dot(size: f32, color: Color, ring: f32, dots: &'static [DotCycleDot; 1], key: &str) -> El {
+fn pulse_dot(size: f32, color: Color, ring: f32, dots: &'static MarkDots, key: &str) -> El {
     // The ring stays at its full strength while the dot pulses (the web fades both).
     let dot = el()
         .key(lit_key(key))
@@ -881,7 +867,7 @@ pub(crate) mod tests {
     #[test]
     fn par6_p054_motion_pref_auto_full_and_reduced() {
         // Reduced: still and no wake even when system reduced motion is off.
-        follow_motion(MotionPref::Reduced);
+        let _reduced = crate::ui::motion::enter(MotionPref::Reduced, false);
         let mut rt_red = runtime(Some(WorkingKind::Quadrant), 8.0);
         rt_red.set_system_reduced_motion(false);
         rt_red.frame(0.0);
@@ -898,7 +884,7 @@ pub(crate) mod tests {
         assert_eq!(lit_step(&rt_red, "m"), Some(0));
 
         // Full: animates and arms wakes even when system reduced motion is on.
-        follow_motion(MotionPref::Full);
+        let _full = crate::ui::motion::enter(MotionPref::Full, true);
         let mut rt_full = runtime(Some(WorkingKind::Quadrant), 8.0);
         rt_full.set_system_reduced_motion(true);
         run_to(&mut rt_full, 0.5);
@@ -913,7 +899,7 @@ pub(crate) mod tests {
         );
 
         // Auto: follows system reduced motion.
-        follow_motion(MotionPref::Auto);
+        let _auto = crate::ui::motion::enter(MotionPref::Auto, true);
         let mut rt_auto = runtime(Some(WorkingKind::Quadrant), 8.0);
         rt_auto.set_system_reduced_motion(true);
         rt_auto.frame(0.0);

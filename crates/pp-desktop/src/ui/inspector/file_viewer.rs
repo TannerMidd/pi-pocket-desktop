@@ -463,19 +463,10 @@ pub(super) fn render_file_viewer(
     } else {
         (None, false, false)
     };
-    let md_copied = preview_on
-        .then(|| {
-            s.code_copied
-                .as_ref()
-                .filter(|(_, until)| s.now_secs < *until)
-                .map(|(id, _)| id.as_str())
-        })
-        .flatten();
-    let md_expanded_len = if preview_on {
-        s.code_expanded.len()
-    } else {
-        0
-    };
+    let code_key = preview_on.then(|| {
+        let scope = format!("file-viewer-md-{cid}#code-");
+        crate::ui::memo_versions::code_version(s, |id| id.starts_with(&scope))
+    });
     let viewer_ver = (
         (
             cid,
@@ -494,10 +485,9 @@ pub(super) fn render_file_viewer(
             target_line,
             jump_gen,
             is_owner,
-            md_copied,
-            md_expanded_len,
+            code_key,
             (img_state.0.as_deref(), img_state.1, img_state.2),
-            s.theme_memo_key(),
+            (s.chrome_memo_key(), s.app.diff_layout.label()),
         ),
     );
 

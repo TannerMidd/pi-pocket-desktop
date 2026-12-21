@@ -69,7 +69,7 @@ fn hint_text(s: &DesktopState) -> String {
 }
 
 fn render_voice_line(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
-    let reduced = motion::is_reduced(s.app.motion);
+    let reduced = motion::is_reduced(s);
     let ease = if reduced {
         Anim::INSTANT
     } else {

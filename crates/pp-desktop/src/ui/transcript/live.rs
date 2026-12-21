@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use pp_protocol::types::{
     ApprovalRequest, ClientBlock, ClientEntry, ClientToolSlot, LiveBlockItem, PersonSummary,
     SurfaceView, UserInfo,
@@ -43,19 +41,6 @@ pub(super) fn render_live_section(
         .min_w(0.0)
         .gap(metrics.block_gap)
         .transition(rune::Transition::none());
-
-    let mut paired_calls: HashSet<&str> = HashSet::new();
-    for entry in room.entries.values() {
-        if let ClientEntry::Assistant { blocks, .. } = entry {
-            for b in blocks {
-                if let ClientBlock::ToolCall { id, .. } = b
-                    && !id.is_empty()
-                {
-                    paired_calls.insert(id.as_str());
-                }
-            }
-        }
-    }
 
     let hide_running_tools = s.app.tool_calls == ToolCallsPref::OnlyWhenFinished;
 
@@ -178,7 +163,7 @@ pub(super) fn render_live_section(
     }
 
     for (idx, slot) in room.live.tools.iter().enumerate() {
-        if !slot.call_id.is_empty() && paired_calls.contains(slot.call_id.as_str()) {
+        if room.entries.has_paired_call(&slot.call_id) {
             continue;
         }
         // A `!` command's slot is its pending row (`shell::render_pending_shells`): draw it once.
@@ -2059,9 +2044,8 @@ mod tests {
 
             // Intermediate text with stopReason = toolUse is not a final answer.
             let mut mid_text_room = st.app.rooms.get(&101).unwrap().clone();
-            if let Some(ClientEntry::Assistant { blocks, .. }) =
-                mid_text_room.entries.get_mut(&9301)
-            {
+            let mut entry = mid_text_room.entries.remove(&9301).expect("tool call");
+            if let ClientEntry::Assistant { blocks, .. } = &mut entry {
                 blocks.insert(
                     0,
                     ClientBlock::Text {
@@ -2069,6 +2053,7 @@ mod tests {
                     },
                 );
             }
+            mid_text_room.entries.insert(9301, entry);
             assert!(
                 is_stopped_early(&st, &mid_text_room),
                 "SE-02: assistant text with stopReason=toolUse is not a final answer"

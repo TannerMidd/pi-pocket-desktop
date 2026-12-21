@@ -21,7 +21,7 @@ fn has_extension(s: &DesktopState, slug: &str) -> bool {
 }
 
 /// Hashes the entries of a map or set in an order that does not depend on the iteration order.
-fn unordered<T: Hash>(items: impl Iterator<Item = T>) -> u64 {
+pub(super) fn unordered<T: Hash>(items: impl Iterator<Item = T>) -> u64 {
     let mut sum = 0u64;
     let mut n = 0u64;
     for item in items {
@@ -31,6 +31,19 @@ fn unordered<T: Hash>(items: impl Iterator<Item = T>) -> u64 {
         n += 1;
     }
     sum ^ n.rotate_left(32)
+}
+
+/// Code interactions belong to their Markdown view or tool step, never to the shell theme.
+pub(super) fn code_version(s: &DesktopState, include: impl Fn(&str) -> bool) -> u64 {
+    let copied = s
+        .code_copied
+        .as_ref()
+        .filter(|(id, until)| s.now_secs < *until && include(id))
+        .map(|(id, _)| id);
+    let expanded = unordered(s.code_expanded.iter().filter(|id| include(id)));
+    let mut h = DefaultHasher::new();
+    (copied, expanded).hash(&mut h);
+    h.finish()
 }
 
 /// The number of design artifacts of a session, as the top bar and the rail show it.

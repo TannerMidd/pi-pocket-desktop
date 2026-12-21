@@ -442,7 +442,7 @@ fn connfix_sc01_worker_server_change_clears_notices_and_mark_read_undo() {
     let mut rt = view_runtime(st, (1280.0, 800.0));
     rt.click("sec-ready-mark-all-read");
     settle(&mut rt, 3);
-    assert!(crate::ui::sidebar::has_undo_mark_read());
+    assert!(crate::ui::sidebar::has_undo_mark_read(&rt.state));
     deliver(&mut rt, notice("Pi finished · Old server work", None));
     settle(&mut rt, 1);
 
@@ -456,7 +456,7 @@ fn connfix_sc01_worker_server_change_clears_notices_and_mark_read_undo() {
     settle(&mut rt, 3);
 
     assert!(
-        !crate::ui::sidebar::has_undo_mark_read(),
+        !crate::ui::sidebar::has_undo_mark_read(&rt.state),
         "SC-01: the mark-read Undo of the old server must go"
     );
     assert!(!has_text(&rt, "Marked "), "{:?}", texts(&rt));

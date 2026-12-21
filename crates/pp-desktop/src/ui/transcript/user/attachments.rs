@@ -404,6 +404,37 @@ pub(crate) fn render_entry_images(
                                 .flow(),
                         ),
                 );
+            } else if s.decoded_images.was_evicted(&key)
+                && !s.image_requests_inflight.contains(&key)
+            {
+                let reload = format!("Load {label}");
+                strip = strip.child(sheet_button(
+                    row()
+                        .key(format!("{pane_key}-eimg-reload-{entry_id}-{idx}"))
+                        .w(180.0)
+                        .h(120.0)
+                        .px(10.0)
+                        .center()
+                        .radius(8.0)
+                        .fill(t.well)
+                        .hover_fill(k.c.hover)
+                        .child(
+                            text(reload.clone())
+                                .font(k.ty.small)
+                                .color(t.text)
+                                .fluid()
+                                .truncate(),
+                        ),
+                    reload,
+                    false,
+                    k,
+                    move |st: &mut DesktopState| match &src {
+                        AttachedPictureSource::Entry(idx) => {
+                            st.ensure_entry_image(conv_id, entry_id, *idx)
+                        }
+                        AttachedPictureSource::File(path) => st.ensure_file_image(conv_id, path),
+                    },
+                ));
             } else {
                 match &src {
                     AttachedPictureSource::Entry(img_idx) => {

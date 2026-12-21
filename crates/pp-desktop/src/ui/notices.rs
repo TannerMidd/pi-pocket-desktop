@@ -193,9 +193,9 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         (0u64, msg, "info".to_string(), true, None, None)
     };
 
-    let is_mark_read_undo = front.is_some_and(|n| {
-        n.label.as_deref() == Some("Undo") && is_mark_read_notice(&n.message)
-    }) && crate::ui::sidebar::has_undo_mark_read();
+    let is_mark_read_undo = front
+        .is_some_and(|n| n.label.as_deref() == Some("Undo") && is_mark_read_notice(&n.message))
+        && crate::ui::sidebar::has_undo_mark_read(s);
     let is_dismiss_undo = front
         .is_some_and(|n| n.label.as_deref() == Some("Undo") && is_dismiss_notice(&n.message))
         && !s.undo_dismiss_seen.is_empty();
@@ -1676,7 +1676,7 @@ mod tests {
             before,
             "X-250: Enter on notice-undo-mark-read must restore read marks"
         );
-        crate::ui::sidebar::clear_undo_mark_read();
+        assert!(!crate::ui::sidebar::has_undo_mark_read(&rt.state));
     }
 
     #[inline(never)]

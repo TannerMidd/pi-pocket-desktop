@@ -1535,10 +1535,7 @@ impl<'a> PocketMd<'a> {
         }
         let has_diagram = may_have_diagram(self.src);
         let has_table = may_have_table(self.src);
-        let has_diff = !self.streaming.unwrap_or(false)
-            && (self.src.contains("@@ ")
-                || self.src.contains("Binary files ")
-                || self.src.contains("GIT binary patch"));
+        let has_diff = !self.streaming.unwrap_or(false) && may_have_diff(self.src);
         let width = (has_diagram || has_table || has_diff)
             .then(|| self.key.as_deref().and_then(column_width))
             .flatten();
@@ -1569,6 +1566,10 @@ impl<'a> PocketMd<'a> {
         }
         md.build(k)
     }
+}
+
+pub(super) fn may_have_diff(src: &str) -> bool {
+    src.contains("@@ ") || src.contains("Binary files ") || src.contains("GIT binary patch")
 }
 
 /// Whether `src` can hold a Mermaid fence.

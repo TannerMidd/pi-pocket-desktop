@@ -126,7 +126,7 @@ impl DesktopState {
         // The new Undo notice takes the place of an earlier one (`push_action_notice`): what
         // that one would put back goes with it.
         self.undo_archive_ids.clear();
-        crate::ui::sidebar::clear_undo_mark_read();
+        crate::ui::sidebar::clear_undo_mark_read(self);
         self.undo_dismiss_seen = snapshots;
         self.app.push_action_notice("info", message, "Undo");
     }

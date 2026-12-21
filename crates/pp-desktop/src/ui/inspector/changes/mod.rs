@@ -416,7 +416,7 @@ fn changes_strip_memo_key(
             crate::ui::boards::can_steer(s),
             s.changes_effective_width().min(s.inspector_pane.width()) < 340.0,
             s.changes_ui_gen.get(),
-            s.theme_memo_key(),
+            s.chrome_memo_key(),
         ),
     )
         .hash(&mut hasher);

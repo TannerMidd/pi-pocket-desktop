@@ -1,5 +1,3 @@
-use std::cell::Cell;
-use std::rc::Rc;
 
 use pp_state::SendMode;
 use rune::{Align, Color, Cursor, El, HasPopup, Side, col, row, text};
@@ -22,40 +20,27 @@ pub(crate) const SEND_MODES: &[(SendMode, &str, &str)] = &[
     ),
 ];
 
-thread_local! {
-    /// Whether the composer send-mode menu is open (`ModePick` in `web/composer-bars.js`).
-    static MODE_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
-    /// X-202: whether closing the send-mode menu should fall back to focusing the composer
-    /// (captured when opened while nothing in the workspace had focus).
-    static MODE_MENU_FALLBACK: Cell<bool> = const { Cell::new(false) };
-    static MODE_MENU_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-}
-
-fn is_mode_menu_open() -> bool {
-    MODE_MENU_GEN.with(rune::memo::track_generation);
-    MODE_MENU_OPEN.get()
-}
-
-fn set_mode_menu_open(open: bool) {
+fn set_mode_menu_open(s: &DesktopState, open: bool) {
     if !open {
-        MODE_MENU_FALLBACK.set(false);
+        s.window_ui.mode_menu_fallback.set(false);
     }
-    if MODE_MENU_OPEN.replace(open) != open {
-        MODE_MENU_GEN.with(|g| g.set(g.get().wrapping_add(1)));
-    }
+    s.window_ui.mode_menu.set(open);
 }
 
 fn toggle_mode_menu(s: &DesktopState) {
-    let next = !MODE_MENU_OPEN.get();
+    let next = !s.window_ui.mode_menu.open();
     if next {
-        MODE_MENU_FALLBACK.set(!s.workspace_had_focus && s.app.active_session.is_some());
+        // Return focus to the composer only when the workspace had no previous focus.
+        s.window_ui
+            .mode_menu_fallback
+            .set(!s.workspace_had_focus && s.app.active_session.is_some());
     }
-    set_mode_menu_open(next);
+    set_mode_menu_open(s, next);
 }
 
 #[cfg(test)]
 pub(crate) fn open_mode_menu_without_focus_for_test(s: &DesktopState) {
-    set_mode_menu_open(false);
+    set_mode_menu_open(s, false);
     toggle_mode_menu(s);
 }
 
@@ -68,9 +53,10 @@ fn mode_meta(mode: SendMode) -> (&'static str, &'static str) {
 
 /// Renders Steer, Queue, and Interrupt as one compact button and anchored menu (`ModePick` in
 /// `web/composer-bars.js:1-60`), keeping the composer toolbar within its narrow-width budget.
-pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketTokens) -> El {
+pub(super) fn render_send_mode_segment(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let active = s.app.send_mode;
     let (active_label, active_help) = mode_meta(active);
-    let open = is_mode_menu_open();
+    let open = s.window_ui.mode_menu.open();
     let is_interrupt = active == SendMode::Interrupt;
 
     let (trigger_fill, trigger_hover, trigger_border, label_fg, caret_fg) = if is_interrupt {
@@ -135,7 +121,7 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
             .key("composer-send-mode-menu")
             .anchored("composer-send-mode-segment", Side::Top, Align::End, 6.0)
             .raise()
-            .modal(true, |_: &mut DesktopState| set_mode_menu_open(false))
+            .modal(true, |s: &mut DesktopState| set_mode_menu_open(s, false))
             .role("menu")
             .label("Send as")
             .w(232.0)
@@ -150,7 +136,7 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
                 Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
             );
         // X-202: match the T-74 overlay rule on the send-mode menu's own modal root.
-        if MODE_MENU_FALLBACK.get() {
+        if s.window_ui.mode_menu_fallback.get() {
             menu = menu.focus_return(crate::ui::COMPOSER_FOCUS);
         }
 
@@ -224,7 +210,7 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
                 k,
                 move |s: &mut DesktopState| {
                     s.app.send_mode = mode;
-                    set_mode_menu_open(false);
+                    set_mode_menu_open(s, false);
                 },
             );
 
@@ -247,19 +233,16 @@ mod tests {
     use crate::theme_kit::build_kit_cached_for_state;
     use crate::ui::composer::render_composer;
 
-    use super::set_mode_menu_open;
-
-    struct MenuResetGuard;
-    impl MenuResetGuard {
-        fn new() -> Self {
-            set_mode_menu_open(false);
-            Self
-        }
-    }
-    impl Drop for MenuResetGuard {
-        fn drop(&mut self) {
-            set_mode_menu_open(false);
-        }
+    #[test]
+    fn menus_belong_to_their_own_window() {
+        let a = DesktopState::new(None, None);
+        let b = DesktopState::new(None, None);
+        super::toggle_mode_menu(&a);
+        b.window_ui.more_menu.set(true);
+        assert!(a.window_ui.mode_menu.open());
+        assert!(!a.window_ui.more_menu.open());
+        assert!(!b.window_ui.mode_menu.open());
+        assert!(b.window_ui.more_menu.open());
     }
 
     fn composer_view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
@@ -282,7 +265,6 @@ mod tests {
 
     #[test]
     fn b107d_p123_busy_mode_control_offers_three_options_and_selects_interrupt() {
-        let _guard = MenuResetGuard::new();
         let mut rt = Runtime::new(busy_state(), composer_view, (480.0, 420.0), Env::new(true, 1.0));
         for step in 0..4 {
             rt.frame(step as f64 * 0.5);
@@ -329,7 +311,6 @@ mod tests {
 
     #[test]
     fn b107d_p123_interrupt_selected_fits_narrow_toolbar() {
-        let _guard = MenuResetGuard::new();
         for col_w in [360.0, 408.0, 480.0, 640.0] {
             let mut st = busy_state();
             st.app.send_mode = SendMode::Interrupt;
@@ -375,7 +356,6 @@ mod tests {
 
     #[inline(never)]
     fn t105_audit_composer_scene(label: &str, open_menu: bool) {
-        let _guard = MenuResetGuard::new();
         let mut rt = Runtime::new(
             busy_state(),
             crate::ui::render_root,
@@ -436,7 +416,6 @@ mod tests {
 
     #[test]
     fn t105_x242_send_mode_tab_stop() {
-        let _guard = MenuResetGuard::new();
         let st = busy_state();
         let ring_color = build_kit_cached_for_state(&st).c.border_focus;
         let mut rt = Runtime::new(

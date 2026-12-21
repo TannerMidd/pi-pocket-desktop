@@ -13,7 +13,7 @@ pub(super) fn render(s: &DesktopState, k: &Kit) -> El {
         return el();
     };
     let t = k.ext::<PocketTokens>();
-    let reduced = motion::is_reduced(s.app.motion);
+    let reduced = motion::is_reduced(s);
     let ease = if reduced {
         Anim::INSTANT
     } else {
@@ -90,7 +90,7 @@ mod tests {
         let mut rt = Runtime::new(
             state,
             |s, cx| {
-                motion::follow(s.app.motion, cx.system_reduced_motion());
+                let _motion = motion::follow(s, cx.system_reduced_motion());
                 cx.reduced_motion(motion::reduced());
                 let k = build_kit_cached_for_state(s);
                 col()

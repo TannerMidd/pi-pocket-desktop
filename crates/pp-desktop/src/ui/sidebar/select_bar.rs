@@ -112,7 +112,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                     });
                 }
                 st.app.multi_selected.clear();
-                clear_selection_anchor();
+                clear_selection_anchor(st);
                 st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
             }),
         ));
@@ -153,7 +153,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                     .any(|id| st.app.seen_clock.is_unread(*id));
                 mark_group_all_read(st, &unread_ids);
                 st.app.multi_selected.clear();
-                clear_selection_anchor();
+                clear_selection_anchor(st);
                 st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
                 if had_local_unread {
                     st.save_prefs();
@@ -173,7 +173,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
             action.danger,
             Box::new(move |st: &mut DesktopState| {
                 st.app.multi_selected.clear();
-                clear_selection_anchor();
+                clear_selection_anchor(st);
                 st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
                 run_session_ext_action(st, kind, ids_for_action.clone());
             }),
@@ -217,7 +217,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                     k,
                     |st: &mut DesktopState| {
                         st.app.multi_selected.clear();
-                        clear_selection_anchor();
+                        clear_selection_anchor(st);
                         st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
                     },
                 )),
@@ -516,7 +516,10 @@ mod tests {
             "P-012: Mark read must push an Undo notice: {:?}",
             rt.state.app.notices
         );
-        assert!(has_undo_mark_read(), "P-012: Undo snapshot must be recorded");
+        assert!(
+            has_undo_mark_read(&rt.state),
+            "P-012: Undo snapshot must be recorded"
+        );
 
         // Layout check at narrow (220 pt) and standard (320 pt) sidebar widths.
         mark_read_narrow_layout_check(220.0);

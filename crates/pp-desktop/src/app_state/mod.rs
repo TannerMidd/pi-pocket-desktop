@@ -10,7 +10,7 @@ use pp_protocol::types::{
 };
 use pp_state::{
     ActiveModal, AppAction, AppState, ConnectionStatus, LocalPrefs, PaletteDef, PresentationModes,
-    RoomState, ThemeLook, ThinkingMode, apply_demo_scene, palette_at, palette_by_id,
+    RoomState, ThemeLook, apply_demo_scene, palette_at, palette_by_id,
 };
 use rune::{Image, ImageCache, Pixels, TextEdit};
 use rune_kit::diff::DiffState;
@@ -27,6 +27,7 @@ mod composer;
 mod design;
 mod design_tools;
 mod dictation;
+mod event_drain;
 mod events;
 mod history;
 mod images;
@@ -395,6 +396,7 @@ type AskDraftMap = HashMap<String, HashMap<String, String>>;
 
 pub struct DesktopState {
     pub app: Box<AppState>,
+    pub(crate) window_ui: Box<crate::ui::motion::WindowUi>,
 
     // Active theme identifier (including `"desktop"` for Omarchy live theme sync)
     pub theme_id: String,
@@ -424,7 +426,7 @@ pub struct DesktopState {
 
     // Off-thread image decoding & live browser frame state
     pub image_cache: Option<ImageCache>,
-    pub decoded_images: HashMap<String, Image>,
+    pub decoded_images: Box<images::DecodedImages>,
     pub svg_rasters: Box<images::SvgRasters>,
     pub image_requests_inflight: HashSet<String>,
     pub browser_frame_meta: HashMap<ConversationId, (u64, u32, u32)>,
@@ -581,6 +583,7 @@ pub struct DesktopState {
     // Async bridge to background Tokio network worker
     pub cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<BackendCommand>>,
     pub event_rx: Option<mpsc::Receiver<BackendEvent>>,
+    pub(crate) event_drain: Box<event_drain::EventDrain>,
 
     // Monotonic app clock in seconds (updated in poll)
     pub now_secs: f64,
@@ -696,6 +699,7 @@ pub struct DesktopState {
     // ── end of transcript.live lane header ──
     /// Anchor `(epoch_ms, frame_secs)` for deterministic elapsed/countdown clock reads (P-085, P-086).
     pub live_clock_anchor: std::cell::Cell<Option<(u64, f64)>>,
+    pub(crate) transcript_inputs: Box<crate::ui::transcript::TranscriptInputs>,
     /// Per-conversation run start `(newest_user_entry_id, start_epoch_ms)` (mirrors web `runsSeen`, P-085).
     pub live_run_starts: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, u64)>>,
     /// Per-conversation expanded rate-limit / retry reason text (`whyOpen` in web, P-086, P-087).
@@ -959,6 +963,7 @@ impl DesktopState {
         }
 
         let mut st = Self {
+            window_ui: Box::default(),
             theme_id: palette_at(app.palette_index).id.to_string(),
             presentation_mode: PresentationModes::new(),
             last_synced_palette_index: app.palette_index,
@@ -973,7 +978,7 @@ impl DesktopState {
             peek_visibility: Box::default(),
             workspace_had_focus: false,
             image_cache: None,
-            decoded_images: HashMap::new(),
+            decoded_images: Default::default(),
             svg_rasters: Default::default(),
             image_requests_inflight: HashSet::new(),
             browser_frame_meta: HashMap::new(),
@@ -1095,6 +1100,7 @@ impl DesktopState {
             transcript_limit: 36,
             cmd_tx,
             event_rx,
+            event_drain: Box::default(),
             now_secs: 0.0,
             app: Box::new(app),
             // Lanes: a package appends new items only at the end of its own lane.
@@ -1169,6 +1175,7 @@ impl DesktopState {
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──
             live_clock_anchor: std::cell::Cell::new(None),
+            transcript_inputs: Box::default(),
             live_run_starts: std::cell::RefCell::new(HashMap::new()),
             live_why_expanded: HashMap::new(),
             live_last_tick_sec: None,
@@ -1866,55 +1873,22 @@ impl DesktopState {
         PocketTheme::from_state(self).spec
     }
 
-    /// Compact hashable version tuple covering all visual/theme/reading settings for `rune::memo`.
-    pub fn theme_memo_key(&self) -> (PocketPaletteSpec, u32, u8, u8, u8, bool, u64) {
-        let theme = PocketTheme::from_state(self);
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        theme.stamp.hash(&mut hasher);
-        self.app.tiling.hash(&mut hasher);
-        self.app.wallpaper.hash(&mut hasher);
-        self.app.motion.hash(&mut hasher);
-        self.app.folded_lessons.hash(&mut hasher);
-        self.app.diff_layout.label().hash(&mut hasher);
-        if let Some((id, until)) = &self.code_copied
-            && self.now_secs < *until
-        {
-            id.hash(&mut hasher);
-        }
-        if !self.code_expanded.is_empty() {
-            let mut xor = 0u64;
-            for id in &self.code_expanded {
-                let mut ih = std::collections::hash_map::DefaultHasher::new();
-                id.hash(&mut ih);
-                xor ^= ih.finish();
-            }
-            (self.code_expanded.len(), xor).hash(&mut hasher);
-        }
-        let stamp_hash = hasher.finish();
-        let density = match self.app.density {
-            pp_state::Density::Comfortable => 0,
-            pp_state::Density::Compact => 1,
-            pp_state::Density::Tight => 2,
-        };
-        let width = match self.app.column_width {
-            pp_state::ColumnWidth::Comfortable => 0,
-            pp_state::ColumnWidth::Wide => 1,
-            pp_state::ColumnWidth::Full => 2,
-        };
-        let thinking = match self.app.thinking_mode {
-            ThinkingMode::Off => 0,
-            ThinkingMode::Folded => 1,
-            ThinkingMode::Open => 2,
-        };
+    pub(crate) fn chrome_memo_key(&self) -> u64 {
+        self.chrome_key_for(&PocketTheme::from_state(self))
+    }
+
+    pub(crate) fn chrome_key_for(&self, theme: &PocketTheme) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
         (
             theme.spec,
-            self.app.font_size.to_bits(),
-            density,
-            width,
-            thinking,
-            self.app.fold_activity,
-            stamp_hash,
+            theme.stamp.as_str(),
+            self.app.tiling,
+            &self.app.wallpaper,
+            self.app.motion,
+            self.app.density as u8,
         )
+            .hash(&mut h);
+        h.finish()
     }
 
     /// Sends a [`BackendCommand`] to the background worker (no-op in demo/offline mode except local fallbacks).
@@ -1931,7 +1905,7 @@ impl DesktopState {
         }
     }
 
-    /// Drains all pending [`BackendEvent`]s from the background Tokio worker in one frame.
+    /// Applies one bounded batch of worker events and reports visible changes.
     pub fn drain_events(&mut self) -> bool {
         let mut changed = self.end_connect_try_if_closed();
 
@@ -1957,19 +1931,9 @@ impl DesktopState {
             changed = true;
         }
 
+        changed |= self.finish_image_decodes();
         changed |= self.finish_svg_rasters();
-        let mut drained = Vec::new();
-        if let Some(rx) = &self.event_rx {
-            while let Ok(ev) = rx.try_recv() {
-                drained.push(ev);
-            }
-        }
-        for ev in drained {
-            if self.backend_event_changes_nothing(&ev) {
-                continue;
-            }
-            changed |= self.take_backend_event_changed(ev);
-        }
+        changed |= self.drain_worker_events(event_drain::BUDGET);
         self.save_prefs_if_kept_changed();
         changed
     }

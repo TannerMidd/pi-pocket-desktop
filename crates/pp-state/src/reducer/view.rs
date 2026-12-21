@@ -675,6 +675,97 @@ mod tests {
         state.rooms.get(&ROOM).expect("room")
     }
 
+    fn assistant_calls(id: u64, calls: &[&str]) -> serde_json::Value {
+        let blocks: Vec<_> = calls
+            .iter()
+            .map(|id| json!({"type": "toolCall", "id": id, "name": "bash", "args": {}}))
+            .collect();
+        json!({"kind": "assistant", "id": id, "blocks": blocks})
+    }
+
+    #[test]
+    fn paired_calls_follow_replacements_order_trims_and_resync() {
+        let mut state = AppState::default();
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": true, "order": [1, 2],
+                "entries": [assistant_calls(1, &["a", "a", "b", ""]), assistant_calls(2, &["a"])]
+            })),
+        );
+        assert!(room(&state).entries.has_paired_call("a"));
+        assert!(room(&state).entries.has_paired_call("b"));
+        assert!(!room(&state).entries.has_paired_call(""));
+        assert_eq!(room(&state).entries.unfinished_call_count(), 5);
+
+        apply_server_event(
+            &mut state,
+            view(json!({"full": false, "entries": [assistant_calls(1, &["c"])]})),
+        );
+        assert!(room(&state).entries.has_paired_call("a"));
+        assert!(!room(&state).entries.has_paired_call("b"));
+        assert!(room(&state).entries.has_paired_call("c"));
+        assert_eq!(room(&state).entries.unfinished_call_count(), 2);
+
+        apply_server_event(&mut state, view(json!({"full": false, "order": [1]})));
+        assert!(!room(&state).entries.has_paired_call("a"));
+        assert!(room(&state).entries.has_paired_call("c"));
+
+        apply_server_event(
+            &mut state,
+            view(json!({"full": false, "orderFrom": 2, "order": []})),
+        );
+        assert!(state.resync_needed);
+        assert!(!room(&state).entries.has_paired_call("c"));
+        assert_eq!(room(&state).entries.unfinished_call_count(), 0);
+    }
+
+    #[test]
+    fn unfinished_calls_ignore_empty_results_and_wait_for_last_duplicate_result_removal() {
+        let mut entries = crate::RoomEntries::default();
+        let result = |id, call_id: &str| ClientEntry::ToolResult {
+            id,
+            call_id: call_id.into(),
+            name: "bash".into(),
+            text: String::new(),
+            is_error: false,
+            at: None,
+            details: None,
+            clipped: None,
+            images: None,
+            partial: None,
+        };
+        entries.insert(2, result(2, "a"));
+        entries.insert(3, result(3, "a"));
+        entries.insert(4, result(4, ""));
+        let calls = assistant_calls(1, &["a", "a", ""]);
+        entries.insert(1, serde_json::from_value(calls).expect("assistant"));
+        assert_eq!(entries.unfinished_call_count(), 1);
+        entries.remove(&2);
+        assert_eq!(entries.unfinished_call_count(), 1);
+        entries.insert(3, result(3, "other"));
+        assert_eq!(entries.unfinished_call_count(), 3);
+        entries.insert(5, result(5, "a"));
+        assert_eq!(entries.unfinished_call_count(), 1);
+        entries.retain(|id, _| *id == 1);
+        assert_eq!(entries.unfinished_call_count(), 3);
+    }
+
+    #[test]
+    fn paired_calls_survive_snapshot_collection_and_ignore_orphan_results() {
+        let mut state = AppState::default();
+        crate::apply_demo_scene(&mut state, "chat");
+        let demo = &state.rooms[&101].entries;
+        assert!(demo.has_paired_call("call_read_1"));
+        let mut restored: crate::RoomEntries =
+            demo.values().cloned().map(|e| (e.id(), e)).collect();
+        assert!(restored.has_paired_call("call_read_1"));
+        restored.remove(&2);
+        assert!(restored.contains_key(&3), "the result remains loaded");
+        assert!(!restored.has_paired_call("call_read_1"));
+        assert!(!restored.has_paired_call("call_edit_2"));
+    }
+
     fn three_fields() -> serde_json::Value {
         json!({
             "full": true,
@@ -1269,7 +1360,15 @@ mod tests {
         let mut state = AppState::default();
         t15_big_room(&mut state);
         with_history(&mut state);
-        t15_show(&mut state, ROOM, json!({"full": false}));
+        t15_show(
+            &mut state,
+            ROOM,
+            json!({
+                "full": false,
+                "entries": [assistant_calls(500, &["old", "shared"]), assistant_calls(501, &["shared"])]
+            }),
+        );
+        assert!(room(&state).entries.has_paired_call("old"));
         assert_eq!(room(&state).entries.len(), 2000, "the shown room keeps all");
         assert_eq!(room(&state).history_entries.len(), 3);
 
@@ -1279,6 +1378,8 @@ mod tests {
             json!({"full": true, "order": [1], "entries": [user(1)]}),
         );
         let left = room(&state);
+        assert!(!left.entries.has_paired_call("old"));
+        assert!(left.entries.has_paired_call("shared"));
         assert_eq!(left.entries.len(), 1500);
         assert_eq!(t15_ids(left), (501..=2000).collect::<Vec<_>>());
         assert_eq!(left.order.len(), 2000, "the order stays whole");

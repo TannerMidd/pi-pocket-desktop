@@ -1,15 +1,17 @@
 //! Image cache, entry and file image fetches.
 
-use std::collections::{HashMap, HashSet};
+mod cache;
+
 use std::sync::Arc;
 
 use pp_protocol::types::{ClientEntry, ConversationId};
-use rune::task::Reply;
 use rune::{ImageCache, SvgRasterOptions, Waker};
+
+pub use cache::DecodedImages;
 
 use crate::worker::BackendCommand;
 
-use super::DesktopState;
+use super::{DesktopState, Image};
 
 const ATTACHMENTS_HEADING: &str = "\n\nAttached files (saved on the server):\n";
 const ATTACHMENTS_HEADING_BARE: &str = "Attached files (saved on the server):\n";
@@ -22,11 +24,8 @@ type SvgPixels = (u32, u32, Vec<u8>);
 #[derive(Default)]
 pub struct SvgRasters {
     waker: Option<Waker>,
-    jobs: Vec<(String, Reply<Result<SvgPixels, String>>)>,
-    /// Keys whose image in `decoded_images` already has its text.
-    drawn: HashSet<String>,
-    /// Intrinsic CSS-pixel size `[width, height]` of SVG previews before 2x rasterization (X-157).
-    intrinsic_sizes: HashMap<String, [f32; 2]>,
+    /// Also counts workers finishing after eviction or a server switch.
+    workers: Arc<()>,
 }
 
 /// Parses an SVG length attribute (`"240"`, `"240px"`, `"180pt"`, etc.) into CSS pixels.
@@ -179,25 +178,39 @@ impl DesktopState {
     /// [`Self::finish_svg_rasters`] swaps that image in, so `<text>` shows too (SG-02). When the
     /// job fails, the shapes stay.
     pub fn preview_svg(&mut self, key: String, source: &str) {
-        if !self.decoded_images.contains_key(&key) {
-            self.svg_rasters.drawn.remove(&key);
+        if self.decoded_images.get(&key).is_none() {
             self.cache_image_bytes(key.clone(), source.as_bytes().to_vec());
         }
-        if let Some(intrinsic) = svg_intrinsic_size_from_source(source) {
-            self.svg_rasters
-                .intrinsic_sizes
-                .insert(key.clone(), intrinsic);
-        }
-        let rasters = &mut *self.svg_rasters;
-        if rasters.drawn.contains(&key) || rasters.jobs.iter().any(|(k, _)| *k == key) {
+        let images = &mut self.decoded_images;
+        if !images.contains_key(&key)
+            || images.drawn(&key)
+            || images.jobs.iter().any(|(k, _)| *k == key)
+            || images.queued.iter().any(|(k, _)| *k == key)
+        {
             return;
         }
-        let bytes = source.as_bytes().to_vec();
-        match rune::task::spawn_reply("svg-preview", rasters.waker.clone(), move || {
-            rasterize_svg_with_app_fonts(&bytes)
-        }) {
-            Ok(reply) => rasters.jobs.push((key, reply)),
-            Err(err) => tracing::warn!("SVG preview job did not start: {err}"),
+        images.queue_svg(key, source);
+        self.start_svg_rasters();
+        self.trim_images();
+    }
+
+    fn start_svg_rasters(&mut self) {
+        const MAX_JOBS: usize = 2;
+        let rasters = &self.svg_rasters;
+        let images = &mut self.decoded_images;
+        while images.jobs.len() < MAX_JOBS && Arc::strong_count(&rasters.workers) <= MAX_JOBS {
+            let Some((key, source)) = images.pop_svg() else {
+                break;
+            };
+            let worker = Arc::clone(&rasters.workers);
+            match rune::task::spawn_reply("svg-preview", rasters.waker.clone(), move || {
+                let _worker = worker;
+                let pixels = rasterize_svg_with_app_fonts(source.as_bytes())?;
+                Ok((pixels, svg_intrinsic_size_from_source(&source)))
+            }) {
+                Ok(reply) => images.jobs.push((key, reply)),
+                Err(err) => tracing::warn!("SVG preview job did not start: {err}"),
+            }
         }
     }
 
@@ -207,7 +220,7 @@ impl DesktopState {
     pub fn image_display_size(&self, key: &str) -> Option<[u32; 2]> {
         let img = self.decoded_images.get(key)?;
         let raster = img.size()?;
-        if let Some(&[w, h]) = self.svg_rasters.intrinsic_sizes.get(key)
+        if let Some([w, h]) = self.decoded_images.intrinsic(key)
             && w > 0.0
             && h > 0.0
             && w.is_finite()
@@ -228,49 +241,76 @@ impl DesktopState {
 
     /// Whether the image under `key` is the drawing with the app fonts.
     pub fn svg_raster_drawn(&self, key: &str) -> bool {
-        self.svg_rasters.drawn.contains(key)
+        self.decoded_images.drawn(key)
     }
 
     /// Number of SVG previews whose font-aware rasterization has completed.
     pub fn svg_rasters_drawn_count(&self) -> usize {
-        self.svg_rasters.drawn.len()
+        self.decoded_images.drawn_count()
     }
 
-    /// Puts the SVG previews that their background jobs finished in `decoded_images`. Returns
-    /// whether one changed.
-    pub fn finish_svg_rasters(&mut self) -> bool {
-        if self.svg_rasters.jobs.is_empty() {
-            return false;
+    /// Called by drain_events after a Rune wake. Never wait for a decode on the UI thread.
+    pub(super) fn finish_image_decodes(&mut self) -> bool {
+        let ready = self.decoded_images.refresh();
+        let changed = !ready.is_empty();
+        for key in ready {
+            self.image_changed(&key);
         }
+        self.trim_images();
+        changed
+    }
+
+    pub fn finish_svg_rasters(&mut self) -> bool {
         let mut changed = false;
-        let jobs = std::mem::take(&mut self.svg_rasters.jobs);
-        for (key, mut reply) in jobs {
-            match reply.take() {
-                None => self.svg_rasters.jobs.push((key, reply)),
-                Some(Ok(Ok((w, h, rgba)))) => {
-                    if let Some(prev_intrinsic) = self
+        let mut index = 0;
+        while index < self.decoded_images.jobs.len() {
+            let Some(result) = self.decoded_images.jobs[index].1.take() else {
+                index += 1;
+                continue;
+            };
+            let (key, _) = self.decoded_images.jobs.swap_remove(index);
+            match result {
+                Ok(Ok(((w, h, rgba), intrinsic))) => {
+                    let intrinsic = self
                         .decoded_images
                         .get(&key)
                         .and_then(|prev| prev.intrinsic_size())
-                    {
-                        self.svg_rasters
-                            .intrinsic_sizes
-                            .insert(key.clone(), prev_intrinsic);
-                    }
+                        .or(intrinsic);
                     let cache = self
                         .image_cache
                         .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
                     let img = cache.rgba(w, h, rgba);
-                    self.decoded_images.insert(key.clone(), img);
-                    self.svg_rasters.drawn.insert(key.clone());
-                    self.bump_image_memo_revs(&key);
+                    self.decoded_images
+                        .store(key.clone(), img, 0, true, intrinsic);
+                    self.image_changed(&key);
                     changed = true;
                 }
-                Some(Ok(Err(err))) => tracing::warn!("SVG preview {key}: {err}"),
-                Some(Err(err)) => tracing::warn!("SVG preview {key}: {err}"),
+                Ok(Err(err)) => tracing::warn!("SVG preview {key}: {err}"),
+                Err(err) => tracing::warn!("SVG preview {key}: {err}"),
             }
         }
+        self.start_svg_rasters();
+        self.trim_images();
         changed
+    }
+
+    fn image_changed(&mut self, key: &str) {
+        if key.starts_with("file:") {
+            self.bump_file_viewer_ui();
+        }
+        if self.decoded_images.oversized(key) {
+            // A single image that cannot fit must not evict every other image or auto-refetch.
+            self.decoded_images.remove(key);
+            self.mark_image_fetch_failed(key);
+        } else {
+            self.bump_image_memo_revs(key);
+        }
+    }
+
+    fn trim_images(&mut self) {
+        while let Some(key) = self.decoded_images.evict_one() {
+            self.image_changed(&key);
+        }
     }
 
     /// Submits raw encoded image bytes (PNG/JPEG/WebP/GIF/SVG) to [`ImageCache`] for off-thread decoding.
@@ -279,20 +319,31 @@ impl DesktopState {
     /// waker before the backend worker starts or any events arrive. The no-op fallback below is
     /// only a safety net for headless unit tests that construct `DesktopState` directly (X-38).
     pub fn cache_image_bytes(&mut self, key: String, bytes: Vec<u8>) {
+        if !self.decoded_images.can_submit(bytes.len()) {
+            self.decoded_images.remove(&key);
+            self.mark_image_fetch_failed(&key);
+            return;
+        }
         let cache = self
             .image_cache
             .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
-        let img = cache.load(bytes);
-        self.decoded_images.insert(key.clone(), img);
-        self.svg_rasters.drawn.remove(&key);
-        self.svg_rasters.intrinsic_sizes.remove(&key);
+        let encoded_bytes = bytes.len() as u64;
+        // Only these keys are thumbnail-only. Files and transcript images also feed the lightbox.
+        let img = if key.starts_with("avatar:") || key.starts_with("upload:") {
+            cache.load_scaled(bytes, 96.0, 2.0)
+        } else {
+            cache.load(bytes)
+        };
+        self.decoded_images
+            .store(key.clone(), img, encoded_bytes, false, None);
         self.image_requests_inflight.remove(&key);
         self.image_fetch_failed.remove(&key);
         self.image_auto_requested
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
-        self.bump_image_memo_revs(&key);
+        self.image_changed(&key);
+        self.trim_images();
     }
 
     /// Records a failed image fetch so transcript rows show a short error line instead of looping.

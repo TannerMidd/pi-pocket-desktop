@@ -13,8 +13,8 @@ use pp_protocol::types::{
 use serde_json::json;
 
 use crate::state::{
-    ActiveModal, AppState, ConnectionStatus, InspectorTab, PeopleTab, RailDestination, RoomState,
-    SendMode, SidebarTab,
+    ActiveModal, AppState, ConnectionStatus, InspectorTab, PeopleTab, RailDestination, RoomEntries,
+    RoomState, SendMode, SidebarTab,
 };
 use crate::themes::{ThemeLook, palette_by_id};
 
@@ -102,7 +102,7 @@ flowchart LR
 Ready to push `feat/rune-renderer` and run the full workspace check once you approve the git push below."#;
 
 fn build_primary_room() -> RoomState {
-    let mut entries: HashMap<u64, ClientEntry> = HashMap::new();
+    let mut entries = RoomEntries::default();
 
     entries.insert(
         1,
@@ -622,7 +622,7 @@ fn build_primary_room() -> RoomState {
 }
 
 fn build_secondary_room() -> RoomState {
-    let mut entries: HashMap<u64, ClientEntry> = HashMap::new();
+    let mut entries = RoomEntries::default();
 
     entries.insert(
         1,
