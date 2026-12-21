@@ -217,7 +217,7 @@ fn render_pi_session_row(
         .py(14.0)
         .gap(12.0)
         .items_center()
-        .radius(10.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.card)
         .fill(if selected { t.card_raised } else { t.card })
         .border(1.0, if selected { t.brand.alpha(0.4) } else { t.hair_strong })
         .child(pick_btn)
@@ -237,7 +237,7 @@ fn render_pi_session_preview(
         .min_w(0.0)
         .padding(16.0)
         .gap(10.0)
-        .radius(10.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.card)
         .fill(t.card_raised)
         .border(1.0, t.hair_strong);
 

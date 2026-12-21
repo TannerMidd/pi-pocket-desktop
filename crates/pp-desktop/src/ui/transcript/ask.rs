@@ -395,7 +395,7 @@ fn render_ask_field(
                     .mt(2.0)
                     .size(16.0, 16.0)
                     .center()
-                    .radius(8.0)
+                    .radius(t.r_pill)
                     .fill(Color::TRANSPARENT)
                     .border(
                         1.5,

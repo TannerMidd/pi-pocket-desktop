@@ -337,7 +337,7 @@ fn render_unsupported_ui_notice(
         .min_w(0.0)
         .padding(10.0)
         .gap(6.0)
-        .radius(10.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.card)
         .fill(t.warn_soft)
         .border(1.0, t.warn.alpha(0.45))
         .child(

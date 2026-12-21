@@ -530,7 +530,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                 .py(7.0)
                 .gap(10.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r_card)
                 .fill(if subagents_board_open {
                     t.card_raised
                 } else {
@@ -597,7 +597,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                 .py(7.0)
                 .gap(10.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r_card)
                 .fill(if running_board_open {
                     t.card_raised
                 } else {

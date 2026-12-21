@@ -282,7 +282,11 @@ fn render_pip_model_bar(
         chip_body = chip_body.hover_fill(if open { t.brand_soft } else { k.c.hover });
     }
     if unavailable {
-        chip_body = chip_body.child(badge_pill("unavailable", t.warn, t.warn_soft, k, t));
+        chip_body = chip_body.child(
+            pp_design::Badge::new("unavailable")
+                .tone(pp_design::BadgeTone::Warn)
+                .build(pp_design::Ds::new(k, &k.ext::<pp_design::DesignTokens>())),
+        );
     } else if let Some(lvl) = thinking {
         chip_body = chip_body.child(badge_pill(lvl, t.brand, t.brand_soft, k, t));
     }

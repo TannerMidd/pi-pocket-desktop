@@ -48,7 +48,7 @@ pub(super) fn render_extension_settings_card(
                             .child(
                                 el().size(22.0, 22.0)
                                     .center()
-                                    .radius(6.0)
+                                    .radius(t.r_row)
                                     .fill(t.brand_soft)
                                     .child(icons::svg(&icons::SLIDERS, 14.0, t.brand)),
                             )
@@ -99,7 +99,7 @@ pub(super) fn render_extension_settings_card(
                         .child(
                             el().size(22.0, 22.0)
                                 .center()
-                                .radius(6.0)
+                                .radius(t.r_row)
                                 .fill(t.brand_soft)
                                 .child(icons::svg(&icons::SLIDERS, 14.0, t.brand)),
                         )
@@ -318,7 +318,7 @@ fn render_setting_field(
                 .py(5.0)
                 .gap(8.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r_card)
                 .fill(if effective_bool { t.brand_soft } else { t.well })
                 .border(
                     1.0,

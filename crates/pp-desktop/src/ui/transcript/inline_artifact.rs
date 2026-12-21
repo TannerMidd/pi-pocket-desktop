@@ -274,6 +274,7 @@ pub(crate) fn render_inline_artifact_card(
             )
     };
 
+    let radius = k.ext::<pp_design::DesignTokens>().radius.card;
     row()
         .key(&card_key)
         .role("group")
@@ -282,9 +283,9 @@ pub(crate) fn render_inline_artifact_card(
         .min_w(0.0)
         .items_stretch()
         .fill(t.card)
-        .radius(12.0)
+        .radius(radius)
         .border(1.0, border_color)
-        .clip_rounded(12.0)
+        .clip_rounded(radius)
         .child(
             el().key(format!("{card_key}-accent"))
                 .w(3.0)

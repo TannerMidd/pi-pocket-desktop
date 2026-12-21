@@ -1354,7 +1354,7 @@ fn render_memory_lesson_card(
         .min_w(0.0)
         .padding(16.0)
         .gap(12.0)
-        .radius(10.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.card)
         .fill(t.card)
         .border(
             1.0,
@@ -1450,7 +1450,7 @@ fn render_memory_lesson_card(
             .min_w(0.0)
             .padding(10.0)
             .gap(8.0)
-            .radius(8.0)
+            .radius(t.r_card)
             .fill(t.well)
             .border(1.0, t.hair)
             .child(

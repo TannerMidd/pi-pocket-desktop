@@ -244,14 +244,11 @@ fn render_compare_pane(
                 .min_w(0.0)
                 .gap(6.0)
                 .items_center()
-                .child(pill_badge(
-                    side_label,
-                    t.brand,
-                    t.brand_soft,
-                    t.brand.alpha(0.35),
-                    k,
-                    t,
-                ))
+                .child(
+                    pp_design::Badge::new(side_label)
+                        .tone(pp_design::BadgeTone::Accent)
+                        .build(pp_design::Ds::new(k, &k.ext::<pp_design::DesignTokens>())),
+                )
                 .child(
                     text(format!("v{version}"))
                         .font(pp_design::TypeScale::chrome().keycap)

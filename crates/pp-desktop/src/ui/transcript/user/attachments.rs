@@ -354,8 +354,8 @@ pub(crate) fn render_entry_images(
                         .help(btn_label.clone())
                         .w(180.0)
                         .h(120.0)
-                        .radius(8.0)
-                        .clip_rounded(8.0)
+                        .radius(t.r_card)
+                        .clip_rounded(t.r_card)
                         .fill(t.well)
                         .border(1.0, t.hair)
                         .pixels_fit(img.pixels(), SurfaceFit::Fit),
@@ -383,7 +383,7 @@ pub(crate) fn render_entry_images(
                     .px(10.0)
                     .gap(5.0)
                     .center()
-                    .radius(8.0)
+                    .radius(t.r_card)
                     .fill(t.well)
                     .hover_fill(k.c.hover);
                 if let Some(reason) = failure {
@@ -427,7 +427,7 @@ pub(crate) fn render_entry_images(
                         .px(10.0)
                         .center()
                         .gap(6.0)
-                        .radius(8.0)
+                        .radius(t.r_card)
                         .fill(t.well)
                         .border(1.0, t.hair)
                         .child(icons::svg(&icons::EYE, 13.0, t.faint).a11y_hidden())

@@ -754,7 +754,7 @@ pub(super) fn render_lead_row(
         .min_h(MIN_HIT)
         .gap(7.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r_row)
         .child(
             row_state_mark(
                 priority.session_mark(lead),
@@ -1577,7 +1577,7 @@ pub(super) fn render_session_row(
         .w_full()
         .gap(7.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r_row)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .role("button");
@@ -1707,7 +1707,7 @@ pub(super) fn render_session_row(
         .pt(6.5)
         .pb(pad_bottom)
         .gap(5.0)
-        .radius(8.0)
+        .radius(t.r_card)
         .fill(base_fill)
         .motion(crate::ui::motion::control())
         .border(1.0, border_col)

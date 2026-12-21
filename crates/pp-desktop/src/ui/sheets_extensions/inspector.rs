@@ -556,7 +556,7 @@ fn render_module_inspector(
                 .min_w(0.0)
                 .padding(12.0)
                 .gap(8.0)
-                .radius(10.0)
+                .radius(k.ext::<pp_design::DesignTokens>().radius.card)
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.55))
                 .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
@@ -931,7 +931,7 @@ fn render_guard_card(s: &DesktopState, ext: &ExtensionsResponse, k: &Kit, t: &Po
         .min_w(0.0)
         .padding(13.0)
         .gap(10.0)
-        .radius(10.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -948,7 +948,7 @@ fn render_guard_card(s: &DesktopState, ext: &ExtensionsResponse, k: &Kit, t: &Po
                         .child(
                             el().size(22.0, 22.0)
                                 .center()
-                                .radius(6.0)
+                                .radius(t.r_row)
                                 .fill(t.brand_soft)
                                 .child(icons::svg(&icons::SHIELD, 14.0, t.brand)),
                         )
@@ -1178,7 +1178,7 @@ fn render_pip_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         .min_w(0.0)
         .padding(13.0)
         .gap(8.0)
-        .radius(10.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -1188,7 +1188,7 @@ fn render_pip_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 .child(
                     el().size(22.0, 22.0)
                         .center()
-                        .radius(6.0)
+                        .radius(t.r_row)
                         .fill(t.brand_soft)
                         .child(icons::svg(&icons::PIP, 14.0, t.brand)),
                 )

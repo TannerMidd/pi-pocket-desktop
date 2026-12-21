@@ -45,7 +45,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                 .key(key)
                 .size(28.0, 28.0)
                 .center()
-                .radius(7.0)
+                .radius(t.r_control)
                 .fill(t.card)
                 .border(1.0, if enabled { t.hair_strong } else { t.hair })
                 .help(tooltip)
@@ -154,7 +154,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         .py(4.0)
         .gap(6.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_card)
         .fill(t.well)
         .border(1.0, t.hair)
         .child(icons::svg(&icons::GLOBE, 14.0, t.muted))
@@ -764,7 +764,7 @@ fn render_browser_live_stage(
                 .key(key)
                 .size(28.0, 28.0)
                 .center()
-                .radius(7.0)
+                .radius(t.r_control)
                 .fill(t.card)
                 .border(1.0, t.hair_strong)
                 .hover_fill(k.c.hover)
@@ -845,10 +845,10 @@ fn render_browser_live_stage(
         .key("browser-stage-scroll")
         .w_full()
         .min_h(0.0)
-        .radius(10.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.card)
         .fill(t.desk)
         .border(1.0, t.hair_strong)
-        .clip_rounded(10.0);
+        .clip_rounded(k.ext::<pp_design::DesignTokens>().radius.card);
     let container = if s.browser_fit {
         container.max_h(440.0).scroll(ScrollSpec::default())
     } else {

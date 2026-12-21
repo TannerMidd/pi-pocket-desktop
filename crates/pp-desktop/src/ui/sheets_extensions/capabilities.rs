@@ -74,7 +74,7 @@ pub(super) fn render_capabilities_card(m: &ExtensionModuleRow, k: &Kit, t: &Pock
                 .child(
                     el().size(22.0, 22.0)
                         .center()
-                        .radius(6.0)
+                        .radius(t.r_row)
                         .fill(t.brand_soft)
                         .child(icons::svg(&icons::LAYERS, 13.5, t.brand)),
                 )
