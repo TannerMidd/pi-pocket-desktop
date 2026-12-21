@@ -69,47 +69,43 @@ fn over(bg: u32, fg: u32, share: f32) -> Color {
 
 /// `.tc-desk`: two windows on the palette's darkest ground; the right one is lit by the accent.
 fn mini_desk(c: CardColors) -> El {
-    let bar = |frac: f32| {
-        el().h(4.0)
-            .w_frac(frac)
-            .radius(2.0)
-            .fill(over(c.bg, c.fg, 0.4))
-    };
-    let window = |lit: bool| {
-        col()
-            .h_full()
-            .padding(6.0)
-            .gap(4.0)
-            .radius(5.0)
-            .fill(color_u32(c.bg))
-            .border(
-                1.0,
-                if lit {
-                    color_u32(c.accent)
-                } else {
-                    over(c.bg, c.fg, 0.13)
-                },
-            )
-            .child(bar(0.8))
-            .child(bar(0.55))
-            .child(el().grow(1.0))
-            .child(
-                el().h(8.0)
-                    .w_frac(0.3)
-                    .radius(3.0)
-                    .self_end()
-                    .fill(color_u32(c.accent)),
-            )
-    };
-    row()
-        .w_full()
-        .h(62.0)
-        .padding(6.0)
-        .gap(5.0)
-        .radius(9.0)
-        .fill(color_u32(c.bg_darker))
-        .child(window(false).w_frac(0.34))
-        .child(window(true).grow(1.0).min_w(0.0))
+    // One decorative drawing, not eleven layout nodes for every palette.
+    rune::canvas_with(move |[w, h], _| {
+        let mut desk = rune::Shape::new();
+        let room = (w - 12.0).max(0.0);
+        let left = room * 0.34;
+        let height = h - 12.0;
+        let accent = color_u32(c.accent);
+        let line = over(c.bg, c.fg, 0.4);
+        for (x, width, border) in [
+            (6.0, left, over(c.bg, c.fg, 0.13)),
+            (11.0 + left, room - left - 5.0, accent),
+        ] {
+            if width < 12.0 || height < 32.0 {
+                continue;
+            }
+            let inner = width - 12.0;
+            desk = desk
+                .rounded_rect([x, 6.0, width, height], 5.0, border)
+                .rounded_rect(
+                    [x + 1.0, 7.0, width - 2.0, height - 2.0],
+                    4.0,
+                    color_u32(c.bg),
+                )
+                .rounded_rect([x + 6.0, 12.0, inner * 0.8, 4.0], 2.0, line)
+                .rounded_rect([x + 6.0, 20.0, inner * 0.55, 4.0], 2.0, line)
+                .rounded_rect(
+                    [x + 6.0 + inner * 0.7, h - 20.0, inner * 0.3, 8.0],
+                    3.0,
+                    accent,
+                );
+        }
+        desk
+    })
+    .w_full()
+    .h(62.0)
+    .radius(9.0)
+    .fill(color_u32(c.bg_darker))
 }
 
 /// `.tc-dots`: 10 pt squares, 3 pt corners, 4 pt apart.
