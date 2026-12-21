@@ -403,7 +403,12 @@ impl DesktopState {
         {
             return false;
         }
-        self.decoded_images.remove(key);
+        // Another row can keep Rune's failed handle alive for identical bytes.
+        if let Some(image) = self.decoded_images.remove(key)
+            && let Some(cache) = &self.image_cache
+        {
+            cache.evict(image.id());
+        }
         self.image_fetch_failed.remove(key);
         self.bump_image_memo_revs(key);
         true

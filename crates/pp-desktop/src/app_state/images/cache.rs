@@ -427,6 +427,24 @@ mod tests {
     }
 
     #[test]
+    fn retry_decodes_identical_bytes_with_failed_handle_still_live() {
+        let mut st = DesktopState::new(None, None);
+        let key = "entry:7:9:0";
+        let bytes = b"not an image";
+        st.cache_image_bytes(key.into(), bytes.to_vec());
+        let old = st.decoded_images[key].clone();
+        let old_error = old.wait().unwrap_err();
+
+        assert!(st.begin_image_retry(key));
+        assert!(!st.decoded_images.contains_key(key));
+        st.cache_image_bytes(key.into(), bytes.to_vec());
+        let retry = &st.decoded_images[key];
+        assert_eq!(retry.id(), old.id());
+        // The payload ID is stable, but a new decode owns a distinct error.
+        assert!(!std::ptr::eq(old_error, retry.wait().unwrap_err()));
+    }
+
+    #[test]
     fn prefetch_skips_failures_and_evictions_until_explicit_retry() {
         use super::super::{BackendCommand, ClientEntry};
 
