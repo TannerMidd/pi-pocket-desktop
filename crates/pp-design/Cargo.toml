@@ -1,0 +1,15 @@
+[package]
+name = "pp-design"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "State-free native design-system foundation for Pi Pocket Desktop."
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "24865d7eb2e6c1168c1eeab3ee1dbe8d1cfbaa7a", features = ["woff2"] }
+rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "24865d7eb2e6c1168c1eeab3ee1dbe8d1cfbaa7a", default-features = false }
+rune-motion = { git = "https://github.com/anomalyco/rune.git", rev = "24865d7eb2e6c1168c1eeab3ee1dbe8d1cfbaa7a" }
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

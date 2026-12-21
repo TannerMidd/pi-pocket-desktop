@@ -1,0 +1,357 @@
+//! Motion mathematics (settling, Fluid overshoot, retarget velocity continuity, reduced-motion
+//! instant behavior) and responsive column + dock budget layout tests.
+
+use pp_design::layout::{
+    ColumnMetrics, ColumnWidth, DOCK_CONVERSATION_FLOOR, DOCK_LEAST_CONVERSATION, DOCK_SHARE,
+    DockInput, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, clamp_hit_target,
+    clamp_sidebar_width, fit_dock, ideal_measure_px, line_height_px, width_bucket_8pt,
+};
+use pp_design::motion::{
+    CONTROL_SPRING, FLUID_SPRING, MAX_SETTLE_SECONDS, MAX_STAGGER_INDEX, MotionLevel, MotionPolicy,
+    MotionPref, POPOVER_SPRING, RetargetableSpring, STAGGER, SWITCH_SPRING, T_EXIT, T_FADE,
+    T_GLIDE, T_HOVER, T_IN, T_OUT, T_SPRING, VISIBLE_ENTRANCE_WINDOW,
+};
+use pp_design::tokens::{Density, SpacingScale, ThemeLook};
+use rune::Spring;
+
+#[test]
+fn web_motion_durations_and_policy_matrix_match_spec() {
+    assert_eq!(T_HOVER, 0.14);
+    assert_eq!(T_OUT, 0.15);
+    assert_eq!(T_EXIT, 0.15);
+    assert_eq!(T_FADE, 0.175);
+    assert_eq!(T_IN, 0.41);
+    assert_eq!(T_GLIDE, 0.42);
+    assert_eq!(T_SPRING, 0.56);
+    assert_eq!(STAGGER, 0.024);
+
+    assert_eq!(
+        MotionPolicy::resolve(MotionPref::Auto, false).level,
+        MotionLevel::Full
+    );
+    assert_eq!(
+        MotionPolicy::resolve(MotionPref::Auto, true).level,
+        MotionLevel::Reduced
+    );
+    assert_eq!(
+        MotionPolicy::resolve(MotionPref::Full, true).level,
+        MotionLevel::Full
+    );
+    assert_eq!(
+        MotionPolicy::resolve(MotionPref::Fluid, true).level,
+        MotionLevel::Fluid
+    );
+    assert_eq!(
+        MotionPolicy::resolve(MotionPref::Reduced, false).level,
+        MotionLevel::Reduced
+    );
+
+    let full = MotionPolicy::full();
+    assert_eq!(full.stagger_delay(0), 0.0);
+    assert!((full.stagger_delay(3) - 3.0 * STAGGER).abs() < 1e-6);
+    assert!(
+        (full.stagger_delay(MAX_STAGGER_INDEX + 2) - (MAX_STAGGER_INDEX as f32) * STAGGER).abs()
+            < 1e-6
+    );
+    assert_eq!(full.stagger_delay(VISIBLE_ENTRANCE_WINDOW), 0.0);
+
+    let reduced = MotionPolicy::reduced();
+    assert_eq!(reduced.stagger_delay(2), 0.0);
+    assert_eq!(reduced.control_spring(), Spring::NONE);
+    assert_eq!(reduced.switch_spring(), Spring::NONE);
+    assert_eq!(reduced.sheet_spring(), Spring::NONE);
+}
+
+#[test]
+fn critically_damped_springs_settle_monotonically_within_budget() {
+    let full = MotionPolicy::full();
+    for (name, spec) in [
+        ("control", CONTROL_SPRING),
+        ("switch", SWITCH_SPRING),
+        ("popover", POPOVER_SPRING),
+    ] {
+        let mut s = RetargetableSpring::new(0.0, spec);
+        s.animate_to(100.0, full, 0.0);
+
+        let mut prev = 0.0_f32;
+        for step in 1..=65 {
+            let t = step as f64 * 0.01;
+            let val = s.sample(t);
+            assert!(
+                val >= prev - 1e-3 && val <= 100.05,
+                "{name}: critically damped spring must be monotonic without overshoot (t={t}, prev={prev}, val={val})"
+            );
+            prev = val;
+        }
+
+        assert!(
+            s.is_settled(MAX_SETTLE_SECONDS),
+            "{name}: settle_time={} exceeded budget {MAX_SETTLE_SECONDS}s",
+            s.settle_time()
+        );
+        assert!((s.sample(MAX_SETTLE_SECONDS) - 100.0).abs() < 0.05);
+    }
+}
+
+#[test]
+fn fluid_spring_exhibits_small_controlled_overshoot_and_settles() {
+    let fluid = MotionPolicy::fluid();
+    let mut s = RetargetableSpring::new(0.0, FLUID_SPRING);
+    s.animate_to(100.0, fluid, 0.0);
+
+    let mut peak = 0.0_f32;
+    for step in 1..=120 {
+        let t = step as f64 * 0.01;
+        peak = peak.max(s.sample(t));
+    }
+    assert!(
+        peak > 100.5 && peak < 105.0,
+        "expected gentle ~1-4% Fluid overshoot, got peak={peak}"
+    );
+    assert!(s.is_settled(1.5), "Fluid spring must settle cleanly");
+    assert!((s.sample(1.5) - 100.0).abs() < 0.05);
+}
+
+#[test]
+fn interrupted_retarget_preserves_position_and_velocity_continuity() {
+    let fluid = MotionPolicy::fluid();
+    let mut s = RetargetableSpring::new(0.0, FLUID_SPRING);
+    s.animate_to(100.0, fluid, 0.0);
+
+    // Interrupt mid-flight at t = 0.06s when velocity is high and positive.
+    let t_int = 0.06;
+    let pos_before = s.sample(t_int);
+    let vel_before = s.velocity(t_int);
+    assert!(pos_before > 5.0 && pos_before < 95.0);
+    assert!(
+        vel_before > 50.0,
+        "expected strong positive velocity, got {vel_before}"
+    );
+
+    // Reverse target back to 0.0 mid-flight.
+    s.retarget(0.0, fluid, t_int);
+    let pos_after = s.sample(t_int);
+    let vel_after = s.velocity(t_int);
+
+    // C1 continuity: zero jump in position AND zero jump in velocity at the interrupt instant.
+    assert!(
+        (pos_after - pos_before).abs() < 1e-3,
+        "position discontinuity on retarget: before={pos_before}, after={pos_after}"
+    );
+    assert!(
+        (vel_after - vel_before).abs() < 1e-2,
+        "velocity discontinuity on retarget: before={vel_before}, after={vel_after}"
+    );
+
+    // Momentum carries it slightly further before smoothly reversing back to 0.0.
+    let pos_shortly_after = s.sample(t_int + 0.01);
+    assert!(pos_shortly_after > pos_after);
+    assert!(s.is_settled(t_int + 1.5));
+    assert!(s.sample(t_int + 1.5).abs() < 0.05);
+}
+
+#[test]
+fn gesture_release_handoff_and_reduced_motion_instant_snap() {
+    let fluid = MotionPolicy::fluid();
+    let mut s = RetargetableSpring::new(10.0, FLUID_SPRING);
+    s.release(400.0, 100.0, fluid, 0.0);
+    assert!((s.sample(0.0) - 10.0).abs() < 1e-3);
+    assert!((s.velocity(0.0) - 400.0).abs() < 1e-2);
+    assert!(s.sample(0.02) > 15.0);
+
+    // Reduced motion snaps immediately on animate_to, retarget, and release.
+    let reduced = MotionPolicy::reduced();
+    let mut r = RetargetableSpring::new(0.0, FLUID_SPRING);
+    r.animate_to(100.0, reduced, 0.5);
+    assert_eq!(r.sample(0.5), 100.0);
+    assert_eq!(r.velocity(0.5), 0.0);
+    assert!(r.is_settled(0.5));
+
+    r.retarget(25.0, reduced, 0.52);
+    assert_eq!(r.sample(0.52), 25.0);
+    assert!(r.is_settled(0.52));
+
+    r.release(900.0, 50.0, reduced, 0.6);
+    assert_eq!(r.sample(0.6), 50.0);
+    assert_eq!(r.velocity(0.6), 0.0);
+}
+
+#[test]
+fn responsive_column_widths_match_web_formulas() {
+    // Pocket Comfortable: clamp(720, 72%, 1000), composer == transcript
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Pocket, ColumnWidth::Comfortable, 600.0, 15.0),
+        ColumnMetrics {
+            transcript: 600.0,
+            composer: 600.0,
+            gutter: 0.0
+        }
+    );
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Pocket, ColumnWidth::Comfortable, 1200.0, 15.0),
+        ColumnMetrics {
+            transcript: 864.0,
+            composer: 864.0,
+            gutter: 0.0
+        }
+    );
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Pocket, ColumnWidth::Comfortable, 2000.0, 15.0),
+        ColumnMetrics {
+            transcript: 1000.0,
+            composer: 1000.0,
+            gutter: 0.0
+        }
+    );
+
+    // Wide: clamp(720, 92%, 1600), composer = min(avail, raw + 48)
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Pocket, ColumnWidth::Wide, 1200.0, 15.0),
+        ColumnMetrics {
+            transcript: 1104.0,
+            composer: 1152.0,
+            gutter: 0.0
+        }
+    );
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Pocket, ColumnWidth::Wide, 2400.0, 15.0),
+        ColumnMetrics {
+            transcript: 1600.0,
+            composer: 1648.0,
+            gutter: 0.0
+        }
+    );
+
+    // Full: 100%
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Pocket, ColumnWidth::Full, 1440.0, 15.0),
+        ColumnMetrics {
+            transcript: 1440.0,
+            composer: 1440.0,
+            gutter: 0.0
+        }
+    );
+
+    // Lantern Comfortable: clamp(36 * text + 56, 64%, 1080), composer = transcript - 8
+    // At text=15 -> min_measure = 596; at avail=1200 -> 64% = 768
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Lantern, ColumnWidth::Comfortable, 1200.0, 15.0),
+        ColumnMetrics {
+            transcript: 768.0,
+            composer: 760.0,
+            gutter: 0.0
+        }
+    );
+    // At text=24 -> min_measure = 36*24+56 = 920; at avail=1200 -> 64%=768 clamped up to 920
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Lantern, ColumnWidth::Comfortable, 1200.0, 24.0),
+        ColumnMetrics {
+            transcript: 920.0,
+            composer: 912.0,
+            gutter: 0.0
+        }
+    );
+    // At avail=2400 -> capped at 1080
+    assert_eq!(
+        ColumnMetrics::compute(ThemeLook::Lantern, ColumnWidth::Comfortable, 2400.0, 15.0),
+        ColumnMetrics {
+            transcript: 1080.0,
+            composer: 1072.0,
+            gutter: 0.0
+        }
+    );
+}
+
+#[test]
+fn density_spacing_sidebar_and_measure_helpers() {
+    let comfy = SpacingScale::for_look_and_density(ThemeLook::Pocket, Density::Comfortable);
+    let compact = SpacingScale::for_look_and_density(ThemeLook::Pocket, Density::Compact);
+    let tight = SpacingScale::for_look_and_density(ThemeLook::Pocket, Density::Tight);
+
+    assert_eq!((comfy.x, comfy.y, comfy.leading), (1.0, 1.0, 1.56));
+    assert_eq!((compact.x, compact.y, compact.leading), (0.85, 0.70, 1.50));
+    assert_eq!((tight.x, tight.y, tight.leading), (0.70, 0.45, 1.40));
+    assert!(tight.sy(20.0) < compact.sy(20.0) && compact.sy(20.0) < comfy.sy(20.0));
+    assert_eq!(tight.sy_floor(20.0, 12.0), 12.0);
+
+    assert_eq!(clamp_sidebar_width(100.0), SIDEBAR_MIN_WIDTH);
+    assert_eq!(clamp_sidebar_width(900.0), SIDEBAR_MAX_WIDTH);
+    assert_eq!(clamp_sidebar_width(f32::NAN), SIDEBAR_DEFAULT_WIDTH);
+    assert_eq!(line_height_px(15.0, comfy), 23.0);
+    assert_eq!(ideal_measure_px(15.0, 72.0), 540.0);
+    assert_eq!(width_bucket_8pt(727.9), 720);
+    assert_eq!(width_bucket_8pt(728.0), 728);
+    assert_eq!(clamp_hit_target(16.0), 24.0);
+    assert_eq!(clamp_hit_target(36.0), 36.0);
+}
+
+#[test]
+fn dock_budget_enforces_share_compaction_folding_floor_and_short_mode() {
+    assert_eq!(DOCK_SHARE, 0.45);
+    assert_eq!(DOCK_LEAST_CONVERSATION, 0.30);
+    assert_eq!(DOCK_CONVERSATION_FLOOR, 0.25);
+
+    // 1. Generous viewport: no compaction, no capping, full queue shown.
+    let comfy = fit_dock(&DockInput {
+        pane_height: 900.0,
+        composer_chrome_height: 112.0,
+        fixed_bars_full: 44.0,
+        fixed_bars_compact: 28.0,
+        queue_total: 76.0,
+        queue_row: 36.0,
+        ..DockInput::default()
+    });
+    assert!(!comfy.compact_bars);
+    assert!(!comfy.short_dock);
+    assert!(!comfy.dock_capped);
+    assert!(!comfy.queue_folded);
+    assert!(!comfy.show_queue_count);
+    assert!(comfy.queue_height >= 76.0);
+
+    // 2. Unfolded list + queue in constrained viewport: queue folds to count while list keeps >= 1 row.
+    let folded = fit_dock(&DockInput {
+        pane_height: 520.0,
+        composer_chrome_height: 120.0,
+        fixed_bars_full: 110.0,
+        fixed_bars_compact: 72.0,
+        queue_total: 120.0,
+        queue_row: 36.0,
+        list_total: 220.0,
+        list_min_row: 44.0,
+        ..DockInput::default()
+    });
+    assert!(folded.queue_folded);
+    assert!(folded.show_queue_count);
+    assert_eq!(folded.queue_height, 0.0);
+    assert!(folded.list_height >= 44.0);
+
+    // 3. Heavy bars leaving < 30% trigger compact_bars, and a tall unfolded row crossing the
+    //    25% conversation floor caps dock scroll without triggering outer short_dock scroll.
+    let capped = fit_dock(&DockInput {
+        pane_height: 500.0,
+        composer_chrome_height: 100.0,
+        fixed_bars_full: 260.0,
+        fixed_bars_compact: 220.0,
+        queue_total: 0.0,
+        list_total: 160.0,
+        list_min_row: 120.0,
+        ..DockInput::default()
+    });
+    assert!(capped.compact_bars);
+    assert!(capped.dock_capped);
+    assert!(!capped.short_dock);
+    let max_h = capped.dock_max_height.expect("capped max height");
+    assert!(capped.shared_room - max_h >= capped.conversation_floor - 1.0);
+
+    // 4. Impossible short viewport enters short_dock (outer scroll) while keeping approval floor.
+    let short = fit_dock(&DockInput {
+        pane_height: 300.0,
+        composer_chrome_height: 120.0,
+        fixed_bars_full: 140.0,
+        fixed_bars_compact: 100.0,
+        approval_min_height: 120.0,
+        ..DockInput::default()
+    });
+    assert!(short.short_dock);
+    assert_eq!(short.conversation_floor, 120.0);
+}

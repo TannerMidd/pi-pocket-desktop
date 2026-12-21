@@ -1,0 +1,28 @@
+# `pp-design`
+
+Lean, state-free native Rust design-system foundation for Pi Pocket Desktop.
+
+## Boundaries
+
+- **Compile-time isolation:** Zero dependencies on `DesktopState`, `pp-state`, `pp-protocol`, or `tokio`.
+- **Zero `thread_local!` state:** Theme resolution (`resolve_theme`), font configuration (`FontConfig`), and motion policy (`MotionPolicy`) are pure functions of explicit inputs, safe for parallel tests and multi-window architectures.
+- **No `backdrop_blur`:** Matches Pi Pocket Web's tonal planes, 1px specular `--lip`, and analytical shadows (`--shadow` / `--pop`) to preserve 60Hz/120Hz frame budgets.
+
+## Modules
+
+- `tokens`: Semantic tokens mirroring Pi Pocket Web Theme API 1 (`THEME_API = 1`, all 108 canonical CSS tokens), Pocket/Lantern/Base radii, OKLab/OKLCH surface & accent derivation, `ThemeMode` (`Auto` / `Light` / `Dark`), WCAG 2.1 AA contrast solver (`>= 4.5:1` text, `>= 3.0:1` UI/focus/syntax), `rune_kit::Kit` builder, and split invalidation keys (`ChromeThemeKey`, `ReadingThemeKey`, `MotionKey`).
+- `typography`: Chrome and scaled conversation `TypeScale` roles, `10..=32pt` half-point reading quantization, `FontConfig` family stack & ligature resolution, and bundled WOFF2 font contracts (`Geist`, `JetBrains Mono`, `NerdFontsSymbolsMono`, plus optional `Fira Code` and `Iosevka`).
+- `motion`: Web-aligned Hyprland/Fluid curves and durations, `MotionPref` / `MotionPolicy`, single-exit-owner overlay helpers, and `RetargetableSpring` backed by `rune_motion::Animated<f32>`.
+- `layout`: Responsive `ColumnMetrics` (Pocket, Lantern, Wide, Full), `TextFlow` (`fluid` / `flow`), sidebar width clamping, and deterministic `fit_dock` height-budgeting (`web/dock.js` / P-045).
+- `icons`: Semantic `IconId` registry (24×24 Lucide geometry, `1.85` stroke, single-segment dot capsules for crisp 11–13pt rendering at 1×) with accessible names and `IconSize`.
+- `a11y`: WCAG 2.2 AA `>= 24pt` hit-target helpers, mandatory `2px` focus rings, roving keyboard navigation (`roving_key_step`, `attach_roving_keys`), live regions, and accessible name normalization.
+- `primitives`: 19 cohesive, state-free UI primitives generic over `S: 'static` (`Button`, `IconButton`, `Toggle`, `Switch`, `Checkbox`, `SegmentedControl`, `TextField`, `TextArea`, `SearchField`, `Card`, `Well`, `Badge`, `TagChip`, `EmptyState`, `ModalShell`, `WorkspaceShell`, `Popover`, `ContextMenu`, `Toast`, `ListRow`).
+
+## Font Provenance & Licenses
+
+All bundled font binaries live in `assets/fonts/` with full provenance and SHA-256 digests in `assets/fonts/SOURCES.md`:
+
+- **Geist** (`Pocket Sans`) — SIL Open Font License 1.1 (`assets/fonts/Geist-OFL.txt`)
+- **JetBrains Mono** (`Pocket Mono`, upright & italic) — SIL Open Font License 1.1 (`assets/fonts/JetBrainsMono-OFL.txt`)
+- **Symbols Nerd Font Mono** (`Pocket Nerd Symbols`, v3.5.1 PUA subset) — MIT + upstream icon-set notices (`assets/fonts/NerdFonts-LICENSE.txt`, `assets/fonts/NerdFonts-README.txt`)
+- **Fira Code VF** & **Iosevka** (optional theme families) — SIL Open Font License 1.1 (`assets/fonts/FiraCode-OFL.txt`, `assets/fonts/Iosevka-OFL.txt`)

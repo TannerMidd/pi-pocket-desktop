@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/pp-protocol",
     "crates/pp-state",
+    "crates/pp-design",
     "crates/pp-desktop",
 ]
 exclude = [".rune-ref"]

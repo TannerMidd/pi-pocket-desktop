@@ -1,0 +1,824 @@
+//! Interactive action and choice primitives: [`Button`], [`IconButton`], [`Toggle`],
+//! [`Switch`], [`Checkbox`], and [`SegmentedControl`].
+
+use std::rc::Rc;
+
+use rune::{Color, Cursor, El, Orientation, Shadow, Tx, el, row, text};
+use rune_kit::headless;
+
+use crate::a11y::{
+    MIN_HIT_TARGET, RovingAxis, attach_roving_keys, ensure_hit_target_size, focus_ring,
+    focus_ring_inset,
+};
+use crate::icons::IconId;
+use crate::tokens::composite_over;
+
+use super::{Availability, ControlSize, Ds};
+
+/// Visual intent for [`Button`] and [`IconButton`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ButtonVariant {
+    Primary,
+    #[default]
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+struct ButtonColors {
+    fill: Color,
+    hover: Color,
+    press: Color,
+    ink: Color,
+    border: Color,
+    top_lip: Option<Color>,
+}
+
+fn button_colors(variant: ButtonVariant, ds: Ds<'_>) -> ButtonColors {
+    let t = ds.tokens;
+    let pane = t.surface.pane;
+    match variant {
+        ButtonVariant::Primary => ButtonColors {
+            fill: t.accent.fill,
+            hover: t.accent.fill_hover,
+            press: t.accent.fill_pressed,
+            ink: t.accent.ink,
+            border: Color::TRANSPARENT,
+            top_lip: if t.surface.lip.a > 0.0 {
+                Some(t.surface.lip)
+            } else {
+                None
+            },
+        },
+        ButtonVariant::Secondary => ButtonColors {
+            fill: t.surface.card_2,
+            hover: composite_over(t.surface.hover, t.surface.card_2),
+            press: composite_over(t.surface.pressed, t.surface.card_2),
+            ink: t.ink.text,
+            border: composite_over(t.border.hair_2, pane),
+            top_lip: None,
+        },
+        ButtonVariant::Ghost => ButtonColors {
+            fill: Color::TRANSPARENT,
+            hover: t.surface.hover,
+            press: t.surface.pressed,
+            ink: t.ink.body,
+            border: Color::TRANSPARENT,
+            top_lip: None,
+        },
+        ButtonVariant::Danger => ButtonColors {
+            fill: t.status.err,
+            hover: composite_over(Color::WHITE.alpha(0.10), t.status.err),
+            press: composite_over(Color::BLACK.alpha(0.14), t.status.err),
+            ink: t.status.err_ink,
+            border: Color::TRANSPARENT,
+            top_lip: None,
+        },
+    }
+}
+
+/// 1. State-free labeled action button (`role="button"`).
+pub struct Button<'a> {
+    key: String,
+    label: String,
+    a11y_label: Option<String>,
+    variant: ButtonVariant,
+    size: ControlSize,
+    icon: Option<IconId>,
+    shortcut: Option<String>,
+    availability: Availability<'a>,
+    full_width: bool,
+}
+
+impl<'a> Button<'a> {
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            a11y_label: None,
+            variant: ButtonVariant::Secondary,
+            size: ControlSize::Md,
+            icon: None,
+            shortcut: None,
+            availability: Availability::Enabled,
+            full_width: false,
+        }
+    }
+
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn primary(self) -> Self {
+        self.variant(ButtonVariant::Primary)
+    }
+
+    pub fn ghost(self) -> Self {
+        self.variant(ButtonVariant::Ghost)
+    }
+
+    pub fn danger(self) -> Self {
+        self.variant(ButtonVariant::Danger)
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn shortcut(mut self, shortcut: impl Into<String>) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn availability(mut self, availability: Availability<'a>) -> Self {
+        self.availability = availability;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        if disabled {
+            self.availability = Availability::Disabled;
+        }
+        self
+    }
+
+    pub fn full_width(mut self, full: bool) -> Self {
+        self.full_width = full;
+        self
+    }
+
+    /// Builds the button with a state callback `on_press: Fn(&mut S)`.
+    pub fn build<S: 'static>(self, ds: Ds<'_>, on_press: impl Fn(&mut S) + 'static) -> El {
+        self.build_tx(ds, move |s, _| on_press(s))
+    }
+
+    /// Builds the button with a `(state, tx)` callback for focus or scroll commands.
+    pub fn build_tx<S: 'static>(
+        self,
+        ds: Ds<'_>,
+        on_press: impl Fn(&mut S, &mut Tx) + 'static,
+    ) -> El {
+        let t = ds.tokens;
+        let colors = button_colors(self.variant, ds);
+        let px = t.space.sx(self.size.pad_x()).max(8.0);
+        let py = t.space.sy(self.size.pad_y()).max(2.0);
+        let min_h = self.size.min_height().max(MIN_HIT_TARGET);
+        let font = match self.size {
+            ControlSize::Sm => ds.ty.small_medium,
+            ControlSize::Md | ControlSize::Lg => ds.ty.ui_medium,
+        };
+
+        let mut inner = row()
+            .key(self.key)
+            .items_center()
+            .justify_center()
+            .gap(t.space.sx(6.0).max(4.0))
+            .px(px)
+            .py(py)
+            .radius(t.radius.control)
+            .fill(colors.fill);
+
+        if self.full_width {
+            inner = inner.w_full();
+        }
+        if colors.border.a > 0.0 {
+            inner = inner.border(1.0, colors.border);
+        }
+        if let Some(lip) = colors.top_lip {
+            inner = inner.box_shadow(Shadow {
+                x: 0.0,
+                y: 1.0,
+                blur: 0.0,
+                spread: 0.0,
+                color: lip,
+                inset: true,
+            });
+        }
+
+        if let Some(icon) = self.icon {
+            inner = inner.child(icon.render(self.size.icon_pt(), colors.ink));
+        }
+        inner = inner.child(text(self.label.clone()).font(font).color(colors.ink));
+
+        if let Some(ref sc) = self.shortcut {
+            inner = inner.child(
+                text(sc.clone())
+                    .font(ds.ty.keycap)
+                    .color(colors.ink.alpha(0.75)),
+            );
+        }
+
+        let inner = ensure_hit_target_size(inner, MIN_HIT_TARGET, min_h);
+        let a11y_name = self.a11y_label.unwrap_or(self.label);
+
+        match self.availability {
+            Availability::Enabled => {
+                let visual = focus_ring(
+                    inner
+                        .hover_fill(colors.hover)
+                        .press_fill(colors.press)
+                        .motion(t.motion.control_spring())
+                        .cursor(Cursor::Pointer)
+                        .hit(),
+                    t,
+                );
+                let mut b = headless::Button::new(visual)
+                    .label(a11y_name)
+                    .press_on_return(true)
+                    .on_press(on_press);
+                if let Some(sc) = self.shortcut {
+                    b = b.shortcut(sc);
+                }
+                b.build()
+            }
+            Availability::Disabled => headless::Button::new(inner.opacity(0.48))
+                .label(a11y_name)
+                .disabled(true)
+                .build(),
+            Availability::Blocked(reason) => {
+                let visual = focus_ring(inner.opacity(0.48).help(reason), t);
+                headless::Button::new(visual)
+                    .label(a11y_name)
+                    .description(reason)
+                    .aria_disabled(true)
+                    .build()
+            }
+            Availability::Busy => {
+                let visual = focus_ring(inner.opacity(0.76).busy(true), t);
+                headless::Button::new(visual)
+                    .label(a11y_name)
+                    .aria_disabled(true)
+                    .build()
+            }
+        }
+    }
+}
+
+/// 2. State-free icon-only button (`>= 24×24pt` target floor, mandatory accessible name).
+pub struct IconButton<'a> {
+    key: String,
+    icon: IconId,
+    label: String,
+    variant: ButtonVariant,
+    size: ControlSize,
+    availability: Availability<'a>,
+    tooltip: Option<String>,
+}
+
+impl<'a> IconButton<'a> {
+    pub fn new(key: impl Into<String>, icon: IconId, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            icon,
+            label: label.into(),
+            variant: ButtonVariant::Ghost,
+            size: ControlSize::Md,
+            availability: Availability::Enabled,
+            tooltip: None,
+        }
+    }
+
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn availability(mut self, availability: Availability<'a>) -> Self {
+        self.availability = availability;
+        self
+    }
+
+    pub fn tooltip(mut self, tip: impl Into<String>) -> Self {
+        self.tooltip = Some(tip.into());
+        self
+    }
+
+    pub fn build<S: 'static>(self, ds: Ds<'_>, on_press: impl Fn(&mut S) + 'static) -> El {
+        self.build_tx(ds, move |s, _| on_press(s))
+    }
+
+    pub fn build_tx<S: 'static>(
+        self,
+        ds: Ds<'_>,
+        on_press: impl Fn(&mut S, &mut Tx) + 'static,
+    ) -> El {
+        let t = ds.tokens;
+        let colors = button_colors(self.variant, ds);
+        let box_dim: f32 = match self.size {
+            ControlSize::Sm => 28.0_f32,
+            ControlSize::Md => 32.0_f32,
+            ControlSize::Lg => 38.0_f32,
+        }
+        .max(MIN_HIT_TARGET);
+
+        let a11y_name = if self.label.trim().is_empty() {
+            self.icon.accessible_name().to_string()
+        } else {
+            self.label
+        };
+
+        let mut base = row()
+            .key(self.key)
+            .size(box_dim, box_dim)
+            .center()
+            .radius(t.radius.control)
+            .fill(colors.fill)
+            .child(self.icon.render(self.size.icon_pt(), colors.ink));
+
+        if colors.border.a > 0.0 {
+            base = base.border(1.0, colors.border);
+        }
+        if let Some(tip) = self.tooltip {
+            base = base.help(tip);
+        }
+        let base = ensure_hit_target_size(base, MIN_HIT_TARGET, MIN_HIT_TARGET);
+
+        match self.availability {
+            Availability::Enabled => {
+                let visual = focus_ring(
+                    base.hover_fill(colors.hover)
+                        .press_fill(colors.press)
+                        .motion(t.motion.control_spring())
+                        .cursor(Cursor::Pointer)
+                        .hit(),
+                    t,
+                );
+                headless::Button::new(visual)
+                    .label(a11y_name)
+                    .press_on_return(true)
+                    .on_press(on_press)
+                    .build()
+            }
+            Availability::Disabled => headless::Button::new(base.opacity(0.48))
+                .label(a11y_name)
+                .disabled(true)
+                .build(),
+            Availability::Blocked(reason) => {
+                let visual = focus_ring(base.opacity(0.48).help(reason), t);
+                headless::Button::new(visual)
+                    .label(a11y_name)
+                    .description(reason)
+                    .aria_disabled(true)
+                    .build()
+            }
+            Availability::Busy => {
+                let visual = focus_ring(base.opacity(0.76).busy(true), t);
+                headless::Button::new(visual)
+                    .label(a11y_name)
+                    .aria_disabled(true)
+                    .build()
+            }
+        }
+    }
+}
+
+/// 3. State-free pressable toggle button (`role="button"`, `aria-pressed`).
+pub struct Toggle {
+    key: String,
+    label: String,
+    pressed: bool,
+    icon: Option<IconId>,
+    disabled: bool,
+    size: ControlSize,
+}
+
+impl Toggle {
+    pub fn new(key: impl Into<String>, label: impl Into<String>, pressed: bool) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            pressed,
+            icon: None,
+            disabled: false,
+            size: ControlSize::Md,
+        }
+    }
+
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn build<S: 'static>(self, ds: Ds<'_>, on_toggle: impl Fn(&mut S) + 'static) -> El {
+        let t = ds.tokens;
+        let fill = if self.pressed {
+            t.surface.card_2
+        } else {
+            Color::TRANSPARENT
+        };
+        let border = if self.pressed {
+            t.accent.line
+        } else {
+            composite_over(t.border.hair_2, t.surface.pane)
+        };
+        let ink = if self.pressed {
+            t.ink.text
+        } else {
+            t.ink.muted
+        };
+
+        let mut content = row()
+            .key(self.key)
+            .items_center()
+            .justify_center()
+            .gap(t.space.sx(6.0).max(4.0))
+            .px(t.space.sx(self.size.pad_x()).max(8.0))
+            .py(t.space.sy(self.size.pad_y()).max(2.0))
+            .radius(t.radius.control)
+            .fill(fill)
+            .border(1.0, border);
+
+        if let Some(icon) = self.icon {
+            content = content.child(icon.render(self.size.icon_pt(), ink));
+        }
+        content = content.child(text(self.label.clone()).font(ds.ty.ui_medium).color(ink));
+        let content = ensure_hit_target_size(content, MIN_HIT_TARGET, self.size.min_height());
+
+        if self.disabled {
+            headless::Toggle::new(self.pressed, content.opacity(0.48))
+                .label(self.label)
+                .disabled(true)
+                .build()
+        } else {
+            let visual = focus_ring(
+                content
+                    .hover_fill(t.surface.hover)
+                    .press_fill(t.surface.pressed)
+                    .motion(t.motion.control_spring())
+                    .cursor(Cursor::Pointer)
+                    .hit(),
+                t,
+            );
+            headless::Toggle::new(self.pressed, visual)
+                .label(self.label)
+                .press_on_return(true)
+                .on_toggle(on_toggle)
+                .build()
+        }
+    }
+}
+
+/// 4. State-free binary switch (`role="switch"`, `aria-checked`) with retargetable spring thumb.
+pub struct Switch {
+    key: String,
+    label: String,
+    checked: bool,
+    disabled: bool,
+    show_label: bool,
+}
+
+impl Switch {
+    pub fn new(key: impl Into<String>, label: impl Into<String>, checked: bool) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            checked,
+            disabled: false,
+            show_label: false,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn show_label(mut self, show: bool) -> Self {
+        self.show_label = show;
+        self
+    }
+
+    pub fn build<S: 'static>(self, ds: Ds<'_>, on_toggle: impl Fn(&mut S) + 'static) -> El {
+        let t = ds.tokens;
+        let track_fill = if self.checked {
+            t.accent.fill
+        } else {
+            t.surface.field
+        };
+        let track_border = if self.checked {
+            t.accent.fill
+        } else {
+            t.border.control_ui
+        };
+        let thumb_color = if self.checked {
+            t.accent.ink
+        } else {
+            t.ink.text
+        };
+
+        let thumb = t.motion.apply_switch_thumb(
+            el().key(format!("{}-thumb", self.key))
+                .size(14.0, 14.0)
+                .radius(t.radius.pill)
+                .fill(thumb_color),
+            16.0,
+            self.checked,
+        );
+
+        let track = row()
+            .size(36.0, 20.0)
+            .px(2.0)
+            .items_center()
+            .radius(t.radius.pill)
+            .fill(track_fill)
+            .border(1.0, track_border)
+            .motion(t.motion.control_spring())
+            .child(thumb);
+
+        let mut target = row()
+            .key(self.key)
+            .items_center()
+            .gap(t.space.sx(8.0).max(6.0))
+            .child(track);
+
+        if self.show_label {
+            target = target.child(text(self.label.clone()).font(ds.ty.ui).color(t.ink.body));
+        }
+
+        // Enforce >= 24pt vertical & horizontal hit target around the 36×20 visual track.
+        let target = ensure_hit_target_size(target, 36.0, MIN_HIT_TARGET);
+
+        if self.disabled {
+            headless::Switch::new(self.checked, target.opacity(0.48))
+                .label(self.label)
+                .disabled(true)
+                .build()
+        } else {
+            let visual = focus_ring(target.cursor(Cursor::Pointer).hit(), t);
+            headless::Switch::new(self.checked, visual)
+                .label(self.label)
+                .press_on_return(true)
+                .on_toggle(on_toggle)
+                .build()
+        }
+    }
+}
+
+/// 5. State-free checkbox (`role="checkbox"`, supports checked and indeterminate states).
+pub struct Checkbox {
+    key: String,
+    label: String,
+    checked: bool,
+    indeterminate: bool,
+    disabled: bool,
+    show_label: bool,
+}
+
+impl Checkbox {
+    pub fn new(key: impl Into<String>, label: impl Into<String>, checked: bool) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            checked,
+            indeterminate: false,
+            disabled: false,
+            show_label: true,
+        }
+    }
+
+    pub fn indeterminate(mut self, indeterminate: bool) -> Self {
+        self.indeterminate = indeterminate;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn show_label(mut self, show: bool) -> Self {
+        self.show_label = show;
+        self
+    }
+
+    pub fn build<S: 'static>(self, ds: Ds<'_>, on_toggle: impl Fn(&mut S) + 'static) -> El {
+        let t = ds.tokens;
+        let active = self.checked || self.indeterminate;
+        let box_fill = if active {
+            t.accent.fill
+        } else {
+            t.surface.field
+        };
+        let box_border = if active {
+            t.accent.fill
+        } else {
+            t.border.control_ui
+        };
+
+        let mut glyph_box = row()
+            .size(18.0, 18.0)
+            .center()
+            .radius(t.radius.tag)
+            .fill(box_fill)
+            .border(1.0, box_border)
+            .motion(t.motion.control_spring());
+
+        if self.indeterminate {
+            glyph_box = glyph_box.child(IconId::Minus.render(12.0, t.accent.ink));
+        } else if self.checked {
+            glyph_box = glyph_box.child(IconId::Check.render(12.0, t.accent.ink));
+        }
+
+        let mut target = row()
+            .key(self.key)
+            .items_center()
+            .gap(t.space.sx(8.0).max(6.0))
+            .child(glyph_box);
+
+        if self.show_label {
+            target = target.child(text(self.label.clone()).font(ds.ty.ui).color(t.ink.body));
+        }
+
+        let target = ensure_hit_target_size(target, MIN_HIT_TARGET, MIN_HIT_TARGET);
+
+        if self.disabled {
+            headless::Checkbox::new(self.checked, target.opacity(0.48))
+                .indeterminate(self.indeterminate)
+                .label(self.label)
+                .disabled(true)
+                .build()
+        } else {
+            let visual = focus_ring(target.cursor(Cursor::Pointer).hit(), t);
+            headless::Checkbox::new(self.checked, visual)
+                .indeterminate(self.indeterminate)
+                .label(self.label)
+                .on_toggle(on_toggle)
+                .build()
+        }
+    }
+}
+
+/// One option inside a [`SegmentedControl`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentItem {
+    pub id: String,
+    pub label: String,
+    pub disabled: bool,
+}
+
+impl SegmentItem {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            disabled: false,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// 6. State-free mutually exclusive segmented control (`role="radiogroup"`, roving horizontal arrows).
+pub struct SegmentedControl {
+    key: String,
+    label: String,
+    items: Vec<SegmentItem>,
+    selected: usize,
+}
+
+impl SegmentedControl {
+    pub fn new(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        items: Vec<SegmentItem>,
+        selected: usize,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            items,
+            selected,
+        }
+    }
+
+    pub fn build<S: 'static>(self, ds: Ds<'_>, on_select: impl Fn(&mut S, usize) + 'static) -> El {
+        let t = ds.tokens;
+        let on_select = Rc::new(on_select);
+        let keys: Rc<[String]> = self
+            .items
+            .iter()
+            .map(|item| format!("{}-seg-{}", self.key, item.id))
+            .collect();
+        let enabled: Rc<[bool]> = self.items.iter().map(|item| !item.disabled).collect();
+
+        let mut track = row()
+            .key(self.key)
+            .role("radiogroup")
+            .label(self.label)
+            .orientation(Orientation::Horizontal)
+            .items_center()
+            .gap(2.0)
+            .padding(3.0)
+            .radius(t.radius.control)
+            .fill(t.surface.field)
+            .border(1.0, composite_over(t.border.hair, t.surface.pane));
+
+        let total = self.items.len();
+        for (idx, item) in self.items.into_iter().enumerate() {
+            let is_selected = idx == self.selected;
+            let seg_key = keys[idx].clone();
+            let fill = if is_selected {
+                t.surface.raised
+            } else {
+                Color::TRANSPARENT
+            };
+            let ink = if is_selected { t.ink.text } else { t.ink.muted };
+
+            let mut seg = row()
+                .key(seg_key)
+                .items_center()
+                .justify_center()
+                .px(t.space.sx(10.0).max(8.0))
+                .py(t.space.sy(4.0).max(2.0))
+                .radius(t.radius.seg)
+                .fill(fill)
+                .child(text(item.label.clone()).font(ds.ty.small_medium).color(ink));
+
+            if is_selected && t.surface.lip.a > 0.0 {
+                seg = seg.box_shadow(Shadow {
+                    x: 0.0,
+                    y: 1.0,
+                    blur: 0.0,
+                    spread: 0.0,
+                    color: t.surface.lip,
+                    inset: true,
+                });
+            }
+
+            let seg = ensure_hit_target_size(seg, MIN_HIT_TARGET, MIN_HIT_TARGET);
+            let built = if item.disabled {
+                seg.role("radio")
+                    .label(item.label)
+                    .checked(is_selected)
+                    .position_in_set(idx + 1, total)
+                    .disabled(true)
+                    .opacity(0.48)
+            } else {
+                let cb = Rc::clone(&on_select);
+                let interactive = focus_ring_inset(
+                    seg.hover_fill(if is_selected {
+                        t.surface.raised
+                    } else {
+                        t.surface.hover
+                    })
+                    .motion(t.motion.switch_spring())
+                    .cursor(Cursor::Pointer)
+                    .hit(),
+                    t,
+                );
+                let with_press = headless::Button::new(interactive)
+                    .label(item.label)
+                    .press_on_return(true)
+                    .on_press(move |s: &mut S| cb(s, idx))
+                    .build()
+                    .role("radio")
+                    .checked(is_selected)
+                    .position_in_set(idx + 1, total);
+
+                attach_roving_keys::<S>(
+                    with_press,
+                    idx,
+                    Rc::clone(&keys),
+                    Rc::clone(&enabled),
+                    RovingAxis::Horizontal,
+                    true,
+                    None,
+                )
+            };
+
+            track = track.child(built);
+        }
+
+        track
+    }
+}

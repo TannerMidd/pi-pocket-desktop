@@ -683,6 +683,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pp-design"
+version = "0.1.0-alpha.9"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "rune-motion",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pp-desktop"
 version = "0.1.0-alpha.9"
 dependencies = [

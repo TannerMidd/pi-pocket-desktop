@@ -1,0 +1,425 @@
+//! Surface, container, metadata, and empty-state primitives: [`Card`], [`Well`],
+//! [`Badge`], [`TagChip`], and [`EmptyState`].
+
+use rune::{Color, El, col, el, row, text};
+
+use crate::icons::IconId;
+use crate::layout::TextFlow;
+use crate::tokens::composite_over;
+
+use super::button::{ButtonVariant, IconButton};
+use super::{ControlSize, Ds};
+
+/// Visual elevation tier for [`Card`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CardTone {
+    /// Quiet tonal surface (`surface.card`) with subtle hairline (`elevation.flat`).
+    #[default]
+    Flat,
+    /// Elevated plane (`surface.card_2`) with soft lift and top specular lip (`elevation.lift`).
+    Raised,
+}
+
+/// 10. State-free tonal card container (`surface.card` / `surface.card_2`, `radius.card`).
+pub struct Card {
+    key: Option<String>,
+    tone: CardTone,
+    padding_x: f32,
+    padding_y: f32,
+    gap: f32,
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Card {
+    pub fn new() -> Self {
+        Self {
+            key: None,
+            tone: CardTone::Flat,
+            padding_x: 16.0,
+            padding_y: 14.0,
+            gap: 10.0,
+        }
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn tone(mut self, tone: CardTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn padding(mut self, px: f32, py: f32) -> Self {
+        self.padding_x = px;
+        self.padding_y = py;
+        self
+    }
+
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    pub fn build(self, ds: Ds<'_>, body: El) -> El {
+        let t = ds.tokens;
+        let (fill, elev) = match self.tone {
+            CardTone::Flat => (t.surface.card, t.elevation.flat),
+            CardTone::Raised => (t.surface.card_2, t.elevation.lift),
+        };
+        let mut container = col()
+            .w_full()
+            .min_w(0.0)
+            .px(t.space.sx(self.padding_x).max(8.0))
+            .py(t.space.sy(self.padding_y).max(6.0))
+            .gap(t.space.sy(self.gap).max(4.0))
+            .radius(t.radius.card)
+            .fill(fill)
+            .child(body);
+        if let Some(k) = self.key {
+            container = container.key(k);
+        }
+        elev.apply(container)
+    }
+}
+
+/// 11. State-free sunken well container (`surface.code_bg`, `radius.card`, optional header).
+pub struct Well {
+    key: Option<String>,
+    title: Option<String>,
+    trailing: Option<El>,
+}
+
+impl Default for Well {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Well {
+    pub fn new() -> Self {
+        Self {
+            key: None,
+            title: None,
+            trailing: None,
+        }
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn trailing(mut self, el: El) -> Self {
+        self.trailing = Some(el);
+        self
+    }
+
+    pub fn build(self, ds: Ds<'_>, body: El) -> El {
+        let t = ds.tokens;
+        let border = composite_over(t.border.hair, t.surface.pane);
+        let mut root = col()
+            .w_full()
+            .min_w(0.0)
+            .radius(t.radius.card)
+            .fill(t.surface.code_bg)
+            .border(1.0, border)
+            .clip_rounded(t.radius.card);
+
+        if let Some(k) = self.key {
+            root = root.key(k);
+        }
+
+        if self.title.is_some() || self.trailing.is_some() {
+            let mut header = row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .px(t.space.sx(12.0).max(8.0))
+                .py(t.space.sy(6.0).max(4.0));
+            if let Some(title) = self.title {
+                header = header.child(
+                    text(title)
+                        .font(ds.ty.metadata)
+                        .color(t.ink.muted)
+                        .truncate(),
+                );
+            }
+            if let Some(trailing) = self.trailing {
+                header = header.child(trailing);
+            }
+            root = root.child(header).child(el().w_full().h(1.0).fill(border));
+        }
+
+        root.child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .px(t.space.sx(12.0).max(8.0))
+                .py(t.space.sy(10.0).max(6.0))
+                .child(body),
+        )
+    }
+}
+
+/// Semantic tone for [`Badge`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BadgeTone {
+    #[default]
+    Neutral,
+    Accent,
+    Ok,
+    Warn,
+    Err,
+    Spark,
+}
+
+/// 12. State-free compact status or count pill (`radius.pill`, WCAG-calibrated ink).
+pub struct Badge {
+    label: String,
+    tone: BadgeTone,
+    solid: bool,
+}
+
+impl Badge {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            tone: BadgeTone::Neutral,
+            solid: false,
+        }
+    }
+
+    pub fn tone(mut self, tone: BadgeTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn solid(mut self, solid: bool) -> Self {
+        self.solid = solid;
+        self
+    }
+
+    pub fn build(self, ds: Ds<'_>) -> El {
+        let t = ds.tokens;
+        let (fill, ink, border): (Color, Color, Color) = match (self.tone, self.solid) {
+            (BadgeTone::Neutral, false) => (
+                t.surface.card_2,
+                t.ink.muted,
+                composite_over(t.border.hair, t.surface.pane),
+            ),
+            (BadgeTone::Neutral, true) => {
+                (t.accent.count_fill, t.accent.count_ink, Color::TRANSPARENT)
+            }
+            (BadgeTone::Accent, false) => (t.accent.soft, t.accent.accent, t.accent.line),
+            (BadgeTone::Accent, true) => (t.accent.fill, t.accent.ink, Color::TRANSPARENT),
+            (BadgeTone::Ok, false) => (t.status.ok_soft, t.status.ok, Color::TRANSPARENT),
+            (BadgeTone::Ok, true) => (t.status.ok, t.status.ok_ink, Color::TRANSPARENT),
+            (BadgeTone::Warn, false) => (t.status.warn_soft, t.status.warn, t.status.warn_line),
+            (BadgeTone::Warn, true) => (t.status.warn, t.status.warn_ink, Color::TRANSPARENT),
+            (BadgeTone::Err, false) => (t.status.err_soft, t.status.err, t.status.err_line),
+            (BadgeTone::Err, true) => (t.status.err, t.status.err_ink, Color::TRANSPARENT),
+            (BadgeTone::Spark, false) => (
+                t.accent.spark.alpha(0.14),
+                t.accent.spark,
+                Color::TRANSPARENT,
+            ),
+            (BadgeTone::Spark, true) => {
+                (t.accent.spark, t.ink_on(t.accent.spark), Color::TRANSPARENT)
+            }
+        };
+
+        let mut pill = row()
+            .items_center()
+            .justify_center()
+            .px(7.0)
+            .py(2.0)
+            .radius(t.radius.pill)
+            .fill(fill)
+            .child(text(self.label).font(ds.ty.badge).color(ink));
+        if border.a > 0.0 {
+            pill = pill.border(1.0, border);
+        }
+        pill
+    }
+}
+
+/// 13. State-free removable tag chip (`radius.tag`, `TextFlow::fluid` truncation-safe).
+pub struct TagChip {
+    key: String,
+    label: String,
+    icon: Option<IconId>,
+    accent: bool,
+}
+
+impl TagChip {
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            icon: None,
+            accent: false,
+        }
+    }
+
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn accent(mut self, accent: bool) -> Self {
+        self.accent = accent;
+        self
+    }
+
+    /// Renders a static (non-removable) chip.
+    pub fn build(self, ds: Ds<'_>) -> El {
+        self.build_inner::<()>(ds, None)
+    }
+
+    /// Renders a removable chip with a `>= 24×24pt` accessible remove button.
+    pub fn build_removable<S: 'static>(
+        self,
+        ds: Ds<'_>,
+        on_remove: impl Fn(&mut S) + 'static,
+    ) -> El {
+        self.build_inner(ds, Some(Box::new(on_remove)))
+    }
+
+    fn build_inner<S: 'static>(
+        self,
+        ds: Ds<'_>,
+        on_remove: Option<Box<dyn Fn(&mut S) + 'static>>,
+    ) -> El {
+        let t = ds.tokens;
+        let (fill, ink, border) = if self.accent {
+            (t.accent.soft, t.accent.accent, t.accent.line)
+        } else {
+            (
+                t.surface.card_2,
+                t.ink.body,
+                composite_over(t.border.hair_2, t.surface.pane),
+            )
+        };
+
+        let mut chip = row()
+            .key(self.key.clone())
+            .fluid()
+            .items_center()
+            .gap(4.0)
+            .pl(8.0)
+            .pr(if on_remove.is_some() { 2.0 } else { 8.0 })
+            .py(2.0)
+            .radius(t.radius.tag)
+            .fill(fill)
+            .border(1.0, border);
+
+        if let Some(icon) = self.icon {
+            chip = chip.child(icon.render(12.0, ink));
+        }
+        chip = chip.child(
+            text(self.label.clone())
+                .font(ds.ty.small_medium)
+                .color(ink)
+                .truncate(),
+        );
+
+        if let Some(remove_cb) = on_remove {
+            chip = chip.child(
+                IconButton::new(
+                    format!("{}-remove", self.key),
+                    IconId::Close,
+                    format!("Remove {}", self.label),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .build(ds, move |s: &mut S| remove_cb(s)),
+            );
+        }
+
+        chip
+    }
+}
+
+/// 14. State-free empty-state callout (icon tile, heading, description, optional CTA).
+pub struct EmptyState {
+    key: Option<String>,
+    icon: IconId,
+    title: String,
+    description: String,
+    action: Option<El>,
+}
+
+impl EmptyState {
+    pub fn new(icon: IconId, title: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            key: None,
+            icon,
+            title: title.into(),
+            description: description.into(),
+            action: None,
+        }
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn action(mut self, action: El) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    pub fn build(self, ds: Ds<'_>) -> El {
+        let t = ds.tokens;
+        let icon_tile = row()
+            .size(44.0, 44.0)
+            .center()
+            .radius(t.radius.card)
+            .fill(t.accent.brand_soft)
+            .child(self.icon.render(22.0, t.accent.brand));
+
+        let mut stack = col()
+            .w_full()
+            .min_w(0.0)
+            .max_w(380.0)
+            .items_center()
+            .px(t.space.sx(20.0).max(12.0))
+            .py(t.space.sy(28.0).max(16.0))
+            .gap(t.space.sy(10.0).max(6.0))
+            .child(icon_tile)
+            .child(
+                text(self.title)
+                    .font(ds.ty.section)
+                    .color(t.ink.text)
+                    .flow(),
+            )
+            .child(
+                text(self.description)
+                    .font(ds.ty.ui)
+                    .color(t.ink.muted)
+                    .flow(),
+            );
+
+        if let Some(action) = self.action {
+            stack = stack.child(action);
+        }
+        if let Some(k) = self.key {
+            stack = stack.key(k);
+        }
+        stack
+    }
+}

@@ -1,0 +1,160 @@
+//! Typography scale, font asset provenance, family stack, and ligature contract tests.
+
+use std::path::Path;
+
+use pp_design::tokens::{Density, SpacingScale, ThemeLook};
+use pp_design::typography::{
+    CODE_SCALE, CORE_FONT_ASSETS, CodeLigaturesPref, DEFAULT_FAMILIES, DEFAULT_MONO_STACK,
+    DEFAULT_SANS_STACK, DEFAULT_TEXT_SIZE, FontConfig, MAX_TEXT_SIZE, MIN_TEXT_SIZE, MONO_PRIMARY,
+    NERD_SYMBOLS_FAMILY, OPTIONAL_FONT_ASSETS, SANS_PRIMARY, TEXT_SIZE_STEP, TypeScale,
+    all_font_bytes, build_family_stack, conversation_text_size, core_font_bytes,
+    map_web_font_alias,
+};
+
+#[test]
+fn bundled_fonts_have_valid_woff2_headers_and_license_files() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+
+    assert_eq!(CORE_FONT_ASSETS.len(), 4);
+    assert_eq!(OPTIONAL_FONT_ASSETS.len(), 7);
+    assert_eq!(core_font_bytes().len(), 4);
+    assert_eq!(all_font_bytes().len(), 11);
+
+    for asset in CORE_FONT_ASSETS.iter().chain(OPTIONAL_FONT_ASSETS.iter()) {
+        assert!(
+            asset.bytes.len() > 1024,
+            "font asset {} unexpectedly small",
+            asset.id
+        );
+        assert_eq!(
+            &asset.bytes[0..4],
+            b"wOF2",
+            "font asset {} must be valid WOFF2",
+            asset.id
+        );
+        assert!(asset.weight_min >= 100 && asset.weight_min <= asset.weight_max);
+        assert!(asset.weight_max <= 900);
+        let lic = repo_root.join(asset.license_file);
+        assert!(
+            lic.is_file(),
+            "missing license file {} for {}",
+            lic.display(),
+            asset.id
+        );
+    }
+
+    // Verify NerdFontsSymbolsMono carries PUA unicode range metadata.
+    let nerd = CORE_FONT_ASSETS
+        .iter()
+        .find(|a| a.family == NERD_SYMBOLS_FAMILY)
+        .expect("NerdFontsSymbolsMono asset");
+    assert_eq!(nerd.web_alias, "Pocket Nerd Symbols");
+    assert_eq!(nerd.unicode_range, Some("U+E000-F8FF, U+F0000-F1AF0"));
+}
+
+#[test]
+fn default_family_stacks_and_web_aliases_match_web_style_css() {
+    assert_eq!(DEFAULT_FAMILIES, (DEFAULT_SANS_STACK, DEFAULT_MONO_STACK));
+    assert!(DEFAULT_SANS_STACK.starts_with(SANS_PRIMARY));
+    assert!(DEFAULT_MONO_STACK.starts_with(MONO_PRIMARY));
+    assert!(DEFAULT_MONO_STACK.contains(NERD_SYMBOLS_FAMILY));
+
+    assert_eq!(map_web_font_alias("Pocket Sans"), Some("Geist"));
+    assert_eq!(map_web_font_alias("Pocket Mono"), Some("JetBrains Mono"));
+    assert_eq!(
+        map_web_font_alias("Pocket Nerd Symbols"),
+        Some("Symbols Nerd Font Mono")
+    );
+    assert_eq!(map_web_font_alias("Pocket Fira Code"), Some("Fira Code"));
+    assert_eq!(map_web_font_alias("Pocket Iosevka"), Some("Iosevka"));
+    assert_eq!(map_web_font_alias("Pocket Inter"), Some("Inter"));
+    assert_eq!(
+        map_web_font_alias("Pocket IBM Plex Mono"),
+        Some("IBM Plex Mono")
+    );
+
+    // Avoid duplicating primary family when theme selects Pocket Sans / Pocket Mono
+    assert_eq!(
+        build_family_stack(Some("Pocket Sans"), DEFAULT_SANS_STACK),
+        DEFAULT_SANS_STACK
+    );
+    assert_eq!(
+        build_family_stack(Some("Pocket Fira Code"), DEFAULT_MONO_STACK),
+        format!("Fira Code, {DEFAULT_MONO_STACK}")
+    );
+    // Sanitize quotes / semicolons / control chars
+    assert_eq!(
+        build_family_stack(Some("\"Custom;Font\"\n"), DEFAULT_SANS_STACK),
+        format!("CustomFont, {DEFAULT_SANS_STACK}")
+    );
+}
+
+#[test]
+fn font_config_resolves_ligatures_and_named_families() {
+    let cfg_off = FontConfig::resolve(None, None, CodeLigaturesPref::Theme, false);
+    assert!(!cfg_off.ligatures);
+    assert_eq!(
+        cfg_off.feature_settings(),
+        "'calt' 0, 'liga' 0, 'clig' 0, 'dlig' 0"
+    );
+
+    let cfg_on = FontConfig::resolve(
+        Some("Pocket Inter"),
+        Some("Pocket Fira Code"),
+        CodeLigaturesPref::On,
+        false,
+    );
+    assert!(cfg_on.ligatures);
+    assert_eq!(cfg_on.feature_settings(), "'calt' 1, 'liga' 1");
+    let named: Vec<&str> = cfg_on.named_families().collect();
+    assert!(named.contains(&"Inter"));
+    assert!(named.contains(&"Geist"));
+    assert!(named.contains(&"Fira Code"));
+    assert!(named.contains(&"JetBrains Mono"));
+    assert!(named.contains(&"Symbols Nerd Font Mono"));
+    assert!(!named.contains(&"sans-serif"));
+    assert!(!named.contains(&"monospace"));
+
+    let cfg_forced_off = FontConfig::resolve(None, None, CodeLigaturesPref::Off, true);
+    assert!(!cfg_forced_off.ligatures);
+}
+
+#[test]
+fn type_scale_and_conversation_quantization_match_web_contract() {
+    assert_eq!(MIN_TEXT_SIZE, 10.0);
+    assert_eq!(MAX_TEXT_SIZE, 32.0);
+    assert_eq!(TEXT_SIZE_STEP, 0.5);
+    assert_eq!(DEFAULT_TEXT_SIZE, 15.0);
+
+    assert_eq!(conversation_text_size(f32::NAN), 15.0);
+    assert_eq!(conversation_text_size(f32::INFINITY), 15.0);
+    assert_eq!(conversation_text_size(4.0), 10.0);
+    assert_eq!(conversation_text_size(99.0), 32.0);
+    assert_eq!(conversation_text_size(15.24), 15.0);
+    assert_eq!(conversation_text_size(15.26), 15.5);
+
+    let ty = TypeScale::chrome();
+    assert_eq!(ty.display_for_width(699.0).size, 35.0);
+    assert_eq!(ty.display_for_width(700.0).size, 48.0);
+
+    let pocket_comfy = SpacingScale::for_look_and_density(ThemeLook::Pocket, Density::Comfortable);
+    let pocket_tight = SpacingScale::for_look_and_density(ThemeLook::Pocket, Density::Tight);
+    let lantern_comfy =
+        SpacingScale::for_look_and_density(ThemeLook::Lantern, Density::Comfortable);
+
+    let b_pocket = TypeScale::conversation_body(15.0, pocket_comfy);
+    let b_tight = TypeScale::conversation_body(15.0, pocket_tight);
+    let b_lantern = TypeScale::conversation_body(15.0, lantern_comfy);
+
+    assert_eq!(b_pocket.size, 15.0);
+    assert_eq!(b_pocket.line_height, (15.0_f32 * 1.56).round());
+    assert!(b_tight.line_height < b_pocket.line_height);
+    assert!(b_lantern.line_height > b_pocket.line_height);
+
+    let code = TypeScale::conversation_code(18.0);
+    assert!((code.size - 18.0 * CODE_SCALE).abs() < 0.001);
+    assert_eq!(code.line_height, (18.0_f32 * 1.25).round());
+}

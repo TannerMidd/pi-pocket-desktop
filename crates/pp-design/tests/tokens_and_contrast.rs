@@ -1,0 +1,454 @@
+//! Token parity, Theme API 1 contract, and full WCAG 2.1 AA contrast matrix tests.
+
+use std::collections::HashSet;
+
+use pp_design::tokens::{
+    AccentHue, Density, PaletteSpec, RadiusScale, THEME_API, ThemeLook, ThemeMode, ThemeSpec,
+    TokenSupport, WCAG_AA_TEXT, WCAG_AA_UI, WEB_TOKENS, color_u32, composite_over, contrast_over,
+    contrast_ratio, delta_e_oklab, mix_oklab, oklch_from, resolve_theme, resolve_tokens,
+    validate_css_overrides,
+};
+use pp_design::{ColumnWidth, MotionPref};
+use rune::Color;
+
+#[test]
+fn theme_api_1_contract_has_108_unique_tokens_and_validates_overrides() {
+    assert_eq!(THEME_API, 1);
+    assert_eq!(WEB_TOKENS.len(), 108);
+
+    let mut seen = HashSet::new();
+    for entry in WEB_TOKENS {
+        assert!(
+            entry.css_var.starts_with("--"),
+            "invalid css var: {}",
+            entry.css_var
+        );
+        assert!(
+            seen.insert(entry.css_var),
+            "duplicate token in contract: {}",
+            entry.css_var
+        );
+        assert!(!entry.native_path.is_empty());
+    }
+
+    let (supported, web_only, unknown) = validate_css_overrides([
+        "--o-bg",
+        "--accent",
+        "--r-sheet",
+        "--wallpaper",
+        "--custom-unsupported-rule",
+        "--o-bg", // duplicate deduplicated
+    ]);
+    assert_eq!(supported, vec!["--o-bg", "--accent", "--r-sheet"]);
+    assert_eq!(web_only, vec!["--wallpaper"]);
+    assert_eq!(unknown, vec!["--custom-unsupported-rule"]);
+    assert!(
+        WEB_TOKENS
+            .iter()
+            .any(|t| t.css_var == "--wallpaper" && t.support == TokenSupport::WebOnly)
+    );
+}
+
+#[test]
+fn radius_scales_match_web_pocket_lantern_and_base_exactly() {
+    let base = RadiusScale::base();
+    assert_eq!(
+        (
+            base.mark,
+            base.tag,
+            base.seg,
+            base.row,
+            base.control,
+            base.card,
+            base.window,
+            base.sheet,
+            base.float,
+            base.pill,
+        ),
+        (2.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 12.0, 999.0)
+    );
+
+    let pocket = RadiusScale::pocket();
+    assert_eq!(
+        (
+            pocket.mark,
+            pocket.tag,
+            pocket.seg,
+            pocket.row,
+            pocket.control,
+            pocket.card,
+            pocket.window,
+            pocket.window_tiled,
+            pocket.sheet,
+            pocket.float,
+            pocket.pill,
+        ),
+        (
+            3.0, 6.0, 7.0, 9.0, 10.0, 12.0, 14.0, 16.0, 16.0, 16.0, 999.0
+        )
+    );
+    assert_eq!(pocket.effective_window(true, 1280.0), 16.0);
+    assert_eq!(pocket.effective_window(true, 900.0), 14.0);
+    assert_eq!(pocket.effective_window(false, 1440.0), 14.0);
+
+    let lantern = RadiusScale::lantern();
+    assert_eq!(
+        (
+            lantern.mark,
+            lantern.tag,
+            lantern.seg,
+            lantern.row,
+            lantern.control,
+            lantern.card,
+            lantern.window,
+            lantern.window_tiled,
+            lantern.sheet,
+            lantern.float,
+            lantern.pill,
+        ),
+        (3.0, 5.0, 6.0, 6.0, 8.0, 8.0, 10.0, 10.0, 12.0, 12.0, 999.0)
+    );
+}
+
+#[test]
+fn pocket_neutral_planes_and_coral_vs_blue_link_match_web_oklab_derivation() {
+    let t = resolve_tokens(&ThemeSpec::pocket_dark());
+    let bg = color_u32(0x14161b);
+    let body = color_u32(0xdce1ea);
+
+    // Exact Pocket neutral dark plane formulas from web/themes/pocket/theme.css:140-151
+    let expected_desk = mix_oklab(bg, Color::BLACK, 0.48);
+    let expected_panel = mix_oklab(bg, Color::BLACK, 0.24);
+    let expected_code_bg = mix_oklab(bg, Color::BLACK, 0.26);
+    let expected_field = mix_oklab(bg, Color::BLACK, 0.36);
+    let expected_card = mix_oklab(bg, body, 0.055);
+    let expected_card_2 = mix_oklab(bg, body, 0.105);
+    let expected_raised = mix_oklab(bg, body, 0.165);
+    let expected_sheet = mix_oklab(bg, body, 0.135);
+    let expected_rail = mix_oklab(expected_desk, expected_panel, 0.36);
+
+    for (name, actual, expected) in [
+        ("desk", t.surface.desk, expected_desk),
+        ("panel", t.surface.panel, expected_panel),
+        ("code_bg", t.surface.code_bg, expected_code_bg),
+        ("field", t.surface.field, expected_field),
+        ("card", t.surface.card, expected_card),
+        ("card_2", t.surface.card_2, expected_card_2),
+        ("raised", t.surface.raised, expected_raised),
+        ("sheet", t.surface.sheet, expected_sheet),
+        ("rail", t.surface.rail, expected_rail),
+    ] {
+        let de = delta_e_oklab(actual, expected);
+        assert!(de < 0.008, "{name} drifted in OKLab: deltaE={de}");
+    }
+
+    // Pocket neutral uses luminous warm coral for brand/accent fill, slate blue for link/focus,
+    // and crimson-shifted error (`h - 14deg`) distinct from coral.
+    let expected_coral_fill = oklch_from(color_u32(0xff7a5c), 0.72, 1.04, None, 0.0);
+    assert!(delta_e_oklab(t.accent.fill, expected_coral_fill) < 0.008);
+    assert!(
+        delta_e_oklab(t.accent.accent, t.accent.link) > 0.15,
+        "coral brand accent and slate-blue link/focus must stay clearly distinct"
+    );
+    assert!(
+        delta_e_oklab(t.status.err, t.accent.accent) > 0.05,
+        "crimson-shifted error must stay distinct from warm coral accent"
+    );
+    assert!(t.elevation.lift.shadow.is_some());
+    assert!(t.elevation.lift.top_lip.is_some());
+}
+
+#[test]
+fn lantern_stays_flat_at_rest_and_distinct_from_pocket() {
+    let lantern = resolve_tokens(&ThemeSpec::lantern());
+    let pocket = resolve_tokens(&ThemeSpec::pocket_dark());
+
+    assert_eq!(lantern.look, ThemeLook::Lantern);
+    assert!(lantern.elevation.lift.shadow.is_none());
+    assert!(lantern.elevation.lift.top_lip.is_none());
+    assert!(lantern.elevation.pop.shadow.is_some());
+    assert_eq!(lantern.radius.window, 10.0);
+    assert_eq!(lantern.space.gap_out, 6.0);
+    assert_eq!(lantern.space.gap_in, 3.0);
+    assert!((lantern.space.leading - 1.70).abs() < 0.001);
+    assert_eq!(lantern.accent.mark_fill, Color::TRANSPARENT);
+    assert_ne!(lantern.surface.pane, pocket.surface.pane);
+}
+
+#[test]
+fn theme_mode_auto_tracks_system_light_without_thread_locals() {
+    let auto_dark =
+        ThemeSpec::from_palette_id("pocket-neutral", ThemeLook::Pocket, ThemeMode::Auto, false);
+    let auto_light =
+        ThemeSpec::from_palette_id("pocket-neutral", ThemeLook::Pocket, ThemeMode::Auto, true);
+    let forced_dark =
+        ThemeSpec::from_palette_id("pocket-neutral", ThemeLook::Pocket, ThemeMode::Dark, true);
+    let forced_light =
+        ThemeSpec::from_palette_id("pocket-neutral", ThemeLook::Pocket, ThemeMode::Light, false);
+
+    assert!(!resolve_tokens(&auto_dark).is_light);
+    assert!(resolve_tokens(&auto_light).is_light);
+    assert!(!resolve_tokens(&forced_dark).is_light);
+    assert!(resolve_tokens(&forced_light).is_light);
+}
+
+#[test]
+fn palette_css_overrides_and_json_roundtrip() {
+    let mut spec = PaletteSpec::tokyo_night();
+    let applied = spec.apply_css_tokens([
+        ("--o-bg", "#112233"),
+        ("--o-accent", "#3366ff"),
+        ("--o-red", "rgb(220, 40, 60)"),
+        ("--unknown", "#ffffff"),
+    ]);
+    assert_eq!(applied, vec!["--o-bg", "--o-accent", "--o-red"]);
+    assert_eq!(spec.bg, 0x112233);
+    assert_eq!(spec.accent, 0x3366ff);
+    assert_eq!(spec.red, 0xdc283c);
+    assert_eq!(spec.accent_hue, AccentHue::Palette);
+
+    let json = serde_json::to_string(&spec).expect("serialize PaletteSpec");
+    let roundtrip: PaletteSpec = serde_json::from_str(&json).expect("deserialize PaletteSpec");
+    assert_eq!(roundtrip, spec);
+}
+
+#[test]
+fn split_memo_keys_isolate_reading_changes_from_chrome() {
+    let resolved = resolve_theme(&ThemeSpec::pocket_dark());
+    let r1 = resolved.reading_key(15.0, ColumnWidth::Comfortable);
+    let r2 = resolved.reading_key(18.5, ColumnWidth::Wide);
+
+    assert_eq!(r1.chrome, r2.chrome);
+    assert_ne!(r1, r2);
+
+    let compact = resolve_theme(&ThemeSpec::pocket_dark().with_density(Density::Compact));
+    assert_ne!(resolved.chrome_key, compact.chrome_key);
+    assert_ne!(resolved.content_hash, compact.content_hash);
+}
+
+fn synthetic_adversarial_palettes() -> Vec<(&'static str, PaletteSpec)> {
+    vec![
+        (
+            "pure-black",
+            PaletteSpec {
+                bg: 0x000000,
+                bg_dark: 0x000000,
+                bg_darker: 0x000000,
+                bg_light: 0x111111,
+                fg: 0xffffff,
+                fg_dim: 0x333333,
+                fg_bright: 0xffffff,
+                accent: 0xffff00,
+                brand: 0x00ffff,
+                selection: 0x222222,
+                red: 0x880000,
+                yellow: 0x444400,
+                green: 0x004400,
+                cyan: 0x003344,
+                blue: 0x000066,
+                magenta: 0x440044,
+                is_light: false,
+                accent_hue: AccentHue::Palette,
+            },
+        ),
+        (
+            "pure-white",
+            PaletteSpec {
+                bg: 0xffffff,
+                bg_dark: 0xf0f0f0,
+                bg_darker: 0xe0e0e0,
+                bg_light: 0xffffff,
+                fg: 0x000000,
+                fg_dim: 0xcccccc,
+                fg_bright: 0x000000,
+                accent: 0xffff00,
+                brand: 0x00ffff,
+                selection: 0xeeeeee,
+                red: 0xffaaaa,
+                yellow: 0xffff88,
+                green: 0xaaffaa,
+                cyan: 0xaaffff,
+                blue: 0xaaaaff,
+                magenta: 0xffaaff,
+                is_light: true,
+                accent_hue: AccentHue::Palette,
+            },
+        ),
+        (
+            "low-contrast-grey-on-grey",
+            PaletteSpec {
+                bg: 0x555555,
+                bg_dark: 0x4d4d4d,
+                bg_darker: 0x444444,
+                bg_light: 0x5e5e5e,
+                fg: 0x606060,
+                fg_dim: 0x595959,
+                fg_bright: 0x666666,
+                accent: 0x586068,
+                brand: 0x685850,
+                selection: 0x5a5a5a,
+                red: 0x685252,
+                yellow: 0x686452,
+                green: 0x526852,
+                cyan: 0x526468,
+                blue: 0x525868,
+                magenta: 0x645268,
+                is_light: false,
+                accent_hue: AccentHue::Palette,
+            },
+        ),
+    ]
+}
+
+#[test]
+fn wcag_aa_contrast_matrix_holds_for_all_builtin_and_adversarial_palettes() {
+    let mut cases: Vec<(&str, PaletteSpec)> = vec![
+        ("pocket-neutral", PaletteSpec::pocket_neutral()),
+        ("pocket-neutral-light", PaletteSpec::pocket_neutral_light()),
+        ("tokyo-night", PaletteSpec::tokyo_night()),
+        ("lantern", PaletteSpec::lantern()),
+        ("catppuccin", PaletteSpec::catppuccin()),
+        ("catppuccin-latte", PaletteSpec::catppuccin_latte()),
+    ];
+    cases.extend(synthetic_adversarial_palettes());
+
+    for (name, palette) in cases {
+        for look in ThemeLook::ALL {
+            let spec = ThemeSpec {
+                palette,
+                look: *look,
+                mode: if palette.is_light {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                },
+                system_is_light: palette.is_light,
+                density: Density::Comfortable,
+                motion_pref: MotionPref::Auto,
+                system_reduced_motion: false,
+                tiled: true,
+                stamp: name.to_string(),
+            };
+            let t = resolve_tokens(&spec);
+            let ctx = format!("{name}/{look:?}");
+
+            // 1. Primary text roles >= 4.5:1 on all content planes
+            for (plane_name, plane) in [
+                ("pane", t.surface.pane),
+                ("panel", t.surface.panel),
+                ("card", t.surface.card),
+                ("card_2", t.surface.card_2),
+                ("sheet", t.surface.sheet),
+            ] {
+                for (ink_name, ink) in [
+                    ("text", t.ink.text),
+                    ("body", t.ink.body),
+                    ("muted", t.ink.muted),
+                ] {
+                    let cr = contrast_over(ink, plane);
+                    assert!(
+                        cr >= WCAG_AA_TEXT - 0.01,
+                        "{ctx}: {ink_name} on {plane_name} contrast {cr:.2} < 4.5"
+                    );
+                }
+            }
+
+            // 2. Filled button / CTA ink >= 4.5:1 across rest, hover, pressed
+            for (fill_name, fill) in [
+                ("accent.fill", t.accent.fill),
+                ("accent.fill_hover", t.accent.fill_hover),
+                ("accent.fill_pressed", t.accent.fill_pressed),
+            ] {
+                let cr = contrast_ratio(t.accent.ink, fill);
+                assert!(
+                    cr >= WCAG_AA_TEXT - 0.01,
+                    "{ctx}: accent.ink on {fill_name} contrast {cr:.2} < 4.5"
+                );
+            }
+
+            // 3. Status & link text colors >= 4.5:1 on pane and card
+            for (plane_name, plane) in [("pane", t.surface.pane), ("card", t.surface.card)] {
+                for (tok_name, tok) in [
+                    ("ok", t.status.ok),
+                    ("warn", t.status.warn),
+                    ("err", t.status.err),
+                    ("link", t.accent.link),
+                    ("accent", t.accent.accent),
+                    ("brand", t.accent.brand),
+                    ("spark", t.accent.spark),
+                ] {
+                    let cr = contrast_over(tok, plane);
+                    assert!(
+                        cr >= WCAG_AA_TEXT - 0.01,
+                        "{ctx}: {tok_name} on {plane_name} contrast {cr:.2} < 4.5"
+                    );
+                }
+
+                // 4. Non-text UI graphics & focus ring >= 3.0:1 (WCAG 1.4.11)
+                for (ui_name, ui_col) in [
+                    ("focus_ring", t.accent.focus_ring),
+                    ("glyph", t.ink.glyph),
+                    ("control_ui", t.border.control_ui),
+                ] {
+                    let cr = contrast_over(ui_col, plane);
+                    assert!(
+                        cr >= WCAG_AA_UI - 0.01,
+                        "{ctx}: {ui_name} on {plane_name} contrast {cr:.2} < 3.0"
+                    );
+                }
+            }
+
+            // 5. Syntax tokens >= 3.0:1 on code_bg
+            for (hl_name, hl) in [
+                ("kw", t.syntax.kw),
+                ("str", t.syntax.str_),
+                ("num", t.syntax.num),
+                ("fn", t.syntax.fn_),
+                ("ty", t.syntax.ty),
+                ("op", t.syntax.op),
+                ("tag", t.syntax.tag),
+            ] {
+                let cr = contrast_over(hl, t.surface.code_bg);
+                assert!(
+                    cr >= WCAG_AA_UI - 0.01,
+                    "{ctx}: syntax.{hl_name} on code_bg contrast {cr:.2} < 3.0"
+                );
+            }
+
+            // 6. ink_on helper guarantees >= 4.5:1 on arbitrary fills
+            for fill in [t.accent.fill, t.status.ok, t.status.warn, t.status.err] {
+                let ink = t.ink_on(fill);
+                assert!(
+                    contrast_ratio(ink, composite_over(fill, t.surface.pane))
+                        >= WCAG_AA_TEXT - 0.01
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn thread_safe_parallel_theme_resolution_has_no_shared_mutable_state() {
+    let handles: Vec<_> = (0..6)
+        .map(|i| {
+            std::thread::spawn(move || {
+                let spec = match i % 3 {
+                    0 => ThemeSpec::pocket_dark(),
+                    1 => ThemeSpec::pocket_light(),
+                    _ => ThemeSpec::lantern(),
+                };
+                let resolved = resolve_theme(&spec);
+                (i % 3, resolved.tokens.is_light, resolved.tokens.look)
+            })
+        })
+        .collect();
+
+    for h in handles {
+        let (kind, is_light, look) = h.join().expect("thread join");
+        match kind {
+            0 => assert!(!is_light && look == ThemeLook::Pocket),
+            1 => assert!(is_light && look == ThemeLook::Pocket),
+            _ => assert!(!is_light && look == ThemeLook::Lantern),
+        }
+    }
+}
