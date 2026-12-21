@@ -875,7 +875,7 @@ pub(super) fn render_files_tab(
                                     .child(
                                         el().key(format!("files-file-dot-{path}"))
                                             .size(6.0, 6.0)
-                                            .radius(3.0)
+                                            .radius(t.r_pill)
                                             .fill(dot_color)
                                             .help(help_label),
                                     )
@@ -995,7 +995,7 @@ pub(super) fn render_files_tab(
                             dir_row = dir_row.child(
                                 el().key(format!("files-dir-dot-{}", item.path))
                                     .size(6.0, 6.0)
-                                    .radius(3.0)
+                                    .radius(t.r_pill)
                                     .fill(if item.is_open {
                                         t.warn.alpha(0.65)
                                     } else {
@@ -1077,7 +1077,7 @@ pub(super) fn render_files_tab(
                                     .child(
                                         el().key(format!("files-file-dot-{}", item.path))
                                             .size(6.0, 6.0)
-                                            .radius(3.0)
+                                            .radius(t.r_pill)
                                             .fill(dot_color)
                                             .help(help_label),
                                     )

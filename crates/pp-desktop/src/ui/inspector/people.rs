@@ -3,9 +3,7 @@ use pp_protocol::types::{
     PinItem, PresencePerson,
 };
 use pp_state::{AppAction, PeopleTab, RoomState};
-use rune::{
-    Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text,
-};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, TextArea, TextInput};
 
 use crate::app_state::DesktopState;
@@ -279,7 +277,7 @@ fn render_people_subtabs(
                     .fill(if active { t.brand_soft } else { t.well })
                     .child(
                         text(count.to_string())
-                            .font(TextStyle::new(9.5, 620.0).mono().lh(11.0))
+                            .font(crate::theme_kit::BADGE.mono())
                             .color(if active { t.brand } else { t.muted }),
                     ),
             );

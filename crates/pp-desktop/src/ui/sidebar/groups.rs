@@ -9,12 +9,12 @@ use pp_state::{
     Priority, PriorityItem, SidebarTab, Slot, family_items, filter_sessions, first_items,
     folder_color_hex, group_sessions_priority, priority_rows, row_count,
 };
-use rune::{El, TextStyle, col, el, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{BADGE, PocketTokens, color_u32};
 use crate::ui::boards::local_date_bucket;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
@@ -421,11 +421,7 @@ fn render_pinned_section_header(
                     .py(1.0)
                     .radius(t.r_pill)
                     .fill(t.well)
-                    .child(
-                        text(count.to_string())
-                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                            .color(t.muted),
-                    ),
+                    .child(text(count.to_string()).font(BADGE.mono()).color(t.muted)),
             ),
         label,
         is_open,
@@ -608,11 +604,7 @@ fn render_ready_section_header(
                     .py(1.0)
                     .radius(t.r_pill)
                     .fill(t.well)
-                    .child(
-                        text(count.to_string())
-                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                            .color(t.muted),
-                    ),
+                    .child(text(count.to_string()).font(BADGE.mono()).color(t.muted)),
             ),
         format!("Ready to read {count}"),
         is_open,
@@ -637,11 +629,7 @@ fn render_ready_section_header(
                 .radius(t.r_row)
                 .hover_fill(t.card)
                 .help("Mark all sessions in Ready to read as read")
-                .child(
-                    text("Mark all read")
-                        .font(TextStyle::new(10.5, 520.0).lh(13.0))
-                        .color(t.muted),
-                ),
+                .child(text("Mark all read").font(BADGE).color(t.muted)),
             "Mark all read",
             false,
             k,
@@ -884,16 +872,12 @@ pub(super) fn render_grouped_sessions_list(
                                 .min_w(0.0),
                         )
                         .child(
-                            el().px(5.0)
-                                .py(1.0)
-                                .radius(t.r_pill)
-                                .fill(t.well)
-                                .child(
-                                    text(quiet_count.to_string())
-                                        .key("badge-sec-quiet-toggle")
-                                        .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                                        .color(t.muted),
-                                ),
+                            el().px(5.0).py(1.0).radius(t.r_pill).fill(t.well).child(
+                                text(quiet_count.to_string())
+                                    .key("badge-sec-quiet-toggle")
+                                    .font(BADGE.mono())
+                                    .color(t.muted),
+                            ),
                         );
                     // AY-03 (web `group-head`): a keyboard disclosure button.
                     list_inner = list_inner.child(group_head_button(

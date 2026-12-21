@@ -297,6 +297,7 @@ fn render_source_lines(
         col().key("file-viewer-code").items_start().gap(1.0)
     };
 
+    let mark_radius = k.ext::<pp_design::DesignTokens>().radius.mark;
     let mut hi_cursor = 0usize;
     let mut line_hl: Vec<Highlight> = Vec::new();
 
@@ -359,7 +360,7 @@ fn render_source_lines(
             .items_start()
             .px(4.0)
             .py(0.5)
-            .radius(3.0);
+            .radius(mark_radius);
         if wrap_on {
             line_row = line_row.w_full().min_w(0.0);
         }

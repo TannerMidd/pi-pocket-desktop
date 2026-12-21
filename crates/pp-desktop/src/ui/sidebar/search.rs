@@ -4,7 +4,7 @@ use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{BADGE, KEYCAP, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::BackendCommand;
@@ -311,7 +311,7 @@ pub(super) fn render_search_and_filters(
                 .fill(t.brand_fill)
                 .child(
                     text(tag_filter_count.to_string())
-                        .font(TextStyle::new(9.5, 650.0).mono().lh(11.0))
+                        .font(BADGE.mono())
                         .color(t.brand_fill_ink),
                 ),
         );
@@ -348,11 +348,7 @@ pub(super) fn render_search_and_filters(
             .border(1.0, t.hair)
             .hover_fill(t.card_raised)
             .help(format!("Open Command Palette ({cmd_chord})"))
-            .child(
-                text(cmd_chord.clone())
-                    .font(TextStyle::new(10.5, 540.0).mono().lh(14.0))
-                    .color(t.muted),
-            ),
+            .child(text(cmd_chord.clone()).font(KEYCAP).color(t.muted)),
         format!("{cmd_chord}, Open Command Palette"),
         false,
         k,

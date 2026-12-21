@@ -466,7 +466,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .items_center()
         .child(
             text("Activity")
-                .font(TextStyle::new(15.5, 650.0).lh(20.0).tracking(-0.15))
+                .font(pp_design::TypeScale::chrome().section)
                 .color(t.text),
         )
         .child(
@@ -480,7 +480,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                 })
                 .child(
                     text(active_total.to_string())
-                        .font(TextStyle::new(10.5, 560.0).mono().lh(13.0))
+                        .font(crate::theme_kit::BADGE.mono())
                         .color(if active_total > 0 { t.brand } else { t.muted }),
                 ),
         );

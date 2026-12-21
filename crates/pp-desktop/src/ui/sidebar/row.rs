@@ -442,8 +442,6 @@ fn draft_label(s: &DesktopState, sess: &SessionListItem, released: bool) -> Opti
 const TITLE_MIN: f32 = 48.0;
 /// The gap between the items of a row's title line.
 const TITLE_GAP: f32 = 5.0;
-/// The count of a row's subagent and background chips.
-const CHIP_FONT: TextStyle = TextStyle::new(10.5, 600.0).lh(13.0);
 /// A row's state word (web `session-status`).
 const STATUS_FONT: TextStyle = pp_design::TypeScale::sidebar_status();
 
@@ -453,7 +451,7 @@ fn text_w(s: &str, style: TextStyle) -> f32 {
 
 /// The width of a subagent or background chip that shows `count`.
 fn chip_w(count: u32, k: &Kit) -> f32 {
-    12.0 + 10.0 + 3.0 + text_w(&count.to_string(), k.text(CHIP_FONT))
+    12.0 + 10.0 + 3.0 + text_w(&count.to_string(), k.text(BADGE))
 }
 
 /// Which of a row's title-line items show (CB-01). The web drops only the time beside a state
@@ -649,7 +647,7 @@ fn render_family_pill(
         .child(
             text(kids.to_string())
                 .key(format!("sess-fam-count-{section_tag}-{sess_id}"))
-                .font(k.text(TextStyle::new(10.5, 520.0).mono().lh(13.0)))
+                .font(k.text(BADGE.mono()))
                 .color(pill_fg),
         );
     if inline {
@@ -1088,10 +1086,7 @@ pub(super) fn render_session_row(
             (2.0 + 11.0
                 + if trouble { 8.5 } else { 0.0 }
                 + 13.5
-                + text_w(
-                    &linked_count.to_string(),
-                    k.text(TextStyle::new(10.5, 520.0).mono().lh(13.0)),
-                )
+                + text_w(&linked_count.to_string(), k.text(BADGE.mono()))
                 + if inline { 13.5 } else { 0.0 })
             .max(MIN_HIT),
         );
@@ -1099,7 +1094,7 @@ pub(super) fn render_session_row(
     if s.alt_held {
         right_items.push((10.0 + text_w("9", k.text(BADGE.mono()))).max(16.0));
     } else if let Some(age) = age.as_deref().filter(|_| show_age) {
-        right_items.push(text_w(age, k.text(TextStyle::new(10.5, 450.0).mono().lh(13.0))));
+        right_items.push(text_w(age, k.text(KEYCAP)));
     }
     right_items.push(if show_unarchive {
         16.0 + text_w("Unarchive", k.ty.small_medium)
@@ -1363,7 +1358,7 @@ pub(super) fn render_session_row(
                 .child(
                     text(shown.to_string())
                         .key(format!("sess-fork-count-{section_tag}-{sess_id}"))
-                        .font(k.text(CHIP_FONT))
+                        .font(k.text(BADGE))
                         .color(fg),
                 ),
         );
@@ -1389,7 +1384,7 @@ pub(super) fn render_session_row(
                 .child(
                     text(background.to_string())
                         .key(format!("sess-bg-count-{section_tag}-{sess_id}"))
-                        .font(k.text(CHIP_FONT))
+                        .font(k.text(BADGE))
                         .color(t.muted),
                 ),
         );
@@ -1431,7 +1426,7 @@ pub(super) fn render_session_row(
         text_col = text_col.child(
             text(&step.text)
                 .key(format!("sess-step-{section_tag}-{sess_id}"))
-                .font(k.text(TextStyle::new(10.5, 440.0).mono().lh(13.0)))
+                .font(k.text(KEYCAP))
                 .color(t.muted)
                 .truncate()
                 .shrink()
@@ -1495,7 +1490,7 @@ pub(super) fn render_session_row(
                 .min_h(16.0)
                 .px(4.0)
                 .center()
-                .radius(4.0)
+                .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
                 .fill(t.well)
                 .border(1.0, t.hair_strong)
                 .child(
@@ -1508,7 +1503,7 @@ pub(super) fn render_session_row(
         right_cluster = right_cluster.child(
             text(age)
                 .key(format!("sess-age-{section_tag}-{sess_id}"))
-                .font(k.text(TextStyle::new(10.5, 450.0).mono().lh(13.0)))
+                .font(k.text(KEYCAP))
                 .color(t.muted),
         );
     }
@@ -1637,17 +1632,12 @@ pub(super) fn render_session_row(
     if is_multi_mode {
         // AY-03: a named checkbox with its checked state; the 15 pt box sits in a 24 pt hit
         // area, and Space and Return toggle it.
-        let check_box = el()
-            .size(15.0, 15.0)
-            .center()
-            .radius(4.0)
-            .fill(if is_selected { t.brand_fill } else { t.well })
-            .border(1.0, if is_selected { t.brand_fill } else { t.hair_strong })
-            .child(if is_selected {
-                icons::svg(&icons::CHECK, 10.0, t.brand_fill_ink).a11y_hidden()
-            } else {
-                el()
-            });
+        let check_box = pp_design::Checkbox::indicator_visual(
+            &k.ext::<pp_design::DesignTokens>(),
+            is_selected,
+            false,
+        )
+        .size(15.0, 15.0);
         let hit = el()
             .key(format!("sess-chk-{section_tag}-{sess_id}"))
             .size(CHECK_HIT, CHECK_HIT)

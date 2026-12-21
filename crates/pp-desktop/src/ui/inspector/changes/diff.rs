@@ -288,7 +288,7 @@ fn render_diff_file_header(st: &DesktopState, file_idx: usize, collapsed: bool) 
             let check_box = row()
                 .size(13.0, 13.0)
                 .center()
-                .radius(3.0)
+                .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
                 .fill(if viewed { tok.ok } else { Color::TRANSPARENT })
                 .border(1.0, if viewed { tok.ok } else { tok.hair_strong })
                 .child(if viewed {
