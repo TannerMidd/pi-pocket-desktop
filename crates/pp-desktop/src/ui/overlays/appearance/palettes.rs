@@ -68,7 +68,7 @@ fn over(bg: u32, fg: u32, share: f32) -> Color {
 }
 
 /// `.tc-desk`: two windows on the palette's darkest ground; the right one is lit by the accent.
-fn mini_desk(c: CardColors) -> El {
+fn mini_desk(c: CardColors, t: &PocketTokens) -> El {
     // One decorative drawing, not eleven layout nodes for every palette.
     rune::canvas_with(move |[w, h], _| {
         let mut desk = rune::Shape::new();
@@ -104,7 +104,7 @@ fn mini_desk(c: CardColors) -> El {
     })
     .w_full()
     .h(62.0)
-    .radius(9.0)
+    .radius(t.r_row)
     .fill(color_u32(c.bg_darker))
 }
 
@@ -220,7 +220,7 @@ pub(super) fn render_palette_grid(
             .child(
                 el().w_frac(0.42)
                     .min_h(70.0)
-                    .child(mini_desk(dc).h(70.0))
+                    .child(mini_desk(dc, t).h(70.0))
                     .a11y_hidden(),
             )
             .child(
@@ -348,7 +348,7 @@ fn render_palette_card(
     let card = card_frame(format!("pal-card-{}", pal.id), selected, previewed, c, t)
         .min_w(0.0)
         .help(pal.name)
-        .child(mini_desk(c).a11y_hidden())
+        .child(mini_desk(c, t).a11y_hidden())
         .child(card_name(pal.name, pal.is_light, c, k))
         .child(dot_row(c.dots).key(format!("pal-dots-{}", pal.id)).a11y_hidden());
     sheet_toggle(card, label, None, selected, k, move |st: &mut DesktopState| {
@@ -389,7 +389,7 @@ fn render_server_palette_card(
     let card = card_frame(key, selected, previewed, c, t)
         .min_w(0.0)
         .help(pal.name.clone())
-        .child(mini_desk(c).a11y_hidden())
+        .child(mini_desk(c, t).a11y_hidden())
         .child(card_name(&pal.name, pal.is_light, c, k))
         .child(dot_row(c.dots).a11y_hidden());
     sheet_toggle(card, label, None, selected, k, move |st: &mut DesktopState| {

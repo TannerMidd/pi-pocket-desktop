@@ -54,7 +54,12 @@ fn desktop_chrome_goldens() {
     let scenes: &[(View, &[&str])] = &[
         (
             View::Home,
-            &["home-top-menu", "home-act-new", "home-neofetch-pi"],
+            &[
+                "home-top-menu",
+                "home-act-new",
+                "home-neofetch-pi",
+                "home-swatch-accent",
+            ],
         ),
         (
             View::Session,
@@ -89,6 +94,7 @@ fn desktop_chrome_goldens() {
             View::Appearance,
             &[
                 "settings-workspace-panel",
+                "settings-pane-title",
                 "appearance-density",
                 "appearance-density-tight",
             ],

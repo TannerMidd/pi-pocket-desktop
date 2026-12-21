@@ -28,7 +28,7 @@ use self::search::{filter_entries, render_search_results};
 const WORKSPACE_KEY: &str = "settings-workspace";
 pub(super) const SCROLL_KEY: &str = "settings-workspace-scroll";
 const SIDEBAR_TITLE: TextStyle = pp_design::TypeScale::chrome().title;
-const PANE_TITLE: TextStyle = TextStyle::new(21.0, 650.0).lh(27.0);
+const PANE_TITLE: TextStyle = pp_design::TypeScale::chrome().title;
 
 pub(crate) fn render_settings_workspace(
     s: &DesktopState,

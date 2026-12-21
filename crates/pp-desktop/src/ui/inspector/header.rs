@@ -103,15 +103,23 @@ pub(super) enum HeaderLayout {
 }
 
 fn label_style(active: bool) -> TextStyle {
-    TextStyle::new(10.5, if active { 600.0 } else { 500.0 }).lh(13.0)
+    let ty = pp_design::TypeScale::chrome();
+    TextStyle {
+        weight: if active {
+            ty.badge.weight
+        } else {
+            ty.status.weight
+        },
+        ..ty.badge
+    }
 }
 
 fn art_style() -> TextStyle {
-    TextStyle::new(10.5, 540.0).lh(13.0)
+    label_style(false)
 }
 
 fn badge_style() -> TextStyle {
-    TextStyle::new(9.0, 620.0).mono().lh(10.5)
+    pp_design::TypeScale::chrome().badge.mono()
 }
 
 fn text_width(s: &str, style: TextStyle) -> f32 {

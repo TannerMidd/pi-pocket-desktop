@@ -246,7 +246,7 @@ fn render_keycap(label: &str, t: &PocketTokens, k: &Kit) -> El {
         .px(6.0)
         .py(2.0)
         .center()
-        .radius(5.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
         .fill(t.well)
         .border(1.0, t.hair)
         .a11y_hidden()
@@ -1054,7 +1054,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .justify_between()
         .child(
             text("RECENT")
-                .font(k.text(TextStyle::new(11.0, 620.0).lh(14.0).tracking(1.1)))
+                .font(k.text(TypeScale::chrome().badge.tracking(1.1)))
                 .color(t.muted),
         )
         .child(header_right);
@@ -1353,11 +1353,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .gap(4.0)
         .items_center();
 
+    let swatch_radius = k.ext::<pp_design::DesignTokens>().radius.mark;
     for (name, hex) in swatches {
         swatch_strip = swatch_strip.child(
             el().key(format!("home-swatch-{name}"))
                 .size(11.0, 11.0)
-                .radius(2.5)
+                .radius(swatch_radius)
                 .fill(color_u32(hex))
                 .help(format!("{name}: #{hex:06x}")),
         );

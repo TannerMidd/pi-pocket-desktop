@@ -513,9 +513,9 @@ impl Part {
             Part::Meter { w, frac, fill } => col()
                 .w(w)
                 .h(3.5)
-                .radius(1.75)
+                .radius(t.r_pill)
                 .fill(t.hair_strong)
-                .clip_rounded(1.75)
+                .clip_rounded(t.r_pill)
                 .child(
                     el().key("status-context-fill")
                         .w_frac(frac)

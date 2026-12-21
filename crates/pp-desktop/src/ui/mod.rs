@@ -1053,7 +1053,7 @@ fn render_resize_guide_overlay_at(
                 .color(t.brand),
         );
 
-    let accent_line = el().w(2.0).h_full().radius(1.0).fill(t.brand);
+    let accent_line = el().w(2.0).h_full().radius(t.r_pill).fill(t.brand);
 
     match guide.kind {
         ResizeKind::Inspector => row()

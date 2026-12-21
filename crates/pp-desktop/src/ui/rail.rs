@@ -81,7 +81,7 @@ fn render_badge_pill(count: usize, fg: Color, bg: Color, t: &PocketTokens) -> El
         .center()
         .child(
             text(label)
-                .font(TextStyle::new(8.5, 700.0).lh(10.0))
+                .font(pp_design::TypeScale::chrome().badge)
                 .color(fg)
                 .a11y_hidden(),
         )
@@ -97,9 +97,21 @@ struct NavItemSpec<'a> {
     t: &'a PocketTokens,
 }
 
+fn nav_label_style(active: bool) -> TextStyle {
+    let ty = pp_design::TypeScale::chrome();
+    TextStyle {
+        weight: if active {
+            ty.badge.weight
+        } else {
+            ty.ui.weight
+        },
+        ..ty.badge
+    }
+}
+
 fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) + 'static) -> El {
     let t = spec.t;
-    let label_style = TextStyle::new(9.5, if spec.active { 580.0 } else { 460.0 }).lh(11.5);
+    let label_style = nav_label_style(spec.active);
     let fg = if spec.active { t.text } else { t.muted };
     let icon_fg = if spec.active { t.brand } else { t.muted };
     let base_fill = if spec.active {
@@ -162,7 +174,7 @@ fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) +
 fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El {
     let initials = user_initials(&s.app.user.name);
     let conn_color = connection_dot_color(&s.app.connection, t);
-    let label_style = TextStyle::new(9.5, if active { 580.0 } else { 460.0 }).lh(11.5);
+    let label_style = nav_label_style(active);
     let fg = if active { t.text } else { t.muted };
     let base_fill = if active {
         t.card_raised
@@ -184,8 +196,8 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
             Some(
                 el().key("rail-account-avatar-img")
                     .size(25.0, 25.0)
-                    .radius(12.5)
-                    .clip_rounded(12.5)
+                    .radius(t.r_pill)
+                    .clip_rounded(t.r_pill)
                     .fill(t.card_raised)
                     .border(1.0, avatar_border)
                     .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
@@ -205,7 +217,7 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
             .center()
             .child(
                 text(initials)
-                    .font(TextStyle::new(10.0, 640.0).lh(12.0))
+                    .font(pp_design::TypeScale::chrome().badge)
                     .color(if active { t.brand } else { t.text })
                     .a11y_hidden(),
             )
@@ -332,7 +344,7 @@ fn render_folded_session_tile(
         .on_press(move |s: &mut DesktopState| {
             s.select_session(sess_id);
         })
-        .child(el().w(2.5).h(14.0).radius(2.0).fill(folder_color))
+        .child(el().w(2.5).h(14.0).radius(t.r_pill).fill(folder_color))
         .child(text(slot.to_string()).font(k.ty.mono).color(if is_active {
             t.text
         } else {

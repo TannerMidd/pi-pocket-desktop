@@ -141,7 +141,7 @@ fn render_voice_line(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         };
         bars = bars.child(
             el().size(3.5, h)
-                .radius(1.75)
+                .radius(t.r_pill)
                 .fill(active_color)
                 .frame_motion(ease),
         );
@@ -646,7 +646,7 @@ pub fn render_assistant_overlay(s: &DesktopState, k: &Kit) -> Option<El> {
             .help(hold_label)
             .size(56.0, 56.0)
             .center()
-            .radius(28.0)
+            .radius(t.r_pill)
             .fill(mic_fill)
             .border(1.5, mic_border)
             .child(icons::svg(&MIC_ICON, 22.0, mic_fg).a11y_hidden());

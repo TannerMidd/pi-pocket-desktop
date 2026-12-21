@@ -27,7 +27,7 @@ pub(super) fn render(s: &DesktopState, k: &Kit) -> El {
         .items_center()
         .justify_between()
         .px(8.0)
-        .radius(10.0)
+        .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair)
         .a11y_hidden();
@@ -43,7 +43,7 @@ pub(super) fn render(s: &DesktopState, k: &Kit) -> El {
         };
         bars = bars.child(
             el().size(3.0, height)
-                .radius(1.5)
+                .radius(t.r_pill)
                 .fill(t.brand)
                 .frame_motion(ease),
         );
