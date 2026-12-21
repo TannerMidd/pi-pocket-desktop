@@ -351,6 +351,20 @@ fn web_chrome_metrics_and_overflow_across_looks_and_densities() {
     for (view, panel, control, hit) in [
         (View::InspectorFiles, "inspector-header", "insp-close", 24.0),
         (
+            View::InspectorDesign,
+            "design-studio-header",
+            "design-hdr-browser",
+            24.0,
+        ),
+        (View::InspectorPip, "pip-composer", "pip-attach-btn", 28.0),
+        (
+            View::Artifacts,
+            "artifacts-panel",
+            "modal-close-All Artifacts",
+            36.0,
+        ),
+        (View::Launcher, "launcher-panel", "launcher-edit", 24.0),
+        (
             View::Extensions,
             "ext-modal-header",
             "ext-modal-close",

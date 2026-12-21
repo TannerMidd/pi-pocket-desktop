@@ -221,6 +221,7 @@ pub struct PocketTokens {
     pub is_lantern: bool,
 
     // Corner radii
+    pub sheet_elevation: pp_design::ElevationLevel,
     pub r_window: f32,
     pub r_card: f32,
     pub r_control: f32,
@@ -290,6 +291,7 @@ impl KitExt for PocketTokens {
             spark: c.info.fg,
             is_light,
             is_lantern: false,
+            sheet_elevation: kit.ext::<pp_design::DesignTokens>().elevation.sheet,
             r_window: kit.radius.xl,
             r_card: kit.radius.lg,
             r_control: kit.radius.md,
@@ -897,6 +899,7 @@ impl From<&pp_design::DesignTokens> for PocketTokens {
             warn_soft: blend(d.status.warn_soft),
             err: d.status.err,
             err_soft: blend(d.status.err_soft),
+            sheet_elevation: d.elevation.sheet,
             r_window: radius.window,
             r_card: radius.card,
             r_control: radius.control,

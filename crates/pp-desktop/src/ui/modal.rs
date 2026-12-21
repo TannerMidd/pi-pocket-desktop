@@ -27,13 +27,10 @@ pub(super) fn shell(
         .min_h(0.0)
         .shrink()
         .fill(t.card_raised)
-        .radius(t.r_window)
-        .border(1.0, t.hair_strong)
-        .shadow(
-            18.0,
-            48.0,
-            Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.52 }),
-        )
+        .radius(t.r_window);
+    let panel = t
+        .sheet_elevation
+        .apply(panel)
         .clip_rounded(t.r_window)
         .modal(true, on_dismiss);
     let frame = col()
@@ -105,13 +102,10 @@ pub(super) fn workspace_shell(
         .min_h(0.0)
         .shrink()
         .fill(t.panel)
-        .radius(t.r_window)
-        .border(1.0, t.hair_strong)
-        .shadow(
-            18.0,
-            48.0,
-            Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.52 }),
-        )
+        .radius(t.r_window);
+    let panel = t
+        .sheet_elevation
+        .apply(panel)
         .clip_rounded(t.r_window)
         .modal(true, on_dismiss);
     let frame = col()
