@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "entries": {
     "component_gallery/lantern/comfortable/1280x840@1x": {
       "viewport": [
@@ -13,8 +13,14 @@
       ],
       "keyed_elements": 41,
       "instance_count": 447,
+      "kind_counts": {
+        "glyph": 404,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "e0e963e92e492fcd",
+      "paint_hash": "0d1efb9d06c05177",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -31,8 +37,14 @@
       ],
       "keyed_elements": 41,
       "instance_count": 448,
+      "kind_counts": {
+        "glyph": 404,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 38
+      },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "40cdfc2dc760fa2a",
+      "paint_hash": "4eb8ba9f32c9717b",
       "focused_key": "gal-primary",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -50,8 +62,14 @@
       ],
       "keyed_elements": 41,
       "instance_count": 447,
+      "kind_counts": {
+        "glyph": 404,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "3c6a28818c2fc4fb",
-      "paint_hash": "f1dc91992014feec",
+      "paint_hash": "4500136a78ff3a3b",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -68,8 +86,14 @@
       ],
       "keyed_elements": 41,
       "instance_count": 447,
+      "kind_counts": {
+        "glyph": 404,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "d6194024f8369dcf",
-      "paint_hash": "2b6055d7b2ed0029",
+      "paint_hash": "4fb1f908c9656502",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -86,8 +110,14 @@
       ],
       "keyed_elements": 40,
       "instance_count": 446,
+      "kind_counts": {
+        "glyph": 404,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 36
+      },
       "structure_hash": "abf26e1c1d50ceb2",
-      "paint_hash": "3ce70c40463df8b5",
+      "paint_hash": "d53a06cab71e4f15",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -104,8 +134,15 @@
       ],
       "keyed_elements": 41,
       "instance_count": 449,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "0ec6b508539a72b8",
+      "paint_hash": "c2f60a9cffc375a9",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -122,8 +159,15 @@
       ],
       "keyed_elements": 41,
       "instance_count": 450,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 38
+      },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "cbedd15780ae35a4",
+      "paint_hash": "a780ab273672f2c2",
       "focused_key": "gal-primary",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -141,8 +185,15 @@
       ],
       "keyed_elements": 41,
       "instance_count": 449,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "3c6a28818c2fc4fb",
-      "paint_hash": "4bc4bd6f7ed54283",
+      "paint_hash": "8b1d8df7993bb957",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -159,8 +210,15 @@
       ],
       "keyed_elements": 41,
       "instance_count": 449,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "d6194024f8369dcf",
-      "paint_hash": "f1d3ccb07b62c0b0",
+      "paint_hash": "9b9f629028382354",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -177,8 +235,15 @@
       ],
       "keyed_elements": 40,
       "instance_count": 448,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 36
+      },
       "structure_hash": "abf26e1c1d50ceb2",
-      "paint_hash": "9f0cc057bd55b590",
+      "paint_hash": "6c4bb2fb2f1d65a7",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -195,8 +260,15 @@
       ],
       "keyed_elements": 41,
       "instance_count": 449,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "10b9afbb1dded07f",
+      "paint_hash": "d2a1862441a4a412",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -213,8 +285,15 @@
       ],
       "keyed_elements": 41,
       "instance_count": 450,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 38
+      },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "53c9cdc9570a6afa",
+      "paint_hash": "27b0c62584c31e14",
       "focused_key": "gal-primary",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -232,8 +311,15 @@
       ],
       "keyed_elements": 41,
       "instance_count": 449,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "3c6a28818c2fc4fb",
-      "paint_hash": "d5a1d1a8031fb144",
+      "paint_hash": "9e42ff75f72b2668",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -250,8 +336,15 @@
       ],
       "keyed_elements": 41,
       "instance_count": 449,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 37
+      },
       "structure_hash": "d6194024f8369dcf",
-      "paint_hash": "fbb9e50ea0cc3187",
+      "paint_hash": "89c52df9b83fe6d7",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -268,8 +361,15 @@
       ],
       "keyed_elements": 40,
       "instance_count": 448,
+      "kind_counts": {
+        "glyph": 404,
+        "inset": 2,
+        "layer": 3,
+        "layer_end": 3,
+        "rect": 36
+      },
       "structure_hash": "abf26e1c1d50ceb2",
-      "paint_hash": "f9a6e858f75205a7",
+      "paint_hash": "ce435c986af2e0a4",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -285,9 +385,15 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 293,
+      "instance_count": 297,
+      "kind_counts": {
+        "glyph": 271,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 24
+      },
       "structure_hash": "7dc3b8b55f34d5e8",
-      "paint_hash": "2c302d68caef0d53",
+      "paint_hash": "5744a7a8b0b95ad8",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -303,9 +409,15 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 293,
+      "instance_count": 297,
+      "kind_counts": {
+        "glyph": 271,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 24
+      },
       "structure_hash": "4b13d68c9761e8d8",
-      "paint_hash": "3cbd999205920c10",
+      "paint_hash": "75fe6561d7b3a16c",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -321,9 +433,15 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 293,
+      "instance_count": 297,
+      "kind_counts": {
+        "glyph": 271,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 24
+      },
       "structure_hash": "e5b2e04ee633a64e",
-      "paint_hash": "ce0d5c4a61770d2f",
+      "paint_hash": "e085d123241beb68",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -339,9 +457,17 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 304,
+      "instance_count": 308,
+      "kind_counts": {
+        "glyph": 271,
+        "inset": 3,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 28,
+        "shadow": 4
+      },
       "structure_hash": "7dc3b8b55f34d5e8",
-      "paint_hash": "a21603ca8305846e",
+      "paint_hash": "3b6789744f7bbe3c",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -357,9 +483,17 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 304,
+      "instance_count": 308,
+      "kind_counts": {
+        "glyph": 271,
+        "inset": 3,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 28,
+        "shadow": 4
+      },
       "structure_hash": "4b13d68c9761e8d8",
-      "paint_hash": "6f289dcb207da08f",
+      "paint_hash": "e71e146df44d8d65",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -375,9 +509,17 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 304,
+      "instance_count": 308,
+      "kind_counts": {
+        "glyph": 271,
+        "inset": 3,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 28,
+        "shadow": 4
+      },
       "structure_hash": "e5b2e04ee633a64e",
-      "paint_hash": "06ccc48b4d42fe22",
+      "paint_hash": "b8a3881075bca043",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -393,9 +535,17 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 304,
+      "instance_count": 308,
+      "kind_counts": {
+        "glyph": 271,
+        "inset": 3,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 28,
+        "shadow": 4
+      },
       "structure_hash": "7dc3b8b55f34d5e8",
-      "paint_hash": "0f79d6ec317092ea",
+      "paint_hash": "ce3089699ef26dac",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -411,9 +561,17 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 304,
+      "instance_count": 308,
+      "kind_counts": {
+        "glyph": 271,
+        "inset": 3,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 28,
+        "shadow": 4
+      },
       "structure_hash": "4b13d68c9761e8d8",
-      "paint_hash": "adb6a239570f76eb",
+      "paint_hash": "ca77415af6599d61",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -429,9 +587,17 @@
         768
       ],
       "keyed_elements": 32,
-      "instance_count": 304,
+      "instance_count": 308,
+      "kind_counts": {
+        "glyph": 271,
+        "inset": 3,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 28,
+        "shadow": 4
+      },
       "structure_hash": "e5b2e04ee633a64e",
-      "paint_hash": "002c130285641da6",
+      "paint_hash": "6727ef1caa30c33f",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -448,8 +614,12 @@
       ],
       "keyed_elements": 11,
       "instance_count": 368,
+      "kind_counts": {
+        "glyph": 339,
+        "rect": 29
+      },
       "structure_hash": "bc8cb6a24a921d2b",
-      "paint_hash": "9aeeda7dc4579683",
+      "paint_hash": "ee6a6ac1bf24a8b7",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -466,8 +636,12 @@
       ],
       "keyed_elements": 11,
       "instance_count": 346,
+      "kind_counts": {
+        "glyph": 320,
+        "rect": 26
+      },
       "structure_hash": "d83624279eaa7ee7",
-      "paint_hash": "71de01b26c34cd48",
+      "paint_hash": "e91579339bc3e508",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -484,8 +658,12 @@
       ],
       "keyed_elements": 11,
       "instance_count": 368,
+      "kind_counts": {
+        "glyph": 339,
+        "rect": 29
+      },
       "structure_hash": "bc8cb6a24a921d2b",
-      "paint_hash": "b781e33b4752a6c1",
+      "paint_hash": "d9183ab688a7e049",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -502,8 +680,12 @@
       ],
       "keyed_elements": 11,
       "instance_count": 346,
+      "kind_counts": {
+        "glyph": 320,
+        "rect": 26
+      },
       "structure_hash": "d83624279eaa7ee7",
-      "paint_hash": "b6af7a683e5e4ed9",
+      "paint_hash": "b024dc79a89b1db5",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -520,8 +702,12 @@
       ],
       "keyed_elements": 11,
       "instance_count": 368,
+      "kind_counts": {
+        "glyph": 339,
+        "rect": 29
+      },
       "structure_hash": "bc8cb6a24a921d2b",
-      "paint_hash": "9e03286ef7506c9f",
+      "paint_hash": "6439aca154123fd3",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -538,8 +724,12 @@
       ],
       "keyed_elements": 11,
       "instance_count": 346,
+      "kind_counts": {
+        "glyph": 320,
+        "rect": 26
+      },
       "structure_hash": "d83624279eaa7ee7",
-      "paint_hash": "d382d9db15422240",
+      "paint_hash": "e04f246ae48d7bd4",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -556,8 +746,13 @@
       ],
       "keyed_elements": 21,
       "instance_count": 231,
+      "kind_counts": {
+        "glyph": 213,
+        "rect": 13,
+        "shadow": 5
+      },
       "structure_hash": "d3af070faa56944c",
-      "paint_hash": "e058074af6817217",
+      "paint_hash": "c797b87bb78e2cac",
       "focused_key": "ov-sheet-close",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -575,8 +770,13 @@
       ],
       "keyed_elements": 21,
       "instance_count": 231,
+      "kind_counts": {
+        "glyph": 213,
+        "rect": 13,
+        "shadow": 5
+      },
       "structure_hash": "5a5bee63a57c6d00",
-      "paint_hash": "5f0acf5a4330f34a",
+      "paint_hash": "b4c54128c6da1150",
       "focused_key": "ov-opt-0",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -594,8 +794,14 @@
       ],
       "keyed_elements": 21,
       "instance_count": 242,
+      "kind_counts": {
+        "glyph": 213,
+        "inset": 4,
+        "rect": 19,
+        "shadow": 6
+      },
       "structure_hash": "d3af070faa56944c",
-      "paint_hash": "d67cb9c2dfbfd911",
+      "paint_hash": "e64bbffd2d09994e",
       "focused_key": "ov-sheet-close",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -613,8 +819,14 @@
       ],
       "keyed_elements": 21,
       "instance_count": 241,
+      "kind_counts": {
+        "glyph": 213,
+        "inset": 4,
+        "rect": 19,
+        "shadow": 5
+      },
       "structure_hash": "5a5bee63a57c6d00",
-      "paint_hash": "5dd4ccd2a4a7ea21",
+      "paint_hash": "c5e7453c8b5b66d4",
       "focused_key": "ov-opt-0",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -632,8 +844,14 @@
       ],
       "keyed_elements": 21,
       "instance_count": 242,
+      "kind_counts": {
+        "glyph": 213,
+        "inset": 4,
+        "rect": 19,
+        "shadow": 6
+      },
       "structure_hash": "d3af070faa56944c",
-      "paint_hash": "e62085560109f759",
+      "paint_hash": "4980c9e517a599d2",
       "focused_key": "ov-sheet-close",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -651,8 +869,14 @@
       ],
       "keyed_elements": 21,
       "instance_count": 241,
+      "kind_counts": {
+        "glyph": 213,
+        "inset": 4,
+        "rect": 19,
+        "shadow": 5
+      },
       "structure_hash": "5a5bee63a57c6d00",
-      "paint_hash": "4edc874ecc757234",
+      "paint_hash": "44b6a341fff38599",
       "focused_key": "ov-opt-0",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -670,8 +894,15 @@
       ],
       "keyed_elements": 15,
       "instance_count": 138,
+      "kind_counts": {
+        "glyph": 125,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 6,
+        "shadow": 5
+      },
       "structure_hash": "b6e4e5aedb8ba470",
-      "paint_hash": "6e2da54bfbea3901",
+      "paint_hash": "41a8cfcfc11db2a2",
       "focused_key": "ov-ctx-item-copy",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -689,8 +920,16 @@
       ],
       "keyed_elements": 15,
       "instance_count": 148,
+      "kind_counts": {
+        "glyph": 125,
+        "inset": 3,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 12,
+        "shadow": 6
+      },
       "structure_hash": "b6e4e5aedb8ba470",
-      "paint_hash": "382ee32e23abdbe6",
+      "paint_hash": "106a94fa00107178",
       "focused_key": "ov-ctx-item-copy",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -708,8 +947,16 @@
       ],
       "keyed_elements": 15,
       "instance_count": 148,
+      "kind_counts": {
+        "glyph": 125,
+        "inset": 3,
+        "layer": 1,
+        "layer_end": 1,
+        "rect": 12,
+        "shadow": 6
+      },
       "structure_hash": "b6e4e5aedb8ba470",
-      "paint_hash": "b611495ba7d59de1",
+      "paint_hash": "079d72f78dea2e2f",
       "focused_key": "ov-ctx-item-copy",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -727,8 +974,12 @@
       ],
       "keyed_elements": 22,
       "instance_count": 259,
+      "kind_counts": {
+        "glyph": 255,
+        "rect": 4
+      },
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "204b1a52b1fc1ce0",
+      "paint_hash": "e29705d801a4694b",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -745,8 +996,12 @@
       ],
       "keyed_elements": 24,
       "instance_count": 286,
+      "kind_counts": {
+        "glyph": 282,
+        "rect": 4
+      },
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "718a6f8866380e2b",
+      "paint_hash": "fd1fa5a7a39accf0",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -763,8 +1018,12 @@
       ],
       "keyed_elements": 25,
       "instance_count": 298,
+      "kind_counts": {
+        "glyph": 294,
+        "rect": 4
+      },
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "f1e9bda447c8a3c0",
+      "paint_hash": "dee73fec27a1366d",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -781,8 +1040,12 @@
       ],
       "keyed_elements": 22,
       "instance_count": 259,
+      "kind_counts": {
+        "glyph": 255,
+        "rect": 4
+      },
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "05ddc0c0fd0bec61",
+      "paint_hash": "91663794ff9a0a96",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -799,8 +1062,12 @@
       ],
       "keyed_elements": 24,
       "instance_count": 286,
+      "kind_counts": {
+        "glyph": 282,
+        "rect": 4
+      },
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "977ff62eb9b6150e",
+      "paint_hash": "abc25acf793823c1",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -817,8 +1084,12 @@
       ],
       "keyed_elements": 25,
       "instance_count": 298,
+      "kind_counts": {
+        "glyph": 294,
+        "rect": 4
+      },
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "d1bedaa6aec8fb67",
+      "paint_hash": "a748d86bfe6b476a",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -835,8 +1106,12 @@
       ],
       "keyed_elements": 22,
       "instance_count": 259,
+      "kind_counts": {
+        "glyph": 255,
+        "rect": 4
+      },
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "ae0e71bab1bb625a",
+      "paint_hash": "0bc5984c28a56d3d",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -853,8 +1128,12 @@
       ],
       "keyed_elements": 24,
       "instance_count": 286,
+      "kind_counts": {
+        "glyph": 282,
+        "rect": 4
+      },
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "14598a1b31fbe090",
+      "paint_hash": "c6f5c09f1288c5cf",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -871,8 +1150,12 @@
       ],
       "keyed_elements": 25,
       "instance_count": 298,
+      "kind_counts": {
+        "glyph": 294,
+        "rect": 4
+      },
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "59521f4caf8b7d68",
+      "paint_hash": "45ee4625ebdcca6d",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"

@@ -1,8 +1,30 @@
-//! Deterministic headless Rune render + structural golden snapshot tests across
+//! Deterministic, cross-platform headless Rune render + structural golden snapshot tests across
 //! Pocket Dark, Pocket Light, Lantern, and Comfortable/Compact/Tight densities.
 //!
-//! Uses bundled SIL OFL 1.1 WOFF2 fonts (`Geist`, `JetBrains Mono`) with
-//! `RendererKind::Cpu` and `Runtime::paint_at_scale`, verifying:
+//! ## Cross-platform portability contract (Linux / macOS / Windows, x86_64 / ARM64)
+//!
+//! Headless scenes pin every host-dependent Rune setting:
+//! - `RendererKind::Cpu` (no GPU adapter variance)
+//! - `FontSmoothing::Off` (pure-Rust analytic `ApplePipeline::UNSMOOTHED` outline rasterization
+//!   with zero OS `cfg!` branches in placement or mask sizing, avoiding Rune's OS-dependent
+//!   `FontSmoothing::default()` split between macOS `On` and Linux/Windows `WindfoilChromium` as
+//!   well as `WindfoilChromium`'s non-macOS TrueType vertical hinting)
+//! - Bundled SIL OFL 1.1 WOFF2 fonts (`Geist`, `JetBrains Mono`) and ASCII-safe golden labels
+//!   (avoiding `Route::Keyboard` symbols like `⌘` that Rune routes to macOS `.SF NS` ahead of
+//!   bundled faces)
+//! - `set_system_reduced_motion(true)`
+//!
+//! Visual regression checking uses a kind-aware, platform-neutral semantic paint digest
+//! ([`hash_scaled_paint`], manifest `schema_version: 2`) that hashes every [`rune::render::Kind`]'s
+//! visible semantics (geometry, colors, borders, radii, gradients, opacity, clips, fades, z-order,
+//! and per-kind counts) while intentionally excluding only nonvisual rasterizer/atlas metadata:
+//! - `Kind::Glyph`: atlas `uv`, atlas page `params[2]`, platform gamma `params[3]`
+//!   (`coverage_exponent`), Windfoil outline-store `border` (`[record, hint, radius, coverage]`),
+//!   and rasterizer-mode `radii` (`[lcd, 0, 0, 0]` / outline `[pen, scale, zoom]`).
+//! - `Kind::Image`: image atlas `uv` and atlas page `params[0]`.
+//! - `Kind::Layer`: internal `uv` state-hash (`pack_u64_f32`).
+//!
+//! Every scene verifies:
 //! - Zero `a11y_audit()` violations
 //! - Zero `paint_keep_mismatches()` on CPU
 //! - Zero `backdrop_filters` (preserving 60Hz/120Hz headroom)
@@ -29,8 +51,10 @@ use pp_design::primitives::{
 };
 use pp_design::tokens::{Density, ThemeSpec, resolve_theme, to_srgb_u32};
 use pp_design::typography::{DEFAULT_MONO_STACK, DEFAULT_SANS_STACK, core_font_bytes};
+use rune::render::{Instance, Kind, LAYER_FADE_STOPS_PARAM};
 use rune::{
-    Cx, El, Env, Key, KeyEvent, Mods, RendererKind, Runtime, ScaledPaint, TextEdit, col, row, text,
+    Cx, El, Env, FontSmoothing, Key, KeyEvent, Mods, RendererKind, Runtime, ScaledPaint, TextEdit,
+    col, row, text,
 };
 use serde::{Deserialize, Serialize};
 
@@ -54,12 +78,18 @@ fn fnv_str(hash: &mut u64, s: &str) {
     }
 }
 
+const MANIFEST_SCHEMA_VERSION: u32 = 2;
+
 #[inline]
 fn q_px(v: f32) -> i64 {
     if v.is_finite() {
         (v * 2.0).round() as i64
+    } else if v.is_nan() {
+        i64::MIN
+    } else if v.is_sign_positive() {
+        i64::MAX
     } else {
-        0
+        i64::MIN + 1
     }
 }
 
@@ -67,41 +97,301 @@ fn q_px(v: f32) -> i64 {
 fn q_col(v: f32) -> i64 {
     if v.is_finite() {
         (v * 255.0).round() as i64
+    } else if v.is_nan() {
+        i64::MIN
+    } else if v.is_sign_positive() {
+        i64::MAX
     } else {
-        0
+        i64::MIN + 1
     }
 }
 
-/// Computes a deterministic 64-bit visual digest over a Rune [`ScaledPaint`] stream.
+#[inline]
+fn q_param(v: f32) -> i64 {
+    if v.is_finite() {
+        (v * 1000.0).round() as i64
+    } else if v.is_nan() {
+        i64::MIN
+    } else if v.is_sign_positive() {
+        i64::MAX
+    } else {
+        i64::MIN + 1
+    }
+}
+
+#[inline]
+fn fnv_px4(h: &mut u64, values: [f32; 4]) {
+    for v in values {
+        fnv_u64(h, q_px(v) as u64);
+    }
+}
+
+#[inline]
+fn fnv_col4(h: &mut u64, values: [f32; 4]) {
+    for v in values {
+        fnv_u64(h, q_col(v) as u64);
+    }
+}
+
+#[inline]
+fn fnv_param4(h: &mut u64, values: [f32; 4]) {
+    for v in values {
+        fnv_u64(h, q_param(v) as u64);
+    }
+}
+
+#[inline]
+fn fnv_fade(h: &mut u64, fade: [u32; 4]) {
+    for word in fade {
+        fnv_u64(h, u64::from(word));
+    }
+}
+
+const fn kind_name(kind: Option<Kind>) -> &'static str {
+    match kind {
+        Some(Kind::Rect) => "rect",
+        Some(Kind::Shadow) => "shadow",
+        Some(Kind::Glyph) => "glyph",
+        Some(Kind::Inset) => "inset",
+        Some(Kind::Gradient) => "gradient",
+        Some(Kind::Segment) => "segment",
+        Some(Kind::Triangle) => "triangle",
+        Some(Kind::Image) => "image",
+        Some(Kind::Layer) => "layer",
+        Some(Kind::LayerEnd) => "layer_end",
+        Some(Kind::Dashed) => "dashed",
+        Some(Kind::Radial) => "radial",
+        Some(Kind::Effect) => "effect",
+        Some(Kind::BackdropBlur) => "backdrop_blur",
+        None => "unknown",
+    }
+}
+
+fn count_kinds(paint: &ScaledPaint) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for inst in &paint.instances {
+        *counts
+            .entry(kind_name(inst.kind()).to_string())
+            .or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Hashes one [`Instance`]'s platform-neutral visible semantics by exhaustive [`Kind`] dispatch.
 ///
-/// Hashes canvas size, instance count, and each instance's quantized `(rect, radii, fill, border,
-/// params[0..=2], clip)` while ignoring glyph-atlas packing `uv` coordinates so the hash is
-/// deterministic across parallel test runs and independent of atlas allocation order.
+/// Intentionally excluded nonvisual/rasterizer-sensitive fields:
+/// - `Kind::Glyph`: atlas `uv`, atlas page `params[2]`, platform gamma `params[3]`
+///   (`coverage_exponent`), Windfoil outline-store `border` (`[record, hint, radius, coverage]`),
+///   and rasterizer-mode `radii` (`[lcd, 0, 0, 0]` / outline `[pen, scale, zoom]`).
+/// - `Kind::Image`: image atlas `uv` and atlas page `params[0]`.
+/// - `Kind::Layer`: internal `uv` state-hash (`pack_u64_f32`).
+fn hash_instance(h: &mut u64, inst: &Instance) {
+    match inst.kind() {
+        Some(Kind::Rect) => {
+            fnv_u64(h, u64::from(Kind::Rect.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_col4(h, inst.fill);
+            fnv_col4(h, inst.border);
+            fnv_u64(h, q_px(inst.params[0]) as u64); // border width
+            fnv_u64(h, q_col(inst.params[3]) as u64); // opacity (border_over)
+            // `uv` encodes slant (`uv[3] == -1.0`), band window (`uv[2] < 0.0`), or per-side
+            // border widths (`[top, right, bottom, left]`) — all visible geometry.
+            if inst.uv[3] == -1.0 {
+                fnv_u64(h, 1);
+                fnv_u64(h, q_param(inst.uv[0]) as u64);
+            } else if inst.uv[2] < 0.0 {
+                fnv_u64(h, 2);
+                fnv_px4(h, inst.uv);
+            } else {
+                fnv_u64(h, 0);
+                fnv_px4(h, inst.uv);
+            }
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::Shadow) => {
+            fnv_u64(h, u64::from(Kind::Shadow.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_col4(h, inst.fill);
+            fnv_u64(h, q_px(inst.params[2]) as u64); // Gaussian sigma
+            if inst.uv[2] < 0.0 {
+                fnv_u64(h, 1);
+                fnv_px4(h, inst.uv);
+            } else {
+                fnv_u64(h, 0);
+            }
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::Glyph) => {
+            fnv_u64(h, u64::from(Kind::Glyph.as_u8()));
+            fnv_px4(h, inst.rect); // device-pixel glyph/icon placement & bounds
+            fnv_col4(h, inst.fill); // premultiplied glyph color & alpha
+            fnv_u64(h, q_param(inst.params[0]) as u64); // rotation angle (`turn`)
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+            // Skip `uv` (atlas coords), `params[2]` (atlas page), `params[3]` (OS coverage
+            // gamma exponent), `border` (outline-store metadata), and `radii` (LCD/outline flags).
+        }
+        Some(Kind::Inset) => {
+            fnv_u64(h, u64::from(Kind::Inset.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_col4(h, inst.fill);
+            fnv_u64(h, q_px(inst.params[0]) as u64); // spread
+            fnv_u64(h, q_px(inst.params[2]) as u64); // sigma
+            fnv_u64(h, q_px(inst.uv[0]) as u64); // offset x
+            fnv_u64(h, q_px(inst.uv[1]) as u64); // offset y
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::Gradient) => {
+            fnv_u64(h, u64::from(Kind::Gradient.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_col4(h, inst.fill); // top/fill color
+            fnv_col4(h, inst.border); // top border color
+            fnv_col4(h, inst.uv); // bottom premultiplied gradient color
+            fnv_u64(h, q_px(inst.params[0]) as u64); // border width
+            fnv_u64(h, q_col(inst.params[3]) as u64); // opacity (border_over)
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::Segment) => {
+            fnv_u64(h, u64::from(Kind::Segment.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii); // [x0, y0, x1, y1]
+            fnv_col4(h, inst.fill);
+            fnv_u64(h, q_px(inst.params[0]) as u64); // half width
+            fnv_u64(h, q_param(inst.params[2]) as u64); // round cap flag
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::Triangle) => {
+            fnv_u64(h, u64::from(Kind::Triangle.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii); // [ax, ay, bx, by]
+            fnv_u64(h, q_px(inst.uv[0]) as u64); // cx
+            fnv_u64(h, q_px(inst.uv[1]) as u64); // cy
+            fnv_col4(h, inst.fill);
+            fnv_u64(h, q_param(inst.params[0]) as u64); // antialiased-edge mask
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::Image) => {
+            fnv_u64(h, u64::from(Kind::Image.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_col4(h, inst.fill); // opacity / tint
+            fnv_px4(h, inst.border); // wrapped placement rect
+            fnv_u64(h, q_param(inst.params[2]) as u64); // image flags
+            fnv_u64(h, q_param(inst.params[3]) as u64); // wrap mode
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+            // Skip `uv` (image atlas texel rect) and `params[0]` (image atlas page).
+        }
+        Some(Kind::Layer) => {
+            fnv_u64(h, u64::from(Kind::Layer.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_u64(h, q_col(inst.fill[3]) as u64); // layer opacity
+            fnv_param4(h, inst.border); // turned rotation/pivot or transform payload
+            fnv_u64(h, q_param(inst.params[0]) as u64); // blend/isolation flags
+            fnv_u64(h, q_px(inst.params[2]) as u64); // layer blur sigma
+            fnv_u64(h, q_param(inst.params[3]) as u64); // layer mode sentinel
+            if inst.params[3].to_bits() == LAYER_FADE_STOPS_PARAM.to_bits() {
+                fnv_u64(h, q_param(inst.fill[0]) as u64);
+                fnv_u64(h, q_param(inst.fill[1]) as u64);
+            }
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+            // Skip `uv` (internal layer state_hash) and `radii`.
+        }
+        Some(Kind::LayerEnd) => {
+            fnv_u64(h, u64::from(Kind::LayerEnd.as_u8()));
+        }
+        Some(Kind::Dashed) => {
+            fnv_u64(h, u64::from(Kind::Dashed.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_col4(h, inst.fill);
+            fnv_col4(h, inst.border);
+            fnv_u64(h, q_px(inst.params[0]) as u64); // stroke width
+            fnv_u64(h, q_px(inst.uv[0]) as u64); // dash / period
+            fnv_u64(h, q_px(inst.uv[1]) as u64); // gap / aux
+            fnv_u64(h, q_px(inst.uv[2]) as u64); // phase
+            fnv_u64(h, q_param(inst.uv[3]) as u64); // decoration mode
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::Radial) => {
+            fnv_u64(h, u64::from(Kind::Radial.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_col4(h, inst.fill);
+            fnv_col4(h, inst.border);
+            fnv_u64(h, q_param(inst.params[0]) as u64); // t0
+            fnv_u64(h, q_param(inst.params[3]) as u64); // t1
+            fnv_param4(h, inst.uv); // radial/conic/linear parameters
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::Effect) => {
+            fnv_u64(h, u64::from(Kind::Effect.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            for v in &inst.fill[..3] {
+                fnv_u64(h, q_param(*v) as u64);
+            }
+            fnv_u64(h, q_col(inst.fill[3]) as u64);
+            fnv_param4(h, inst.border);
+            fnv_u64(h, q_param(inst.params[0]) as u64);
+            fnv_u64(h, q_px(inst.params[2]) as u64);
+            fnv_u64(h, q_param(inst.params[3]) as u64);
+            fnv_param4(h, inst.uv);
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        Some(Kind::BackdropBlur) => {
+            fnv_u64(h, u64::from(Kind::BackdropBlur.as_u8()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_u64(h, q_col(inst.fill[3]) as u64);
+            fnv_u64(h, q_px(inst.params[0]) as u64); // blur sigma
+            fnv_u64(h, q_param(inst.params[3]) as u64); // scale
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+        None => {
+            fnv_u64(h, 0xff);
+            fnv_u64(h, u64::from(inst.params[1].to_bits()));
+            fnv_px4(h, inst.rect);
+            fnv_px4(h, inst.radii);
+            fnv_col4(h, inst.fill);
+            fnv_col4(h, inst.border);
+            fnv_param4(h, inst.params);
+            fnv_px4(h, inst.clip);
+            fnv_fade(h, inst.fade);
+        }
+    }
+}
+
+/// Computes a deterministic, platform-neutral 64-bit semantic visual digest over a Rune
+/// [`ScaledPaint`] stream.
+///
+/// Hashes canvas size, blend space, instance count, painter order, and each instance's
+/// kind-specific visible semantics while skipping only genuinely nonvisual/rasterizer-sensitive
+/// metadata (glyph/image atlas UV and page indices, platform gamma coverage exponents, outline
+/// store record indices, LCD flags, and internal layer state hashes).
 fn hash_scaled_paint(paint: &ScaledPaint) -> String {
     let mut h = FNV_OFFSET;
     fnv_u64(&mut h, paint.size.0 as u64);
     fnv_u64(&mut h, paint.size.1 as u64);
+    fnv_u64(&mut h, u64::from(paint.srgb_blend));
     fnv_u64(&mut h, paint.instances.len() as u64);
     for inst in &paint.instances {
-        for v in inst.rect {
-            fnv_u64(&mut h, q_px(v) as u64);
-        }
-        for v in inst.radii {
-            fnv_u64(&mut h, q_px(v) as u64);
-        }
-        for v in inst.fill {
-            fnv_u64(&mut h, q_col(v) as u64);
-        }
-        for v in inst.border {
-            fnv_u64(&mut h, q_col(v) as u64);
-        }
-        // border_width, kind, shadow_sigma (skip glyph atlas coverage/uv)
-        for v in &inst.params[..3] {
-            fnv_u64(&mut h, q_px(*v) as u64);
-        }
-        for v in inst.clip {
-            fnv_u64(&mut h, q_px(v) as u64);
-        }
+        hash_instance(&mut h, inst);
     }
     format!("{h:016x}")
 }
@@ -147,6 +437,7 @@ struct GoldenEntry {
     paint_size: [u32; 2],
     keyed_elements: usize,
     instance_count: usize,
+    kind_counts: BTreeMap<String, usize>,
     structure_hash: String,
     paint_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,6 +462,12 @@ fn manifest_path() -> PathBuf {
 
 fn configure_headless_runtime<S: 'static>(rt: &mut Runtime<S>) {
     rt.set_renderer_kind(RendererKind::Cpu);
+    // Pin an OS-independent analytic rasterization mode (`ApplePipeline::UNSMOOTHED`): Rune's
+    // `FontSmoothing::default()` switches between `On` on macOS and `WindfoilChromium` on
+    // Linux/Windows, and `WindfoilChromium` itself branches on `cfg!(not(target_os = "macos"))`
+    // for vertical TrueType hinting. `FontSmoothing::Off` runs identical pure-Rust arithmetic on
+    // every OS without consulting host `AppleFontSmoothing` preferences.
+    rt.set_font_smoothing(FontSmoothing::Off);
     for bytes in core_font_bytes() {
         rt.add_static_font(bytes);
     }
@@ -325,7 +622,9 @@ fn render_controls_matrix(s: &SnapshotState, ds: Ds<'_>) -> El {
             )
             .build(ds, |_: &mut SnapshotState, _| {}),
         )
-        .child(Keycap::new("⌘K").aria_label("Command K").build(ds));
+        // Use ASCII shortcut text so golden scenes stay 100% on bundled WOFF2 fonts: Rune's
+        // `Route::Keyboard` routes `⌘` to Apple's `.SF NS` system font on macOS ahead of `Geist`.
+        .child(Keycap::new("Ctrl+K").aria_label("Command K").build(ds));
 
     let inputs = row()
         .key("ctrl-inputs")
@@ -1025,6 +1324,12 @@ fn capture_scene_with_tabs(
 
     let (structure_hash, keyed_elements) = hash_element_tree(&rt);
     let paint_hash = hash_scaled_paint(&paint);
+    let kind_counts = count_kinds(&paint);
+    assert_eq!(
+        kind_counts.values().sum::<usize>(),
+        paint.instances.len(),
+        "per-kind counts must partition all paint instances"
+    );
     let tokens = resolve_theme(&spec).tokens;
 
     GoldenEntry {
@@ -1033,6 +1338,7 @@ fn capture_scene_with_tabs(
         paint_size: [paint.size.0, paint.size.1],
         keyed_elements,
         instance_count: paint.instances.len(),
+        kind_counts,
         structure_hash,
         paint_hash,
         focused_key,
@@ -1219,7 +1525,7 @@ fn golden_matrix_matches_manifest_across_looks_densities_and_scales() {
     assert_eq!(hidpi.paint_size, [1440, 1440]);
 
     let actual = GoldenManifest {
-        schema_version: 1,
+        schema_version: MANIFEST_SCHEMA_VERSION,
         entries,
     };
 
@@ -1253,6 +1559,431 @@ fn golden_matrix_matches_manifest_across_looks_densities_and_scales() {
         assert_eq!(
             actual_entry, expected_entry,
             "golden snapshot mismatch for `{k}` (re-run with PP_DESIGN_UPDATE_GOLDENS=1 if intentional)"
+        );
+    }
+}
+
+fn capture_raw_paint(
+    scene: SceneKind,
+    spec: ThemeSpec,
+    viewport: (f32, f32),
+    scale: f32,
+) -> ScaledPaint {
+    let mut rt = Runtime::new(
+        SnapshotState::new(scene, spec, viewport.0),
+        render_snapshot_scene,
+        viewport,
+        Env::new(true, scale),
+    );
+    configure_headless_runtime(&mut rt);
+    rt.frame(0.0);
+    rt.frame(0.05);
+    rt.paint_at_scale(scale)
+        .expect("paint_at_scale must succeed")
+}
+
+fn synthetic_instance(kind: Kind) -> Instance {
+    Instance {
+        rect: [16.0, 24.0, 120.0, 40.0],
+        radii: [6.0, 6.0, 6.0, 6.0],
+        fill: [0.2, 0.4, 0.8, 1.0],
+        border: [0.1, 0.2, 0.3, 1.0],
+        params: [1.0, kind.as_f32(), 4.0, 1.0],
+        uv: [0.5, 0.25, 0.75, 1.0],
+        clip: [0.0, 0.0, 1280.0, 840.0],
+        fade: [0, 0, 0, 0],
+    }
+}
+
+#[test]
+fn paint_digest_ignores_nonvisual_rasterizer_and_atlas_metadata() {
+    let gallery = capture_raw_paint(
+        SceneKind::ComponentGallery,
+        ThemeSpec::lantern(),
+        (1280.0, 840.0),
+        1.0,
+    );
+    let overlays = capture_raw_paint(
+        SceneKind::OverlaysAndFocus,
+        ThemeSpec::pocket_dark(),
+        (1120.0, 760.0),
+        1.0,
+    );
+
+    let gallery_kinds = count_kinds(&gallery);
+    let overlay_kinds = count_kinds(&overlays);
+    assert!(
+        gallery_kinds.get("glyph").copied().unwrap_or(0) > 100,
+        "component gallery must contain real glyph instances"
+    );
+    assert!(
+        gallery_kinds.get("rect").copied().unwrap_or(0) > 10,
+        "component gallery must contain real rect instances"
+    );
+    assert!(
+        gallery_kinds.get("layer").copied().unwrap_or(0) > 0,
+        "component gallery must contain real layer instances"
+    );
+    assert!(
+        overlay_kinds.get("shadow").copied().unwrap_or(0) > 0,
+        "overlays scene must contain real shadow instances"
+    );
+
+    let baseline = hash_scaled_paint(&gallery);
+
+    // 1. Glyph atlas UV packing differences across parallel runs / platforms.
+    let mut uv_mutated = gallery.clone();
+    for (i, inst) in uv_mutated.instances.iter_mut().enumerate() {
+        if inst.kind() == Some(Kind::Glyph) {
+            inst.uv = [(i * 13 % 1024) as f32, (i * 29 % 1024) as f32, 18.0, 18.0];
+        }
+    }
+    assert_eq!(
+        hash_scaled_paint(&uv_mutated),
+        baseline,
+        "glyph atlas UV allocation order must not affect paint_hash"
+    );
+
+    // 2. Glyph atlas overflow page indices (`params[2]`).
+    let mut page_mutated = gallery.clone();
+    for (i, inst) in page_mutated.instances.iter_mut().enumerate() {
+        if inst.kind() == Some(Kind::Glyph) {
+            inst.params[2] = ((i % 4) + 1) as f32;
+        }
+    }
+    assert_eq!(
+        hash_scaled_paint(&page_mutated),
+        baseline,
+        "glyph atlas page index must not affect paint_hash"
+    );
+
+    // 3. Platform-specific coverage gamma exponents (`params[3]`: macOS 1.0, Linux 0.83..1.02,
+    //    Windows 0.45..1.12).
+    let mut gamma_mutated = gallery.clone();
+    for (i, inst) in gamma_mutated.instances.iter_mut().enumerate() {
+        if inst.kind() == Some(Kind::Glyph) {
+            inst.params[3] = [1.0, 0.83, 1.02, 0.45, 1.12][i % 5];
+        }
+    }
+    assert_eq!(
+        hash_scaled_paint(&gamma_mutated),
+        baseline,
+        "platform text coverage exponent must not affect paint_hash"
+    );
+
+    // 4. Windfoil outline-store metadata in `border` (`[record, hint, radius, coverage]`) and
+    //    rasterizer-mode flags in `radii` (atlas LCD flag vs outline `[pen, scale, zoom]`).
+    let mut outline_mutated = gallery.clone();
+    for (i, inst) in outline_mutated.instances.iter_mut().enumerate() {
+        if inst.kind() == Some(Kind::Glyph) {
+            inst.border = [(i as f32) + 7.0, (i % 3) as f32, 0.375, 2.0];
+            inst.radii = if i % 2 == 0 {
+                [1.0, 0.0, 0.0, 0.0] // atlas LCD flag
+            } else {
+                [inst.rect[0] + 0.25, inst.rect[1] + 9.0, 0.015625, 1.0] // outline mode
+            };
+        }
+    }
+    assert_eq!(
+        hash_scaled_paint(&outline_mutated),
+        baseline,
+        "glyph outline-record border and LCD/outline radii metadata must not affect paint_hash"
+    );
+
+    // 5. Combined nonvisual glyph metadata + sub-quantization float noise + `-0.0` sign.
+    let mut combined = gallery.clone();
+    for (i, inst) in combined.instances.iter_mut().enumerate() {
+        match inst.kind() {
+            Some(Kind::Glyph) => {
+                inst.uv = [(i * 17 % 2048) as f32, (i * 31 % 2048) as f32, 0.0, 0.0];
+                inst.border = [(i as f32) * 3.0, 1.0, 0.25, 0.0];
+                inst.radii = [1.0, 0.0, 0.0, 0.0];
+                inst.params[2] = 2.0;
+                inst.params[3] = 0.62;
+                if inst.params[0] == 0.0 {
+                    inst.params[0] = -0.0;
+                }
+                inst.rect[0] += 0.05;
+                inst.fill[0] += 0.0002;
+            }
+            Some(Kind::Layer) => {
+                // Internal layer `state_hash` in `uv` and unused `radii`.
+                inst.uv = [1234.0, 5678.0, 9012.0, 3456.0];
+                inst.radii = [9.0, 9.0, 9.0, 9.0];
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        hash_scaled_paint(&combined),
+        baseline,
+        "combined nonvisual glyph/layer metadata and sub-quantization noise must not affect paint_hash"
+    );
+
+    // 6. Image atlas UV and page index invariance.
+    let mut with_img = gallery.clone();
+    with_img.instances.push(synthetic_instance(Kind::Image));
+    let img_base = hash_scaled_paint(&with_img);
+    let mut with_img_repacked = with_img.clone();
+    let img_last = with_img_repacked.instances.last_mut().unwrap();
+    img_last.uv = [512.0, 256.0, 64.0, 64.0];
+    img_last.params[0] = 3.0; // image atlas page
+    assert_eq!(
+        hash_scaled_paint(&with_img_repacked),
+        img_base,
+        "image atlas UV and page index must not affect paint_hash"
+    );
+}
+
+#[test]
+fn paint_digest_detects_visible_visual_regressions() {
+    let gallery = capture_raw_paint(
+        SceneKind::ComponentGallery,
+        ThemeSpec::lantern(),
+        (1280.0, 840.0),
+        1.0,
+    );
+    let base_gallery = hash_scaled_paint(&gallery);
+
+    let rect_idx = gallery
+        .instances
+        .iter()
+        .position(|i| i.kind() == Some(Kind::Rect))
+        .expect("real Rect instance");
+    let glyph_idx = gallery
+        .instances
+        .iter()
+        .position(|i| i.kind() == Some(Kind::Glyph))
+        .expect("real Glyph instance");
+    let layer_idx = gallery
+        .instances
+        .iter()
+        .position(|i| i.kind() == Some(Kind::Layer))
+        .expect("real Layer instance");
+
+    let assert_mutates = |label: &str, f: &dyn Fn(&mut ScaledPaint)| {
+        let mut mutated = gallery.clone();
+        f(&mut mutated);
+        assert_ne!(
+            hash_scaled_paint(&mutated),
+            base_gallery,
+            "visible mutation `{label}` must change paint_hash"
+        );
+    };
+
+    // Rect visible mutations
+    assert_mutates("rect position x +1px", &|p| {
+        p.instances[rect_idx].rect[0] += 1.0
+    });
+    assert_mutates("rect size w +1px", &|p| {
+        p.instances[rect_idx].rect[2] += 1.0
+    });
+    assert_mutates("rect corner radius +1px", &|p| {
+        p.instances[rect_idx].radii[0] += 1.0
+    });
+    assert_mutates("rect fill color shift", &|p| {
+        p.instances[rect_idx].fill[0] = (p.instances[rect_idx].fill[0] + 0.02).min(1.0);
+    });
+    assert_mutates("rect border color shift", &|p| {
+        p.instances[rect_idx].border[1] = (p.instances[rect_idx].border[1] + 0.05).min(1.0);
+    });
+    assert_mutates("rect border width +1px", &|p| {
+        p.instances[rect_idx].params[0] += 1.0
+    });
+    assert_mutates("rect opacity params[3]", &|p| {
+        p.instances[rect_idx].params[3] = 0.5
+    });
+    assert_mutates("rect slant uv", &|p| {
+        p.instances[rect_idx].uv = [0.25, 0.0, 0.0, -1.0]
+    });
+    assert_mutates("rect per-side border uv", &|p| {
+        p.instances[rect_idx].uv = [2.0, 0.0, 0.0, 0.0]
+    });
+    assert_mutates("rect clip change", &|p| {
+        p.instances[rect_idx].clip[2] -= 4.0
+    });
+    assert_mutates("rect rounded clip fade word", &|p| {
+        p.instances[rect_idx].fade[3] ^= 1
+    });
+
+    // Glyph visible mutations
+    assert_mutates("glyph position x +1px", &|p| {
+        p.instances[glyph_idx].rect[0] += 1.0
+    });
+    assert_mutates("glyph position y +1px", &|p| {
+        p.instances[glyph_idx].rect[1] += 1.0
+    });
+    assert_mutates("glyph width +1px", &|p| {
+        p.instances[glyph_idx].rect[2] += 1.0
+    });
+    assert_mutates("glyph fill color", &|p| {
+        let c = &mut p.instances[glyph_idx].fill[0];
+        *c = if *c > 0.5 { *c - 0.05 } else { *c + 0.05 };
+    });
+    assert_mutates("glyph alpha", &|p| p.instances[glyph_idx].fill[3] = 0.75);
+    assert_mutates("glyph rotation turn", &|p| {
+        p.instances[glyph_idx].params[0] = 0.5
+    });
+    assert_mutates("glyph clip change", &|p| {
+        p.instances[glyph_idx].clip[0] += 2.0
+    });
+    assert_mutates("glyph scroll fade word", &|p| {
+        p.instances[glyph_idx].fade[0] ^= 1
+    });
+
+    // Layer visible mutations
+    assert_mutates("layer opacity", &|p| p.instances[layer_idx].fill[3] = 0.5);
+    assert_mutates("layer blur sigma", &|p| {
+        p.instances[layer_idx].params[2] += 2.0
+    });
+    assert_mutates("layer blend/isolation flags", &|p| {
+        p.instances[layer_idx].params[0] += 1.0
+    });
+
+    // Structural stream mutations: add, remove, reorder, kind change, canvas size, blend space
+    assert_mutates("add instance", &|p| {
+        p.instances.push(synthetic_instance(Kind::Rect))
+    });
+    assert_mutates("remove instance", &|p| {
+        p.instances.pop();
+    });
+    assert_mutates("reorder instances (z-order)", &|p| {
+        p.instances.swap(rect_idx, glyph_idx);
+    });
+    assert_mutates("change instance kind", &|p| {
+        p.instances[rect_idx].params[1] = Kind::Shadow.as_f32();
+    });
+    assert_mutates("canvas size change", &|p| p.size.0 += 1);
+    assert_mutates("blend space toggle", &|p| p.srgb_blend = !p.srgb_blend);
+
+    // Real Shadow visible mutations (on OverlaysAndFocus Pocket Dark)
+    let overlays = capture_raw_paint(
+        SceneKind::OverlaysAndFocus,
+        ThemeSpec::pocket_dark(),
+        (1120.0, 760.0),
+        1.0,
+    );
+    let base_overlays = hash_scaled_paint(&overlays);
+    let shadow_idx = overlays
+        .instances
+        .iter()
+        .position(|i| i.kind() == Some(Kind::Shadow))
+        .expect("real Shadow instance");
+    let mut shadow_sigma = overlays.clone();
+    shadow_sigma.instances[shadow_idx].params[2] += 2.0;
+    assert_ne!(
+        hash_scaled_paint(&shadow_sigma),
+        base_overlays,
+        "shadow sigma change must change paint_hash"
+    );
+    let mut shadow_alpha = overlays.clone();
+    shadow_alpha.instances[shadow_idx].fill[3] *= 0.5;
+    assert_ne!(
+        hash_scaled_paint(&shadow_alpha),
+        base_overlays,
+        "shadow color/alpha change must change paint_hash"
+    );
+
+    // Additional kind-specific visible semantic fields (Gradient bottom color, Inset offset,
+    // Triangle 3rd vertex, Dashed pattern, Radial stop t1, Image opacity).
+    for (label, kind, mutate) in [
+        (
+            "gradient bottom color uv",
+            Kind::Gradient,
+            (|i: &mut Instance| i.uv[1] = 0.9) as fn(&mut Instance),
+        ),
+        (
+            "inset offset uv[0]",
+            Kind::Inset,
+            (|i: &mut Instance| i.uv[0] += 2.0) as fn(&mut Instance),
+        ),
+        (
+            "triangle 3rd vertex uv[0]",
+            Kind::Triangle,
+            (|i: &mut Instance| i.uv[0] += 4.0) as fn(&mut Instance),
+        ),
+        (
+            "dashed pattern dash length uv[0]",
+            Kind::Dashed,
+            (|i: &mut Instance| i.uv[0] += 3.0) as fn(&mut Instance),
+        ),
+        (
+            "radial stop t1 params[3]",
+            Kind::Radial,
+            (|i: &mut Instance| i.params[3] = 0.5) as fn(&mut Instance),
+        ),
+        (
+            "image opacity fill[3]",
+            Kind::Image,
+            (|i: &mut Instance| i.fill[3] = 0.5) as fn(&mut Instance),
+        ),
+    ] {
+        let mut with_kind = gallery.clone();
+        with_kind.instances.push(synthetic_instance(kind));
+        let kind_base = hash_scaled_paint(&with_kind);
+        let mut mutated = with_kind.clone();
+        mutate(mutated.instances.last_mut().unwrap());
+        assert_ne!(
+            hash_scaled_paint(&mutated),
+            kind_base,
+            "visible mutation `{label}` must change paint_hash"
+        );
+    }
+}
+
+#[test]
+fn golden_scenes_use_only_bundled_fonts_without_system_fallback() {
+    for scene in [
+        SceneKind::ControlsMatrix,
+        SceneKind::ComponentGallery,
+        SceneKind::OverlaysAndFocus,
+        SceneKind::PopoverAndMenu,
+        SceneKind::DataAndDiff,
+        SceneKind::VirtualSidebar,
+    ] {
+        let viewport = (1024.0, 768.0);
+        let mut default_rt = Runtime::new(
+            SnapshotState::new(scene, ThemeSpec::lantern(), viewport.0),
+            render_snapshot_scene,
+            viewport,
+            Env::new(true, 1.0),
+        );
+        configure_headless_runtime(&mut default_rt);
+        default_rt.frame(0.0);
+        default_rt.frame(0.05);
+        let default_paint = default_rt.paint_at_scale(1.0).expect("default paint");
+        let (default_struct, _) = hash_element_tree(&default_rt);
+
+        let mut strict_rt = Runtime::new(
+            SnapshotState::new(scene, ThemeSpec::lantern(), viewport.0),
+            render_snapshot_scene,
+            viewport,
+            Env::new(true, 1.0),
+        );
+        configure_headless_runtime(&mut strict_rt);
+        strict_rt.set_font_families("Geist", "JetBrains Mono");
+        strict_rt.frame(0.0);
+        strict_rt.frame(0.05);
+        let strict_paint = strict_rt.paint_at_scale(1.0).expect("strict paint");
+        let (strict_struct, _) = hash_element_tree(&strict_rt);
+
+        assert_eq!(
+            default_struct,
+            strict_struct,
+            "{}: structure_hash must not depend on system fallback fonts",
+            scene.id()
+        );
+        assert_eq!(
+            count_kinds(&default_paint),
+            count_kinds(&strict_paint),
+            "{}: kind counts must not depend on system fallback fonts",
+            scene.id()
+        );
+        assert_eq!(
+            hash_scaled_paint(&default_paint),
+            hash_scaled_paint(&strict_paint),
+            "{}: paint_hash must not depend on system fallback fonts",
+            scene.id()
         );
     }
 }
