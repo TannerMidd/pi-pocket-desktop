@@ -91,7 +91,8 @@ fn rich_state(
             scoped: Some(true),
             sign_in: None,
         },
-    ];
+    ]
+    .into();
     st.app.classifier_models = vec![pp_protocol::types::ClassifierModelOption {
         spec: "anthropic/claude-haiku".into(),
         name: "Claude Haiku".into(),

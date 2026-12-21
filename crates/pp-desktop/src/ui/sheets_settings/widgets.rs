@@ -714,7 +714,8 @@ mod t46_tests {
             levels: vec!["off".into(), "high".into()],
             scoped: Some(false),
             sign_in: Some(false),
-        }];
+        }]
+        .into();
         st.app.auth_flow = None;
         if with_auth_error {
             let payload: AuthEventPayload = serde_json::from_value(json!({
@@ -745,7 +746,8 @@ mod t46_tests {
             levels: vec!["off".into(), "high".into()],
             scoped: Some(false),
             sign_in: Some(false),
-        }];
+        }]
+        .into();
         st.app.active_modal = Some(ActiveModal::Settings);
         st
     }

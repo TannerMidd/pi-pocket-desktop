@@ -877,7 +877,8 @@ fn populate_home_base(state: &mut AppState) {
             scoped: Some(false),
             sign_in: Some(false),
         },
-    ];
+    ]
+    .into();
 
     state.guard = GuardStatus {
         available: true,

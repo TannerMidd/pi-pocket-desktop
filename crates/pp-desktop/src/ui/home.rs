@@ -1663,7 +1663,8 @@ mod tests {
             levels: Vec::new(),
             scoped: None,
             sign_in: None,
-        }];
+        }]
+        .into();
         assert!(!needs_provider_sign_in(&st_models));
         let rt_models = run_home(st_models, (1280.0, 800.0));
         assert!(!has_key(&rt_models, "home-act-sign-in-provider"));

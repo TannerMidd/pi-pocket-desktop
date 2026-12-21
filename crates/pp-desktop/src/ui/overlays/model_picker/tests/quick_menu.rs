@@ -171,8 +171,11 @@ fn large_catalog_reuses_streamed_rows_and_invalidates_actual_search_inputs() {
     rt.update(|s, _| s.now_secs += 1.0);
     settle(&mut rt, 2.0);
     assert!(Rc::ptr_eq(&initial, &catalog(&rt.state)));
+    rt.update(|s, _| s.app.models[399].name = "Renamed".into());
+    let renamed = catalog(&rt.state);
+    assert!(!Rc::ptr_eq(&initial, &renamed));
+    assert!(Rc::ptr_eq(&renamed, &catalog(&rt.state)));
     rt.update(|s, _| {
-        s.app.models[399].name = "Renamed".into();
         s.app.models[397].scoped = Some(false);
         s.app.favorite_models.insert("catalog/m398".into());
     });
@@ -312,7 +315,7 @@ fn filter_enter_and_refetch_only_apply_a_visible_match() {
     press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
     assert!(rt.state.model_picker.is_some());
     assert!(drain(&mut rx).is_empty());
-    rt.update(|st, _| st.app.models = owner_models());
+    rt.update(|st, _| st.app.models = owner_models().into());
     settle(&mut rt, 5.0);
     clock = 6.0;
     press(&mut rt, Key::Text("]".into()), Mods::NONE, &mut clock);

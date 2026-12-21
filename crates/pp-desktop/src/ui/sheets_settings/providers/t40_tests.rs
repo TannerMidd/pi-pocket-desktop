@@ -58,7 +58,8 @@ fn three_provider_state() -> DesktopState {
             scoped: Some(false),
             sign_in: Some(false),
         },
-    ];
+    ]
+    .into();
     st.app.server_meta.subagent_models = vec!["anthropic/claude-sonnet-4-6".into()];
     st.app.active_modal = Some(ActiveModal::Providers);
     st

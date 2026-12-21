@@ -265,7 +265,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         //    settings.providers: add new items at the end of this lane.
         // ── end of settings.providers lane header ──
         ServerEvent::Models(models) => {
-            state.models = models;
+            state.models = models.into();
         }
         ServerEvent::AuthEvent(auth) => {
             state.apply_auth_event(auth);
@@ -711,7 +711,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             state.connection_id = Some(hello.connection);
             state.user = hello.user;
             state.users = hello.users;
-            state.models = hello.models;
+            state.models = hello.models.into();
             state.guard = hello.guard;
             if state.new_session_cwd.is_empty()
                 && let Some(cwd) = hello
@@ -872,7 +872,7 @@ pub fn reset_server_scope(state: &mut AppState) {
     state.notices.retain(|n| n.connection);
     state.connection_id = None;
     state.users.clear();
-    state.models.clear();
+    state.models = Default::default();
     state.guard = Default::default();
     *state.server_meta = Default::default();
     state.folder_favorites.clear();

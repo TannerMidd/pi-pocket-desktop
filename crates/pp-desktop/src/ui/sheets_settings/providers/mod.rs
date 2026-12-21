@@ -1014,7 +1014,8 @@ mod t62_tests {
                 scoped: Some(false),
                 sign_in: Some(false),
             },
-        ];
+        ]
+        .into();
         st.app.server_meta.subagent_models = vec!["anthropic/claude-sonnet-4-6".into()];
 
         let k_ref = build_kit_cached_for_state(&st);

@@ -3930,7 +3930,8 @@ fn b223b_model_unique_and_ambiguous_case() {
         b223b_sample_model("anthropic", "claude-sonnet-4", "Claude Sonnet 4"),
         b223b_sample_model("anthropic", "claude-opus-4", "Claude Opus 4"),
         b223b_sample_model("openai", "gpt-5", "GPT-5"),
-    ];
+    ]
+    .into();
     let _ = b223b_drain(&mut rx);
 
     // Unique part match switches immediately without opening ModelPicker.
@@ -3984,7 +3985,8 @@ fn b223b_model_same_id_keeps_provider_case() {
     st.app.models = vec![
         b223b_sample_model("anthropic", "claude-sonnet-4", "Claude Sonnet 4"),
         b223b_sample_model("openrouter", "claude-sonnet-4", "Claude Sonnet 4"),
-    ];
+    ]
+    .into();
     st.app.rooms.entry(1).or_default().agent.model = Some(pp_protocol::types::ModelRef {
         provider: "openrouter".into(),
         model_id: "claude-opus-4".into(),

@@ -753,6 +753,50 @@ impl RoomState {
     }
 }
 
+/// Cheap immutable snapshots for model pickers. An edit detaches from any
+/// existing snapshot, even when the vector has spare capacity and keeps its length.
+#[derive(Debug, Default, Clone)]
+pub struct ModelCatalog(std::sync::Arc<Vec<ModelSummary>>);
+
+impl ModelCatalog {
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl From<Vec<ModelSummary>> for ModelCatalog {
+    fn from(models: Vec<ModelSummary>) -> Self {
+        Self(models.into())
+    }
+}
+
+impl FromIterator<ModelSummary> for ModelCatalog {
+    fn from_iter<I: IntoIterator<Item = ModelSummary>>(iter: I) -> Self {
+        Vec::from_iter(iter).into()
+    }
+}
+
+impl std::ops::Deref for ModelCatalog {
+    type Target = Vec<ModelSummary>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ModelCatalog {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a> IntoIterator for &'a ModelCatalog {
+    type Item = &'a ModelSummary;
+    type IntoIter = std::slice::Iter<'a, ModelSummary>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// Complete client-side application state for Pi Pocket Desktop.
 #[derive(Clone)]
 pub struct AppState {
@@ -765,7 +809,7 @@ pub struct AppState {
 
     pub user: UserInfo,
     pub users: Vec<PersonSummary>,
-    pub models: Vec<ModelSummary>,
+    pub models: ModelCatalog,
     pub guard: GuardStatus,
     pub server_meta: Box<ServerMeta>,
     pub folder_favorites: Vec<String>,
@@ -1063,7 +1107,7 @@ impl Default for AppState {
 
             user: UserInfo::default(),
             users: Vec::new(),
-            models: Vec::new(),
+            models: ModelCatalog::default(),
             guard: GuardStatus::default(),
             server_meta: Box::default(),
             folder_favorites: Vec::new(),

@@ -1942,7 +1942,8 @@ mod tests {
                 scoped: Some(false),
                 sign_in: Some(false),
             },
-        ];
+        ]
+        .into();
 
         st.app.pip_status = Some(PipStatus {
             id: PIP_ID,

@@ -43,7 +43,8 @@ fn settings_state() -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
             scoped: Some(true),
             sign_in: None,
         },
-    ];
+    ]
+    .into();
     (st, rx)
 }
 

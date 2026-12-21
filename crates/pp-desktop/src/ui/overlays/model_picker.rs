@@ -69,7 +69,7 @@ pub(crate) struct ModelPickerState {
 
 impl ModelPickerState {
     fn initial(s: &DesktopState) -> Self {
-        let has_scoped = s.app.models.iter().any(|m| m.scoped == Some(true));
+        let has_scoped = s.window_ui.catalog.has_scoped(&s.app.models);
         let scope = if has_scoped {
             PickerScope::Scoped
         } else {
@@ -310,7 +310,7 @@ fn effective_level(
 
 fn sync_picker_state(st: &mut DesktopState) {
     ensure_picker_state(st);
-    let has_scoped = st.app.models.iter().any(|m| m.scoped == Some(true));
+    let has_scoped = st.window_ui.catalog.has_scoped(&st.app.models);
     let (stored_scope, stored_cand, stored_level) = {
         let p = st.model_picker.as_ref().expect("picker state");
         (p.scope, p.candidate.clone(), p.level.clone())
@@ -347,7 +347,7 @@ struct PickerView {
 
 fn derive_view(s: &DesktopState) -> PickerView {
     if let Some(p) = s.model_picker.as_deref().filter(|p| !p.stale.get()) {
-        let has_scoped = s.app.models.iter().any(|m| m.scoped == Some(true));
+        let has_scoped = s.window_ui.catalog.has_scoped(&s.app.models);
         let scope = if p.scope == PickerScope::Scoped && !has_scoped {
             PickerScope::All
         } else {
@@ -638,7 +638,7 @@ fn use_candidate(st: &mut DesktopState) {
 fn set_scope(st: &mut DesktopState, scope: PickerScope, tx: &mut Tx) {
     ensure_picker_state(st);
     sync_picker_state(st);
-    let has_scoped = st.app.models.iter().any(|m| m.scoped == Some(true));
+    let has_scoped = st.window_ui.catalog.has_scoped(&st.app.models);
     if scope == PickerScope::Scoped && !has_scoped {
         return;
     }
@@ -668,7 +668,7 @@ fn set_scope(st: &mut DesktopState, scope: PickerScope, tx: &mut Tx) {
 fn cycle_scope(st: &mut DesktopState, tx: &mut Tx, reverse: bool) -> bool {
     ensure_picker_state(st);
     sync_picker_state(st);
-    let has_scoped = st.app.models.iter().any(|m| m.scoped == Some(true));
+    let has_scoped = st.window_ui.catalog.has_scoped(&st.app.models);
     let mut order: Vec<PickerScope> = Vec::with_capacity(3);
     if has_scoped {
         order.push(PickerScope::Scoped);
@@ -2960,7 +2960,7 @@ mod tests {
         st.app.user.role = role.to_string();
         st.app.favorite_models.clear();
         st.app.usage_snapshot = None;
-        st.app.models = models;
+        st.app.models = models.into();
         st.app.server_meta.default_model = default_model.map(|(p, id, tl)| DefaultModelSpec {
             provider: p.to_string(),
             model_id: id.to_string(),

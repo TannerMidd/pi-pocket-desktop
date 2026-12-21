@@ -5,15 +5,6 @@ use std::rc::Rc;
 
 const EAGER_LIMIT: usize = 32;
 
-// The state exposes mutable vectors (including same-size replacements). Compare
-// exactly the fields used for grouping, identity and filtering, not pointers or
-// room revisions. Cap retention at one catalog per open window.
-struct Source {
-    key: ModelKey,
-    name: String,
-    scoped: bool,
-}
-
 #[derive(Default)]
 pub(crate) struct CatalogCache(RefCell<Option<Rc<CatalogList>>>);
 
@@ -22,13 +13,25 @@ impl CatalogCache {
         self.0.take();
     }
 
+    pub(super) fn has_scoped(&self, models: &pp_state::ModelCatalog) -> bool {
+        self.0
+            .borrow()
+            .as_ref()
+            .filter(|c| c.source.same_snapshot(models))
+            .map_or_else(
+                || models.iter().any(|m| m.scoped == Some(true)),
+                |c| c.source_scoped,
+            )
+    }
+
     pub(super) fn lookup(&self, key: &ModelKey) -> Option<usize> {
         self.0.borrow().as_ref()?.model_index.get(key).copied()
     }
 }
 
 pub(super) struct CatalogList {
-    source: Vec<Source>,
+    source: pp_state::ModelCatalog,
+    source_scoped: bool,
     model_index: HashMap<ModelKey, usize>,
     starred: HashSet<String>,
     scope: PickerScope,
@@ -62,13 +65,7 @@ impl CatalogList {
             && self.quick == quick
             && &self.current == current
             && self.starred == s.app.favorite_models
-            && self.source.len() == s.app.models.len()
-            && self.source.iter().zip(&s.app.models).all(|(src, m)| {
-                src.key.id == m.id
-                    && src.key.provider == m.provider
-                    && src.name == m.name
-                    && src.scoped == (m.scoped == Some(true))
-            })
+            && self.source.same_snapshot(&s.app.models)
     }
 
     pub(super) fn position(&self, key: &ModelKey) -> Option<usize> {
@@ -165,11 +162,12 @@ pub(super) fn build_catalog(s: &DesktopState, scope: PickerScope, query: &str) -
     {
         return cached.clone();
     }
-    let mut source = Vec::with_capacity(s.app.models.len());
+    let source = s.app.models.clone();
     let mut model_index = HashMap::with_capacity(s.app.models.len());
     let mut favorites = Vec::new();
     let mut groups: Vec<(String, Vec<ModelKey>)> = Vec::new();
     let mut provider_indices = HashMap::new();
+    let mut source_scoped = false;
     let mut scoped_count = 0;
     let mut starred_count = 0;
     let mut all_has_matches = false;
@@ -180,11 +178,7 @@ pub(super) fn build_catalog(s: &DesktopState, scope: PickerScope, query: &str) -
             id: m.id.clone(),
         };
         let scoped = m.scoped == Some(true);
-        source.push(Source {
-            key: key.clone(),
-            name: m.name.clone(),
-            scoped,
-        });
+        source_scoped |= scoped;
         let std::collections::hash_map::Entry::Vacant(entry) = model_index.entry(key.clone())
         else {
             continue;
@@ -233,6 +227,7 @@ pub(super) fn build_catalog(s: &DesktopState, scope: PickerScope, query: &str) -
     }
     let list = Rc::new(CatalogList {
         source,
+        source_scoped,
         all_count: model_index.len(),
         model_index,
         starred: s.app.favorite_models.clone(),
