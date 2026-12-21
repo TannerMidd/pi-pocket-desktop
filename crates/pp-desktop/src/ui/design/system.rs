@@ -5,7 +5,7 @@ use pp_protocol::types::{
 };
 use pp_state::format_bytes;
 use rune::{Align, Color, Cursor, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Kit, headless};
+use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
@@ -18,6 +18,26 @@ use crate::worker::BackendCommand;
 use super::parse_hex_color;
 use super::system_edit;
 use super::widgets::{pill_badge, small_action_btn, token_color_hex, token_display_value};
+
+fn token_matches(tok: &DesignResolvedToken, words: &[&str]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let mut fields = vec![
+        tok.name.as_str(),
+        tok.css_var.as_str(),
+        tok.description.as_deref().unwrap_or_default(),
+    ];
+    for mode in tok.modes.values() {
+        fields.push(&mode.css);
+        fields.extend(mode.alias.as_deref());
+        fields.extend(mode.hex.as_deref());
+        fields.extend(mode.literal.as_deref());
+        fields.extend(mode.value.as_str());
+    }
+    let text = fields.join(" ").to_lowercase();
+    words.iter().all(|word| text.contains(word))
+}
 
 pub(super) fn render_system_tab(
     s: &DesktopState,
@@ -418,9 +438,48 @@ fn render_populated_design_system(
         inner = inner.child(system_edit::modes_panel(s, conv_id, sys, k, t));
     }
 
+    let empty = rune::TextEdit::default();
+    let search = s.design.system_search.get(&conv_id).unwrap_or(&empty);
+    let query = search.text.trim().to_lowercase();
+    let words: Vec<_> = query.split_whitespace().collect();
+    if !sys.tokens.is_empty() || !sys.components.is_empty() || !query.is_empty() {
+        let field = TextInput::new(search)
+            .label("Find tokens and components")
+            .placeholder("Find tokens and components…")
+            .width(None)
+            .on_edit(move |st: &mut DesktopState| {
+                st.design.system_search.entry(conv_id).or_default()
+            })
+            .build(k)
+            .key("design-sys-search");
+        let mut bar = row()
+            .key("design-sys-search-bar")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .child(el().grow(1.0).min_w(0.0).child(field));
+        if !query.is_empty() {
+            bar = bar.child(small_action_btn(
+                "design-sys-search-clear",
+                &icons::CLOSE,
+                "Clear",
+                false,
+                k,
+                t,
+                move |st| {
+                    st.design.system_search.remove(&conv_id);
+                },
+            ));
+        }
+        inner = inner.child(bar);
+    }
     let mut swatches = Vec::new();
     let mut scales = Vec::new();
     for (i, tok) in sys.tokens.iter().enumerate() {
+        if !token_matches(tok, &words) {
+            continue;
+        }
         if tok.token_type.eq_ignore_ascii_case("color")
             || token_color_hex(tok, active_mode).is_some()
         {
@@ -437,6 +496,26 @@ fn render_populated_design_system(
         k,
         t,
     };
+    let components: Vec<_> = sys
+        .components
+        .iter()
+        .filter(|comp| {
+            query.is_empty()
+                || format!("{} {} {}", comp.name, comp.description, comp.slug)
+                    .to_lowercase()
+                    .contains(&query)
+        })
+        .collect();
+    if !query.is_empty() && swatches.is_empty() && scales.is_empty() && components.is_empty() {
+        inner = inner.child(
+            text("No matching tokens or components.")
+                .key("design-sys-no-results")
+                .font(k.ty.small)
+                .color(t.muted)
+                .w_full()
+                .flow(),
+        );
+    }
     if !swatches.is_empty() {
         inner = inner.child(view.section(TokenKind::Swatch, swatches));
     }
@@ -445,13 +524,13 @@ fn render_populated_design_system(
     }
 
     // 3. Components & Rules
-    if !sys.components.is_empty() {
+    if !components.is_empty() {
         let mut comp_col = col()
             .key("design-sys-components")
             .w_full()
             .min_w(0.0)
             .gap(6.0);
-        for comp in &sys.components {
+        for comp in &components {
             let mut states_row = row().w_full().min_w(0.0).gap(4.0).flex_wrap();
             for st_name in &comp.states {
                 states_row = states_row.child(pill_badge(st_name, t.muted, t.well, t.hair, k, t));
@@ -508,11 +587,12 @@ fn render_populated_design_system(
         }
         inner = inner.child(
             col()
+                .key("design-sys-component-section")
                 .w_full()
                 .min_w(0.0)
                 .gap(6.0)
                 .child(
-                    text(format!("Components ({})", sys.components.len()))
+                    text(format!("Components ({})", components.len()))
                         .font(k.ty.small_medium)
                         .color(t.muted),
                 )
@@ -701,6 +781,7 @@ impl TokenView<'_> {
                 .virtual_row_set_pos(move |i| Some((i + 1, Some(count))));
         }
         col()
+            .key(kind.key("section-header"))
             .w_full()
             .min_w(0.0)
             .gap(6.0)
@@ -1146,6 +1227,60 @@ mod t139_dump {
             "design-system-scroll",
             "viewer notes",
         );
+    }
+
+    #[test]
+    fn system_search_filters_offscreen_tokens_across_modes_and_component_descriptions() {
+        let mut rt = token_runtime("viewer", 300);
+        rt.update(|s, _| {
+            let id = s.app.active_session.unwrap();
+            let sys = s
+                .design
+                .system_by_room
+                .get_mut(&id)
+                .unwrap()
+                .system
+                .as_mut()
+                .unwrap();
+            sys.components
+                .push(pp_protocol::types::DesignComponentSpec {
+                    slug: "action".into(),
+                    name: "Action".into(),
+                    description: "Primary control".into(),
+                    ..Default::default()
+                });
+            let last = sys.tokens.last_mut().unwrap();
+            last.modes.entry("light".into()).or_default().alias = Some("space.large".into());
+        });
+        rt.frame(0.15);
+        let search = |rt: &mut Runtime<DesktopState>, query: &str| {
+            rt.click("design-sys-search");
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(query.into()),
+                mods: rune::Mods::NONE,
+            });
+            rt.frame(0.2);
+        };
+        search(&mut rt, "LARGE space.299");
+        assert!(mounted(&rt, "design-scale-space.299"));
+        assert!(!mounted(&rt, "design-swatch-color.0"));
+        assert!(!mounted(&rt, "design-comp-action"));
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "design-system-scroll",
+            "token search",
+        );
+        rt.click("design-sys-search-clear");
+        rt.frame(0.3);
+        search(&mut rt, "Primary control");
+        assert!(mounted(&rt, "design-comp-action"));
+        assert!(!mounted(&rt, "design-scale-space.299"));
+        search(&mut rt, "xyz");
+        assert!(mounted(&rt, "design-sys-no-results"));
+        rt.click("design-sys-search-clear");
+        rt.frame(0.4);
+        assert!(mounted(&rt, "design-swatch-color.0"));
+        assert!(rt.state.design.system_drafts.is_empty());
     }
 
     #[test]

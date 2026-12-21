@@ -445,6 +445,7 @@ pub struct DesignStudioState {
     pub system_loading: bool,
     pub system_error: Option<String>,
     pub system_selected_mode: Option<String>,
+    pub system_search: HashMap<ConversationId, TextEdit>,
     /// Unsaved design system edits and the save status, by conversation (P-226).
     pub system_drafts: HashMap<ConversationId, DesignSystemDraft>,
     /// The value fields of the editor, by `(conversation, mode, token)` (P-226).
@@ -504,6 +505,7 @@ impl Default for DesignStudioState {
             system_loading: false,
             system_error: None,
             system_selected_mode: None,
+            system_search: HashMap::new(),
             system_drafts: HashMap::new(),
             system_value_edits: HashMap::new(),
             system_guidelines_edits: HashMap::new(),
