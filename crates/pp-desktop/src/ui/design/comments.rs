@@ -70,6 +70,7 @@ pub(super) fn render_comments_tab(
 
     // Top bar with "All done" (batch resolve, P-223) and "Send open comments to Pi"
     let mut top_bar = row()
+        .key("design-comments-summary")
         .w_full()
         .min_w(0.0)
         .gap(8.0)
@@ -312,6 +313,7 @@ pub(super) fn render_comments_tab(
     if open.is_empty() && resolved.is_empty() {
         inner = inner.child(
             col()
+                .key("design-comments-empty-list")
                 .w_full()
                 .min_w(0.0)
                 .px(16.0)
@@ -345,6 +347,7 @@ pub(super) fn render_comments_tab(
         if !resolved.is_empty() {
             inner = inner.child(
                 text(format!("Resolved ({})", resolved.len()))
+                    .key("design-comments-resolved-count")
                     .font(k.ty.small_medium)
                     .color(t.faint),
             );
