@@ -1807,7 +1807,13 @@ fn capture_raw_paint(
 fn synthetic_instance(kind: Kind) -> Instance {
     Instance {
         rect: [16.0, 24.0, 120.0, 40.0],
-        radii: [6.0, 6.0, 6.0, 6.0],
+        // A positive glyph `radii[3]` selects Rune's outline path; keep synthetic glyphs at
+        // zero radii so filtered-atlas `uv.zw` checks exercise the intended atlas sampling path.
+        radii: if kind == Kind::Glyph {
+            [0.0; 4]
+        } else {
+            [6.0, 6.0, 6.0, 6.0]
+        },
         fill: [0.2, 0.4, 0.8, 1.0],
         border: [0.1, 0.2, 0.3, 1.0],
         params: [1.0, kind.as_f32(), 0.5, 1.0],
@@ -1911,6 +1917,7 @@ fn paint_digest_ignores_nonvisual_rasterizer_and_atlas_metadata() {
     // invariance while keeping its visible mask dimensions `uv.zw` intact.
     let mut with_filtered_glyph = gallery.clone();
     let mut filtered_glyph = synthetic_instance(Kind::Glyph);
+    filtered_glyph.radii = [0.0; 4];
     filtered_glyph.uv = [12.0, 24.0, 18.0, 18.0];
     filtered_glyph.params = [0.0, Kind::Glyph.as_f32(), 0.0, 1.0];
     with_filtered_glyph.instances.push(filtered_glyph);
@@ -2295,6 +2302,7 @@ fn paint_digest_detects_visible_visual_regressions() {
     });
     let mut with_filtered_glyph = gallery.clone();
     let mut filtered_glyph = synthetic_instance(Kind::Glyph);
+    filtered_glyph.radii = [0.0; 4];
     filtered_glyph.params = [0.0, Kind::Glyph.as_f32(), 0.0, 1.0];
     filtered_glyph.uv = [12.0, 24.0, 18.0, 18.0];
     with_filtered_glyph.instances.push(filtered_glyph);
