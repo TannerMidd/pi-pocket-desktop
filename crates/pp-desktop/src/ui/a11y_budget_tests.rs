@@ -449,6 +449,7 @@ fn web_chrome_metrics_and_overflow_across_looks_and_densities() {
 fn density_reflow_baseline() {
     use pp_state::Density;
     use std::time::Instant;
+    let mut worst = (View::Session, 0);
     for view in [
         View::Session,
         View::InspectorFiles,
@@ -515,6 +516,16 @@ fn density_reflow_baseline() {
         eprintln!(
             "{view:?}: density reflow us: p50={} p95={} p99={} max={}",
             samples[59], samples[113], samples[118], samples[119]
+        );
+        if samples[118] > worst.1 {
+            worst = (view, samples[118]);
+        }
+    }
+    if std::env::var("PP_DESKTOP_PERF_GATE").as_deref() == Ok("1") {
+        let (view, p99) = worst;
+        assert!(
+            p99 < 12_000,
+            "{view:?} density p99: {p99} us, expected < 12000"
         );
     }
 }

@@ -324,5 +324,12 @@ fn perf_baseline() {
         );
         assert_eq!(rt.state.transcript_inputs.columns.get(), columns);
         assert_eq!(rt.state.transcript_inputs.rows.get(), rows);
+        if std::env::var("PP_DESKTOP_PERF_GATE").as_deref() == Ok("1") {
+            let p99 = percentile(99);
+            assert!(
+                p99 < 12_000,
+                "{history} turns, picker {picker:?}: stream p99 {p99} us, expected < 12000"
+            );
+        }
     }
 }

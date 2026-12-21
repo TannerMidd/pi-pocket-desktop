@@ -1,6 +1,6 @@
 # Desktop performance checks
 
-These are local headless CPU timings at the commits shown below. They include the state update and Rune frame, not GPU completion, display latency or input-to-photon time. They are not a frame-rate guarantee. Run on an idle machine and compare the same build profile.
+These are local elapsed timings (`Instant`) of headless CPU work at the commits shown below. A scheduling delay counts toward the elapsed time. They include the state update and Rune frame, not GPU completion, display latency or input-to-photon time. They are not a frame-rate guarantee. Run on an idle machine and compare the same build profile.
 
 ```sh
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
@@ -8,19 +8,23 @@ cargo test --locked -p pp-desktop --bin pi-pocket-desktop -- \
   density_reflow_baseline perf_baseline --ignored --nocapture --test-threads=1
 ```
 
+Set `PP_DESKTOP_PERF_GATE=1` for a gate run on an idle machine. The ignored benchmarks then fail at or above 12 ms p99 in any view or stream. The streaming benchmark always rejects a committed transcript column or row rebuild.
+
 ## Density changes
 
 At 1280 × 800, rotate Comfortable → Compact → Tight every frame at a simulated 60 Hz. Discard 12 warm-up frames and measure 120. All times below are milliseconds, using the unoptimized test profile with optimized external dependencies.
 
-| View | Original p95 / p99 | `c386e76` p95 / p99 | `c61d3f1` p95 / p99 | `0343e84` p95 / p99 |
-|---|---:|---:|---:|---:|
-| Session | 9.061 / 9.813 | 10.156 / 10.664 | 6.192 / 6.756 | 5.500 / 5.610 |
-| Files inspector | 11.179 / 12.129 | 12.568 / 14.090 | 7.661 / 8.767 | 6.815 / 7.305 |
-| Appearance | 20.862 / 22.074 | 23.187 / 24.100 | 13.088 / 13.983 | 10.544 / 11.379 |
-| Extensions | 9.739 / 10.122 | 11.000 / 11.329 | 7.101 / 7.795 | 5.389 / 6.011 |
-| Running board | 5.158 / 5.809 | 5.113 / 5.730 | 3.863 / 4.121 | 2.706 / 2.967 |
+| View | Original p95 / p99 | `c386e76` p95 / p99 | `c61d3f1` p95 / p99 | `0343e84` p95 / p99 | `12e6231` p95 / p99 |
+|---|---:|---:|---:|---:|---:|
+| Session | 9.061 / 9.813 | 10.156 / 10.664 | 6.192 / 6.756 | 5.500 / 5.610 | 4.569 / 4.641 |
+| Files inspector | 11.179 / 12.129 | 12.568 / 14.090 | 7.661 / 8.767 | 6.815 / 7.305 | 5.709 / 6.026 |
+| Appearance | 20.862 / 22.074 | 23.187 / 24.100 | 13.088 / 13.983 | 10.544 / 11.379 | 9.610 / 9.707 |
+| Extensions | 9.739 / 10.122 | 11.000 / 11.329 | 7.101 / 7.795 | 5.389 / 6.011 | 5.476 / 5.779 |
+| Running board | 5.158 / 5.809 | 5.113 / 5.730 | 3.863 / 4.121 | 2.706 / 2.967 | 2.788 / 2.907 |
 
 At `0343e84`, all 5 views beat the original baseline and measured below 12 ms p99 in this run. Reading the stable column removed a second layout pass. Each miniature desktop and palette strip now uses a single canvas. The strips removed 156 nodes, leaving 1,573 in Appearance, including the underlying conversation. The Settings rail now reuses its fixed layout when its visible inputs and search editor are unchanged. Palette and layout controls stay mounted for focus, accessibility and scroll-to-key.
+
+At `e6b4977`, a later run measured 13.066 ms p99 in Appearance despite a p95 of 11.219 ms. At `12e6231`, a single flex row now holds the reorder and visibility controls. Only items with notes and palettes with a light badge need a second container for text. This removed another 102 nodes, down to 1,471. All 5 views measured below 12 ms p99.
 
 For phase diagnostics, add `--features perf` before `--` in the command above. The optional build prints thread CPU percentiles by Rune phase. Nested phases overlap. Do not add them together or compare that instrumented build directly to the table.
 
@@ -35,6 +39,17 @@ Each case sends a worker event and runs one frame with a fixed 1/60 s time step.
 | 1,000 | Quick, 200 models | 6.513 | 7.679 | 8.026 | 8.493 |
 | 1,000 | Compare, 200 models | 7.990 | 8.935 | 9.309 | 9.348 |
 
+## Streaming at `12e6231`
+
+The 4 cases below also had zero committed column and row rebuilds over 300 measured frames each.
+
+| Turns | Picker | p50 ms | p95 ms | p99 ms | Max ms |
+|---:|---|---:|---:|---:|---:|
+| 10 | Closed | 3.784 | 4.852 | 5.066 | 5.270 |
+| 1,000 | Closed | 4.764 | 5.252 | 5.351 | 5.562 |
+| 1,000 | Quick, 200 models | 5.608 | 6.222 | 6.400 | 6.520 |
+| 1,000 | Compare, 200 models | 6.848 | 7.643 | 8.102 | 8.700 |
+
 ## Separate optimized measurement at `c61d3f1`
 
 With only the desktop package at opt-level 1 (insert `--config 'profile.dev.package.pp-desktop.opt-level=1'` between `cargo` and `test`), Appearance measured 10.559 ms p95 and 10.958 ms p99. The other four views were at or below 5.900 ms p99. Compare was the slowest streaming case at 7.294 ms p99. This passes the 12 ms CPU target in this build only. It does not replace the same-profile comparison above.
@@ -43,7 +58,7 @@ With only the desktop package at opt-level 1 (insert `--config 'profile.dev.pack
 
 ```sh
 cargo test --locked -p pp-desktop --bin pi-pocket-desktop -- \
-  density_reflow_tracks web_chrome_metrics picker_stream_tests t82_x97 t82_x184 --test-threads=1
+  density_reflow_tracks web_chrome_metrics wp40_a11y_whole_view picker_stream_tests t82_x97 t82_x184 --test-threads=1
 ```
 
-The 126-case chrome matrix checks the Files, Design and PiP inspectors, Artifacts, launcher, Extensions and Appearance at 2 viewport sizes, 3 looks and 3 densities. It checks panel bounds, target size and horizontal overflow. A separate test checks column measures and reading leading. It does not compare screenshots or exercise every dialog. The streaming tests also check focus, selection, IME composition and scroll position. X-97 remains a CPU table paint-keep mismatch in the pinned Rune build. The canary and strict allowlist still detect the known signature and reject unknown lines.
+The 126-case chrome matrix checks the Files, Design and PiP inspectors, Artifacts, launcher, Extensions and Appearance at 2 viewport sizes, 3 looks and 3 densities. It checks panel bounds, target size, reorder geometry, horizontal overflow and all 7 tracked accessibility rules. The whole-view guard checks these rules without a prefix filter, including controls on another package’s surface. A separate test checks column measures and reading leading. It does not compare screenshots or exercise every dialog. See the [native style inventory](native-design.md) for remaining compatibility cases. The streaming tests also check focus, selection, IME composition and scroll position. X-97 remains a CPU table paint-keep mismatch in the pinned Rune build. The canary and strict allowlist still detect the known signature and reject unknown lines.
