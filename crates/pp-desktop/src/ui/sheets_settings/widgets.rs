@@ -195,42 +195,18 @@ pub(crate) fn section_card(
         .child(body)
 }
 
-pub(crate) fn metric_tile(
-    label: &str,
-    value: &str,
-    value_color: Color,
+pub(crate) fn progress_bar(
+    label: impl Into<String>,
+    frac: f32,
+    height: f32,
+    tone: pp_design::ProgressTone,
     k: &Kit,
-    t: &PocketTokens,
 ) -> El {
     let design = k.ext::<pp_design::DesignTokens>();
-    pp_design::Card::new()
-        .padding(16.0, 16.0)
-        .gap(6.0)
-        .build(
-            pp_design::Ds::new(k, &design),
-            text(label).font(k.ty.small).color(t.muted).truncate(),
-        )
-        .grow(1.0)
-        .child(
-            text(value)
-                .font(k.ty.body_medium)
-                .color(value_color)
-                .truncate(),
-        )
-}
-
-pub(crate) fn progress_bar(frac: f32, height: f32, color: Color, t: &PocketTokens) -> El {
-    el().w_full()
-        .h(height)
-        .radius(t.r_pill)
-        .fill(t.well)
-        .clip_rounded(t.r_pill)
-        .child(
-            el().w_frac(frac.clamp(0.0, 1.0))
-                .h_full()
-                .frame_motion(motion::meter())
-                .fill(color),
-        )
+    pp_design::ProgressBar::determinate(label, frac)
+        .tone(tone)
+        .height(height)
+        .build(pp_design::Ds::new(k, &design))
 }
 
 pub(crate) fn segmented_container(t: &PocketTokens) -> El {

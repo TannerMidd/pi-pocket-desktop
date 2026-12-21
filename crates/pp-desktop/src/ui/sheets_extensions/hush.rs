@@ -710,13 +710,17 @@ fn render_progress_box(
         box_el = box_el
             .child(head)
             .child(
-                progress_bar(p.percent as f32 / 100.0, 12.0, t.brand, t)
-                    .key(format!("{key_prefix}-progress-bar"))
-                    .role("progressbar")
-                    .label(format!(
+                progress_bar(
+                    format!(
                         "{model_name} setup: {}%, {} of {} MB",
                         p.percent, p.done_mb, p.total_mb
-                    )),
+                    ),
+                    p.percent as f32 / 100.0,
+                    12.0,
+                    pp_design::ProgressTone::Accent,
+                    k,
+                )
+                .key(format!("{key_prefix}-progress-bar")),
             )
             .child(text(line).font(k.ty.ui_compact).color(t.text).flow());
     } else {

@@ -1701,13 +1701,13 @@ fn render_headroom(
             ),
         );
     };
-    let (accent, words_color) = match view.state {
-        ProviderUsageState::Limited => (t.err, t.err),
-        ProviderUsageState::Low => (t.warn, t.warn),
-        ProviderUsageState::Ok => (t.brand, t.text),
+    let (tone, words_color) = match view.state {
+        ProviderUsageState::Limited => (pp_design::ProgressTone::Err, t.err),
+        ProviderUsageState::Low => (pp_design::ProgressTone::Warn, t.warn),
+        ProviderUsageState::Ok => (pp_design::ProgressTone::Accent, t.text),
         ProviderUsageState::Reset
         | ProviderUsageState::NoData
-        | ProviderUsageState::NotReported => (t.muted, t.muted),
+        | ProviderUsageState::NotReported => (pp_design::ProgressTone::Accent, t.muted),
     };
     let mut block = col()
         .key("model-picker-usage-row")
@@ -1715,15 +1715,9 @@ fn render_headroom(
         .min_w(0.0)
         .gap(6.0);
     if let Some(frac) = view.used_frac {
-        let bar = if compact {
-            el().key("model-picker-usage-meter")
-                .w(56.0)
-                .child(progress_bar(frac, 5.0, accent, t))
-        } else {
-            el().key("model-picker-usage-meter")
-                .w_full()
-                .child(progress_bar(frac, 5.0, accent, t))
-        };
+        let bar = progress_bar(format!("{} usage", view.provider_name), frac, 5.0, tone, k)
+            .key("model-picker-usage-meter");
+        let bar = if compact { bar.w(56.0) } else { bar };
         block = block.child(bar);
     }
     let mut line = row().w_full().min_w(0.0).gap(6.0).items_center().child(

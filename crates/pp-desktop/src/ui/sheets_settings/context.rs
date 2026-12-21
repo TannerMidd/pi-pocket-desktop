@@ -8,8 +8,8 @@ use crate::ui::{icons, motion};
 
 use super::auto_compact::render_active_model_auto_compact_box;
 use super::widgets::{
-    badge_pill, close_modal, format_tokens, metric_tile, modal_header, modal_shell,
-    primary_icon_btn, progress_bar, secondary_btn, secondary_icon_btn, sheet_button,
+    badge_pill, close_modal, format_tokens, modal_header, modal_shell, primary_icon_btn,
+    progress_bar, secondary_btn, secondary_icon_btn, sheet_button,
 };
 
 // ---------------------------------------------------------------------------
@@ -43,12 +43,14 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
         let window = room.agent.context_window.unwrap_or(0);
         let pct = room.context_percent().unwrap_or(0.0);
         let frac = (pct / 100.0).clamp(0.0, 1.0);
-        let bar_color = if pct >= 85.0 {
-            t.err
+        let design = k.ext::<pp_design::DesignTokens>();
+        let ds = pp_design::Ds::new(k, &design);
+        let tone = if pct >= 85.0 {
+            pp_design::ProgressTone::Err
         } else if pct >= 65.0 {
-            t.warn
+            pp_design::ProgressTone::Warn
         } else {
-            t.ok
+            pp_design::ProgressTone::Ok
         };
 
         let token_summary = if window > 0 {
@@ -68,6 +70,7 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
         }
         summary_right = summary_right.child(text(token_summary).font(k.ty.mono).color(t.text));
 
+        let bar = progress_bar("Context window used", frac, 10.0, tone, k);
         let usage_box = col()
             .w_full()
             .min_w(0.0)
@@ -85,7 +88,11 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
                     .child(text("Context Window").font(k.ty.ui_medium).color(t.text))
                     .child(summary_right),
             )
-            .child(progress_bar(frac, 10.0, bar_color, &t));
+            .child(if room.context_percent().is_some() {
+                bar
+            } else {
+                bar.a11y_hidden()
+            });
 
         let cache_str = room
             .stats
@@ -111,10 +118,24 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
 
         let metrics = row()
             .w_full()
-            .gap(12.0)
-            .child(metric_tile("Cache Hit Rate", &cache_str, t.ok, k, &t))
-            .child(metric_tile("Spend", &spend_str, t.text, k, &t))
-            .child(metric_tile("Throughput", &speed_str, t.link, k, &t));
+            .gap(design.space.sx(12.0))
+            .child(
+                pp_design::MetricTile::new("Cache Hit Rate", cache_str)
+                    .tone(pp_design::MetricTone::Ok)
+                    .build(ds)
+                    .grow(1.0),
+            )
+            .child(
+                pp_design::MetricTile::new("Spend", spend_str)
+                    .build(ds)
+                    .grow(1.0),
+            )
+            .child(
+                pp_design::MetricTile::new("Throughput", speed_str)
+                    .tone(pp_design::MetricTone::Accent)
+                    .build(ds)
+                    .grow(1.0),
+            );
 
         let active_model_key = room
             .agent

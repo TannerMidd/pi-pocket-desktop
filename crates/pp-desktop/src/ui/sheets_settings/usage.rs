@@ -412,18 +412,24 @@ fn spend_amount(spent: f64, color: rune::Color, k: &Kit) -> El {
         .color(color)
 }
 
-fn spend_usage_bar(spent: f64, budget: Option<f64>, group_max: f64, t: &PocketTokens) -> El {
+fn spend_usage_bar(spent: f64, budget: Option<f64>, group_max: f64, k: &Kit) -> El {
     let denom = budget
         .filter(|b| *b > 0.0)
         .unwrap_or_else(|| group_max.max(1.0));
     let frac = (spent / denom).clamp(0.0, 1.0) as f32;
-    let color = match budget {
-        Some(b) if b > 0.0 && spent >= b => t.err,
-        Some(b) if b > 0.0 && spent >= b * 0.8 => t.warn,
-        Some(_) => t.ok,
-        None => t.brand,
+    let tone = match budget {
+        Some(b) if b > 0.0 && spent >= b => pp_design::ProgressTone::Err,
+        Some(b) if b > 0.0 && spent >= b * 0.8 => pp_design::ProgressTone::Warn,
+        Some(_) => pp_design::ProgressTone::Ok,
+        None => pp_design::ProgressTone::Accent,
     };
-    progress_bar(frac, 8.0, color, t)
+    // Without a budget the bar only compares amounts in this group, not a quota.
+    let bar = progress_bar("Budget used", frac, 8.0, tone, k);
+    if budget.is_some_and(|value| value > 0.0) {
+        bar
+    } else {
+        bar.a11y_hidden()
+    }
 }
 
 fn edit_limit_btn(
@@ -1195,7 +1201,7 @@ fn render_person_spend_row(
         .fill(t.well)
         .border(1.0, t.hair)
         .child(top_row)
-        .child(spend_usage_bar(person.spent, person.budget, people_max, t).key("bar"));
+        .child(spend_usage_bar(person.spent, person.budget, people_max, k).key("bar"));
 
     if is_editing {
         card = card.child(render_spend_limit_editor(
@@ -1348,7 +1354,7 @@ fn render_team_spend_card(
         .fill(t.well)
         .border(1.0, t.hair)
         .child(header_row)
-        .child(spend_usage_bar(team.spent, team_budget, session_max, t).key("bar"));
+        .child(spend_usage_bar(team.spent, team_budget, session_max, k).key("bar"));
 
     if is_editing {
         card = card.child(render_spend_limit_editor(
@@ -1476,7 +1482,7 @@ fn render_session_spend_row(
         .fill(if is_team_lead { t.card } else { t.well })
         .border(1.0, t.hair)
         .child(top_row)
-        .child(spend_usage_bar(spent, budget, session_max, t).key("bar"));
+        .child(spend_usage_bar(spent, budget, session_max, k).key("bar"));
 
     if is_editing {
         card = card.child(render_spend_limit_editor(
@@ -1688,11 +1694,11 @@ fn render_usage_window_row(
     let state = window_state(win, now_ms);
     let stale = state == WindowState::Reset;
 
-    let (state_color, bar_color) = match state {
-        WindowState::Limited => (t.err, t.err),
-        WindowState::Low => (t.warn, t.warn),
-        WindowState::Reset => (t.muted, t.muted),
-        WindowState::Ok => (t.text, t.brand),
+    let (state_color, tone) = match state {
+        WindowState::Limited => (t.err, pp_design::ProgressTone::Err),
+        WindowState::Low => (t.warn, pp_design::ProgressTone::Warn),
+        WindowState::Reset => (t.muted, pp_design::ProgressTone::Accent),
+        WindowState::Ok => (t.text, pp_design::ProgressTone::Accent),
     };
 
     let pct = window_percent_used(win);
@@ -1765,17 +1771,14 @@ fn render_usage_window_row(
                 .child(value),
         );
 
-    if let Some(used_share) = window_used_share(win) {
-        let frac = if stale { 0.0 } else { used_share };
-        item = item.child(
-            progress_bar(frac, 10.0, bar_color, t)
-                .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id)),
-        );
-    } else if stale {
-        item = item.child(
-            progress_bar(0.0, 10.0, bar_color, t)
-                .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id)),
-        );
+    if let Some(frac) = if stale {
+        Some(0.0)
+    } else {
+        window_used_share(win)
+    } {
+        let bar = progress_bar(format!("{prov_id} {title} used"), frac, 10.0, tone, k)
+            .key(format!("usage-win-bar-{prov_id}-{idx}-{}", win.id));
+        item = item.child(if stale { bar.a11y_hidden() } else { bar });
     }
 
     let detail = win.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
@@ -3365,6 +3368,13 @@ mod b212e_tests {
             let footer = find_el(&rt, "usage-spend-footer").rect;
             let done = find_el(&rt, "usage-spend-done");
             let win_bar = find_el(&rt, "usage-win-bar-anthropic-0-5h");
+            assert_eq!(win_bar.role, "progressbar");
+            assert!(
+                win_bar
+                    .label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("anthropic "))
+            );
             let edit_btn = find_el(&rt, "spend-person-edit-u-other");
 
             if viewport.0 >= 1440.0 {

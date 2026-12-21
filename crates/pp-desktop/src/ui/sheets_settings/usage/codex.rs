@@ -113,10 +113,10 @@ fn reset_label(iso: &str) -> Option<String> {
 }
 
 fn limit_row(limit: &CodexLimit, index: usize, k: &Kit, t: &PocketTokens) -> El {
-    let color = match limit.level.as_str() {
-        "critical" => t.err,
-        "warning" => t.warn,
-        _ => t.brand,
+    let tone = match limit.level.as_str() {
+        "critical" => pp_design::ProgressTone::Err,
+        "warning" => pp_design::ProgressTone::Warn,
+        _ => pp_design::ProgressTone::Accent,
     };
     let mut item = col()
         .key(format!("usage-codex-limit-{index}"))
@@ -143,7 +143,7 @@ fn limit_row(limit: &CodexLimit, index: usize, k: &Kit, t: &PocketTokens) -> El 
                 ),
         )
         .child(
-            progress_bar((limit.percent / 100.0) as f32, 10.0, color, t)
+            progress_bar(&limit.label, (limit.percent / 100.0) as f32, 10.0, tone, k)
                 .key(format!("usage-codex-bar-{index}")),
         );
     if let Some(reset) = limit.resets_at.as_deref().and_then(reset_label) {
