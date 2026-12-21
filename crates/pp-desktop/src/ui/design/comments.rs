@@ -496,6 +496,7 @@ fn render_comment_card(
             )
             .size(ControlSize::Sm)
             .icon(IconId::Edit)
+            .truncate_label(true)
             .build_tx(
                 Ds::new(k, &k.ext::<DesignTokens>()),
                 move |st: &mut DesktopState, tx| {

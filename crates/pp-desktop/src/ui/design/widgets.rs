@@ -72,14 +72,28 @@ pub(super) fn pill_badge(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let label = label.into();
+    let d = k.ext::<pp_design::DesignTokens>();
+    if let Some(tone) = crate::ui::controls::badge_tone(fg, &d) {
+        return pp_design::Badge::new(label)
+            .tone(tone)
+            .truncate_label(true)
+            .build(pp_design::Ds::new(k, &d))
+            .px(6.0)
+            .py(1.5)
+            .fill(bg)
+            .border(1.0, border);
+    }
     el().px(6.0)
         .py(1.5)
         .radius(t.r_pill)
         .fill(bg)
         .border(1.0, border)
         .fluid()
+        .max_w_full()
         .child(
-            text(label.into())
+            text(label.clone())
+                .help_when_truncated(label)
                 .font(k.text(crate::theme_kit::BADGE))
                 .color(fg)
                 .truncate()

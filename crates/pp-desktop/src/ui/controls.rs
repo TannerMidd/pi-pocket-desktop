@@ -1,6 +1,8 @@
 //! Desktop adapters for shared controls whose Rune builders need local callbacks.
 
-use pp_design::{Button, ButtonVariant, ControlSize, DesignTokens, Ds, IconId, Toggle};
+use pp_design::{
+    Badge, BadgeTone, Button, ButtonVariant, ControlSize, DesignTokens, Ds, IconId, Toggle,
+};
 use rune::{Color, El, Icon, TextStyle, row, text};
 use rune_kit::Kit;
 
@@ -128,11 +130,11 @@ impl<'a> Action<'a> {
         let py = design.space.sy(if small { 4.0 } else { 8.0 }).max(2.0);
         let gap = design.space.sx(if small { 4.0 } else { 6.0 }).max(3.0);
         let mut button = if let Some(key) = self.key.as_ref()
-            && !self.truncate
             && (self.icon.is_none() || id.is_some())
         {
             let mut b = Button::new(key, self.label)
                 .variant(self.variant)
+                .truncate_label(self.truncate)
                 .size(self.size)
                 .disabled(self.disabled);
             if let Some(icon) = id {
@@ -144,7 +146,7 @@ impl<'a> Action<'a> {
             }
             b.build(ds, press)
         } else {
-            // Keep explicit truncation and non-registry glyphs without nesting a button.
+            // Legacy callers can still add a key after construction or pass a custom glyph.
             let ink = if danger {
                 t.err
             } else if primary {
@@ -160,7 +162,10 @@ impl<'a> Action<'a> {
                 })
                 .color(ink);
             let label = if self.truncate {
-                label.fluid().truncate()
+                label
+                    .fluid()
+                    .truncate()
+                    .help_when_truncated(self.label.to_owned())
             } else {
                 label
             };
@@ -227,8 +232,24 @@ pub(super) fn choice(
     let d = k.ext::<DesignTokens>();
     let ds = Ds::new(k, &d);
     Toggle::new(key, label, active)
+        .truncate_label(true)
         .size(ControlSize::Sm)
         .build(ds, on_press)
+}
+
+/// Legacy callers supply a foreground and a surface. Only use a semantic badge
+/// if it preserves the requested ink; arbitrary palette and link colors stay custom.
+pub(super) fn badge_tone(fg: Color, d: &DesignTokens) -> Option<BadgeTone> {
+    [
+        (d.ink.muted, BadgeTone::Neutral),
+        (d.status.ok, BadgeTone::Ok),
+        (d.status.warn, BadgeTone::Warn),
+        (d.status.err, BadgeTone::Err),
+        (d.accent.spark, BadgeTone::Spark),
+        (d.accent.accent, BadgeTone::Accent),
+    ]
+    .into_iter()
+    .find_map(|(ink, tone)| (fg == ink).then_some(tone))
 }
 
 pub(super) fn badge(
@@ -239,21 +260,101 @@ pub(super) fn badge(
     k: &Kit,
 ) -> El {
     let d = k.ext::<DesignTokens>();
+    let label = label.into();
+    let px = d.space.sx(7.0).max(5.0);
+    if icon.is_none()
+        && let Some(tone) = badge_tone(fg, &d)
+    {
+        return Badge::new(label)
+            .tone(tone)
+            .truncate_label(true)
+            .build(Ds::new(k, &d))
+            .fill(bg)
+            .border(0.0, Color::TRANSPARENT)
+            .px(px);
+    }
     row()
-        .px(d.space.sx(7.0).max(5.0))
+        .px(px)
         .py(2.0)
         .gap(4.0)
         .items_center()
         .radius(d.radius.pill)
         .fill(bg)
         .fluid()
+        .max_w_full()
         .children(icon.map(|(glyph, size)| icons::svg(glyph, size, fg).a11y_hidden()))
         .child(
-            text(label.into())
-                .font(k.ty.small_medium)
+            text(label.clone())
+                .font(pp_design::TypeScale::chrome().badge)
                 .color(fg)
-                .truncate(),
+                .truncate()
+                .help_when_truncated(label),
         )
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_adapters_keep_full_names_and_one_target_per_narrow_action() {
+    use rune::{Env, Runtime, col};
+    const LONG: &str =
+        "Show the saved preview for the selected version of the design with a long title";
+    let mut rt = Runtime::new(
+        DesktopState::default(),
+        |s, _| {
+            let kit = crate::theme_kit::build_kit_cached_for_state(s);
+            let t = kit.ext::<PocketTokens>();
+            col()
+                .key("narrow")
+                .w(320.0)
+                .padding(12.0)
+                .items_start()
+                .gap(8.0)
+                .child(
+                    Action::secondary(LONG)
+                        .key("inspect")
+                        .icon(&icons::ARROW_UP_RIGHT, 12.5)
+                        .trailing()
+                        .small()
+                        .truncate_label()
+                        .build(&kit, &t, |s| s.app.switch_seq += 1),
+                )
+                .child(choice("choose", LONG, true, &kit, |s| {
+                    s.app.switch_seq += 1
+                }))
+                .child(badge(LONG, None, t.ok, t.ok_soft, &kit).key("status"))
+                .child(badge(LONG, Some((&icons::CHECK, 12.0)), t.link, t.card, &kit).key("custom"))
+        },
+        (320.0, 320.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.25);
+    crate::text_flow::check::assert_no_horizontal_overflow(&rt, "narrow", "desktop label adapters");
+    let elements = rt.elements();
+    assert_eq!(
+        elements
+            .iter()
+            .filter(|e| e.focusable && !e.exiting)
+            .count(),
+        2
+    );
+    for key in ["inspect", "choose", "status", "custom"] {
+        let root = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap();
+        let label = elements
+            .iter()
+            .find(|e| e.path.starts_with(&root.path) && e.text.as_deref() == Some(LONG))
+            .unwrap();
+        assert!(label.truncate && label.text_cut, "{key}");
+        if root.focusable {
+            assert_eq!(root.label.as_deref(), Some(LONG));
+            let before = rt.state.app.switch_seq;
+            rt.click(key);
+            rt.frame(0.25);
+            assert_eq!(rt.state.app.switch_seq, before + 1);
+        }
+    }
 }
 
 #[cfg(test)]
