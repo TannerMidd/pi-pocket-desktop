@@ -6,4 +6,10 @@
 # A line whose route stops being a gap fails the test: remove it.
 GET /api/x/design/c/*/render/snapshot  n/a: Design snapshots require the new render routes after 0.36.7.
 GET /api/x/design/c/*/render/hit-test  n/a: Design hit tests require the new render routes after 0.36.7.
+POST /api/x/design/c/*/render/sessions  n/a: Interactive Design sessions require the render session routes after 0.36.7.
+GET /api/x/design/c/*/render/sessions/*/frame  n/a: Interactive Design frame polling requires the render session routes after 0.36.7.
+GET /api/x/design/c/*/render/sessions/*/events  n/a: Interactive Design events require the render session routes after 0.36.7.
+POST /api/x/design/c/*/render/sessions/*/commands  n/a: Interactive Design commands require the render session routes after 0.36.7.
+POST /api/x/design/c/*/render/sessions/*/bridge  n/a: The interactive Design bridge requires the render session routes after 0.36.7.
+DELETE /api/x/design/c/*/render/sessions/*  n/a: Stopping interactive Design sessions requires the render session routes after 0.36.7.
 GET /api/x/subscription-usage/usage  n/a: Owner-only GET usage is registered by the optional pocket-subscription-usage gallery extension, not the pinned server.

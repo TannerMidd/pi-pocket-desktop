@@ -51,6 +51,7 @@ mod extensions;
 mod x_builtin;
 pub use x_builtin::{MAX_PCM_BODY_BYTES, PippenSpeechStream, UPDATE_APPLY_TIMEOUT};
 mod design;
+pub use design::DesignSessionStream;
 mod x_gondolin;
 mod x_relay;
 mod x_subscription_usage;

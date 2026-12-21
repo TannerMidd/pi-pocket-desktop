@@ -104,16 +104,53 @@ pub struct DesignSnapshot {
     pub revision: String,
     pub frame: DesignFrameInfo,
     pub scroll: DesignPoint,
+    // Visual commands omit the probe and diagnostics, but always return a frame.
+    #[serde(default)]
     pub geometry: Vec<DesignCommentTarget>,
+    #[serde(default)]
     pub text_blocks: Vec<DesignCommentTarget>,
     pub deck: Option<Value>,
     pub check: Option<DesignCheckReport>,
+    #[serde(default)]
     pub errors: Vec<String>,
+    #[serde(default)]
     pub failed_requests: Vec<String>,
     pub artifact: Option<Value>,
     pub component: Option<Value>,
+    #[serde(default)]
     pub geometry_truncated: bool,
+    #[serde(default)]
     pub text_blocks_truncated: bool,
+}
+
+/// Create and poll carry session metadata; commands carry a result instead.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignSessionFrame {
+    #[serde(default)]
+    pub session_id: String,
+    pub seq: u64,
+    #[serde(default)]
+    pub capabilities: String,
+    #[serde(flatten)]
+    pub snapshot: DesignSnapshot,
+    #[serde(default)]
+    pub result: Value,
+}
+
+/// The JSON envelope of one render-session SSE event, with the type-specific fields in `payload`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignSessionEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub session_id: String,
+    pub seq: u64,
+    pub revision: String,
+    pub render_key: String,
+    pub at: u64,
+    #[serde(flatten)]
+    pub payload: Value,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
