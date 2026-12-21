@@ -1,9 +1,58 @@
 use std::sync::Arc;
 
-use pp_protocol::{NoticeEvent, PocketClient, ServerEvent};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use pp_protocol::{DesignSnapshot, NoticeEvent, PocketClient, ServerEvent};
 use tracing::warn;
 
 use super::{BackendCommand, BackendEvent, user_facing_error};
+
+fn decode_snapshot(
+    mut snapshot: DesignSnapshot,
+) -> Result<(rune::Image, Box<DesignSnapshot>), String> {
+    const MAX_BYTES: usize = 12 * 1024 * 1024;
+    const MAX_SIDE: u32 = 16_384;
+    const MAX_PIXELS: u64 = 24 * 1024 * 1024;
+    let frame = &mut snapshot.frame;
+    if frame.mime != "image/png"
+        || frame.encoding != "base64"
+        || frame.bytes > MAX_BYTES
+        || frame.data.len() > MAX_BYTES / 3 * 4
+    {
+        return Err("Invalid or oversized Design PNG".into());
+    }
+    if [frame.width, frame.height, frame.css_width, frame.css_height]
+        .iter()
+        .any(|side| !(1..=MAX_SIDE).contains(side))
+        || u64::from(frame.width) * u64::from(frame.height) > MAX_PIXELS
+    {
+        return Err(
+            "Invalid or oversized Design dimensions. Try a smaller viewport or scale.".into(),
+        );
+    }
+    let bytes = STANDARD
+        .decode(std::mem::take(&mut frame.data))
+        .map_err(|_| "Invalid Design frame encoding")?;
+    if bytes.len() != frame.bytes
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        || bytes.get(16..20) != Some(frame.width.to_be_bytes().as_slice())
+        || bytes.get(20..24) != Some(frame.height.to_be_bytes().as_slice())
+    {
+        return Err("Design PNG does not match the frame metadata".into());
+    }
+    let limits = rune::ImageLimits::new()
+        .with_max_encoded_bytes(MAX_BYTES as u64)
+        .with_max_side(MAX_SIDE)
+        .with_max_pixels(MAX_PIXELS)
+        .with_max_alloc(MAX_PIXELS * 8)
+        .with_first_frame_only(true);
+    let cache = rune::ImageCache::new(Arc::new(|| {}));
+    let image = cache.load_with_limits(bytes, limits);
+    let dimensions = image.wait().map_err(|_| "Cannot decode Design PNG")?;
+    if dimensions != [frame.width, frame.height] {
+        return Err("Unexpected Design image dimensions".into());
+    }
+    Ok((image, Box::new(snapshot)))
+}
 
 /// Runs the `BackendCommand`s of the `design` area.
 #[allow(clippy::too_many_arguments)]
@@ -14,6 +63,37 @@ pub(super) async fn handle(
     cmd: BackendCommand,
 ) -> Result<(), pp_protocol::ProtocolError> {
     match cmd {
+        BackendCommand::RenderDesign {
+            conv_id,
+            serial,
+            request,
+            point,
+        } => {
+            if let Some(point) = point {
+                let result = client
+                    .get_design_hit_test(conv_id, &request, point)
+                    .await
+                    .map(Box::new)
+                    .map_err(|err| user_facing_error(&err));
+                emit(BackendEvent::DesignHitTested {
+                    conv_id,
+                    serial,
+                    result,
+                });
+            } else {
+                let result = match client.get_design_snapshot(conv_id, &request).await {
+                    Ok(snapshot) => tokio::task::spawn_blocking(move || decode_snapshot(snapshot))
+                        .await
+                        .unwrap_or_else(|_| Err("Design frame decoder stopped".into())),
+                    Err(err) => Err(user_facing_error(&err)),
+                };
+                emit(BackendEvent::DesignRendered {
+                    conv_id,
+                    serial,
+                    result,
+                });
+            }
+        }
         BackendCommand::LoadDesignArtifacts { conv_id } => {
             match client.get_design_artifacts(conv_id).await {
                 Ok(artifacts) => {
@@ -128,10 +208,17 @@ pub(super) async fn handle(
             version,
             text,
             selector,
+            picked,
         } => {
-            let _ = client
-                .add_design_comment(conv_id, &artifact_id, version, &text, selector.as_deref())
-                .await?;
+            if let Some(target) = picked {
+                client
+                    .add_design_comment_at(conv_id, &artifact_id, version, &text, &target)
+                    .await?;
+            } else {
+                client
+                    .add_design_comment(conv_id, &artifact_id, version, &text, selector.as_deref())
+                    .await?;
+            }
             if let Ok(detail) = client.get_design_detail(conv_id, &artifact_id).await {
                 emit(BackendEvent::DesignDetailLoaded {
                     conv_id,
@@ -500,6 +587,102 @@ mod t139_tests {
             let _ = sock.shutdown().await;
         });
         (format!("http://{addr}"), got)
+    }
+
+    const SNAPSHOT: &str = r#"{
+        "renderKey":"rnd:1","revision":"art:1","scroll":{"x":0,"y":0},
+        "geometry":[],"geometryTruncated":false,"textBlocks":[],"textBlocksTruncated":false,
+        "errors":[],"failedRequests":[],
+        "frame":{"mime":"image/png","encoding":"base64","bytes":68,
+        "width":1,"height":1,"cssWidth":1,"cssHeight":1,
+        "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="}
+    }"#;
+
+    async fn render(
+        status: &'static str,
+        body: &'static str,
+        point: Option<pp_protocol::DesignPoint>,
+    ) -> BackendEvent {
+        let (base_url, _) = answer_once(status, body).await;
+        let client = PocketClient::new(&base_url, "test-token").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> =
+            Arc::new(move |ev| tx.send(ev).unwrap());
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> =
+            Arc::new(|_| panic!("unexpected server event"));
+        let cmd = BackendCommand::RenderDesign {
+            conv_id: 12,
+            serial: 3,
+            point,
+            request: Box::new(pp_protocol::DesignRenderRequest {
+                id: Some("card".into()),
+                viewport: "mobile".into(),
+                scale: 1.0,
+                color_scheme: "light".into(),
+                ..Default::default()
+            }),
+        };
+        assert!(cmd.is_passive());
+        super::handle(client, &emit, &emit_srv, cmd).await.unwrap();
+        rx.try_recv().unwrap()
+    }
+
+    #[tokio::test]
+    async fn design_render_returns_ready_image_without_encoded_data() {
+        let BackendEvent::DesignRendered {
+            conv_id: 12,
+            serial: 3,
+            result,
+        } = render("200 OK", SNAPSHOT, None).await
+        else {
+            panic!("expected snapshot")
+        };
+        let (image, snapshot) = result.unwrap();
+        assert_eq!(image.size(), Some([1, 1]));
+        assert!(snapshot.frame.data.is_empty());
+    }
+
+    #[tokio::test]
+    async fn design_hit_reports_server_error_with_serial() {
+        let event = render(
+            "403 Forbidden",
+            r#"{"error":"Access denied"}"#,
+            Some(Default::default()),
+        )
+        .await;
+        assert!(
+            matches!(event,BackendEvent::DesignHitTested{conv_id:12,serial:3,result:Err(message)} if message=="Access denied")
+        );
+    }
+
+    #[test]
+    fn design_frame_rejects_invalid_or_excessive_data() {
+        let mut snapshot: pp_protocol::DesignSnapshot = serde_json::from_str(SNAPSHOT).unwrap();
+        snapshot.frame.width = 2;
+        assert!(
+            super::decode_snapshot(snapshot.clone())
+                .unwrap_err()
+                .contains("metadata")
+        );
+        snapshot.frame.width = 16_385;
+        assert!(
+            super::decode_snapshot(snapshot.clone())
+                .unwrap_err()
+                .contains("dimensions")
+        );
+        snapshot.frame.width = 1;
+        snapshot.frame.data = "??".into();
+        assert!(
+            super::decode_snapshot(snapshot.clone())
+                .unwrap_err()
+                .contains("encoding")
+        );
+        snapshot.frame.bytes = 12 * 1024 * 1024 + 1;
+        assert!(
+            super::decode_snapshot(snapshot)
+                .unwrap_err()
+                .contains("oversized")
+        );
     }
 
     async fn save(status: &'static str, body: &'static str) -> (Vec<BackendEvent>, Value) {

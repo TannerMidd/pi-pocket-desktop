@@ -672,6 +672,7 @@ pub enum BackendCommand {
         version: u32,
         text: String,
         selector: Option<String>,
+        picked: Option<Box<pp_protocol::types::DesignCommentTarget>>,
     },
     ToggleDesignComment {
         conv_id: ConversationId,
@@ -744,6 +745,12 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         artifact_id: String,
         version: u32,
+    },
+    RenderDesign {
+        conv_id: ConversationId,
+        serial: u64,
+        request: Box<pp_protocol::types::DesignRenderRequest>,
+        point: Option<pp_protocol::types::DesignPoint>,
     },
     // ── lane: agy ─────────────────────────────────────────────────────
     //    agy: add new items at the end of this lane.
@@ -1265,7 +1272,8 @@ impl BackendCommand {
             | Self::LoadDesignDetail { .. }
             | Self::LoadDesignSystem { .. }
             | Self::RunDesignCheck { .. }
-            | Self::LoadDesignSource { .. } => true,
+            | Self::LoadDesignSource { .. }
+            | Self::RenderDesign { .. } => true,
             Self::ExportDesign { .. }
             | Self::RestoreDesignVersion { .. }
             | Self::AddDesignComment { .. }
@@ -2044,6 +2052,16 @@ pub enum BackendEvent {
         artifact_id: String,
         version: u32,
         html: String,
+    },
+    DesignRendered {
+        conv_id: ConversationId,
+        serial: u64,
+        result: Result<(rune::Image, Box<pp_protocol::types::DesignSnapshot>), String>,
+    },
+    DesignHitTested {
+        conv_id: ConversationId,
+        serial: u64,
+        result: Result<Box<pp_protocol::types::DesignHit>, String>,
     },
     // ── lane: agy ─────────────────────────────────────────────────────
     //    agy: add new items at the end of this lane.

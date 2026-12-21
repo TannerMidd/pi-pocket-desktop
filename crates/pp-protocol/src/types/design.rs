@@ -54,10 +54,83 @@ pub struct DesignArtifactsResponse {
     pub artifacts: Vec<DesignArtifactSummary>,
 }
 
+#[derive(Clone, Debug, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignRenderRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slide: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tweaks: Option<Value>,
+    pub viewport: String,
+    pub scale: f32,
+    pub color_scheme: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    pub full_page: bool,
+    pub check: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct DesignPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignFrameInfo {
+    pub css_width: u32,
+    pub css_height: u32,
+    pub width: u32,
+    pub height: u32,
+    pub mime: String,
+    pub encoding: String,
+    pub bytes: usize,
+    pub data: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignSnapshot {
+    pub render_key: String,
+    pub revision: String,
+    pub frame: DesignFrameInfo,
+    pub scroll: DesignPoint,
+    pub geometry: Vec<DesignCommentTarget>,
+    pub text_blocks: Vec<DesignCommentTarget>,
+    pub deck: Option<Value>,
+    pub check: Option<DesignCheckReport>,
+    pub errors: Vec<String>,
+    pub failed_requests: Vec<String>,
+    pub artifact: Option<Value>,
+    pub component: Option<Value>,
+    pub geometry_truncated: bool,
+    pub text_blocks_truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignHit {
+    pub render_key: String,
+    pub revision: String,
+    pub point: DesignPoint,
+    pub scroll: DesignPoint,
+    pub target: Option<DesignCommentTarget>,
+    pub text_block: Option<DesignCommentTarget>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DesignCommentTarget {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<String>,
     #[serde(default)]
     pub selector: String,
@@ -305,6 +378,10 @@ pub struct DesignCheckFinding {
     pub message: String,
     #[serde(default)]
     pub fixable: bool,
+    #[serde(default)]
+    pub rect: Option<Value>,
+    #[serde(default)]
+    pub elements: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -1,6 +1,68 @@
 use super::*;
 
 impl PocketClient {
+    pub async fn get_design_snapshot(
+        &self,
+        conv_id: ConversationId,
+        request: &DesignRenderRequest,
+    ) -> Result<DesignSnapshot, ProtocolError> {
+        self.get_design_render(
+            &format!("/api/x/design/c/{conv_id}/render/snapshot"),
+            serde_json::to_string(request)?,
+        )
+        .await
+    }
+
+    pub async fn get_design_hit_test(
+        &self,
+        conv_id: ConversationId,
+        request: &DesignRenderRequest,
+        point: DesignPoint,
+    ) -> Result<DesignHit, ProtocolError> {
+        let mut spec = serde_json::to_value(request)?;
+        if let Value::Object(fields) = &mut spec {
+            fields.remove("check");
+            fields.remove("fullPage");
+            fields.insert("point".into(), serde_json::to_value(point)?);
+        }
+        self.get_design_render(
+            &format!("/api/x/design/c/{conv_id}/render/hit-test"),
+            serde_json::to_string(&spec)?,
+        )
+        .await
+    }
+
+    async fn get_design_render<T: DeserializeOwned>(
+        &self,
+        route: &str,
+        spec: String,
+    ) -> Result<T, ProtocolError> {
+        // Match JavaScript's UTF-16 length, not the encoded URL length.
+        if spec.encode_utf16().count() > 16_384 {
+            return Err(ProtocolError::Api {
+                status: 400,
+                message: "Design spec exceeds 16384 characters.".into(),
+            });
+        }
+        self.get_pocket_json_within(route, &[("spec", &spec)], RequestLimit::Long)
+            .await
+            .map_err(|err| match err {
+                // Transport and proxy errors can echo the URL, including private tweaks.
+                ProtocolError::Http(err) => ProtocolError::Http(err.without_url()),
+                ProtocolError::Api { status, message }
+                    if message.contains("spec=")
+                        || message.contains(&spec)
+                        || message.contains("%7B%22") =>
+                {
+                    ProtocolError::Api {
+                        status,
+                        message: String::new(),
+                    }
+                }
+                other => other,
+            })
+    }
+
     /// GET `/api/x/design/c/:id/artifacts`
     pub async fn get_design_artifacts(
         &self,
@@ -32,23 +94,29 @@ impl PocketClient {
         text: &str,
         selector: Option<&str>,
     ) -> Result<DesignComment, ProtocolError> {
+        let target = DesignCommentTarget {
+            selector: selector
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("body")
+                .into(),
+            rect: Some(serde_json::json!({ "x": 0, "y": 0, "width": 0, "height": 0 })),
+            ..Default::default()
+        };
+        self.add_design_comment_at(conv_id, artifact_id, version, text, &target)
+            .await
+    }
+
+    pub async fn add_design_comment_at(
+        &self,
+        conv_id: ConversationId,
+        artifact_id: &str,
+        version: u32,
+        text: &str,
+        target: &DesignCommentTarget,
+    ) -> Result<DesignComment, ProtocolError> {
         let encoded = percent_encode_segment(artifact_id);
-        let sel = selector
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("body");
-        let body = serde_json::json!({
-            "version": version,
-            "text": text,
-            "target": {
-                "selector": sel,
-                "tag": "",
-                "text": "",
-                "html": "",
-                "rect": { "x": 0, "y": 0, "width": 0, "height": 0 },
-                "styles": {}
-            }
-        });
+        let body = serde_json::json!({ "version": version, "text": text, "target": target });
         let resp: DesignCommentResponse = self
             .post_json(
                 &format!("/api/x/design/c/{conv_id}/designs/{encoded}/comments"),
@@ -406,6 +474,125 @@ mod tests {
     use super::*;
     use crate::client::test_support::mock;
     use serde_json::json;
+
+    fn render_spec(call: crate::client::test_support::Captured, route: &str) -> Value {
+        call.assert_call("GET", &call.target, None);
+        assert!(call.has_header("x-pocket: 1"));
+        let url = Url::parse(&format!("http://localhost{}", call.target)).unwrap();
+        assert_eq!(url.path(), format!("/api/x/design/c/12/render/{route}"));
+        let pairs: Vec<_> = url.query_pairs().collect();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0, "spec");
+        serde_json::from_str(&pairs[0].1).unwrap()
+    }
+
+    #[tokio::test]
+    async fn snapshot_sends_one_spec_and_preserves_geometry() {
+        let (client, handle) = mock(r#"{
+            "renderKey":"rnd:1", "revision":"art:2", "scroll":{"x":0,"y":1},
+            "frame":{"mime":"image/png","encoding":"base64","data":"AA==","bytes":1,"width":780,"height":1688,"cssWidth":390,"cssHeight":844},
+            "geometry":[{"pid":"p1","selector":"h1"}],"geometryTruncated":false,
+            "textBlocks":[{"text":"Title"}],"textBlocksTruncated":true,
+            "check":{"findings":[{"rect":{"x":3},"elements":[{"tag":"h1"}]}]},
+            "errors":[], "failedRequests":[]
+        }"#).await;
+        let request = DesignRenderRequest {
+            id: Some("card".into()),
+            viewport: "mobile".into(),
+            scale: 2.0,
+            color_scheme: "light".into(),
+            tweaks: Some(json!({"label":"a & b?+"})),
+            check: true,
+            ..Default::default()
+        };
+        let result = client.get_design_snapshot(12, &request).await.unwrap();
+        assert_eq!(
+            render_spec(handle.await.unwrap(), "snapshot"),
+            json!({"id":"card","viewport":"mobile","scale":2.0,"colorScheme":"light","check":true,"fullPage":false,"tweaks":{"label":"a & b?+"}})
+        );
+        assert_eq!(result.frame.css_width, 390);
+        assert_eq!(result.geometry[0].pid.as_deref(), Some("p1"));
+        assert_eq!(result.text_blocks[0].text, "Title");
+        assert!(result.text_blocks_truncated);
+        let report = result.check.unwrap();
+        assert_eq!(report.findings[0].rect, Some(json!({"x":3})));
+        assert_eq!(report.findings[0].elements[0]["tag"], "h1");
+    }
+
+    #[tokio::test]
+    async fn component_hit_omits_snapshot_fields() {
+        let (client,handle)=mock(r#"{"renderKey":"rnd:a","revision":"cmp:b","point":{"x":1.5,"y":2},"scroll":{"x":0,"y":0},"target":null,"textBlock":{"selector":"p"}}"#).await;
+        let req = DesignRenderRequest {
+            component: Some(json!({"slug":"card"})),
+            viewport: "tablet".into(),
+            scale: 1.0,
+            color_scheme: "dark".into(),
+            check: true,
+            full_page: true,
+            ..Default::default()
+        };
+        let point = DesignPoint { x: 1.5, y: 2.0 };
+        let hit = client.get_design_hit_test(12, &req, point).await.unwrap();
+        assert_eq!(
+            render_spec(handle.await.unwrap(), "hit-test"),
+            json!({"component":{"slug":"card"},"point":point,"viewport":"tablet","scale":1.0,"colorScheme":"dark"})
+        );
+        assert!(hit.target.is_none());
+        assert_eq!(hit.text_block.unwrap().selector, "p");
+    }
+
+    #[tokio::test]
+    async fn render_limits_spec_and_redacts_echoed_url() {
+        let (client, handle) = crate::client::test_support::mock_with(
+            "403 Forbidden",
+            "text/plain",
+            b"denied /render/snapshot?spec=private".to_vec(),
+        )
+        .await;
+        let mut req = DesignRenderRequest {
+            id: Some("private".into()),
+            tweaks: Some(json!("🥑".repeat(8192))),
+            ..Default::default()
+        };
+        assert!(matches!(
+            client.get_design_snapshot(12, &req).await,
+            Err(ProtocolError::Api { status: 400, .. })
+        ));
+        req.tweaks = None;
+        let err = client.get_design_snapshot(12, &req).await.unwrap_err();
+        handle.await.unwrap();
+        assert!(matches!(err, ProtocolError::Api { status: 403, .. }));
+        assert!(!err.to_string().contains("private"));
+    }
+
+    #[tokio::test]
+    async fn design_comment_posts_picked_target_or_selector_fallback() {
+        let (client, handle) = mock("{}").await;
+        let target = json!({"selector":"p","pid":"p1","tag":"p","text":"Title","html":"<p>Title</p>","rect":{"x":1},"styles":{"color":"red"}});
+        client
+            .add_design_comment_at(
+                12,
+                "card",
+                1,
+                "note",
+                &serde_json::from_value(target.clone()).unwrap(),
+            )
+            .await
+            .unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/design/c/12/designs/card/comments",
+            Some(json!({"version":1,"text":"note","target":target})),
+        );
+        let (client, handle) = mock("{}").await;
+        client
+            .add_design_comment(12, "card", 1, "note", Some(" "))
+            .await
+            .unwrap();
+        let body = handle.await.unwrap().body_json();
+        assert_eq!(body["target"]["selector"], "body");
+        assert!(body["target"].get("pid").is_none());
+    }
 
     #[tokio::test]
     async fn save_design_system_sends_change_with_base_revision() {
