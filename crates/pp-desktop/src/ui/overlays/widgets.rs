@@ -60,8 +60,8 @@ pub(crate) fn close_active_modal(st: &mut DesktopState) {
 // Shared Primitives & Formatters
 // ---------------------------------------------------------------------------
 
-pub(crate) fn checkbox_box(checked: bool, _k: &Kit, t: &PocketTokens) -> El {
-    crate::ui::controls::check_mark(checked, t)
+pub(crate) fn checkbox_box(checked: bool, k: &Kit, _t: &PocketTokens) -> El {
+    pp_design::Checkbox::indicator_visual(&k.ext::<pp_design::DesignTokens>(), checked, false)
 }
 
 pub(crate) fn primary_button(

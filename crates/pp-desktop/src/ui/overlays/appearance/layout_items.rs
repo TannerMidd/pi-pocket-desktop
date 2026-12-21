@@ -12,13 +12,6 @@ use crate::ui::icons;
 use crate::ui::layout_slots::Group;
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
-/// Lucide `chevron-up` vector glyph matching `icons::CHEVRON_DOWN` and `status_items.rs`.
-pub(super) static CHEVRON_UP: Icon = Icon {
-    name: "chevron-up",
-    view: 24.0,
-    body: r#"<path d="M18 15l-6-6-6 6" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 #[derive(Clone, Copy)]
 pub(super) enum Section {
     Composer,
@@ -245,7 +238,7 @@ fn render_row(
         let up_btn = move_arrow_button(
             format!("appearance-{key}-up-{slug}"),
             format!("Move {label} earlier"),
-            &CHEVRON_UP,
+            &icons::CHEVRON_UP,
             up_disabled,
             k,
             t,
@@ -323,7 +316,7 @@ pub(super) fn slot_switch(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = crate::ui::controls::switch_track(on, true, t);
+    let track = pp_design::Switch::track_visual(&k.ext::<pp_design::DesignTokens>(), on, true);
 
     let hit = row()
         .key(key)

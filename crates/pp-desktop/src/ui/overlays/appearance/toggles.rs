@@ -503,7 +503,7 @@ fn keyed_toggle_setting_row(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = crate::ui::controls::switch_track(on, true, t);
+    let track = pp_design::Switch::track_visual(&k.ext::<pp_design::DesignTokens>(), on, true);
 
     let mut content = crate::ui::sheets_settings::widgets::setting_line(key, k, 10.0)
         .fill(Color::TRANSPARENT)

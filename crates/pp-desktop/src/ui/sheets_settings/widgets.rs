@@ -297,7 +297,7 @@ pub(crate) fn toggle_row(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = crate::ui::controls::switch_track(on, false, t);
+    let track = pp_design::Switch::track_visual(&k.ext::<pp_design::DesignTokens>(), on, false);
     let design = k.ext::<pp_design::DesignTokens>();
     let body = row()
         .key(key.into())
@@ -414,7 +414,7 @@ pub(crate) fn settings_toggle_row(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = crate::ui::controls::switch_track(on, true, t);
+    let track = pp_design::Switch::track_visual(&k.ext::<pp_design::DesignTokens>(), on, true);
     let state_label = text(if on { "On" } else { "Off" })
         .font(k.ty.small_medium)
         .color(t.muted);

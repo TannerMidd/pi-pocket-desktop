@@ -2,10 +2,10 @@
 
 use std::cell::Cell;
 
-use pp_design::motion::{EASE_EXIT, POPOVER_ENTER, SHEET_ENTER, T_EXIT};
+use pp_design::motion::{POPOVER_ENTER, SHEET_ENTER, T_EXIT};
 use pp_design::{MotionPolicy, MotionPref as DesignMotionPref};
 use pp_state::MotionPref;
-use rune::{Anim, Beat, Curve, El, Sequence, Spring, Transition};
+use rune::{Anim, El, Spring, Transition};
 
 use crate::app_state::DesktopState;
 
@@ -113,13 +113,13 @@ pub(super) fn control() -> Spring {
     frame_policy().control_spring()
 }
 
-// Both switch tracks have 16 pt of travel inside their padding and border.
-pub(super) fn switch_thumb(el: El, on: bool) -> El {
+#[cfg(test)]
+fn switch_thumb(el: El, on: bool) -> El {
     frame_policy().apply_switch_thumb(el.size(14.0, 14.0), 16.0, on)
 }
 
 pub(super) fn meter() -> Anim {
-    frame_policy().ease_out(0.18)
+    frame_policy().meter_anim()
 }
 
 fn presence(el: El, transition: Transition, enter: f32, exit: f32) -> El {
@@ -133,14 +133,7 @@ fn presence(el: El, transition: Transition, enter: f32, exit: f32) -> El {
 
 // The outermost removed node owns the exit. Do not add a second entrance to its children.
 pub(super) fn layer(el: El) -> El {
-    let policy = frame_policy();
-    let layer = policy.apply_layer(el);
-    if policy.is_fluid() {
-        // Unmount on the exit deadline rather than waiting for a spring tail.
-        layer.transition_motion(Anim::INSTANT, Curve::tween(T_EXIT, EASE_EXIT))
-    } else {
-        layer
-    }
+    frame_policy().apply_layer(el)
 }
 
 pub(super) fn backdrop(el: El) -> El {
@@ -180,18 +173,7 @@ pub(super) fn glyph(el: El) -> El {
 // A server update has no input cause. A keyed sequence plays once even on that commit,
 // without opting the rest of the window into layout animation.
 pub(super) fn loaded(el: El) -> El {
-    const FADE: &[Beat] = &[
-        Beat::new(0.0).opacity(0.0),
-        Beat::new(POPOVER_ENTER as f64)
-            .opacity(1.0)
-            .easing(WEB_EASE_OUT),
-    ];
-    let el = el.transition(Transition::none()).mount_whole();
-    if reduced() {
-        el
-    } else {
-        el.sequence(Sequence::new(FADE))
-    }
+    frame_policy().apply_loaded(el)
 }
 
 pub(super) fn notice(el: El, alert: bool) -> El {

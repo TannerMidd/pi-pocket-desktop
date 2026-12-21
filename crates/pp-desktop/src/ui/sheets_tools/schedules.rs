@@ -735,7 +735,7 @@ fn render_quick_add_bar(s: &DesktopState, cid: ConversationId, k: &Kit, t: &Pock
         .items_center()
         .radius(t.r_row)
         .hover_fill(k.c.hover)
-        .child(checkbox_box(s.schedule_compact_before, t).a11y_hidden())
+        .child(checkbox_box(s.schedule_compact_before, k, t).a11y_hidden())
         .child(
             text("Compact before each run")
                 .font(k.ty.small)

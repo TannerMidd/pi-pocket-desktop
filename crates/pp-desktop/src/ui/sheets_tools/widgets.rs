@@ -57,6 +57,6 @@ pub(super) fn empty_modal_body(title: &str, body: &str, k: &Kit, t: &PocketToken
         )
 }
 
-pub(super) fn checkbox_box(checked: bool, t: &PocketTokens) -> El {
-    crate::ui::controls::check_mark(checked, t)
+pub(super) fn checkbox_box(checked: bool, k: &Kit, _t: &PocketTokens) -> El {
+    pp_design::Checkbox::indicator_visual(&k.ext::<pp_design::DesignTokens>(), checked, false)
 }

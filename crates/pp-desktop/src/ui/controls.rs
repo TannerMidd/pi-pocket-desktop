@@ -12,7 +12,7 @@ use crate::theme_kit::PocketTokens;
 /// Rune audits the editable line itself, not its taller field shell. Leave the
 /// font size and shell padding alone, including in compact search bars.
 pub(super) fn editor_style(style: TextStyle) -> TextStyle {
-    style.lh(style.line_px().max(pp_design::MIN_HIT_TARGET))
+    pp_design::a11y::editor_text_style(style)
 }
 
 /// Read the pane width, not the constrained column. The latter feeds the
@@ -128,7 +128,6 @@ impl<'a> Action<'a> {
         let py = design.space.sy(if small { 4.0 } else { 8.0 }).max(2.0);
         let gap = design.space.sx(if small { 4.0 } else { 6.0 }).max(3.0);
         let mut button = if let Some(key) = self.key.as_ref()
-            && !self.trailing
             && !self.truncate
             && !danger
             && (self.icon.is_none() || id.is_some())
@@ -138,12 +137,15 @@ impl<'a> Action<'a> {
                 .size(self.size)
                 .disabled(self.disabled);
             if let Some(icon) = id {
-                b = b.icon(icon);
+                b = if self.trailing {
+                    b.trailing_icon(icon)
+                } else {
+                    b.icon(icon)
+                };
             }
             b.build(ds, press)
         } else {
-            // Rune glyphs outside the registry, trailing glyphs and low-emphasis
-            // destructive actions need a custom body, not a nested button.
+            // Keep explicit truncation and non-registry glyphs without nesting a button.
             let ink = if danger {
                 t.err
             } else if primary {
@@ -224,43 +226,10 @@ pub(super) fn choice(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let d = k.ext::<DesignTokens>();
-    let mut ds = Ds::new(k, &d);
-    ds.ty.ui_medium = ds.ty.small_medium;
+    let ds = Ds::new(k, &d);
     Toggle::new(key, label, active)
         .size(ControlSize::Sm)
         .build(ds, on_press)
-}
-
-// The containing row owns the button role and the keyboard target. The
-// visual affordance must not introduce a second toggle or Tab stop.
-pub(super) fn switch_track(on: bool, inset: bool, t: &PocketTokens) -> El {
-    let pad = if inset { 2.0 } else { 3.0 };
-    let rest = if inset { t.well } else { t.card };
-    row()
-        .size(32.0 + pad * 2.0, 16.0 + pad * 2.0)
-        .px(pad)
-        .items_center()
-        .justify_start()
-        .radius(t.r_pill)
-        .fill(if on { t.brand_fill } else { rest })
-        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .a11y_hidden()
-        .child(
-            super::motion::switch_thumb(rune::el(), on)
-                .radius(t.r_pill)
-                .fill(if on { t.brand_fill_ink } else { t.muted }),
-        )
-}
-
-pub(super) fn check_mark(checked: bool, t: &PocketTokens) -> El {
-    row()
-        .size(18.0, 18.0)
-        .center()
-        .radius(4.0)
-        .fill(if checked { t.brand_fill } else { t.well })
-        .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
-        .a11y_hidden()
-        .children(checked.then(|| icons::svg(&icons::CHECK, 12.0, t.brand_fill_ink)))
 }
 
 pub(super) fn badge(

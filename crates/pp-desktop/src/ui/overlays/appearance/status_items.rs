@@ -11,7 +11,7 @@ use crate::ui::status_line::{
     reset_status_slots, set_status_slot_shown,
 };
 
-use super::layout_items::{CHEVRON_UP, move_arrow_button, slot_switch};
+use super::layout_items::{move_arrow_button, slot_switch};
 
 /// Renders the "Status line items" section in Appearance (`web/sheets/appearance.js:566`, P-116).
 ///
@@ -173,7 +173,7 @@ fn render_slot_row(
         let up_btn = move_arrow_button(
             format!("appearance-status-up-{slug}"),
             format!("Move {label} up"),
-            &CHEVRON_UP,
+            &icons::CHEVRON_UP,
             up_disabled,
             k,
             t,

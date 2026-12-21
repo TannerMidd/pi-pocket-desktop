@@ -42,12 +42,6 @@ static LOGOUT_ICON: Icon = Icon {
     body: r#"<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-static UPLOAD_ICON: Icon = Icon {
-    name: "upload",
-    view: 24.0,
-    body: r#"<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 /// Deterministic hash matching `web/avatar.js` `hashOf`.
 fn hash_of(text: &str) -> u32 {
     let mut hash: u32 = 0;
@@ -580,7 +574,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
             .fill(t.card)
             .border(1.0, t.hair_strong)
             .hover_fill(k.c.hover)
-            .child(icons::svg(&UPLOAD_ICON, 12.5, t.muted).a11y_hidden())
+            .child(icons::svg(&icons::UPLOAD, 12.5, t.muted).a11y_hidden())
             .child(text(upload_label).font(k.ty.small_medium).color(t.text)),
         upload_label,
         s.account_ui.avatar_busy,
