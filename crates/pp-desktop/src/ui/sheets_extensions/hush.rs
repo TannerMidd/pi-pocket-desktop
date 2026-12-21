@@ -1669,13 +1669,6 @@ fn guard_kind(s: &DesktopState) -> GuardKind {
     }
 }
 
-fn guard_is_set_up(s: &DesktopState) -> bool {
-    match guard_model_state(&s.app.guard) {
-        Some(ms) => ms.eq_ignore_ascii_case("ready"),
-        None => s.app.guard.available,
-    }
-}
-
 fn guard_state_chip(
     kind: GuardKind,
     t: &PocketTokens,
@@ -2830,7 +2823,7 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
             let ready_count = usize::from(hush_status.is_some_and(|h| h.model.state == "ready"))
                 + usize::from(pippen_status.is_some_and(|p| p.state == "ready"))
                 + usize::from(pulse_status.is_some_and(|p| p.state == "ready"))
-                + usize::from(guard_is_set_up(s));
+                + usize::from(guard_base(&s.app.guard) == "ready");
             format!("{ready_count} of 4 set up · on this server")
         } else {
             SHEET_SUBTITLE.to_string()
@@ -4357,18 +4350,19 @@ mod tests {
         );
         assert!(!has_text(&rt, "Turn off Lancet Guard?"));
 
-        // Module off while the model is ready: Off note and switch back on without confirm.
+        // An installed model counts as set up even when its module is off.
         set_guard(
             &mut rt,
             &mut clock,
             guard_status(
                 true,
                 true,
-                Some(serde_json::json!({ "state": "ready" })),
+                Some(serde_json::json!({ "state": "installed" })),
                 "",
             ),
             false,
         );
+        assert!(has_text(&rt, "2 of 4 set up · on this server"));
         assert!(has_text(&rt, "Off"));
         assert!(has_text(&rt, LANCET_MODULE_OFF_NOTE));
         assert!(has_text(&rt, "Guard off"));
@@ -4401,6 +4395,7 @@ mod tests {
             false,
         );
         assert!(has_text(&rt, "Not set up"));
+        assert!(has_text(&rt, "1 of 4 set up · on this server"));
         assert!(has_text(&rt, "Installs specpi-lancet-guard"));
         assert_button_props(&rt, "guard-setup", "Set up Lancet Guard");
         assert!(
