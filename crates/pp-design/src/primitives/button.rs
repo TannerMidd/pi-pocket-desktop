@@ -11,7 +11,7 @@ use crate::a11y::{
     focus_ring_inset,
 };
 use crate::icons::IconId;
-use crate::tokens::composite_over;
+use crate::tokens::{DesignTokens, composite_over};
 
 use super::{Availability, ControlSize, Ds};
 
@@ -23,6 +23,8 @@ pub enum ButtonVariant {
     Secondary,
     Ghost,
     Danger,
+    /// Low-emphasis destructive surface (`status.err_soft` fill, `status.err` ink and hairline).
+    DangerSoft,
 }
 
 struct ButtonColors {
@@ -74,6 +76,14 @@ fn button_colors(variant: ButtonVariant, ds: Ds<'_>) -> ButtonColors {
             border: Color::TRANSPARENT,
             top_lip: None,
         },
+        ButtonVariant::DangerSoft => ButtonColors {
+            fill: composite_over(t.status.err_soft, pane),
+            hover: composite_over(t.status.err.alpha(0.22), pane),
+            press: composite_over(t.status.err.alpha(0.32), pane),
+            ink: t.status.err,
+            border: composite_over(t.status.err_line, pane),
+            top_lip: None,
+        },
     }
 }
 
@@ -82,9 +92,11 @@ pub struct Button<'a> {
     key: String,
     label: String,
     a11y_label: Option<String>,
+    tooltip: Option<String>,
     variant: ButtonVariant,
     size: ControlSize,
     icon: Option<IconId>,
+    trailing_icon: Option<IconId>,
     shortcut: Option<String>,
     availability: Availability<'a>,
     full_width: bool,
@@ -96,9 +108,11 @@ impl<'a> Button<'a> {
             key: key.into(),
             label: label.into(),
             a11y_label: None,
+            tooltip: None,
             variant: ButtonVariant::Secondary,
             size: ControlSize::Md,
             icon: None,
+            trailing_icon: None,
             shortcut: None,
             availability: Availability::Enabled,
             full_width: false,
@@ -122,6 +136,10 @@ impl<'a> Button<'a> {
         self.variant(ButtonVariant::Danger)
     }
 
+    pub fn danger_soft(self) -> Self {
+        self.variant(ButtonVariant::DangerSoft)
+    }
+
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
         self
@@ -129,6 +147,16 @@ impl<'a> Button<'a> {
 
     pub fn icon(mut self, icon: IconId) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn trailing_icon(mut self, icon: IconId) -> Self {
+        self.trailing_icon = Some(icon);
+        self
+    }
+
+    pub fn tooltip(mut self, tip: impl Into<String>) -> Self {
+        self.tooltip = Some(tip.into());
         self
     }
 
@@ -208,16 +236,24 @@ impl<'a> Button<'a> {
         }
 
         if let Some(icon) = self.icon {
-            inner = inner.child(icon.render(self.size.icon_pt(), colors.ink));
+            inner = inner.child(icon.render(self.size.icon_pt(), colors.ink).a11y_hidden());
         }
         inner = inner.child(text(self.label.clone()).font(font).color(colors.ink));
+        if let Some(icon) = self.trailing_icon {
+            inner = inner.child(icon.render(self.size.icon_pt(), colors.ink).a11y_hidden());
+        }
 
         if let Some(ref sc) = self.shortcut {
             inner = inner.child(
                 text(sc.clone())
                     .font(ds.ty.keycap)
-                    .color(colors.ink.alpha(0.75)),
+                    .color(colors.ink.alpha(0.75))
+                    .a11y_hidden(),
             );
+        }
+
+        if let Some(tip) = self.tooltip {
+            inner = inner.help(tip);
         }
 
         let inner = ensure_hit_target_size(inner, MIN_HIT_TARGET, min_h);
@@ -393,9 +429,13 @@ impl<'a> IconButton<'a> {
 pub struct Toggle {
     key: String,
     label: String,
+    a11y_label: Option<String>,
+    description: Option<String>,
+    tooltip: Option<String>,
     pressed: bool,
     icon: Option<IconId>,
     disabled: bool,
+    inset_ring: bool,
     size: ControlSize,
 }
 
@@ -404,15 +444,39 @@ impl Toggle {
         Self {
             key: key.into(),
             label: label.into(),
+            a11y_label: None,
+            description: None,
+            tooltip: None,
             pressed,
             icon: None,
             disabled: false,
+            inset_ring: false,
             size: ControlSize::Md,
         }
     }
 
     pub fn icon(mut self, icon: IconId) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tip: impl Into<String>) -> Self {
+        self.tooltip = Some(tip.into());
+        self
+    }
+
+    pub fn inset_ring(mut self, inset: bool) -> Self {
+        self.inset_ring = inset;
         self
     }
 
@@ -427,6 +491,15 @@ impl Toggle {
     }
 
     pub fn build<S: 'static>(self, ds: Ds<'_>, on_toggle: impl Fn(&mut S) + 'static) -> El {
+        self.build_tx(ds, move |s, _| on_toggle(s))
+    }
+
+    /// Builds the toggle with a `(state, tx)` callback for focus or scroll commands.
+    pub fn build_tx<S: 'static>(
+        self,
+        ds: Ds<'_>,
+        on_toggle: impl Fn(&mut S, &mut Tx) + 'static,
+    ) -> El {
         let t = ds.tokens;
         let fill = if self.pressed {
             t.surface.card_2
@@ -443,6 +516,10 @@ impl Toggle {
         } else {
             t.ink.muted
         };
+        let font = match self.size {
+            ControlSize::Sm => ds.ty.small_medium,
+            ControlSize::Md | ControlSize::Lg => ds.ty.ui_medium,
+        };
 
         let mut content = row()
             .key(self.key)
@@ -456,31 +533,43 @@ impl Toggle {
             .border(1.0, border);
 
         if let Some(icon) = self.icon {
-            content = content.child(icon.render(self.size.icon_pt(), ink));
+            content = content.child(icon.render(self.size.icon_pt(), ink).a11y_hidden());
         }
-        content = content.child(text(self.label.clone()).font(ds.ty.ui_medium).color(ink));
+        content = content.child(text(self.label.clone()).font(font).color(ink));
+        if let Some(tip) = self.tooltip {
+            content = content.help(tip);
+        }
         let content = ensure_hit_target_size(content, MIN_HIT_TARGET, self.size.min_height());
+        let a11y_name = self.a11y_label.unwrap_or(self.label);
 
         if self.disabled {
-            headless::Toggle::new(self.pressed, content.opacity(0.48))
-                .label(self.label)
-                .disabled(true)
-                .build()
+            let mut toggle = headless::Toggle::new(self.pressed, content.opacity(0.48))
+                .label(a11y_name)
+                .disabled(true);
+            if let Some(desc) = self.description {
+                toggle = toggle.description(desc);
+            }
+            toggle.build()
         } else {
-            let visual = focus_ring(
-                content
-                    .hover_fill(t.surface.hover)
-                    .press_fill(t.surface.pressed)
-                    .motion(t.motion.control_spring())
-                    .cursor(Cursor::Pointer)
-                    .hit(),
-                t,
-            );
-            headless::Toggle::new(self.pressed, visual)
-                .label(self.label)
+            let interactive = content
+                .hover_fill(t.surface.hover)
+                .press_fill(t.surface.pressed)
+                .motion(t.motion.control_spring())
+                .cursor(Cursor::Pointer)
+                .hit();
+            let visual = if self.inset_ring {
+                focus_ring_inset(interactive, t)
+            } else {
+                focus_ring(interactive, t)
+            };
+            let mut toggle = headless::Toggle::new(self.pressed, visual)
+                .label(a11y_name)
                 .press_on_return(true)
-                .on_toggle(on_toggle)
-                .build()
+                .on_toggle_tx(on_toggle);
+            if let Some(desc) = self.description {
+                toggle = toggle.description(desc);
+            }
+            toggle.build()
         }
     }
 }
@@ -513,6 +602,42 @@ impl Switch {
     pub fn show_label(mut self, show: bool) -> Self {
         self.show_label = show;
         self
+    }
+
+    /// Decorative (`a11y_hidden`) switch track for full-row toggles where the enclosing row owns
+    /// the interactive role and single keyboard Tab stop.
+    pub fn track_visual(t: &DesignTokens, checked: bool, inset: bool) -> El {
+        let pad = if inset { 2.0 } else { 3.0 };
+        let rest_fill = if inset {
+            t.surface.code_bg
+        } else {
+            t.surface.field
+        };
+        let track_fill = if checked { t.accent.fill } else { rest_fill };
+        let track_border = if checked {
+            t.accent.fill
+        } else {
+            t.border.control_ui
+        };
+        let thumb_color = if checked { t.accent.ink } else { t.ink.text };
+        let thumb = t.motion.apply_switch_thumb(
+            el().size(14.0, 14.0)
+                .radius(t.radius.pill)
+                .fill(thumb_color),
+            16.0,
+            checked,
+        );
+        row()
+            .size(32.0 + pad * 2.0, 16.0 + pad * 2.0)
+            .px(pad)
+            .items_center()
+            .justify_start()
+            .radius(t.radius.pill)
+            .fill(track_fill)
+            .border(1.0, track_border)
+            .motion(t.motion.control_spring())
+            .a11y_hidden()
+            .child(thumb)
     }
 
     pub fn build<S: 'static>(self, ds: Ds<'_>, on_toggle: impl Fn(&mut S) + 'static) -> El {
@@ -616,6 +741,36 @@ impl Checkbox {
     pub fn show_label(mut self, show: bool) -> Self {
         self.show_label = show;
         self
+    }
+
+    /// Decorative (`a11y_hidden`) checkbox box for full-row selection items where the enclosing
+    /// row owns the interactive role and single keyboard Tab stop.
+    pub fn indicator_visual(t: &DesignTokens, checked: bool, indeterminate: bool) -> El {
+        let active = checked || indeterminate;
+        let box_fill = if active {
+            t.accent.fill
+        } else {
+            t.surface.field
+        };
+        let box_border = if active {
+            t.accent.fill
+        } else {
+            t.border.control_ui
+        };
+        let mut glyph_box = row()
+            .size(18.0, 18.0)
+            .center()
+            .radius(t.radius.tag)
+            .fill(box_fill)
+            .border(1.0, box_border)
+            .motion(t.motion.control_spring())
+            .a11y_hidden();
+        if indeterminate {
+            glyph_box = glyph_box.child(IconId::Minus.render(12.0, t.accent.ink));
+        } else if checked {
+            glyph_box = glyph_box.child(IconId::Check.render(12.0, t.accent.ink));
+        }
+        glyph_box
     }
 
     pub fn build<S: 'static>(self, ds: Ds<'_>, on_toggle: impl Fn(&mut S) + 'static) -> El {

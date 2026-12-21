@@ -23,8 +23,8 @@ pub mod typography;
 pub use a11y::{
     FOCUS_RING_OFFSET, FOCUS_RING_WIDTH, FocusGroupConfig, MIN_HIT_TARGET, MOD_KEY,
     PRIMARY_CONTROL_HEIGHT, RovingAxis, RovingStep, TOUCH_HIT_TARGET, apply_focus_group,
-    ensure_hit_target, focus_ring, focus_ring_for, focus_ring_for_inset, focus_ring_inset,
-    focus_visible_within_ring, mod_chord, roving_key_step,
+    editor_text_style, ensure_hit_target, focus_ring, focus_ring_for, focus_ring_for_inset,
+    focus_ring_inset, focus_visible_within_ring, mod_chord, roving_key_step,
 };
 pub use icons::{IconId, IconSize};
 pub use layout::{
@@ -41,7 +41,7 @@ pub use primitives::{
     ResolvedDiffLayout, SearchField, SectionCard, SegmentItem, SegmentedControl, StatusDot,
     StickyGroupHeader, Switch, Table, TableAlign, TableColumn, TableRow, TagChip, TextArea,
     TextField, Toast, ToastTone, Toggle, VirtualEntry, VirtualList, Well, WorkspaceShell,
-    sheet_header,
+    sheet_footer, sheet_header, sheet_header_with_actions,
 };
 pub use tokens::{
     AccentHue, AccentTokens, BorderTokens, ChromeThemeKey, CssOverrideReport, Density,

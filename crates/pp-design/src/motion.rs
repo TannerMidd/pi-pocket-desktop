@@ -1,7 +1,9 @@
 //! Unified motion policy, web-aligned curves and durations, retargetable springs,
 //! and reduced-motion enforcement (zero `thread_local!` state).
 
-use rune::{Anim, Beat, Curve, Easing, El, Sequence, Spring, Transition};
+use rune::{
+    Anim, Beat, Curve, Easing, El, GrowthSpec, Sequence, Spring, StreamEdge, Transition, edge,
+};
 use rune_motion::Animated;
 use serde::{Deserialize, Serialize};
 
@@ -258,6 +260,39 @@ impl MotionPolicy {
         }
     }
 
+    /// Finite-deadline exit tween (`T_EXIT` with `EASE_EXIT`, or `Anim::INSTANT` under Reduced).
+    ///
+    /// Use on outermost overlay unmount layers so dialogs/sheets unmount on the `150ms` deadline
+    /// instead of holding a spring tail open under Fluid motion.
+    #[inline]
+    pub fn exit_tween(self) -> Anim {
+        if self.is_reduced() {
+            Anim::INSTANT
+        } else {
+            Curve::tween(T_EXIT, EASE_EXIT).into()
+        }
+    }
+
+    /// Smooth progress/meter fill animation (`180ms` ease-out, `Anim::INSTANT` under Reduced).
+    #[inline]
+    pub fn meter_anim(self) -> Anim {
+        self.ease_out(0.18)
+    }
+
+    /// Clipped vertical fold/expand [`GrowthSpec`] for collapsible tool cards and activity groups.
+    #[inline]
+    pub fn fold_growth(self) -> GrowthSpec {
+        GrowthSpec {
+            spring: self.fold_spring(),
+            edge: StreamEdge {
+                clip: true,
+                mask_max: 0.0,
+                line_lag: false,
+                ..edge::NO_MASK
+            },
+        }
+    }
+
     /// Stagger delay in seconds for item `index`, capped at [`MAX_STAGGER_INDEX`] (`0.0` under Reduced).
     #[inline]
     pub fn stagger_delay(self, index: usize) -> f32 {
@@ -267,7 +302,8 @@ impl MotionPolicy {
         (index.min(MAX_STAGGER_INDEX) as f32) * STAGGER
     }
 
-    /// Applies outermost overlay exit ownership (single exit owner rule).
+    /// Applies outermost overlay exit ownership (single exit owner rule) with a finite `T_EXIT`
+    /// unmount deadline in both Full and Fluid modes.
     pub fn apply_layer(self, el: El) -> El {
         if self.is_reduced() {
             return el.transition(Transition::none()).mount_whole();
@@ -276,7 +312,24 @@ impl MotionPolicy {
             Transition::identity(),
             Transition::scale(0.97).combined(Transition::offset(0.0, 8.0)),
         ))
-        .transition_motion(Anim::INSTANT, self.exit())
+        .transition_motion(Anim::INSTANT, self.exit_tween())
+    }
+
+    /// One-shot fade-in sequence for async-loaded content (e.g. previews, hydrated rows) that
+    /// plays once without opting surrounding layout into transition animations.
+    pub fn apply_loaded(self, el: El) -> El {
+        const FADE: &[Beat] = &[
+            Beat::new(0.0).opacity(0.0),
+            Beat::new(POPOVER_ENTER as f64)
+                .opacity(1.0)
+                .easing(EASE_OUT),
+        ];
+        let base = el.transition(Transition::none()).mount_whole();
+        if self.is_reduced() {
+            base
+        } else {
+            base.sequence(Sequence::new(FADE))
+        }
     }
 
     /// Applies independent backdrop scrim opacity fade.

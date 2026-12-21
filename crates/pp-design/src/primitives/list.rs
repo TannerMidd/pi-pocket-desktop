@@ -2,8 +2,9 @@
 //! [`VirtualList`] for sessions, pickers, settings groups, Design tokens, and menus.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
-use rune::{Color, Current, Cursor, El, GrowthSpec, ScrollSpec, col, row, text};
+use rune::{Color, Current, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, row, text};
 use rune_kit::{ScrollBar, headless};
 
 use crate::a11y::{
@@ -22,13 +23,17 @@ pub struct ListRow {
     key: String,
     title: String,
     subtitle: Option<String>,
+    a11y_label: Option<String>,
+    tooltip: Option<String>,
     leading_icon: Option<IconId>,
     leading: Option<El>,
     trailing: Option<El>,
     selected: bool,
+    listbox_option: bool,
     current_page: bool,
     disabled: bool,
     inset_ring: bool,
+    tab_index: Option<i32>,
 }
 
 impl ListRow {
@@ -37,18 +42,32 @@ impl ListRow {
             key: key.into(),
             title: title.into(),
             subtitle: None,
+            a11y_label: None,
+            tooltip: None,
             leading_icon: None,
             leading: None,
             trailing: None,
             selected: false,
+            listbox_option: false,
             current_page: false,
             disabled: false,
             inset_ring: true,
+            tab_index: None,
         }
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tip: impl Into<String>) -> Self {
+        self.tooltip = Some(tip.into());
         self
     }
 
@@ -72,6 +91,13 @@ impl ListRow {
         self
     }
 
+    /// Renders as a WAI-ARIA `role="option"` row using `aria-selected` instead of `aria-checked`
+    /// (for `role="listbox"` containers such as the model picker and command launcher).
+    pub fn listbox_option(mut self, option: bool) -> Self {
+        self.listbox_option = option;
+        self
+    }
+
     pub fn current_page(mut self, current: bool) -> Self {
         self.current_page = current;
         self
@@ -87,7 +113,21 @@ impl ListRow {
         self
     }
 
+    pub fn tab_index(mut self, index: i32) -> Self {
+        self.tab_index = Some(index);
+        self
+    }
+
     pub fn build<S: 'static>(self, ds: Ds<'_>, on_press: impl Fn(&mut S) + 'static) -> El {
+        self.build_tx(ds, move |s, _| on_press(s))
+    }
+
+    /// Builds the row with a `(state, tx)` callback for focus or scroll commands.
+    pub fn build_tx<S: 'static>(
+        self,
+        ds: Ds<'_>,
+        on_press: impl Fn(&mut S, &mut Tx) + 'static,
+    ) -> El {
         let t = ds.tokens;
         let fill = if self.selected || self.current_page {
             t.surface.row_on
@@ -138,18 +178,21 @@ impl ListRow {
             } else {
                 t.ink.glyph
             };
-            content = content.child(icon.render(15.0, icon_color));
+            content = content.child(icon.render(15.0, icon_color).a11y_hidden());
         }
         content = content.child(body);
         if let Some(trailing) = self.trailing {
             content = content.child(trailing);
         }
+        if let Some(tip) = self.tooltip {
+            content = content.help(tip);
+        }
 
         let content = ensure_hit_target_size(content, MIN_HIT_TARGET, 32.0);
-        let a11y_label = match &self.subtitle {
+        let a11y_label = self.a11y_label.unwrap_or_else(|| match &self.subtitle {
             Some(sub) => format!("{} {sub}", self.title),
             None => self.title,
-        };
+        });
 
         let mut built = if self.disabled {
             headless::Button::new(content.opacity(0.48))
@@ -179,10 +222,15 @@ impl ListRow {
                 .build()
         };
 
-        if self.current_page {
+        if self.listbox_option {
+            built = built.role("option").a11y_selected(self.selected);
+        } else if self.current_page {
             built = built.current(Current::Page);
         } else if self.selected {
             built = built.checked(true);
+        }
+        if let Some(ti) = self.tab_index {
+            built = built.tab_index(ti);
         }
         built
     }
@@ -484,6 +532,8 @@ pub struct VirtualList {
     pad_y: f32,
     show_scrollbar: bool,
     roving_focus: Option<bool>,
+    inline: bool,
+    pinned_index: Option<usize>,
 }
 
 impl VirtualList {
@@ -510,7 +560,23 @@ impl VirtualList {
             pad_y: 0.0,
             show_scrollbar: true,
             roving_focus: None,
+            inline: false,
+            pinned_index: None,
         }
+    }
+
+    /// Mounts virtualized rows directly without wrapping them in an inner scroll container,
+    /// allowing long lists or diffs to share an ancestor scroll viewport.
+    pub fn inline(mut self, inline: bool) -> Self {
+        self.inline = inline;
+        self
+    }
+
+    /// Keeps row `index` eagerly mounted between `before` and `after` virtual slices even when
+    /// scrolled outside the viewport so keyboard-roving/listbox focus targets stay live.
+    pub fn pinned_index(mut self, index: Option<usize>) -> Self {
+        self.pinned_index = index;
+        self
     }
 
     /// Enables a native Rune roving vertical focus group (single Tab stop, Up/Down/Home/End,
@@ -579,6 +645,9 @@ impl VirtualList {
     }
 
     /// Builds the scrollable virtualized container with lazy row keying and building.
+    ///
+    /// When [`Self::pinned_index`] is set to a valid row index, use [`Self::build_with_state`] so
+    /// the pinned row can be rendered eagerly alongside the surrounding virtual slices.
     pub fn build<S: 'static>(
         self,
         ds: Ds<'_>,
@@ -620,6 +689,107 @@ impl VirtualList {
         }
         if let Some(wrap) = self.roving_focus {
             inner = apply_focus_group(inner, FocusGroupConfig::list(wrap));
+        }
+
+        if self.inline {
+            return inner;
+        }
+
+        let mut viewport = col()
+            .key(self.key.clone())
+            .w_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: self.stick_bottom,
+            })
+            .child(inner);
+
+        viewport = if let Some(h) = self.height {
+            viewport.h(h)
+        } else {
+            viewport.grow(1.0)
+        };
+
+        if self.show_scrollbar {
+            viewport.scroll_bar_styled(scroll_bar_style(t))
+        } else {
+            viewport
+        }
+    }
+
+    /// Builds a virtualized list that eagerly mounts [`Self::pinned_index`] (when in bounds)
+    /// between `before` and `after` virtual slices so keyboard-roving targets remain mounted even
+    /// when scrolled outside the viewport.
+    pub fn build_with_state<S: 'static>(
+        self,
+        state: &S,
+        ds: Ds<'_>,
+        row_key: impl for<'a> Fn(&'a S, usize) -> Cow<'a, str> + 'static,
+        render_row: impl Fn(&S, usize) -> El + 'static,
+    ) -> El {
+        let Some(pinned) = self.pinned_index.filter(|&i| i < self.count) else {
+            return self.build(ds, row_key, render_row);
+        };
+        let t = ds.tokens;
+        let growth = GrowthSpec {
+            spring: t.motion.fold_spring(),
+            ..GrowthSpec::default()
+        };
+        let gap = t.space.sy(self.gap);
+        let row_key = Rc::new(row_key);
+        let render_row = Rc::new(render_row);
+
+        let make_slice = |suffix: &str, start: usize, len: usize| {
+            let rk = Rc::clone(&row_key);
+            let rr = Rc::clone(&render_row);
+            let mut slice = col()
+                .key(format!("{}-{suffix}", self.key))
+                .w_full()
+                .min_w(0.0)
+                .gap(gap)
+                .growth(growth)
+                .virtual_rows(
+                    len,
+                    self.estimated_row_height,
+                    move |s: &S, i| rk(s, start + i),
+                    move |s: &S, i| rr(s, start + i),
+                );
+            if let Some(ver) = self.version {
+                slice = slice.virtual_rows_version(ver);
+            }
+            if let Some((over, edge)) = self.overscan {
+                slice = slice.virtual_overscan(over, edge);
+            }
+            slice
+        };
+
+        let mut inner = col()
+            .key(format!("{}-rows", self.key))
+            .role(self.role)
+            .label(self.label)
+            .w_full()
+            .min_w(0.0)
+            .gap(gap);
+        if pinned > 0 {
+            inner = inner.child(make_slice("before", 0, pinned));
+        }
+        inner = inner.child(render_row(state, pinned));
+        if pinned + 1 < self.count {
+            inner = inner.child(make_slice("after", pinned + 1, self.count - pinned - 1));
+        }
+        if self.pad_x > 0.0 {
+            inner = inner.px(t.space.sx(self.pad_x));
+        }
+        if self.pad_y > 0.0 {
+            inner = inner.py(t.space.sy(self.pad_y));
+        }
+        if let Some(wrap) = self.roving_focus {
+            inner = apply_focus_group(inner, FocusGroupConfig::list(wrap));
+        }
+
+        if self.inline {
+            return inner;
         }
 
         let mut viewport = col()

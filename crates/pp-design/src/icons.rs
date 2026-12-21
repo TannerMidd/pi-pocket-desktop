@@ -115,6 +115,7 @@ lucide!(ARROW_LEFT, "arrow-left", "M19 12H5M12 19l-7-7 7-7");
 lucide!(ARROW_RIGHT, "arrow-right", "M5 12h14M12 5l7 7-7 7");
 lucide!(CHEVRON_RIGHT, "chevron-right", "M9 6l6 6-6 6");
 lucide!(CHEVRON_DOWN, "chevron-down", "M6 9l6 6 6-6");
+lucide!(CHEVRON_UP, "chevron-up", "M6 15l6-6 6 6");
 lucide!(
     EXTERNAL,
     "external",
@@ -345,6 +346,7 @@ lucide!(REPLY, "reply", "M9 14L4 9l5-5M4 9h10a6 6 0 016 6v4");
 lucide!(PAUSE, "pause", "M8 5v14M16 5v14");
 lucide!(PLAY, "play", "M7 5l12 7-12 7z");
 lucide!(DOWNLOAD, "download", "M12 4v11M7 10l5 5 5-5M5 20h14");
+lucide!(UPLOAD, "upload", "M12 15V4M7 9l5-5 5 5M5 20h14");
 lucide!(
     SWATCH,
     "swatch",
@@ -457,6 +459,7 @@ icon_registry! {
     (ArrowRight, ARROW_RIGHT, "arrow-right", "Next"),
     (ChevronRight, CHEVRON_RIGHT, "chevron-right", "Expand"),
     (ChevronDown, CHEVRON_DOWN, "chevron-down", "Collapse"),
+    (ChevronUp, CHEVRON_UP, "chevron-up", "Collapse"),
     (External, EXTERNAL, "external", "Open externally"),
     (ArrowUpRight, ARROW_UP_RIGHT, "arrow-up-right", "Open"),
     (Search, SEARCH, "search", "Search"),
@@ -512,6 +515,7 @@ icon_registry! {
     (Pause, PAUSE, "pause", "Pause"),
     (Play, PLAY, "play", "Play"),
     (Download, DOWNLOAD, "download", "Download"),
+    (Upload, UPLOAD, "upload", "Upload"),
     (Swatch, SWATCH, "swatch", "Color palette"),
     (Unarchive, UNARCHIVE, "unarchive", "Unarchive"),
     (Unread, UNREAD, "unread", "Mark unread"),

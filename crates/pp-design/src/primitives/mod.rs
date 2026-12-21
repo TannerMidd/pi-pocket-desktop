@@ -28,7 +28,8 @@ pub use data::{
 pub use input::{Keycap, SearchField, TextArea, TextField};
 pub use list::{GroupedListIndex, ListRow, StickyGroupHeader, VirtualEntry, VirtualList};
 pub use overlay::{
-    ContextMenu, MenuItem, ModalShell, Popover, Toast, ToastTone, WorkspaceShell, sheet_header,
+    ContextMenu, MenuItem, ModalShell, Popover, Toast, ToastTone, WorkspaceShell, sheet_footer,
+    sheet_header, sheet_header_with_actions,
 };
 pub use surface::{
     Badge, BadgeTone, Banner, BannerTone, Card, CardTone, EmptyState, SectionCard, StatusDot,

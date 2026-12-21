@@ -18,7 +18,7 @@ use pp_design::primitives::{
     ResolvedDiffLayout, SearchField, SectionCard, SegmentItem, SegmentedControl, StatusDot,
     StickyGroupHeader, Switch, Table, TableAlign, TableColumn, TableRow, TagChip, TextArea,
     TextField, Toast, ToastTone, Toggle, VirtualEntry, VirtualList, Well, WorkspaceShell,
-    sheet_header,
+    sheet_footer, sheet_header, sheet_header_with_actions,
 };
 use pp_design::tokens::{Density, ThemeSpec, resolve_theme};
 use rune::{
@@ -1422,4 +1422,309 @@ fn roving_focus_groups_and_overlays_handle_keyboard_navigation_disabled_and_focu
     send_key(&mut rt, Key::Text(" ".into()));
     assert_eq!(rt.state.busy_hits, 0);
     assert_eq!(rt.state.disabled_hits, 0);
+}
+
+#[test]
+fn astra_parity_additions_meet_a11y_typography_virtual_pinning_and_fluid_exit_contracts() {
+    use pp_design::a11y::editor_text_style;
+    use rune::TextStyle;
+
+    // 1. editor_text_style clamps short line heights to MIN_HIT_TARGET without mutating font size.
+    let small_style = TextStyle::new(12.0, 400.0).lh(16.0);
+    let bumped = editor_text_style(small_style);
+    assert_eq!(bumped.size, 12.0);
+    assert!(bumped.line_px() >= MIN_HIT_TARGET);
+    let tall_style = TextStyle::new(20.0, 400.0).lh(30.0);
+    assert_eq!(editor_text_style(tall_style).line_px(), 30.0);
+
+    // 2. New icon registry entries resolve cleanly.
+    assert_eq!(IconId::from_name("chevron-up"), Some(IconId::ChevronUp));
+    assert_eq!(IconId::from_name("upload"), Some(IconId::Upload));
+
+    // 3. Fluid modal layer unmounts within T_EXIT (0.16s) with zero spring tail and honors focus_return.
+    #[derive(Default)]
+    struct ParityState {
+        toggled_tx: usize,
+        option_tx: usize,
+        danger_soft_hits: usize,
+        modal_open: bool,
+        pinned: usize,
+    }
+
+    fn view(s: &ParityState, cx: &mut Cx<ParityState>) -> El {
+        let resolved =
+            resolve_theme(&ThemeSpec::pocket_dark().with_motion(MotionPref::Fluid, false));
+        let ds = Ds::from_resolved(&resolved);
+        let t = ds.tokens;
+        cx.reduced_motion(false);
+
+        let soft_danger = Button::new("btn-danger-soft", "Remove")
+            .danger_soft()
+            .trailing_icon(IconId::ArrowUpRight)
+            .tooltip("Remove item")
+            .size(ControlSize::Sm)
+            .build(ds, |st: &mut ParityState| st.danger_soft_hits += 1);
+
+        let small_toggle = Toggle::new("tog-sm", "Pinned", true)
+            .size(ControlSize::Sm)
+            .aria_label("Pinned filter")
+            .description("Show only pinned sessions")
+            .tooltip("Toggle pinned")
+            .inset_ring(true)
+            .build_tx(ds, |st: &mut ParityState, _| st.toggled_tx += 1);
+
+        // Decorative switch track & checkbox indicator must add zero extra focusable controls.
+        let decorative_row = row()
+            .key("decor-row")
+            .gap(8.0)
+            .items_center()
+            .child(Switch::track_visual(t, true, false))
+            .child(Switch::track_visual(t, false, true))
+            .child(Checkbox::indicator_visual(t, true, false))
+            .child(Checkbox::indicator_visual(t, false, true));
+
+        let badge = Badge::new("Beta")
+            .key("parity-badge")
+            .icon(IconId::Sparkle)
+            .tone(BadgeTone::Accent)
+            .build(ds);
+
+        let flush_card = Card::new()
+            .key("parity-flush-card")
+            .tone(CardTone::Raised)
+            .flush()
+            .radius(t.radius.sheet)
+            .build(ds, row().key("flush-inner").child(badge));
+
+        let well = Well::new()
+            .key("parity-well")
+            .flush(true)
+            .radius(t.radius.row)
+            .omission_footer(42, "lines")
+            .build(
+                ds,
+                text("line 1\nline 2")
+                    .font(ds.ty.metadata)
+                    .color(t.ink.body),
+            );
+
+        // Pinned VirtualList with 300 rows where row #220 is pinned far outside the initial viewport.
+        let pinned_list = VirtualList::new("pinned-listbox", "Models", 300, 36.0)
+            .role("listbox")
+            .height(140.0)
+            .pinned_index(Some(s.pinned))
+            .build_with_state(
+                s,
+                ds,
+                |_: &ParityState, i| Cow::Owned(format!("opt-{i}")),
+                |st: &ParityState, i| {
+                    let res = resolve_theme(&ThemeSpec::pocket_dark());
+                    let rds = Ds::from_resolved(&res);
+                    let selected = i == st.pinned;
+                    ListRow::new(format!("opt-{i}"), format!("Model #{i}"))
+                        .subtitle("anthropic · 200k")
+                        .listbox_option(true)
+                        .selected(selected)
+                        .tooltip(format!("model/{i}"))
+                        .tab_index(if selected { 0 } else { -1 })
+                        .build_tx(rds, |st: &mut ParityState, _| st.option_tx += 1)
+                },
+            );
+
+        // Inline virtual list without an inner scroll wrapper.
+        let inline_list = VirtualList::new("inline-diff", "Patch lines", 12, 24.0)
+            .inline(true)
+            .build(
+                ds,
+                |_: &ParityState, i| Cow::Owned(format!("il-{i}")),
+                |_: &ParityState, i| {
+                    let res = resolve_theme(&ThemeSpec::pocket_dark());
+                    let rds = Ds::from_resolved(&res);
+                    text(format!("+ line {i}"))
+                        .key(format!("il-{i}"))
+                        .font(rds.ty.metadata)
+                        .color(rds.tokens.status.ok)
+                },
+            );
+
+        let header = sheet_header_with_actions(
+            "hdr",
+            Some(IconId::Settings),
+            "Settings",
+            Some("Workspace preferences"),
+            [Button::new("hdr-reset", "Reset")
+                .ghost()
+                .size(ControlSize::Sm)
+                .build(ds, |_: &mut ParityState| {})],
+            ds,
+            |st: &mut ParityState| st.modal_open = false,
+        );
+        let footer = sheet_footer(ds).child(
+            Button::new("ftr-done", "Done")
+                .primary()
+                .build(ds, |st: &mut ParityState| st.modal_open = false),
+        );
+
+        let mut root = col()
+            .key("parity-root")
+            .w_full()
+            .h_full()
+            .padding(12.0)
+            .gap(8.0)
+            .fill(t.surface.pane)
+            .child(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .child(soft_danger)
+                    .child(small_toggle)
+                    .child(decorative_row),
+            )
+            .child(flush_card)
+            .child(well)
+            .child(pinned_list)
+            .child(
+                col()
+                    .key("inline-host-scroll")
+                    .w_full()
+                    .h(80.0)
+                    .scroll(rune::ScrollSpec::default())
+                    .child(inline_list),
+            );
+
+        if s.modal_open {
+            root = root.child(
+                ModalShell::new("parity-modal", "Settings")
+                    .focus_return("btn-danger-soft")
+                    .build(
+                        ds,
+                        col().child(header).child(footer),
+                        |st: &mut ParityState| {
+                            st.modal_open = false;
+                        },
+                    ),
+            );
+        }
+
+        // Smoke-check new motion helpers compile and yield sane values.
+        let _ = MotionPolicy::fluid().fold_growth();
+        let _ = MotionPolicy::fluid().meter_anim();
+        let _ = MotionPolicy::fluid().exit_tween();
+        let _ = MotionPolicy::fluid().apply_loaded(rune::el().key("loaded-probe"));
+
+        root
+    }
+
+    let mut rt = Runtime::new(
+        ParityState {
+            modal_open: true,
+            pinned: 220,
+            ..Default::default()
+        },
+        view,
+        (720.0, 640.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(0.30);
+
+    let issues = rt.a11y_audit();
+    assert!(
+        issues.is_empty(),
+        "a11y_audit failed on parity scene: {issues:?}"
+    );
+
+    // Close modal under Fluid motion and verify finite T_EXIT unmount + focus_return.
+    rt.update(|s, tx| {
+        s.modal_open = false;
+        tx.animated();
+    });
+    rt.frame(0.0);
+    rt.frame(0.08);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.exiting && e.key.as_deref() == Some("parity-modal-layer")),
+        "Fluid modal layer should be mid-exit at 0.08s"
+    );
+    rt.frame(0.10);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.exiting && e.key.as_deref() == Some("parity-modal-layer")),
+        "Fluid modal layer must finish unmounting on the T_EXIT deadline without a spring tail"
+    );
+
+    let els = rt.elements();
+    let find = |k: &str| {
+        els.iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(k))
+    };
+
+    // Pinned option #220 is mounted with role="option" and aria-selected (not aria-checked),
+    // while total mounted options stay bounded.
+    let pinned_opt = find("opt-220").expect("pinned row #220 must stay mounted");
+    assert_eq!(pinned_opt.role, "option");
+    let a11y_tree: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+    fn find_a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"].as_str() == Some(key) {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find_a11y_node(c, key))
+    }
+    let opt_node = find_a11y_node(&a11y_tree, "opt-220").expect("a11y node for opt-220");
+    let states: Vec<&str> = opt_node["states"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        states.contains(&"selected"),
+        "listbox_option(true).selected(true) must expose aria-selected, got states={states:?}"
+    );
+    assert!(
+        !states.contains(&"checked"),
+        "listbox_option(true) must not expose aria-checked, got states={states:?}"
+    );
+    let mounted_opts = els
+        .iter()
+        .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("opt-")))
+        .count();
+    assert!(
+        mounted_opts < 40,
+        "pinned VirtualList should mount O(viewport) + 1 rows, got {mounted_opts}"
+    );
+
+    // Well omission footer renders with expected key.
+    assert!(find("parity-well-more").is_some());
+    assert!(find("parity-badge").is_some());
+
+    // Decorative switch/checkbox indicators must not create extra switch/checkbox roles.
+    assert!(
+        !els.iter()
+            .any(|e| !e.exiting && matches!(e.role, "switch" | "checkbox")),
+        "decorative switch/checkbox indicators must be a11y_hidden"
+    );
+
+    // Small Toggle uses small_medium font (12pt), matching Button::size(ControlSize::Sm).
+    assert!(
+        els.iter().any(|e| {
+            !e.exiting
+                && e.text.as_deref() == Some("Pinned")
+                && e.text_style
+                    .as_ref()
+                    .is_some_and(|st| (st.size - 12.0).abs() < 0.01)
+        }),
+        "Toggle with ControlSize::Sm must use small_medium (12pt) typography"
+    );
+
+    // Interactive callbacks dispatch cleanly.
+    rt.click("btn-danger-soft");
+    rt.click("tog-sm");
+    rt.frame(0.05);
+    assert_eq!(rt.state.danger_soft_hits, 1);
+    assert_eq!(rt.state.toggled_tx, 1);
 }

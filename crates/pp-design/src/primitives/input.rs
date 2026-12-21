@@ -5,8 +5,8 @@ use rune::{El, TextEdit, col, row, text};
 use rune_kit::headless;
 
 use crate::a11y::{
-    MIN_HIT_TARGET, PRIMARY_CONTROL_HEIGHT, ensure_hit_target_size, focus_ring_for_inset,
-    join_description, resolve_accessible_name,
+    MIN_HIT_TARGET, PRIMARY_CONTROL_HEIGHT, editor_text_style, ensure_hit_target_size,
+    focus_ring_for_inset, join_description, resolve_accessible_name,
 };
 use crate::icons::IconId;
 use crate::layout::TextFlow;
@@ -108,7 +108,7 @@ impl<'a> TextField<'a> {
         };
 
         let input_key = format!("{}-input", self.key);
-        let mut field = headless::TextField::input(self.edit, ds.ty.ui)
+        let mut field = headless::TextField::input(self.edit, editor_text_style(ds.ty.ui))
             .key(input_key.clone())
             .placeholder(self.placeholder, t.ink.muted)
             .label(a11y_name)
@@ -370,7 +370,7 @@ impl<'a> SearchField<'a> {
         let t = ds.tokens;
         let has_query = !self.edit.text.is_empty();
         let input_key = format!("{}-input", self.key);
-        let editor = headless::TextField::input(self.edit, ds.ty.ui)
+        let editor = headless::TextField::input(self.edit, editor_text_style(ds.ty.ui))
             .key(input_key.clone())
             .placeholder(self.placeholder, t.ink.muted)
             .label(self.label)

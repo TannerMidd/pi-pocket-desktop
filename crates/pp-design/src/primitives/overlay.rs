@@ -32,6 +32,19 @@ pub fn sheet_header<S: 'static>(
     ds: Ds<'_>,
     on_close: impl Fn(&mut S) + 'static,
 ) -> El {
+    sheet_header_with_actions(key_prefix, icon, title, subtitle, [], ds, on_close)
+}
+
+/// Shared modal / sheet header with optional extra header actions before the close button.
+pub fn sheet_header_with_actions<S: 'static>(
+    key_prefix: &str,
+    icon: Option<IconId>,
+    title: impl Into<String>,
+    subtitle: Option<&str>,
+    actions: impl IntoIterator<Item = El>,
+    ds: Ds<'_>,
+    on_close: impl Fn(&mut S) + 'static,
+) -> El {
     let t = ds.tokens;
     let border = composite_over(t.border.hair, t.surface.sheet);
     let mut left = row().fluid().items_center().gap(t.space.sx(10.0).max(6.0));
@@ -43,7 +56,7 @@ pub fn sheet_header<S: 'static>(
                 .center()
                 .radius(t.radius.row)
                 .fill(t.accent.brand_soft)
-                .child(ic.render(15.0, t.accent.brand)),
+                .child(ic.render(15.0, t.accent.brand).a11y_hidden()),
         );
     }
 
@@ -61,25 +74,43 @@ pub fn sheet_header<S: 'static>(
     let close_btn = IconButton::new(format!("{key_prefix}-close"), IconId::Close, "Close")
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Sm)
+        .tooltip("Close")
         .build(ds, on_close);
+
+    let mut header_row = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(t.space.sx(10.0).max(6.0))
+        .px(t.space.sx(20.0).max(12.0))
+        .py(t.space.sy(14.0).max(10.0))
+        .child(left)
+        .children(actions);
+    header_row = header_row.child(close_btn);
 
     col()
         .key(format!("{key_prefix}-header"))
         .w_full()
         .min_w(0.0)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .justify_between()
-                .gap(t.space.sx(10.0).max(6.0))
-                .px(t.space.sx(20.0).max(12.0))
-                .py(t.space.sy(14.0).max(10.0))
-                .child(left)
-                .child(close_btn),
-        )
+        .child(header_row)
         .child(el().w_full().h(1.0).fill(border))
+}
+
+/// Shared modal / sheet action footer separated by a top hairline with right-aligned wrapping actions.
+pub fn sheet_footer(ds: Ds<'_>) -> El {
+    let t = ds.tokens;
+    let border = composite_over(t.border.hair, t.surface.sheet);
+    row()
+        .w_full()
+        .min_w(0.0)
+        .px(t.space.sx(20.0).max(12.0))
+        .py(t.space.sy(14.0).max(10.0))
+        .gap(t.space.sx(10.0).max(6.0))
+        .items_center()
+        .justify_end()
+        .flex_wrap()
+        .border_sides([1.0, 0.0, 0.0, 0.0], border)
 }
 
 /// 15. State-free modal dialog shell: opaque panel from frame 0, independent scrim fade,
@@ -90,6 +121,7 @@ pub struct ModalShell {
     width: f32,
     max_height: f32,
     top_aligned: bool,
+    focus_return: Option<String>,
 }
 
 impl ModalShell {
@@ -100,6 +132,7 @@ impl ModalShell {
             width: 620.0,
             max_height: 680.0,
             top_aligned: false,
+            focus_return: None,
         }
     }
 
@@ -118,6 +151,13 @@ impl ModalShell {
         self
     }
 
+    /// Sets an explicit fallback focus-return target key when the modal closes without a prior
+    /// focused element.
+    pub fn focus_return(mut self, key: impl Into<String>) -> Self {
+        self.focus_return = Some(key.into());
+        self
+    }
+
     pub fn build<S: 'static>(
         self,
         ds: Ds<'_>,
@@ -125,7 +165,7 @@ impl ModalShell {
         on_dismiss: impl Fn(&mut S) + 'static,
     ) -> El {
         let t = ds.tokens;
-        let panel = t
+        let mut panel = t
             .elevation
             .sheet
             .apply(
@@ -142,6 +182,9 @@ impl ModalShell {
                     .clip_rounded(t.radius.sheet),
             )
             .modal(true, on_dismiss);
+        if let Some(target) = self.focus_return {
+            panel = panel.focus_return(target);
+        }
 
         let frame = col()
             .key(format!("{}-frame", self.key))
@@ -194,6 +237,7 @@ pub struct WorkspaceShell {
     label: String,
     viewport: (f32, f32),
     top_inset: f32,
+    focus_return: Option<String>,
 }
 
 impl WorkspaceShell {
@@ -203,11 +247,19 @@ impl WorkspaceShell {
             label: label.into(),
             viewport,
             top_inset: 0.0,
+            focus_return: None,
         }
     }
 
     pub fn top_inset(mut self, inset: f32) -> Self {
         self.top_inset = inset.max(0.0);
+        self
+    }
+
+    /// Sets an explicit fallback focus-return target key when the workspace closes without a prior
+    /// focused element.
+    pub fn focus_return(mut self, key: impl Into<String>) -> Self {
+        self.focus_return = Some(key.into());
         self
     }
 
@@ -230,7 +282,7 @@ impl WorkspaceShell {
         let t = ds.tokens;
         let (width, height) = self.resolved_size();
 
-        let panel = t
+        let mut panel = t
             .elevation
             .sheet
             .apply(
@@ -247,6 +299,9 @@ impl WorkspaceShell {
                     .clip_rounded(t.radius.sheet),
             )
             .modal(true, on_dismiss);
+        if let Some(target) = self.focus_return {
+            panel = panel.focus_return(target);
+        }
 
         let frame = col()
             .key(format!("{}-frame", self.key))
@@ -486,7 +541,12 @@ impl ContextMenu {
             line = line.child(left);
 
             if let Some(ref sc) = item.shortcut {
-                line = line.child(text(sc.clone()).font(ds.ty.keycap).color(t.ink.muted));
+                line = line.child(
+                    text(sc.clone())
+                        .font(ds.ty.keycap)
+                        .color(t.ink.muted)
+                        .a11y_hidden(),
+                );
             }
 
             let line = ensure_hit_target_size(line, MIN_HIT_TARGET, MIN_HIT_TARGET);
@@ -506,13 +566,14 @@ impl ContextMenu {
                         .hit(),
                     t,
                 );
-                headless::Button::new(interactive)
+                let mut btn = headless::Button::new(interactive)
                     .label(item.label)
                     .press_on_return(true)
-                    .on_press(move |s: &mut S| cb(s, idx))
-                    .build()
-                    .role("menuitem")
-                    .position_in_set(idx + 1, total)
+                    .on_press(move |s: &mut S| cb(s, idx));
+                if let Some(sc) = item.shortcut {
+                    btn = btn.shortcut(sc);
+                }
+                btn.build().role("menuitem").position_in_set(idx + 1, total)
             };
 
             list = list.child(built);

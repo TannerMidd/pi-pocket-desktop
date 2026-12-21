@@ -29,6 +29,7 @@ pub struct Card {
     padding_x: f32,
     padding_y: f32,
     gap: f32,
+    radius: Option<f32>,
 }
 
 impl Default for Card {
@@ -45,6 +46,7 @@ impl Card {
             padding_x: 16.0,
             padding_y: 14.0,
             gap: 10.0,
+            radius: None,
         }
     }
 
@@ -59,13 +61,27 @@ impl Card {
     }
 
     pub fn padding(mut self, px: f32, py: f32) -> Self {
-        self.padding_x = px;
-        self.padding_y = py;
+        self.padding_x = px.max(0.0);
+        self.padding_y = py.max(0.0);
+        self
+    }
+
+    /// Removes default card padding and inter-child gap for full-bleed layouts (e.g. composer cards
+    /// with a full-width top banner and separately padded inner body).
+    pub fn flush(mut self) -> Self {
+        self.padding_x = 0.0;
+        self.padding_y = 0.0;
+        self.gap = 0.0;
         self
     }
 
     pub fn gap(mut self, gap: f32) -> Self {
-        self.gap = gap;
+        self.gap = gap.max(0.0);
+        self
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = Some(radius.max(0.0));
         self
     }
 
@@ -75,13 +91,28 @@ impl Card {
             CardTone::Flat => (t.surface.card, t.elevation.flat),
             CardTone::Raised => (t.surface.card_2, t.elevation.lift),
         };
+        let px = if self.padding_x <= 0.0 {
+            0.0
+        } else {
+            t.space.sx(self.padding_x).max(8.0)
+        };
+        let py = if self.padding_y <= 0.0 {
+            0.0
+        } else {
+            t.space.sy(self.padding_y).max(6.0)
+        };
+        let gap = if self.gap <= 0.0 {
+            0.0
+        } else {
+            t.space.sy(self.gap).max(4.0)
+        };
         let mut container = col()
             .w_full()
             .min_w(0.0)
-            .px(t.space.sx(self.padding_x).max(8.0))
-            .py(t.space.sy(self.padding_y).max(6.0))
-            .gap(t.space.sy(self.gap).max(4.0))
-            .radius(t.radius.card)
+            .px(px)
+            .py(py)
+            .gap(gap)
+            .radius(self.radius.unwrap_or(t.radius.card))
             .fill(fill)
             .child(body);
         if let Some(k) = self.key {
@@ -91,11 +122,15 @@ impl Card {
     }
 }
 
-/// 11. State-free sunken well container (`surface.code_bg`, `radius.card`, optional header).
+/// 11. State-free sunken well container (`surface.code_bg`, `radius.card`, optional header & footer).
 pub struct Well {
     key: Option<String>,
     title: Option<String>,
     trailing: Option<El>,
+    footer: Option<El>,
+    omission: Option<(usize, String)>,
+    flush: bool,
+    radius: Option<f32>,
 }
 
 impl Default for Well {
@@ -110,6 +145,10 @@ impl Well {
             key: None,
             title: None,
             trailing: None,
+            footer: None,
+            omission: None,
+            flush: false,
+            radius: None,
         }
     }
 
@@ -128,16 +167,47 @@ impl Well {
         self
     }
 
+    /// Mounts `body` directly inside the well without an extra padded wrapper (useful for
+    /// ANSI/code views that manage their own padding or virtualized diff rows).
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
+        self
+    }
+
+    /// Overrides the corner radius (defaults to `t.radius.card`; use `t.radius.row` for compact
+    /// transcript tool output wells).
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = Some(radius.max(0.0));
+        self
+    }
+
+    /// Attaches a custom footer separated by a top hairline.
+    pub fn footer(mut self, footer: El) -> Self {
+        self.footer = Some(footer);
+        self
+    }
+
+    /// Attaches the canonical truncated-output footer (`… {hidden} more {unit} omitted`) when
+    /// `hidden > 0`.
+    pub fn omission_footer(mut self, hidden: usize, unit: impl Into<String>) -> Self {
+        if hidden > 0 {
+            self.omission = Some((hidden, unit.into()));
+        }
+        self
+    }
+
     pub fn build(self, ds: Ds<'_>, body: El) -> El {
         let t = ds.tokens;
         let border = composite_over(t.border.hair, t.surface.pane);
+        let radius = self.radius.unwrap_or(t.radius.card);
+        let key_prefix = self.key.clone();
         let mut root = col()
             .w_full()
             .min_w(0.0)
-            .radius(t.radius.card)
+            .radius(radius)
             .fill(t.surface.code_bg)
             .border(1.0, border)
-            .clip_rounded(t.radius.card);
+            .clip_rounded(radius);
 
         if let Some(k) = self.key {
             root = root.key(k);
@@ -165,14 +235,39 @@ impl Well {
             root = root.child(header).child(el().w_full().h(1.0).fill(border));
         }
 
-        root.child(
-            col()
+        root = if self.flush {
+            root.child(body)
+        } else {
+            root.child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .px(t.space.sx(12.0).max(8.0))
+                    .py(t.space.sy(10.0).max(6.0))
+                    .child(body),
+            )
+        };
+
+        if let Some(footer) = self.footer {
+            root = root.child(el().w_full().h(1.0).fill(border)).child(footer);
+        } else if let Some((hidden, unit)) = self.omission {
+            let mut more = el()
                 .w_full()
-                .min_w(0.0)
-                .px(t.space.sx(12.0).max(8.0))
-                .py(t.space.sy(10.0).max(6.0))
-                .child(body),
-        )
+                .px(t.space.sx(10.0).max(8.0))
+                .py(t.space.sy(5.0).max(3.0))
+                .border_sides([1.0, 0.0, 0.0, 0.0], border)
+                .child(
+                    text(format!("… {hidden} more {unit} omitted"))
+                        .font(ds.ty.small)
+                        .color(t.ink.faint),
+                );
+            if let Some(prefix) = key_prefix {
+                more = more.key(format!("{prefix}-more"));
+            }
+            root = root.child(more);
+        }
+
+        root
     }
 }
 
@@ -190,7 +285,9 @@ pub enum BadgeTone {
 
 /// 12. State-free compact status or count pill (`radius.pill`, WCAG-calibrated ink).
 pub struct Badge {
+    key: Option<String>,
     label: String,
+    icon: Option<IconId>,
     tone: BadgeTone,
     solid: bool,
 }
@@ -198,10 +295,22 @@ pub struct Badge {
 impl Badge {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
+            key: None,
             label: label.into(),
+            icon: None,
             tone: BadgeTone::Neutral,
             solid: false,
         }
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn tone(mut self, tone: BadgeTone) -> Self {
@@ -246,11 +355,18 @@ impl Badge {
         let mut pill = row()
             .items_center()
             .justify_center()
+            .gap(4.0)
             .px(7.0)
             .py(2.0)
             .radius(t.radius.pill)
-            .fill(fill)
-            .child(text(self.label).font(ds.ty.badge).color(ink));
+            .fill(fill);
+        if let Some(k) = self.key {
+            pill = pill.key(k);
+        }
+        if let Some(icon) = self.icon {
+            pill = pill.child(icon.render(11.5, ink).a11y_hidden());
+        }
+        pill = pill.child(text(self.label).font(ds.ty.badge).color(ink));
         if border.a > 0.0 {
             pill = pill.border(1.0, border);
         }

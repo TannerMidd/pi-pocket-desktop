@@ -20,15 +20,18 @@ use pp_design::icons::IconId;
 use pp_design::motion::MotionPref;
 use pp_design::primitives::{
     Availability, Badge, BadgeTone, Banner, BannerTone, Button, Card, CardTone, Checkbox,
-    ControlSize, DiffFileStatus, DiffFrame, DiffHunk, DiffLayoutMode, DiffLine, Ds,
-    GroupedListIndex, IconButton, Keycap, ListRow, MetricTile, MetricTone, ProgressBar,
-    ProgressTone, SearchField, SectionCard, SegmentItem, SegmentedControl, StatusDot,
-    StickyGroupHeader, Switch, Table, TableAlign, TableColumn, TableRow, TagChip, TextField,
-    Toggle, VirtualEntry, VirtualList, Well,
+    ContextMenu, ControlSize, DiffFileStatus, DiffFrame, DiffHunk, DiffLayoutMode, DiffLine, Ds,
+    EmptyState, GroupedListIndex, IconButton, Keycap, ListRow, MenuItem, MetricTile, MetricTone,
+    ModalShell, Popover, ProgressBar, ProgressTone, SearchField, SectionCard, SegmentItem,
+    SegmentedControl, StatusDot, StickyGroupHeader, Switch, Table, TableAlign, TableColumn,
+    TableRow, TagChip, TextArea, TextField, Toast, ToastTone, Toggle, VirtualEntry, VirtualList,
+    Well, sheet_footer, sheet_header_with_actions,
 };
 use pp_design::tokens::{Density, ThemeSpec, resolve_theme, to_srgb_u32};
 use pp_design::typography::{DEFAULT_MONO_STACK, DEFAULT_SANS_STACK, core_font_bytes};
-use rune::{Cx, El, Env, RendererKind, Runtime, ScaledPaint, TextEdit, col, row, text};
+use rune::{
+    Cx, El, Env, Key, KeyEvent, Mods, RendererKind, Runtime, ScaledPaint, TextEdit, col, row, text,
+};
 use serde::{Deserialize, Serialize};
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -146,6 +149,8 @@ struct GoldenEntry {
     instance_count: usize,
     structure_hash: String,
     paint_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    focused_key: Option<String>,
     surface_pane: String,
     ink_text: String,
     accent_fill: String,
@@ -176,6 +181,9 @@ fn configure_headless_runtime<S: 'static>(rt: &mut Runtime<S>) {
 #[derive(Clone, Copy)]
 enum SceneKind {
     ControlsMatrix,
+    ComponentGallery,
+    OverlaysAndFocus,
+    PopoverAndMenu,
     DataAndDiff,
     VirtualSidebar,
 }
@@ -184,6 +192,9 @@ impl SceneKind {
     const fn id(self) -> &'static str {
         match self {
             Self::ControlsMatrix => "controls_matrix",
+            Self::ComponentGallery => "component_gallery",
+            Self::OverlaysAndFocus => "overlays_and_focus",
+            Self::PopoverAndMenu => "popover_and_menu",
             Self::DataAndDiff => "data_and_diff",
             Self::VirtualSidebar => "virtual_sidebar",
         }
@@ -195,7 +206,12 @@ struct SnapshotState {
     spec: ThemeSpec,
     viewport_w: f32,
     field: TextEdit,
+    invalid_field: TextEdit,
+    notes: TextEdit,
     search: TextEdit,
+    empty_search: TextEdit,
+    popover_open: bool,
+    modal_open: bool,
 }
 
 impl SnapshotState {
@@ -205,7 +221,12 @@ impl SnapshotState {
             spec: spec.with_motion(MotionPref::Reduced, true),
             viewport_w,
             field: TextEdit::new("pi-pocket"),
+            invalid_field: TextEdit::new("bad/token"),
+            notes: TextEdit::new("Deterministic golden text area"),
             search: TextEdit::new("tokens"),
+            empty_search: TextEdit::new(""),
+            popover_open: true,
+            modal_open: matches!(scene, SceneKind::OverlaysAndFocus),
         }
     }
 }
@@ -218,6 +239,8 @@ fn render_snapshot_scene(s: &SnapshotState, cx: &mut Cx<SnapshotState>) -> El {
 
     let body = match s.scene {
         SceneKind::ControlsMatrix => render_controls_matrix(s, ds),
+        SceneKind::ComponentGallery => render_component_gallery(s, ds),
+        SceneKind::OverlaysAndFocus | SceneKind::PopoverAndMenu => render_overlays_and_focus(s, ds),
         SceneKind::DataAndDiff => render_data_and_diff(s, ds),
         SceneKind::VirtualSidebar => render_virtual_sidebar(s, ds),
     };
@@ -397,6 +420,371 @@ fn render_controls_matrix(s: &SnapshotState, ds: Ds<'_>) -> El {
         .child(banner)
 }
 
+fn render_component_gallery(s: &SnapshotState, ds: Ds<'_>) -> El {
+    let t = ds.tokens;
+    let narrow = s.viewport_w < 700.0;
+
+    // 1. All button variants & availability states (Enabled, Disabled, Blocked, Busy, DangerSoft, trailing icon).
+    let buttons = row()
+        .key("gal-buttons")
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(8.0)
+        .child(
+            Button::new("gal-primary", "Apply")
+                .primary()
+                .icon(IconId::Check)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Button::new("gal-secondary", "Inspect")
+                .trailing_icon(IconId::ArrowUpRight)
+                .tooltip("Open details")
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Button::new("gal-danger-soft", "Discard")
+                .danger_soft()
+                .size(ControlSize::Sm)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Button::new("gal-disabled", "Disabled")
+                .availability(Availability::Disabled)
+                .size(ControlSize::Sm)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Button::new("gal-blocked", "Deploy")
+                .primary()
+                .availability(Availability::Blocked("Viewer role cannot deploy"))
+                .size(ControlSize::Sm)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Button::new("gal-busy", "Syncing")
+                .availability(Availability::Busy)
+                .size(ControlSize::Sm)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            IconButton::new("gal-upload", IconId::Upload, "Upload")
+                .size(ControlSize::Sm)
+                .tooltip("Upload artifact")
+                .build(ds, |_: &mut SnapshotState| {}),
+        );
+
+    // 2. Choice states: Toggle (on/off), Switch (on/off + decorative track), Checkbox (checked/unchecked/indeterminate).
+    let choices = row()
+        .key("gal-choices")
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(10.0)
+        .child(
+            Toggle::new("gal-tog-on", "Pinned", true)
+                .size(ControlSize::Sm)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Toggle::new("gal-tog-off", "Muted", false)
+                .size(ControlSize::Sm)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Switch::new("gal-sw-on", "Auto-scroll", true)
+                .show_label(true)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Switch::new("gal-sw-off", "Sound", false)
+                .show_label(true)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(
+            Checkbox::new("gal-chk-indet", "Select all", false)
+                .indeterminate(true)
+                .build(ds, |_: &mut SnapshotState| {}),
+        )
+        .child(Switch::track_visual(t, true, true))
+        .child(Checkbox::indicator_visual(t, true, false));
+
+    // 3. Inputs: valid, invalid/error, empty search, textarea (stacks vertically on narrow viewports).
+    let field_invalid = TextField::new("gal-err-field", &s.invalid_field)
+        .label("API slug")
+        .error("Must contain only lowercase letters and hyphens")
+        .build(ds, |st: &mut SnapshotState| &mut st.invalid_field);
+    let search_empty = SearchField::new("gal-search-empty", &s.empty_search)
+        .placeholder("Search models…")
+        .build(ds, |st: &mut SnapshotState| &mut st.empty_search, None);
+    let area = TextArea::new("gal-notes", &s.notes)
+        .label("Release notes")
+        .min_height(56.0)
+        .max_height(88.0)
+        .build(ds, |st: &mut SnapshotState| &mut st.notes);
+
+    let inputs = if narrow {
+        col()
+            .key("gal-inputs")
+            .w_full()
+            .gap(8.0)
+            .child(field_invalid)
+            .child(search_empty)
+            .child(area)
+    } else {
+        row()
+            .key("gal-inputs")
+            .w_full()
+            .gap(10.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .child(field_invalid)
+                    .child(search_empty),
+            )
+            .child(col().grow(1.0).min_w(0.0).child(area))
+    };
+
+    // 4. Semantic badges, removable chip, progress indeterminate, well with omission footer, banners, empty state.
+    let badges = row()
+        .key("gal-badges")
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(6.0)
+        .child(Badge::new("Neutral").key("gal-b-neu").build(ds))
+        .child(
+            Badge::new("Accent")
+                .key("gal-b-acc")
+                .icon(IconId::Sparkle)
+                .tone(BadgeTone::Accent)
+                .build(ds),
+        )
+        .child(Badge::new("Ok").tone(BadgeTone::Ok).solid(true).build(ds))
+        .child(Badge::new("Warn").tone(BadgeTone::Warn).build(ds))
+        .child(Badge::new("Err").tone(BadgeTone::Err).solid(true).build(ds))
+        .child(Badge::new("Spark").tone(BadgeTone::Spark).build(ds))
+        .child(
+            TagChip::new("gal-chip-rm", "feat/neon")
+                .icon(IconId::Branch)
+                .accent(true)
+                .build_removable(ds, |_: &mut SnapshotState| {}),
+        );
+
+    let well = Well::new()
+        .key("gal-well")
+        .title("cargo test")
+        .radius(t.radius.row)
+        .omission_footer(18, "lines")
+        .build(
+            ds,
+            text("test result: ok. 38 passed; 0 failed")
+                .font(ds.ty.metadata)
+                .color(t.status.ok),
+        );
+
+    let indet_progress = ProgressBar::indeterminate("Indexing workspace")
+        .key("gal-progress-indet")
+        .tone(ProgressTone::Warn)
+        .show_header(true)
+        .build(ds);
+
+    let banners = col()
+        .key("gal-banners")
+        .w_full()
+        .gap(6.0)
+        .child(
+            Banner::new("Build succeeded")
+                .key("gal-ban-ok")
+                .tone(BannerTone::Ok)
+                .build(ds),
+        )
+        .child(
+            Banner::new("Rate limit approaching")
+                .key("gal-ban-warn")
+                .tone(BannerTone::Warn)
+                .build(ds),
+        );
+
+    let empty = EmptyState::new(
+        IconId::Search,
+        "No matching sessions",
+        "Adjust the filter or start a new session.",
+    )
+    .key("gal-empty")
+    .build(ds);
+
+    let lower = if narrow {
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(well)
+            .child(indet_progress)
+            .child(banners)
+            .child(empty)
+    } else {
+        row()
+            .w_full()
+            .gap(10.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .child(well)
+                    .child(indet_progress)
+                    .child(banners),
+            )
+            .child(
+                Card::new()
+                    .key("gal-empty-card")
+                    .build(ds, empty)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+    };
+
+    col()
+        .w_full()
+        .gap(10.0)
+        .child(buttons)
+        .child(choices)
+        .child(inputs)
+        .child(badges)
+        .child(lower)
+}
+
+fn render_overlays_and_focus(s: &SnapshotState, ds: Ds<'_>) -> El {
+    let t = ds.tokens;
+    let mut layer = Vec::new();
+
+    let trigger = Button::new("ov-menu-trigger", "Actions")
+        .trailing_icon(IconId::ChevronDown)
+        .size(ControlSize::Sm)
+        .build(ds, |st: &mut SnapshotState| {
+            st.popover_open = !st.popover_open;
+        });
+
+    let menu_items = vec![
+        MenuItem::new("copy", "Copy link")
+            .icon(IconId::Copy)
+            .shortcut("Ctrl C"),
+        MenuItem::new("branch", "Fork session").icon(IconId::Branch),
+        MenuItem::new("locked", "Admin action")
+            .icon(IconId::Shield)
+            .disabled(true),
+        MenuItem::new("delete", "Delete")
+            .icon(IconId::Trash)
+            .danger(true),
+    ];
+    let anchored_menu = ContextMenu::new("ov-ctx", "Session actions", menu_items).build_anchored(
+        ds,
+        trigger,
+        s.popover_open && !s.modal_open,
+        &mut layer,
+        |_: &mut SnapshotState, _| {},
+        |st: &mut SnapshotState| st.popover_open = false,
+    );
+
+    let pop_trigger = Button::new("ov-pop-trigger", "Quick info")
+        .ghost()
+        .size(ControlSize::Sm)
+        .build(ds, |_: &mut SnapshotState| {});
+    let anchored_pop = Popover::new("ov-pop", "Quick info", false).build(
+        ds,
+        pop_trigger,
+        text("Details").font(ds.ty.small).color(t.ink.muted),
+        &mut layer,
+        |_: &mut SnapshotState| {},
+    );
+
+    let toast_ok = Toast::new("ov-toast-ok", "Saved workspace layout")
+        .detail("Applied across 2 panes")
+        .tone(ToastTone::Ok)
+        .build_dismissible(ds, |_: &mut SnapshotState| {});
+    let toast_err = Toast::new("ov-toast-err", "Connection interrupted")
+        .tone(ToastTone::Err)
+        .from_top(true)
+        .build(ds);
+
+    let mut root = col()
+        .w_full()
+        .h_full()
+        .gap(10.0)
+        .child(
+            row()
+                .key("ov-triggers")
+                .gap(8.0)
+                .items_center()
+                .child(anchored_menu)
+                .child(anchored_pop),
+        )
+        .child(toast_ok)
+        .child(toast_err)
+        .children(layer);
+
+    if s.modal_open {
+        let header = sheet_header_with_actions(
+            "ov-sheet",
+            Some(IconId::Sliders),
+            "Appearance & Motion",
+            Some("Theme, density, and contrast invariants"),
+            [Button::new("ov-sheet-reset", "Reset")
+                .ghost()
+                .size(ControlSize::Sm)
+                .build(ds, |_: &mut SnapshotState| {})],
+            ds,
+            |st: &mut SnapshotState| st.modal_open = false,
+        );
+        let body = col()
+            .key("ov-sheet-body")
+            .w_full()
+            .padding(16.0)
+            .gap(8.0)
+            .child(
+                ListRow::new("ov-opt-0", "Claude Sonnet 4")
+                    .subtitle("anthropic · 200k context")
+                    .listbox_option(true)
+                    .selected(true)
+                    .build(ds, |_: &mut SnapshotState| {}),
+            )
+            .child(
+                ListRow::new("ov-opt-1", "GPT-5")
+                    .subtitle("openai · 128k context")
+                    .listbox_option(true)
+                    .selected(false)
+                    .build(ds, |_: &mut SnapshotState| {}),
+            );
+        let footer = sheet_footer(ds)
+            .child(
+                Button::new("ov-sheet-cancel", "Cancel")
+                    .ghost()
+                    .build(ds, |st: &mut SnapshotState| st.modal_open = false),
+            )
+            .child(
+                Button::new("ov-sheet-save", "Save changes")
+                    .primary()
+                    .build(ds, |st: &mut SnapshotState| st.modal_open = false),
+            );
+        root = root.child(
+            ModalShell::new("ov-modal", "Appearance & Motion")
+                .width(520.0)
+                .max_height(460.0)
+                .focus_return("ov-menu-trigger")
+                .build(
+                    ds,
+                    col().w_full().child(header).child(body).child(footer),
+                    |st: &mut SnapshotState| st.modal_open = false,
+                ),
+        );
+    }
+
+    root
+}
+
 fn render_data_and_diff(s: &SnapshotState, ds: Ds<'_>) -> El {
     let t = ds.tokens;
     let table = Table::new(
@@ -513,6 +901,16 @@ fn capture_scene(
     viewport: (f32, f32),
     scale: f32,
 ) -> GoldenEntry {
+    capture_scene_with_tabs(scene, spec, viewport, scale, 0)
+}
+
+fn capture_scene_with_tabs(
+    scene: SceneKind,
+    spec: ThemeSpec,
+    viewport: (f32, f32),
+    scale: f32,
+    tab_steps: usize,
+) -> GoldenEntry {
     let mut rt = Runtime::new(
         SnapshotState::new(scene, spec.clone(), viewport.0),
         render_snapshot_scene,
@@ -522,6 +920,25 @@ fn capture_scene(
     configure_headless_runtime(&mut rt);
     rt.frame(0.0);
     rt.frame(0.05);
+
+    let mut clock = 0.05;
+    for _ in 0..tab_steps {
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+    }
+    let focused_key = if tab_steps > 0 {
+        let key = rt
+            .presented_focus_key()
+            .expect("tab_steps > 0 must land keyboard focus on a keyed control")
+            .to_string();
+        Some(key)
+    } else {
+        None
+    };
 
     // 1. Accessibility gate: 0 violations
     let issues = rt.a11y_audit();
@@ -561,7 +978,14 @@ fn capture_scene(
         }
         if matches!(
             el.role,
-            "button" | "checkbox" | "switch" | "radio" | "textbox" | "searchbox"
+            "button"
+                | "checkbox"
+                | "switch"
+                | "radio"
+                | "textbox"
+                | "searchbox"
+                | "menuitem"
+                | "option"
         ) && !el.disabled
         {
             assert!(
@@ -604,6 +1028,7 @@ fn capture_scene(
         instance_count: paint.instances.len(),
         structure_hash,
         paint_hash,
+        focused_key,
         surface_pane: format!("#{:06x}", to_srgb_u32(tokens.surface.pane)),
         ink_text: format!("#{:06x}", to_srgb_u32(tokens.ink.text)),
         accent_fill: format!("#{:06x}", to_srgb_u32(tokens.accent.fill)),
@@ -658,22 +1083,99 @@ fn golden_matrix_matches_manifest_across_looks_densities_and_scales() {
         );
     }
 
-    // 3. Virtualized 502-row sticky-header sidebar across all 3 themes
+    // 3. Virtualized 502-row sticky-header sidebar across all 3 themes × narrow/wide & densities
     for (theme_id, base_spec) in &themes {
-        let entry = capture_scene(
-            SceneKind::VirtualSidebar,
-            base_spec.clone(),
-            (360.0, 560.0),
-            1.0,
-        );
-        assert!(
-            entry.keyed_elements < 60,
-            "virtual_sidebar mounted too many keyed nodes ({}) out of 502 entries",
-            entry.keyed_elements
+        for (density, viewport, tag) in [
+            (
+                Density::Comfortable,
+                (360.0, 560.0),
+                "comfortable/360x560@1x",
+            ),
+            (Density::Compact, (320.0, 560.0), "compact/320x560@1x"),
+            (Density::Tight, (520.0, 560.0), "tight/520x560@1x"),
+        ] {
+            let entry = capture_scene(
+                SceneKind::VirtualSidebar,
+                base_spec.clone().with_density(density),
+                viewport,
+                1.0,
+            );
+            assert!(
+                entry.keyed_elements < 60,
+                "virtual_sidebar mounted too many keyed nodes ({}) out of 502 entries",
+                entry.keyed_elements
+            );
+            entries.insert(format!("virtual_sidebar/{theme_id}/{tag}"), entry);
+        }
+    }
+
+    // 4. Full component gallery (interactive states, availability, inputs, badges, banners, wells,
+    //    empty state) across all 3 themes × 3 densities at wide (1280×840) and narrow (480×960) widths,
+    //    plus keyboard focus ring capture on Pocket Dark & Pocket Light.
+    for (theme_id, base_spec) in &themes {
+        for &density in Density::ALL {
+            entries.insert(
+                format!("component_gallery/{theme_id}/{}/1280x840@1x", density.id()),
+                capture_scene(
+                    SceneKind::ComponentGallery,
+                    base_spec.clone().with_density(density),
+                    (1280.0, 840.0),
+                    1.0,
+                ),
+            );
+        }
+        entries.insert(
+            format!("component_gallery/{theme_id}/tight/480x960@1x"),
+            capture_scene(
+                SceneKind::ComponentGallery,
+                base_spec.clone().with_density(Density::Tight),
+                (480.0, 960.0),
+                1.0,
+            ),
         );
         entries.insert(
-            format!("virtual_sidebar/{theme_id}/comfortable/360x560@1x"),
-            entry,
+            format!("component_gallery/{theme_id}/comfortable/1280x840@1x/focused"),
+            capture_scene_with_tabs(
+                SceneKind::ComponentGallery,
+                base_spec.clone(),
+                (1280.0, 840.0),
+                1.0,
+                1,
+            ),
+        );
+    }
+
+    // 5. Overlays, sheets, toasts, and keyboard focus inside modal across all 3 themes at narrow & wide widths.
+    for (theme_id, base_spec) in &themes {
+        entries.insert(
+            format!("overlays_and_focus/{theme_id}/comfortable/1120x760@1x/focused"),
+            capture_scene_with_tabs(
+                SceneKind::OverlaysAndFocus,
+                base_spec.clone(),
+                (1120.0, 760.0),
+                1.0,
+                1,
+            ),
+        );
+        entries.insert(
+            format!("overlays_and_focus/{theme_id}/compact/560x680@1x/focused"),
+            capture_scene_with_tabs(
+                SceneKind::OverlaysAndFocus,
+                base_spec.clone().with_density(Density::Compact),
+                (560.0, 680.0),
+                1.0,
+                2,
+            ),
+        );
+        entries.insert(
+            format!("popover_and_menu/{theme_id}/comfortable/800x520@1x/focused"),
+            capture_scene_with_tabs(
+                SceneKind::PopoverAndMenu,
+                base_spec.clone(),
+                (800.0, 520.0),
+                1.0,
+                1,
+            ),
         );
     }
 
@@ -690,6 +1192,20 @@ fn golden_matrix_matches_manifest_across_looks_densities_and_scales() {
     assert_ne!(pd_comfy.structure_hash, pd_compact.structure_hash);
     assert_ne!(pd_compact.structure_hash, pd_tight.structure_hash);
     assert_ne!(pd_comfy.paint_hash, pd_tight.paint_hash);
+
+    // Verify keyboard focus visibly changes the painted frame (focus ring rendered) across all 3 themes.
+    for theme_id in ["pocket-dark", "pocket-light", "lantern"] {
+        let rest = &entries[&format!("component_gallery/{theme_id}/comfortable/1280x840@1x")];
+        let focused =
+            &entries[&format!("component_gallery/{theme_id}/comfortable/1280x840@1x/focused")];
+        assert!(focused.focused_key.is_some(), "{theme_id} focused key");
+        assert_ne!(
+            rest.paint_hash, focused.paint_hash,
+            "{theme_id}: keyboard focus ring must visibly alter the painted frame"
+        );
+        let narrow = &entries[&format!("component_gallery/{theme_id}/tight/480x960@1x")];
+        assert_ne!(rest.structure_hash, narrow.structure_hash);
+    }
 
     // Verify 2x HiDPI paint_at_scale doubles device pixels cleanly.
     let hidpi = &entries["data_and_diff/pocket-dark/compact/720x720@2x"];

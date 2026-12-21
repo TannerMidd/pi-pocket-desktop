@@ -105,3 +105,26 @@ Target Astra Stage 1 vertical slice + `†681` (PiP floating quick picker with s
 3. **Land Astra Stage 1 Vertical Slice:** Migrate `ui/composer/mod.rs` (column width, elevation, dock budget, popup placement) + `ui/overlays/model_picker/quick.rs` (`Popover`, `SearchField`, `VirtualList`, `StickyGroupHeader`, `ListRow`, `Button`), and verify under streaming load with `a11y_budget_tests` and `paint_keep_tests`.
 4. **Retire `widgets.rs` One Directory Per PR:** Move `sheets_settings/widgets.rs` helpers onto `pp-design` forwarding shims, migrate `overlays`, `sheets_settings`, `sheets_tools`, `sheets_extensions`, `inspector`, and `design` one PR at a time, deleting each `widgets.rs` with its final caller.
 5. **Enforce CI Gates:** Keep `cargo test -p pp-design` (including `tokens_and_contrast` and `golden_snapshots`) running alongside `pp-desktop`'s `a11y_budget_tests` (ratcheted to `0` in `BUDGET_OTHER`) and `paint_keep_tests`.
+
+---
+
+## 7. Astra Parity Audit Resolutions (from `ds-astra` @ `c386e76`)
+
+The following gaps observed during Astra's Stage 1 adoption (`ui/controls.rs`, `ui/composer/**`, `ui/overlays/model_picker/**`, `ui/modal.rs`, `ui/motion.rs`, `ui/transcript/wells.rs`) are now resolved natively in `pp-design`:
+
+- **`ui/controls.rs` (`Action`, `choice`, `switch_track`, `check_mark`, `badge`, `editor_style`):**
+  - `Button`: added `ButtonVariant::DangerSoft` (`.danger_soft()`), `.trailing_icon(IconId)`, and `.tooltip(...)`.
+  - `Toggle`: fixed `ControlSize::Sm` to use `ds.ty.small_medium` (removing `ds.ty.ui_medium` mutation workaround), and added `.aria_label`, `.description`, `.tooltip`, `.inset_ring`, and `.build_tx`.
+  - `Switch::track_visual` & `Checkbox::indicator_visual`: decorative `a11y_hidden` affordances for full-row toggles/checklists that own a single Tab stop.
+  - `Badge`: added `.key(...)` and `.icon(IconId)`.
+  - `a11y::editor_text_style(TextStyle)`: clamps editable line height to `>= 24pt` (`MIN_HIT_TARGET`) without changing font size or outer shell padding; applied by default in `TextField` and `SearchField`.
+- **`ui/overlays/model_picker/{quick,catalog}.rs`:**
+  - `ListRow`: added `.listbox_option(true)` (emits `role="option"` + `aria-selected` instead of `aria-checked`), `.aria_label`, `.tooltip`, `.tab_index`, and `.build_tx`.
+  - `VirtualList`: added `.pinned_index(Option<usize>)` + `build_with_state(...)` (keeps the active keyboard-roving target eagerly mounted between `before`/`after` virtual slices) and `.inline(true)` (mounts virtual rows directly inside an ancestor scroll viewport).
+- **`ui/composer/mod.rs` & `ui/transcript/wells.rs`:**
+  - `Card`: honors explicit `0.0` padding/gap, plus `.flush()` and `.radius(...)`.
+  - `Well`: added `.flush(bool)`, `.radius(...)`, `.footer(El)`, and `.omission_footer(hidden, unit)`.
+- **`ui/modal.rs`, `ui/motion.rs`, `ui/icons.rs`:**
+  - `ModalShell` & `WorkspaceShell`: added `.focus_return(key)`; added `sheet_header_with_actions` and `sheet_footer`.
+  - `MotionPolicy`: `apply_layer` now uses finite `exit_tween()` (`T_EXIT`) in Fluid mode (no spring tail delaying unmount); added `exit_tween()`, `meter_anim()`, `fold_growth()`, and `apply_loaded(el)`.
+  - `IconId`: added `ChevronUp` (`CHEVRON_UP`) and `Upload` (`UPLOAD`).

@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use rune::{El, FocusGroupAxis, Key, KeyEvent, LiveRegion, Mods, Tx};
+use rune::{El, FocusGroupAxis, Key, KeyEvent, LiveRegion, Mods, TextStyle, Tx};
 
 use crate::motion::MotionPolicy;
 use crate::tokens::DesignTokens;
@@ -43,6 +43,14 @@ pub fn ensure_hit_target(el: El) -> El {
 pub fn ensure_hit_target_size(el: El, min_w: f32, min_h: f32) -> El {
     el.min_w(min_w.max(MIN_HIT_TARGET))
         .min_h(min_h.max(MIN_HIT_TARGET))
+}
+
+/// Ensures a text-input line style has at least a `24pt` line box (`MIN_HIT_TARGET`) so Rune's
+/// `SmallTarget` accessibility audit passes on the editable line itself without changing font size
+/// or outer shell padding (useful in compact search bars and single-line inputs).
+#[inline]
+pub fn editor_text_style(style: TextStyle) -> TextStyle {
+    style.lh(style.line_px().max(MIN_HIT_TARGET))
 }
 
 /// Attaches the mandatory keyboard focus-visible outline (`2px` solid `t.accent.focus_ring`,
