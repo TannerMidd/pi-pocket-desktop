@@ -445,7 +445,7 @@ const TITLE_GAP: f32 = 5.0;
 /// The count of a row's subagent and background chips.
 const CHIP_FONT: TextStyle = TextStyle::new(10.5, 600.0).lh(13.0);
 /// A row's state word (web `session-status`).
-const STATUS_FONT: TextStyle = TextStyle::new(11.5, 500.0).lh(14.0);
+const STATUS_FONT: TextStyle = pp_design::TypeScale::sidebar_status();
 
 fn text_w(s: &str, style: TextStyle) -> f32 {
     rune::text::measure(s, &[], style, None).0

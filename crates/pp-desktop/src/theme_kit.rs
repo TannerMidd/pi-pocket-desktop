@@ -325,9 +325,7 @@ pub fn apply_view_defaults(cx: &mut Cx<DesktopState>, k: &Kit) {
 /// `muted` under the pointer. It stays visible while the content overflows, so a long list
 /// shows that it scrolls (L-032).
 pub fn scroll_bar_style(k: &Kit) -> ScrollBarStyle {
-    // Rune resolves translucent hairlines in the host's active blend space.
     pp_design::scroll_bar_style(&k.ext::<pp_design::DesignTokens>())
-        .thumb(k.ext::<PocketTokens>().hair_strong)
 }
 
 /// `viewport.pocket_scroll_bar(k)`: the [`scroll_bar_style`] bar on a scroll viewport. Use it
