@@ -1224,6 +1224,7 @@ fn render_transcript_segments_col(
                             room_busy,
                             has_ask_someone,
                             &run_pane_key,
+                            pane_key,
                             metrics,
                             k,
                             t,

@@ -1529,6 +1529,12 @@ impl<'a> PocketMd<'a> {
     }
 
     pub fn build(self, k: &Kit) -> El {
+        self.build_in_column(k, None)
+    }
+
+    /// With known insets, track the stable column instead of settling a second
+    /// layout whenever density changes the Markdown element's width.
+    pub(super) fn build_in_column(self, k: &Kit, column: Option<(&str, f32)>) -> El {
         let mut ctx = self.ctx;
         if let Some(key) = &self.key {
             ctx.code_state.scope = key.clone();
@@ -1537,7 +1543,10 @@ impl<'a> PocketMd<'a> {
         let has_table = may_have_table(self.src);
         let has_diff = !self.streaming.unwrap_or(false) && may_have_diff(self.src);
         let width = (has_diagram || has_table || has_diff)
-            .then(|| self.key.as_deref().and_then(column_width))
+            .then(|| match column {
+                Some((pane, inset)) => column_width(&format!("{pane}-col"), inset),
+                None => self.key.as_deref().and_then(|key| column_width(key, 0.0)),
+            })
             .flatten();
         ctx = ctx.apply_layout_style(
             k,
@@ -1585,8 +1594,10 @@ fn may_have_table(src: &str) -> bool {
 /// The laid-out width of the element keyed `key`, rounded down to [`DIAGRAM_WIDTH_STEP`].
 /// `None` before its first layout (Rune runs the view again in the same frame) and outside a
 /// view.
-fn column_width(key: &str) -> Option<f32> {
-    let steps = rune::memo::layout_with(key, |r| (r[2] / DIAGRAM_WIDTH_STEP).floor() as u32)?;
+fn column_width(key: &str, inset: f32) -> Option<f32> {
+    let steps = rune::memo::layout_with(key, move |r| {
+        ((r[2] - inset) / DIAGRAM_WIDTH_STEP).floor() as u32
+    })?;
     (steps > 0).then_some(steps as f32 * DIAGRAM_WIDTH_STEP)
 }
 

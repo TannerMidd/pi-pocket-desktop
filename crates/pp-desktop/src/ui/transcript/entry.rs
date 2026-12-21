@@ -74,6 +74,7 @@ pub(super) fn render_entry(
             room_busy,
             has_ask_someone,
             pane_key,
+            pane_key,
             metrics,
             k,
             t,

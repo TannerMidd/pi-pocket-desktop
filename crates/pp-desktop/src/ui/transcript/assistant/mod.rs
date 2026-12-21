@@ -45,10 +45,16 @@ pub(crate) fn render_assistant_entry(
     room_busy: bool,
     has_ask_someone: bool,
     pane_key: &str,
+    column_pane: &str,
     metrics: TranscriptMetrics,
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
+    const AVATAR: f32 = 22.0;
+    const GAP: f32 = 8.0;
+    // Highlight wrappers add their own padding; use the measured child there.
+    let column = (s.highlighted_entry_id != Some(id))
+        .then_some((column_pane, metrics.pad_x * 2.0 + AVATAR + GAP));
     let mut thoughts_col = col()
         .key(format!("{pane_key}-asst-{id}-thoughts"))
         .w_full()
@@ -95,7 +101,7 @@ pub(crate) fn render_assistant_entry(
                     .selectable(true)
                     .wrap_anywhere(true)
                     .windowed(md.len() > 2048)
-                    .build(k);
+                    .build_in_column(k, column);
                 body_col = body_col.child(md_el);
                 has_reply_body = true;
             }
@@ -243,7 +249,7 @@ pub(crate) fn render_assistant_entry(
         // Crisp coral `π` avatar glyph on the left margin, aligned cleanly with the first paragraph.
         let pi_avatar = el()
             .key(format!("{pane_key}-asst-{id}-pi"))
-            .w(22.0)
+            .w(AVATAR)
             .pt(1.0)
             .child(
                 text("π")
@@ -257,7 +263,7 @@ pub(crate) fn render_assistant_entry(
                 .w_full()
                 .min_w(0.0)
                 .items_start()
-                .gap(8.0)
+                .gap(GAP)
                 .child(pi_avatar)
                 .child(body_col),
         );

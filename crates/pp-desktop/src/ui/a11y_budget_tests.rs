@@ -254,6 +254,53 @@ fn render(view: View, size: (f32, f32)) -> Vec<Item> {
 }
 
 #[test]
+fn density_reflow_tracks_one_stable_column_for_tables_and_diagrams() {
+    use pp_state::{Density, MotionPref};
+    for viewport in [(1440.0, 900.0), (800.0, 600.0)] {
+        for palette in ["pocket-dark", "pocket-light", "lantern"] {
+            let mut state = view_state(View::Session);
+            state.app.motion = MotionPref::Reduced;
+            state.theme_id = palette.into();
+            state.app.palette_index = pp_state::palette_by_id(palette).unwrap().0;
+            let mut rt = Runtime::new(state, crate::ui::render_root, viewport, Env::new(true, 1.0));
+            for _ in 0..4 {
+                rt.frame(0.25);
+            }
+            for (density, pad) in [
+                (Density::Compact, 20.0),
+                (Density::Tight, 16.0),
+                (Density::Comfortable, 24.0),
+            ] {
+                let builds = rt.state.window_ui.builds.root.get();
+                rt.update(|s, _| s.app.density = density);
+                rt.frame(1.0 / 60.0);
+                let elements = rt.elements();
+                let rect = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("missing {key}"))
+                        .rect
+                };
+                let [x, _, width, _] = rect("primary-col");
+                let [left, _, body, _] = rect("primary-md-7-0");
+                assert!(
+                    (left - x - pad - 30.0).abs() < 1.0
+                        && (body - (width - 2.0 * pad - 30.0)).abs() < 1.0,
+                    "{palette} {density:?} {viewport:?} column {width} body {body}"
+                );
+                assert!(x >= 0.0 && x + width <= viewport.0 + 0.5);
+                assert_eq!(
+                    rt.state.window_ui.builds.root.get() - builds,
+                    1,
+                    "{palette} {density:?} {viewport:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "headless CPU measurement; run serially with --nocapture"]
 fn density_reflow_baseline() {
     use pp_state::Density;
