@@ -490,3 +490,114 @@ fn dock_budget_enforces_share_compaction_folding_floor_and_short_mode() {
         waiting_short.list_height
     );
 }
+
+#[test]
+fn dock_budget_viewport_height_caps_and_pre_compaction_peek_reserve_match_web() {
+    // 1. `web/dock.js:183` — `listMost = Math.min(listAll, innerHeight * 0.4, 22 * rem)` uses
+    //    viewport height (`innerHeight`), not the reduced pane room after topbar/peeks.
+    //    pane_height = 550 (room), composer = 0 -> together = 550, share room = 247.5.
+    //    If pane_height were used, 0.40 * 550 = 220 would cap list_height at 220;
+    //    with viewport_height = 800, 0.40 * 800 = 320 (> 22*14 = 308), so list gets 247.5 -> ceil 248.
+    let list_cap = fit_dock(&DockInput {
+        pane_height: 550.0,
+        viewport_height: Some(800.0),
+        composer_chrome_height: 0.0,
+        list_total: 260.0,
+        list_min_row: 36.0,
+        ..DockInput::default()
+    });
+    assert_eq!(list_cap.list_height, 248.0);
+
+    // Conversely, if viewport_height is explicitly smaller than pane_height, viewport_height caps it.
+    let list_cap_small_vp = fit_dock(&DockInput {
+        pane_height: 700.0,
+        viewport_height: Some(500.0),
+        composer_chrome_height: 0.0,
+        list_total: 260.0,
+        list_min_row: 36.0,
+        ..DockInput::default()
+    });
+    assert_eq!(list_cap_small_vp.list_height, 200.0);
+
+    // 2. `web/dock.js:190` — `queueMost = Math.min(queueAll, innerHeight * 0.14, 6 * rem)` uses
+    //    viewport height when sharing with an unfolded list.
+    //    pane_height = 500, viewport_height = 600, composer = 40 -> together = 460, room = 207.
+    //    rem = 16 (6*rem = 96), list_total = 80, queue_total = 120, queue_row = 28, gap = 4, margin = 6.
+    //    room - list_most - margin = 207 - 80 - 6 = 121; 0.14 * 600 = 84 (vs 0.14 * 500 = 70).
+    let list_and_queue_cap = fit_dock(&DockInput {
+        pane_height: 500.0,
+        viewport_height: Some(600.0),
+        composer_chrome_height: 40.0,
+        rem: 16.0,
+        list_total: 80.0,
+        list_min_row: 36.0,
+        queue_total: 120.0,
+        queue_row: 28.0,
+        queue_gap: 4.0,
+        queue_margin: 6.0,
+        ..DockInput::default()
+    });
+    assert!(!list_and_queue_cap.queue_folded);
+    assert_eq!(list_and_queue_cap.queue_height, 84.0);
+
+    // 3. `web/dock.js:235-238` — queue-only `most` uses `innerHeight * 0.28`, not `pane_height * 0.28`.
+    //    pane_height = 500, viewport_height = 650, composer = 0 -> together = 500, room = 225.
+    //    rem = 16 (12*rem = 192, count_h = 24), queue_total = 220, queue_row = 32, margin = 6.
+    //    room - margin - count_h = 195; 0.28 * 650 = 182 (vs 0.28 * 500 = 140).
+    let queue_only_cap = fit_dock(&DockInput {
+        pane_height: 500.0,
+        viewport_height: Some(650.0),
+        composer_chrome_height: 0.0,
+        rem: 16.0,
+        queue_total: 220.0,
+        queue_row: 32.0,
+        queue_margin: 6.0,
+        ..DockInput::default()
+    });
+    assert_eq!(queue_only_cap.queue_height, 182.0);
+
+    // 4. `web/dock.js:91-97,165-170` — `--peek-limit` reserve uses uncompacted `fixed_bars_full`
+    //    (computed inside `shared(dock, minimumRoom + fixed)` BEFORE bar compaction), NOT the
+    //    post-compaction `fixed_bars_compact`.
+    //    pane_height = 700 (room), viewport_height = 900 (also pane_client_height fallback),
+    //    composer = 112, editor = 44 -> non_editor_chrome = 68, together = 588.
+    //    rem = 14 -> minimum_room = 84. fixed_bars_full = 440, fixed_bars_compact = 140.
+    //    Compaction triggers because 588 - 440 = 148 < 588 * 0.30 (176.4).
+    //    Pre-compaction reserve = max(84 + 440, 900 / 5) = max(524, 180) = 524.
+    //    limit = floor(700 - 68 - 524) = 108 (post-compaction bug gave 408).
+    let peek_before_compaction = fit_dock(&DockInput {
+        pane_height: 700.0,
+        viewport_height: Some(900.0),
+        composer_chrome_height: 112.0,
+        editor_height: 44.0,
+        rem: 14.0,
+        fixed_bars_full: 440.0,
+        fixed_bars_compact: 140.0,
+        has_peek_strip: true,
+        coarse_pointer: false,
+        ..DockInput::default()
+    });
+    assert!(peek_before_compaction.compact_bars);
+    assert_eq!(peek_before_compaction.peek_editor_limit, Some(108.0));
+
+    // 5. `web/dock.js:91-97` — when `pane.clientHeight / 5` exceeds `minimumRoom + fixed_full`,
+    //    reserve uses `pane_client_height / 5` (distinct from reduced `pane_height` room and
+    //    from `viewport_height` when a pane is shorter than the window).
+    //    pane_height = 500 (room), pane_client_height = 800, viewport_height = 1000,
+    //    composer = 112, editor = 44 -> non_editor_chrome = 68, rem = 14 -> minimum_room = 84.
+    //    reserve = max(84 + 0, 800 / 5) = 160 (pane_height/5 = 100; viewport_height/5 = 200).
+    //    limit = floor(500 - 68 - 160) = 272.
+    let peek_pane_client_reserve = fit_dock(&DockInput {
+        pane_height: 500.0,
+        pane_client_height: Some(800.0),
+        viewport_height: Some(1000.0),
+        composer_chrome_height: 112.0,
+        editor_height: 44.0,
+        rem: 14.0,
+        has_peek_strip: true,
+        coarse_pointer: false,
+        ..DockInput::default()
+    });
+    assert!(!peek_pane_client_reserve.compact_bars);
+    assert_eq!(peek_pane_client_reserve.peek_editor_limit, Some(272.0));
+}

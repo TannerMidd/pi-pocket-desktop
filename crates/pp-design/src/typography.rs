@@ -285,55 +285,57 @@ pub fn map_web_font_alias(family: &str) -> Option<&'static str> {
     }
 }
 
-/// Prepends one or more comma-separated sanitized family overrides ahead of `fallback_stack`
-/// without duplicating families already present in `fallback_stack`.
+/// Resolves one or more comma-separated sanitized family overrides in their requested order,
+/// followed by the remaining families from `fallback_stack` without duplicates.
 pub fn build_family_stack(override_family: Option<&str>, fallback_stack: &str) -> String {
     let Some(raw) = override_family.map(str::trim).filter(|s| !s.is_empty()) else {
         return fallback_stack.to_string();
     };
 
-    let fallback_items: Vec<&str> = fallback_stack
-        .split(',')
-        .map(|s| s.trim().trim_matches('"'))
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    let mut prepended: Vec<String> = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
     for part in raw.split(',') {
         let part = part.trim();
         if part.is_empty() {
             continue;
         }
-        let resolved = if let Some(mapped) = map_web_font_alias(part) {
-            mapped.to_string()
-        } else if GENERIC_FAMILIES.contains(&part) {
-            part.to_string()
-        } else {
-            let clean: String = part
-                .chars()
-                .filter(|c| !matches!(c, '"' | '\'' | ';' | '\\') && !c.is_control())
-                .collect();
-            let clean = clean.trim();
-            if clean.is_empty() {
-                continue;
-            }
-            clean.to_string()
-        };
+        let clean: String = part
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\'' | ';' | '\\') && !c.is_control())
+            .collect();
+        let clean = clean.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let resolved = map_web_font_alias(clean)
+            .map(str::to_string)
+            .unwrap_or_else(|| clean.to_string());
 
-        let already_present = fallback_items
+        if !stack
             .iter()
-            .any(|f| f.eq_ignore_ascii_case(&resolved))
-            || prepended.iter().any(|p| p.eq_ignore_ascii_case(&resolved));
-        if !already_present {
-            prepended.push(resolved);
+            .any(|existing| existing.eq_ignore_ascii_case(&resolved))
+        {
+            stack.push(resolved);
         }
     }
 
-    if prepended.is_empty() {
-        fallback_stack.to_string()
-    } else {
-        format!("{}, {fallback_stack}", prepended.join(", "))
+    if stack.is_empty() {
+        return fallback_stack.to_string();
     }
+
+    for fallback in fallback_stack
+        .split(',')
+        .map(|s| s.trim().trim_matches('"'))
+        .filter(|s| !s.is_empty())
+    {
+        if !stack
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(fallback))
+        {
+            stack.push(fallback.to_string());
+        }
+    }
+
+    stack.join(", ")
 }
 
 /// Clamps and quantizes a conversation text size to `10.0..=32.0` in `0.5pt` steps,

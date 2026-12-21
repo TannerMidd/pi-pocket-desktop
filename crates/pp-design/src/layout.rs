@@ -219,8 +219,17 @@ impl TextFlow for El {
 /// Measured geometry inputs for [`fit_dock`]. All measurements are in logical points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DockInput {
-    /// Total height of the pane available to conversation + composer + dock (excluding topbar/peeks).
+    /// Height of the pane available to conversation + composer + dock, excluding pane padding and
+    /// sibling chrome such as topbar/tabstrip/peek strip (`room` in `web/dock.js:78-84`).
     pub pane_height: f32,
+    /// Full client height of the pane container before subtracting topbar/peek strip/padding
+    /// (`pane.clientHeight` in `web/dock.js:91`, used for the `pane.clientHeight / 5` peek reserve).
+    /// When `None`, falls back to `viewport_height`, then `pane_height`.
+    pub pane_client_height: Option<f32>,
+    /// Full window/viewport height (`window.innerHeight` in `web/dock.js:183,190,236`), used for
+    /// the `0.40` / `0.14` / `0.28` list and queue height caps.
+    /// When `None`, falls back to `pane_client_height`, then `pane_height`.
+    pub viewport_height: Option<f32>,
     /// Height of the composer editor and its chrome (excluding the dock above it).
     pub composer_chrome_height: f32,
     /// Root font size (`rem`, typically `14.0`–`16.0`).
@@ -262,6 +271,8 @@ impl Default for DockInput {
     fn default() -> Self {
         Self {
             pane_height: 800.0,
+            pane_client_height: None,
+            viewport_height: None,
             composer_chrome_height: 112.0,
             rem: 14.0,
             fixed_bars_full: 0.0,
@@ -325,7 +336,17 @@ fn web_clamp(value: f32, low: f32, high: f32) -> f32 {
 /// fixed bars, message queue, and subagents/team list without DOM measurement loops.
 pub fn fit_dock(input: &DockInput) -> DockLayout {
     let rem = input.rem.max(10.0);
-    let together = (input.pane_height - input.composer_chrome_height).max(0.0);
+    let pane_room = input.pane_height.max(0.0);
+    let pane_client_height = input
+        .pane_client_height
+        .or(input.viewport_height)
+        .unwrap_or(pane_room)
+        .max(0.0);
+    let viewport_height = input
+        .viewport_height
+        .or(input.pane_client_height)
+        .unwrap_or(pane_room)
+        .max(0.0);
     let has_queue = input.queue_total > 0.5 && input.queue_row > 0.5;
     let has_list = input.list_total > 0.5 && input.list_min_row > 0.5;
     let count_h = if has_queue { 1.5 * rem } else { 0.0 };
@@ -356,15 +377,29 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
         0.0
     };
 
-    let mut fixed = input.fixed_bars_full.max(0.0);
+    let fixed_full = input.fixed_bars_full.max(0.0);
+    let answer = input.approval_min_height.max(0.0);
+    let minimum_room = (if answer > 0.0 { answer } else { 6.0 * rem }) + least.min(4.0 * rem);
+
+    // Exact `web/dock.js:90-98,165-170`: `--peek-limit` is computed inside `shared(dock, minimumRoom + fixed)`
+    // BEFORE bar compaction using uncompacted `fixed_full` and `pane.clientHeight / 5`.
+    let peek_editor_limit = if input.has_peek_strip && !input.coarse_pointer {
+        let reserve = (minimum_room + fixed_full).max(pane_client_height / 5.0);
+        let non_editor_chrome = (input.composer_chrome_height - input.editor_height).max(0.0);
+        Some((pane_room - non_editor_chrome - reserve).max(0.0).floor())
+    } else {
+        None
+    };
+
+    let together = (pane_room - input.composer_chrome_height).max(0.0);
+
+    let mut fixed = fixed_full;
     let mut compact_bars = false;
     if together - fixed - least < together * DOCK_LEAST_CONVERSATION {
         compact_bars = true;
         fixed = input.fixed_bars_compact.max(0.0).min(fixed);
     }
 
-    let answer = input.approval_min_height.max(0.0);
-    let minimum_room = (if answer > 0.0 { answer } else { 6.0 * rem }) + least.min(4.0 * rem);
     let short_dock = together < minimum_room + fixed;
 
     // Exact `web/dock.js:178`: `room` remains signed so heavy fixed bars drive step-down & folding.
@@ -378,10 +413,8 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
     let mut list_height = 0.0;
 
     if has_list {
-        let list_most = input
-            .list_total
-            .min(input.pane_height * 0.40)
-            .min(22.0 * rem);
+        // Exact `web/dock.js:183`: cap against viewport height (`innerHeight * 0.4`), not pane room.
+        let list_most = input.list_total.min(viewport_height * 0.40).min(22.0 * rem);
         let taken = |size: f32| -> f32 {
             if !has_queue {
                 return 0.0;
@@ -396,10 +429,8 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
         list_height = list_most.min(room);
 
         if has_queue {
-            let queue_most = input
-                .queue_total
-                .min(input.pane_height * 0.14)
-                .min(6.0 * rem);
+            // Exact `web/dock.js:190`: cap against viewport height (`innerHeight * 0.14`).
+            let queue_most = input.queue_total.min(viewport_height * 0.14).min(6.0 * rem);
             let two_rows = input
                 .queue_total
                 .min(2.0 * queue_row + input.queue_gap.max(0.0));
@@ -439,9 +470,10 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
         } else {
             0.0
         };
+        // Exact `web/dock.js:235-238`: cap against viewport height (`innerHeight * 0.28`).
         let most = input
             .queue_total
-            .min(input.pane_height * 0.28)
+            .min(viewport_height * 0.28)
             .min(12.0 * rem)
             .max(input.queue_total.min(spare));
         // Exact `web/dock.js:237-255`: single-row `queue_row` floor wins over `most` via `web_clamp`.
@@ -483,18 +515,6 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
         } else {
             (false, None)
         };
-
-    let peek_editor_limit = if input.has_peek_strip && !input.coarse_pointer {
-        let reserve = (minimum_room + fixed).max(input.pane_height / 5.0);
-        let non_editor_chrome = (input.composer_chrome_height - input.editor_height).max(0.0);
-        Some(
-            (input.pane_height - non_editor_chrome - reserve)
-                .max(0.0)
-                .floor(),
-        )
-    } else {
-        None
-    };
 
     DockLayout {
         shared_room: together,

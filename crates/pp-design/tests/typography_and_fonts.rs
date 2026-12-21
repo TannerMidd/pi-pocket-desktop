@@ -90,10 +90,22 @@ fn default_family_stacks_and_web_aliases_match_web_style_css() {
         Some("IBM Plex Mono")
     );
 
-    // Avoid duplicating primary family when theme selects Pocket Sans / Pocket Mono
+    // Preserve default stack without duplication when theme selects Pocket Sans / Pocket Mono
     assert_eq!(
         build_family_stack(Some("Pocket Sans"), DEFAULT_SANS_STACK),
         DEFAULT_SANS_STACK
+    );
+    assert_eq!(
+        build_family_stack(Some("Pocket Mono"), DEFAULT_MONO_STACK),
+        DEFAULT_MONO_STACK
+    );
+    assert_eq!(
+        build_family_stack(None, DEFAULT_SANS_STACK),
+        DEFAULT_SANS_STACK
+    );
+    assert_eq!(
+        build_family_stack(Some("   "), DEFAULT_MONO_STACK),
+        DEFAULT_MONO_STACK
     );
     assert_eq!(
         build_family_stack(Some("Pocket Fira Code"), DEFAULT_MONO_STACK),
@@ -105,11 +117,100 @@ fn default_family_stacks_and_web_aliases_match_web_style_css() {
         format!("CustomFont, {DEFAULT_SANS_STACK}")
     );
     assert_eq!(
+        build_family_stack(Some("\";\\\n"), DEFAULT_SANS_STACK),
+        DEFAULT_SANS_STACK
+    );
+    // Honor explicit requested order even for families also in the fallback stack, deduplicating
+    // fallback entries that already appeared in the explicit list.
+    assert_eq!(
         build_family_stack(
             Some("\"Pocket Fira Code\", \"Pocket IBM Plex Mono\", monospace"),
             DEFAULT_MONO_STACK
         ),
-        format!("Fira Code, {DEFAULT_MONO_STACK}")
+        "Fira Code, IBM Plex Mono, monospace, JetBrains Mono, ui-monospace"
+    );
+}
+
+#[test]
+fn explicit_font_overrides_take_priority_ahead_of_fallback_stack() {
+    // Selecting a font that also exists later in the fallback stack promotes it ahead of primary.
+    assert_eq!(
+        build_family_stack(Some("Pocket Inter"), DEFAULT_SANS_STACK),
+        "Inter, Geist, ui-sans-serif, system-ui, sans-serif"
+    );
+    assert_eq!(
+        build_family_stack(Some("Inter"), DEFAULT_SANS_STACK),
+        "Inter, Geist, ui-sans-serif, system-ui, sans-serif"
+    );
+    assert_eq!(
+        build_family_stack(Some("Pocket IBM Plex Mono"), DEFAULT_MONO_STACK),
+        "IBM Plex Mono, JetBrains Mono, ui-monospace, monospace"
+    );
+    assert_eq!(
+        build_family_stack(Some("IBM Plex Mono"), DEFAULT_MONO_STACK),
+        "IBM Plex Mono, JetBrains Mono, ui-monospace, monospace"
+    );
+
+    // Mixed positions/order with arbitrary allowed families, aliases, and fallback entries.
+    assert_eq!(
+        build_family_stack(
+            Some("Pocket Inter, \"Custom Sans\", Pocket Sans"),
+            DEFAULT_SANS_STACK
+        ),
+        "Inter, Custom Sans, Geist, ui-sans-serif, system-ui, sans-serif"
+    );
+    assert_eq!(
+        build_family_stack(
+            Some("Pocket IBM Plex Mono, Pocket Iosevka, Pocket Mono"),
+            DEFAULT_MONO_STACK
+        ),
+        "IBM Plex Mono, Iosevka, JetBrains Mono, ui-monospace, monospace"
+    );
+
+    // Deduplicate duplicates within the explicit list (exact, aliased, and case-insensitive).
+    assert_eq!(
+        build_family_stack(
+            Some("SF Pro, Pocket Inter, Inter, inter, Geist, Pocket Sans"),
+            DEFAULT_SANS_STACK
+        ),
+        "SF Pro, Inter, Geist, ui-sans-serif, system-ui, sans-serif"
+    );
+    assert_eq!(
+        build_family_stack(
+            Some("Fira Code, Pocket Fira Code, fira code, Pocket IBM Plex Mono, ibm plex mono"),
+            DEFAULT_MONO_STACK
+        ),
+        "Fira Code, IBM Plex Mono, JetBrains Mono, ui-monospace, monospace"
+    );
+
+    // Sanitized comma-separated input with quotes, semicolons, backslashes, control chars, blanks.
+    assert_eq!(
+        build_family_stack(
+            Some(" , \"Custom;Font\"\n, 'Pocket Inter';, \\\"Geist\\\" "),
+            DEFAULT_SANS_STACK
+        ),
+        "CustomFont, Inter, Geist, ui-sans-serif, system-ui, sans-serif"
+    );
+
+    // End-to-end FontConfig::resolve keeps explicit Pocket Inter / Pocket IBM Plex Mono first.
+    let cfg = FontConfig::resolve(
+        Some("Pocket Inter"),
+        Some("Pocket IBM Plex Mono"),
+        CodeLigaturesPref::Theme,
+        false,
+    );
+    assert_eq!(
+        cfg.sans,
+        "Inter, Geist, ui-sans-serif, system-ui, sans-serif"
+    );
+    assert_eq!(
+        cfg.mono,
+        "IBM Plex Mono, JetBrains Mono, ui-monospace, monospace"
+    );
+    let named: Vec<&str> = cfg.named_families().collect();
+    assert_eq!(
+        named,
+        vec!["Inter", "Geist", "IBM Plex Mono", "JetBrains Mono"]
     );
 }
 
@@ -131,11 +232,16 @@ fn font_config_resolves_ligatures_and_named_families() {
     assert!(cfg_on.ligatures);
     assert_eq!(cfg_on.feature_settings(), "'calt' 1, 'liga' 1");
     let named: Vec<&str> = cfg_on.named_families().collect();
-    assert!(named.contains(&"Inter"));
-    assert!(named.contains(&"Geist"));
-    assert!(named.contains(&"Fira Code"));
-    assert!(named.contains(&"JetBrains Mono"));
-    assert!(named.contains(&"IBM Plex Mono"));
+    assert_eq!(
+        named,
+        vec![
+            "Inter",
+            "Geist",
+            "Fira Code",
+            "JetBrains Mono",
+            "IBM Plex Mono"
+        ]
+    );
     assert!(!named.iter().any(|f| f.contains("Nerd")));
     assert!(!named.contains(&"sans-serif"));
     assert!(!named.contains(&"monospace"));
