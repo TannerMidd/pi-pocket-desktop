@@ -322,7 +322,8 @@ pub(super) fn push_session_actions(
                     .pb(4.0)
                     .child(text("EXPORT & PATH").font(k.ty.ui_medium).color(t.muted)),
             )
-            .children(copy_link.map(|url| {
+            .children(copy_link.as_ref().map(|url| {
+                let url = url.clone();
                 action_row_button_tx(
                     "sa-copy-link",
                     &icons::COPY,
@@ -336,6 +337,31 @@ pub(super) fn push_session_actions(
                             "info",
                             "Link copied. Other signed-in devices can open it.",
                         );
+                        close_parity_overlay(st);
+                    },
+                )
+            }))
+            .children(copy_link.map(|url| {
+                action_row_button_tx(
+                    "sa-open-browser",
+                    &icons::ARROW_UP_RIGHT,
+                    "Open in browser",
+                    "Keep this window open",
+                    k,
+                    t,
+                    move |st: &mut DesktopState, tx: &mut Tx| {
+                        if st.overlay != Some(Overlay::SessionActions { session_id })
+                            || session_link(st, session_id).as_ref() != Some(&url)
+                        {
+                            return;
+                        }
+                        if tx.open_url(&url).is_err() {
+                            st.app.push_notice(
+                                "warning",
+                                "Could not open the browser. Use Copy link instead.",
+                            );
+                            return;
+                        }
                         close_parity_overlay(st);
                     },
                 )
@@ -355,7 +381,7 @@ pub(super) fn push_session_actions(
                         .py(8.0)
                         .gap(10.0)
                         .items_center()
-                        .radius(8.0)
+                        .radius(t.r_row)
                         .hover_fill(t.card_raised)
                         .cursor(Cursor::Pointer)
                         .hit()
@@ -533,19 +559,11 @@ pub(super) fn push_session_actions(
 }
 
 fn session_link(s: &DesktopState, session_id: ConversationId) -> Option<String> {
-    let normalized = pp_state::normalize_origin(&s.app.server_url)?;
-    let origin = normalized
-        .strip_prefix("https://")
-        .and_then(|rest| rest.strip_suffix(":443"))
-        .map(|host| format!("https://{host}"))
-        .or_else(|| {
-            normalized
-                .strip_prefix("http://")
-                .and_then(|rest| rest.strip_suffix(":80"))
-                .map(|host| format!("http://{host}"))
-        })
-        .unwrap_or(normalized);
-    Some(format!("{origin}/s/{session_id}"))
+    let mut url = crate::links::safe_web_url(&s.app.server_url)?;
+    url.set_path(&format!("/s/{session_id}"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -569,7 +587,7 @@ fn action_row_visual(
         .py(11.0)
         .gap(10.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_row)
         .hover_fill(hover)
         .child(icons::svg(icon, 15.0, icon_fg).a11y_hidden())
         .child(
@@ -835,6 +853,62 @@ mod tests {
     #[test]
     fn b226e_p015_row_menu_copy_link() {
         b226e_run_copy_link();
+    }
+
+    #[test]
+    fn row_browser_action_opens_only_the_chosen_session_and_keeps_the_desktop_draft() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.user.role = "viewer".into();
+        st.app.server_url = "https://pocket.example.test:8443/?mode=light#tab".into();
+        st.app.active_session = Some(101);
+        st.composer_edit.replace_text("Desktop draft");
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (800.0, 600.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "session-actions-panel",
+            "Open in browser",
+        );
+        let row = b226e_find_el(&rt, "sa-open-browser");
+        assert_eq!(row.label.as_deref(), Some("Open in browser"));
+        rt.update(|_, tx| tx.focus("sa-open-browser", true));
+        rt.frame(2.0);
+        assert_eq!(rt.presented_focus_key(), Some("sa-open-browser"));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        rt.frame(2.5);
+        assert_eq!(
+            rt.take_url_requests(),
+            ["https://pocket.example.test:8443/s/106"]
+        );
+        assert_eq!(rt.state.overlay, None);
+        assert_eq!(rt.state.app.active_session, Some(101));
+        assert_eq!(rt.state.composer_edit.text, "Desktop draft");
+    }
+
+    #[test]
+    fn session_browser_and_copy_actions_require_a_plain_web_origin() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        for base in ["", "file:///tmp/", "https://user@example.test"] {
+            st.app.server_url = base.into();
+            assert!(super::session_link(&st, 106).is_none());
+        }
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+        let rt = run(st);
+        assert!(!has_key(&rt, "sa-open-browser"));
+        assert!(!has_key(&rt, "sa-copy-link"));
     }
 
     #[inline(never)]
@@ -1595,9 +1669,21 @@ mod tests {
 
         let rt = run(st);
         let expected_keys: &[&str] = if with_selection {
-            &["sa-copy-link", "sa-pin-top", "sa-pin-bottom", "sa-deselect-all"]
+            &[
+                "sa-copy-link",
+                "sa-open-browser",
+                "sa-pin-top",
+                "sa-pin-bottom",
+                "sa-deselect-all",
+            ]
         } else {
-            &["sa-copy-link", "sa-pin-top", "sa-pin-bottom", "sa-select"]
+            &[
+                "sa-copy-link",
+                "sa-open-browser",
+                "sa-pin-top",
+                "sa-pin-bottom",
+                "sa-select",
+            ]
         };
         for key in expected_keys {
             let info = b226e_find_el(&rt, key);
