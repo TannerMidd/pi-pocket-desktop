@@ -374,6 +374,12 @@ fn render_gallery(s: &DemoState, cx: &mut Cx<DemoState>) -> El {
                                 .gap(6.0)
                                 .child(Badge::new("Ready").tone(BadgeTone::Ok).build(ds))
                                 .child(
+                                    Badge::new("Remote")
+                                        .icon(IconId::External)
+                                        .tone(BadgeTone::Link)
+                                        .build(ds),
+                                )
+                                .child(
                                     Badge::new("3")
                                         .tone(BadgeTone::Accent)
                                         .solid(true)
@@ -2940,4 +2946,664 @@ fn button_toggle_and_badge_default_truncate_off_preserves_untruncated_rendering(
     assert!(painted_texts.contains(&LONG_BUTTON_LABEL));
     assert!(painted_texts.contains(&LONG_TOGGLE_LABEL));
     assert!(painted_texts.contains(&LONG_BADGE_LABEL));
+}
+
+#[test]
+fn badge_link_rendered_contrast_meets_wcag_aa_across_looks_densities_and_surfaces() {
+    use pp_design::tokens::{delta_e_oklab, to_srgb_u8};
+
+    #[derive(Clone, Copy)]
+    enum Backdrop {
+        Pane,
+        Panel,
+        Card,
+        Card2,
+        Sheet,
+        CodeBg,
+        Raised,
+    }
+
+    impl Backdrop {
+        const ALL: &'static [(&'static str, Self)] = &[
+            ("pane", Self::Pane),
+            ("panel", Self::Panel),
+            ("card", Self::Card),
+            ("card_2", Self::Card2),
+            ("sheet", Self::Sheet),
+            ("code_bg", Self::CodeBg),
+            ("raised", Self::Raised),
+        ];
+
+        fn color(self, t: &pp_design::DesignTokens) -> Color {
+            match self {
+                Self::Pane => t.surface.pane,
+                Self::Panel => t.surface.panel,
+                Self::Card => t.surface.card,
+                Self::Card2 => t.surface.card_2,
+                Self::Sheet => t.surface.sheet,
+                Self::CodeBg => t.surface.code_bg,
+                Self::Raised => t.surface.raised,
+            }
+        }
+    }
+
+    struct LinkBadgeProbe {
+        spec: ThemeSpec,
+        backdrop: Backdrop,
+    }
+
+    fn view(s: &LinkBadgeProbe, cx: &mut Cx<LinkBadgeProbe>) -> El {
+        cx.reduced_motion(true);
+        let resolved = resolve_theme(&s.spec);
+        let ds = Ds::from_resolved(&resolved);
+        let bg = s.backdrop.color(ds.tokens);
+
+        row()
+            .key("probe-root")
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .gap(8.0)
+            .items_center()
+            .fill(bg)
+            .child(
+                Badge::new("Remote")
+                    .key("link-soft")
+                    .icon(IconId::External)
+                    .tone(BadgeTone::Link)
+                    .build(ds),
+            )
+            .child(
+                Badge::new("SolidLink")
+                    .key("link-solid")
+                    .tone(BadgeTone::Link)
+                    .solid(true)
+                    .build(ds),
+            )
+            .child(
+                Badge::new("AccentRef")
+                    .key("accent-soft")
+                    .tone(BadgeTone::Accent)
+                    .build(ds),
+            )
+            .child(
+                StatusDot::new(BadgeTone::Link)
+                    .label("Remote link")
+                    .build(ds),
+            )
+    }
+
+    let themes = [
+        ("pocket-dark", ThemeSpec::pocket_dark()),
+        ("pocket-light", ThemeSpec::pocket_light()),
+        ("lantern", ThemeSpec::lantern()),
+    ];
+
+    for (theme_name, base_spec) in &themes {
+        for &density in Density::ALL {
+            let spec = base_spec
+                .clone()
+                .with_density(density)
+                .with_motion(MotionPref::Reduced, true);
+            let tokens = resolve_theme(&spec).tokens;
+
+            for &(plane_name, backdrop) in Backdrop::ALL {
+                let surface = backdrop.color(&tokens);
+                let mut rt = Runtime::new(
+                    LinkBadgeProbe {
+                        spec: spec.clone(),
+                        backdrop,
+                    },
+                    view,
+                    (420.0, 96.0),
+                    Env::new(true, 1.0),
+                );
+                rt.set_system_reduced_motion(true);
+
+                let snap = rt.frame_snapshot(0.0);
+                let issues = rt.a11y_audit();
+                assert!(
+                    issues.is_empty(),
+                    "{theme_name}/{density:?}/{plane_name}: expected 0 a11y_audit issues, got {issues:?}"
+                );
+                assert!(
+                    rt.overflow_warnings().is_empty(),
+                    "{theme_name}/{density:?}/{plane_name}: unexpected overflow warnings"
+                );
+
+                let find_fill = |key: &str| {
+                    snap.snapshot
+                        .commands
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            PaintCommand::Fill {
+                                key: Some(k),
+                                role: "surface",
+                                color,
+                                ..
+                            } if k.as_ref() == key => Some(*color),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("{theme_name}/{density:?}/{plane_name}: missing Fill for {key}")
+                        })
+                };
+                let find_text_color = |display: &str| {
+                    snap.snapshot
+                        .commands
+                        .iter()
+                        .find_map(|cmd| match cmd {
+                            PaintCommand::Text(run) if run.display.as_ref() == display => {
+                                Some(run.color)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "{theme_name}/{density:?}/{plane_name}: missing Text `{display}`"
+                            )
+                        })
+                };
+
+                // Soft BadgeTone::Link rendered contrast against composited badge fill on `surface`.
+                let soft_fill = find_fill("link-soft");
+                let soft_ink = find_text_color("Remote");
+                let soft_bg = composite_over(soft_fill, surface);
+                let soft_cr = contrast_over(soft_ink, soft_bg);
+                assert!(
+                    soft_cr >= WCAG_AA_TEXT,
+                    "{theme_name}/{density:?}/{plane_name}: rendered soft BadgeTone::Link contrast {soft_cr:.3} < {WCAG_AA_TEXT} (ink={soft_ink:?}, fill={soft_fill:?}, composited={soft_bg:?})"
+                );
+
+                // Solid BadgeTone::Link rendered contrast against composited badge fill.
+                let solid_fill = find_fill("link-solid");
+                let solid_ink = find_text_color("SolidLink");
+                let solid_bg = composite_over(solid_fill, surface);
+                let solid_cr = contrast_over(solid_ink, solid_bg);
+                assert!(
+                    solid_cr >= WCAG_AA_TEXT,
+                    "{theme_name}/{density:?}/{plane_name}: rendered solid BadgeTone::Link contrast {solid_cr:.3} < {WCAG_AA_TEXT}"
+                );
+
+                // In Pocket Dark & Light, link badge ink stays blue (b > r) and distinct from coral Accent.
+                if *theme_name == "pocket-dark" || *theme_name == "pocket-light" {
+                    let accent_ink = find_text_color("AccentRef");
+                    let [r, _, b] = to_srgb_u8(soft_ink);
+                    assert!(
+                        b > r,
+                        "{theme_name}/{density:?}/{plane_name}: expected blue link ink, got rgb={:?}",
+                        to_srgb_u8(soft_ink)
+                    );
+                    assert!(
+                        delta_e_oklab(soft_ink, accent_ink) > 0.15,
+                        "{theme_name}/{density:?}/{plane_name}: rendered BadgeTone::Link ink must stay distinct from coral BadgeTone::Accent"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn badge_link_hover_focus_truncation_and_a11y_semantics() {
+    use pp_design::a11y::{ensure_hit_target, focus_ring};
+    use pp_design::typography::{DEFAULT_MONO_STACK, DEFAULT_SANS_STACK, core_font_bytes};
+    use rune::{Cursor, RendererKind};
+    use rune_kit::headless;
+
+    const LONG_LINK_LABEL: &str =
+        "origin/feat/pp-design-link-badge-contract-with-full-accessible-name";
+    const SHORT_LINK_LABEL: &str = "Remote";
+    const EXPLICIT_TIP: &str = "Tracks upstream remote branch";
+    const CUSTOM_ARIA: &str = "Remote branch origin/main";
+    const INTERACTIVE_TIP: &str = "Open remote branch details";
+
+    struct LinkBehaviorState {
+        spec: ThemeSpec,
+        activations: usize,
+    }
+
+    fn view(s: &LinkBehaviorState, cx: &mut Cx<LinkBehaviorState>) -> El {
+        cx.reduced_motion(true);
+        let resolved = resolve_theme(&s.spec);
+        let ds = Ds::from_resolved(&resolved);
+        let t = ds.tokens;
+
+        // Documented interactive/focusable wrapper pattern around non-interactive BadgeTone::Link:
+        // 1) Truncated interactive link badge: inner Badge provides `help_when_truncated` expansion
+        //    on hover while the outer `headless::Button` owns >= 24pt hit target, `focus_ring`,
+        //    `role="link"`, full untruncated `label`, and `description`.
+        let interactive_visual = ensure_hit_target(focus_ring(
+            row()
+                .key("badge-link-interactive")
+                .shrink()
+                .min_w(0.0)
+                .max_w_full()
+                .items_center()
+                .justify_center()
+                .px(2.0)
+                .radius(t.radius.pill)
+                .hover_fill(t.surface.hover)
+                .press_fill(t.surface.pressed)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .child(
+                    Badge::new(LONG_LINK_LABEL)
+                        .icon(IconId::External)
+                        .tone(BadgeTone::Link)
+                        .truncate_label(true)
+                        .build(ds),
+                ),
+            t,
+        ));
+        let interactive_link = headless::Button::new(interactive_visual)
+            .label(LONG_LINK_LABEL)
+            .description(INTERACTIVE_TIP)
+            .press_on_return(true)
+            .on_press(|st: &mut LinkBehaviorState| st.activations += 1)
+            .build()
+            .role("link");
+
+        // 2) Short interactive link badge with explicit hover tooltip on the outer wrapper.
+        let interactive_tip_visual = ensure_hit_target(focus_ring(
+            row()
+                .key("badge-link-interactive-tip")
+                .items_center()
+                .justify_center()
+                .px(2.0)
+                .radius(t.radius.pill)
+                .hover_fill(t.surface.hover)
+                .press_fill(t.surface.pressed)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .help(INTERACTIVE_TIP)
+                .child(
+                    Badge::new(SHORT_LINK_LABEL)
+                        .icon(IconId::External)
+                        .tone(BadgeTone::Link)
+                        .build(ds)
+                        .a11y_hidden(),
+                ),
+            t,
+        ));
+        let interactive_tip_link = headless::Button::new(interactive_tip_visual)
+            .label(SHORT_LINK_LABEL)
+            .press_on_return(true)
+            .on_press(|st: &mut LinkBehaviorState| st.activations += 1)
+            .build()
+            .role("link");
+
+        col()
+            .key("link-behavior-root")
+            .w(240.0)
+            .h_full()
+            .items_start()
+            .padding(12.0)
+            .gap(8.0)
+            .fill(t.surface.pane)
+            .child(
+                Badge::new(SHORT_LINK_LABEL)
+                    .key("badge-link-static")
+                    .icon(IconId::External)
+                    .tone(BadgeTone::Link)
+                    .build(ds),
+            )
+            .child(
+                Badge::new(LONG_LINK_LABEL)
+                    .key("badge-link-trunc")
+                    .icon(IconId::External)
+                    .tone(BadgeTone::Link)
+                    .truncate_label(true)
+                    .build(ds),
+            )
+            .child(
+                Badge::new(SHORT_LINK_LABEL)
+                    .key("badge-link-short")
+                    .icon(IconId::External)
+                    .tone(BadgeTone::Link)
+                    .truncate_label(true)
+                    .build(ds),
+            )
+            .child(
+                Badge::new(LONG_LINK_LABEL)
+                    .key("badge-link-tip")
+                    .icon(IconId::External)
+                    .tone(BadgeTone::Link)
+                    .tooltip(EXPLICIT_TIP)
+                    .truncate_label(true)
+                    .build(ds),
+            )
+            .child(
+                Badge::new(SHORT_LINK_LABEL)
+                    .key("badge-link-aria")
+                    .tone(BadgeTone::Link)
+                    .aria_label(CUSTOM_ARIA)
+                    .tooltip(EXPLICIT_TIP)
+                    .build(ds),
+            )
+            .child(interactive_link)
+            .child(interactive_tip_link)
+    }
+
+    fn find_a11y<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"].as_str() == Some(key) {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find_a11y(c, key))
+    }
+
+    fn first_descendant_name(node: &serde_json::Value) -> Option<&str> {
+        if let Some(name) = node["name"].as_str() {
+            return Some(name);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(first_descendant_name)
+    }
+
+    let cases = [
+        ("pocket-dark/comfortable", ThemeSpec::pocket_dark()),
+        (
+            "pocket-light/compact",
+            ThemeSpec::pocket_light().with_density(Density::Compact),
+        ),
+        (
+            "lantern/tight",
+            ThemeSpec::lantern().with_density(Density::Tight),
+        ),
+    ];
+
+    for (case_name, raw_spec) in cases {
+        let spec = raw_spec.with_motion(MotionPref::Reduced, true);
+        let mut rt = Runtime::new(
+            LinkBehaviorState {
+                spec,
+                activations: 0,
+            },
+            view,
+            (240.0, 420.0),
+            Env::new(true, 1.0),
+        );
+        rt.set_renderer_kind(RendererKind::Cpu);
+        for bytes in core_font_bytes() {
+            rt.add_static_font(bytes);
+        }
+        rt.set_font_families(DEFAULT_SANS_STACK, DEFAULT_MONO_STACK);
+        rt.set_system_reduced_motion(true);
+        rt.set_tab_visits_controls(true);
+
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let rest_paint = rt.paint_at_scale(1.0).expect("rest paint");
+        assert!(
+            !rest_paint.instances.is_empty(),
+            "{case_name}: rest paint must have painted instances"
+        );
+        let rest_snap = rt.frame_snapshot(0.05);
+
+        // 1. Clean a11y audit & zero overflow warnings across themes and densities.
+        let issues = rt.a11y_audit();
+        assert!(
+            issues.is_empty(),
+            "{case_name}: expected 0 a11y_audit issues, got: {issues:?}"
+        );
+        let overflows = rt.overflow_warnings();
+        assert!(
+            overflows.is_empty(),
+            "{case_name}: expected 0 overflow warnings, got: {overflows:?}"
+        );
+
+        let els = rt.elements();
+        let by_key = |key: &str| {
+            els.iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{case_name}: missing element `{key}`"))
+        };
+        let children_of = |parent_key: &str| -> Vec<_> {
+            let parent = by_key(parent_key);
+            let prefix = format!("{}/", parent.path);
+            els.iter()
+                .filter(|e| !e.exiting && e.path.starts_with(&prefix))
+                .collect()
+        };
+
+        // 2. Standalone Badge is non-interactive (not focusable), while wrapped interactive link
+        //    badge IS focusable and meets >= 24x24pt target floor.
+        assert!(
+            !by_key("badge-link-static").focusable,
+            "{case_name}: standalone Badge must remain non-focusable"
+        );
+        assert!(
+            !by_key("badge-link-trunc").focusable,
+            "{case_name}: truncated standalone Badge must remain non-focusable"
+        );
+        let interactive_el = by_key("badge-link-interactive");
+        assert!(
+            interactive_el.focusable,
+            "{case_name}: wrapped interactive link badge must be focusable"
+        );
+        assert!(
+            interactive_el.rect[2] >= MIN_HIT_TARGET - 0.1
+                && interactive_el.rect[3] >= MIN_HIT_TARGET - 0.1,
+            "{case_name}: interactive link badge must meet >= 24pt target floor: {:?}",
+            interactive_el.rect
+        );
+
+        // 3. Truncated BadgeTone::Link elides visibly with ellipsis while keeping 11.5pt icon intact.
+        let trunc_kids = children_of("badge-link-trunc");
+        let trunc_label = trunc_kids
+            .iter()
+            .find(|e| e.text.as_deref() == Some(LONG_LINK_LABEL))
+            .expect("truncated link badge text");
+        assert!(
+            trunc_label.truncate && trunc_label.text_cut,
+            "{case_name}: truncated link badge must cut at 240pt"
+        );
+        let trunc_icon = trunc_kids
+            .iter()
+            .find(|e| {
+                e.text.is_none()
+                    && (e.rect[2] - 11.5).abs() <= 0.5
+                    && (e.rect[3] - 11.5).abs() <= 0.5
+            })
+            .expect("truncated link badge icon");
+        assert!(trunc_icon.rect[0] + trunc_icon.rect[2] <= trunc_label.rect[0] + 0.5);
+
+        let short_label = children_of("badge-link-short")
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(SHORT_LINK_LABEL))
+            .expect("short link badge text");
+        assert!(
+            short_label.truncate && !short_label.text_cut,
+            "{case_name}: short link badge must not be cut"
+        );
+
+        let rest_texts: Vec<&str> = rest_snap
+            .snapshot
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                PaintCommand::Text(run) => Some(run.display.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            rest_texts
+                .iter()
+                .any(|s| s.starts_with("origin/feat/") && s.ends_with('…')),
+            "{case_name}: truncated link badge must paint with ellipsis, got {rest_texts:?}"
+        );
+
+        // 4. Accessibility tree preserves full untruncated names, descriptions, and link role.
+        let tree: serde_json::Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+        assert_eq!(
+            find_a11y(&tree, "badge-link-static").and_then(first_descendant_name),
+            Some(SHORT_LINK_LABEL)
+        );
+        assert_eq!(
+            find_a11y(&tree, "badge-link-trunc").and_then(first_descendant_name),
+            Some(LONG_LINK_LABEL)
+        );
+        let tip_node = find_a11y(&tree, "badge-link-tip").expect("badge-link-tip a11y node");
+        assert_eq!(tip_node["name"].as_str(), Some(LONG_LINK_LABEL));
+        assert_eq!(tip_node["description"].as_str(), Some(EXPLICIT_TIP));
+
+        let aria_node = find_a11y(&tree, "badge-link-aria").expect("badge-link-aria a11y node");
+        assert_eq!(aria_node["name"].as_str(), Some(CUSTOM_ARIA));
+        assert_eq!(aria_node["description"].as_str(), Some(EXPLICIT_TIP));
+
+        let interactive_node =
+            find_a11y(&tree, "badge-link-interactive").expect("badge-link-interactive a11y node");
+        assert_eq!(interactive_node["role"].as_str(), Some("link"));
+        assert_eq!(interactive_node["name"].as_str(), Some(LONG_LINK_LABEL));
+        assert_eq!(
+            interactive_node["description"].as_str(),
+            Some(INTERACTIVE_TIP)
+        );
+
+        // 5. Hovering truncated BadgeTone::Link reveals full untruncated expansion tooltip.
+        let trunc_rect = trunc_label.rect;
+        rt.pointer_move(
+            trunc_rect[0] + trunc_rect[2] * 0.5,
+            trunc_rect[1] + trunc_rect[3] * 0.5,
+        );
+        rt.frame(0.0);
+        let hover_trunc_snap = rt.frame_snapshot(1.0);
+        let hover_trunc_texts: Vec<&str> = hover_trunc_snap
+            .snapshot
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                PaintCommand::Text(run) => Some(run.display.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            hover_trunc_texts.contains(&LONG_LINK_LABEL),
+            "{case_name}: hovering truncated link badge must reveal full untruncated tooltip text, got {hover_trunc_texts:?}"
+        );
+
+        // 6. Hovering explicit-tooltip BadgeTone::Link reveals its explicit tooltip.
+        let tip_rect = by_key("badge-link-tip").rect;
+        rt.pointer_move(
+            tip_rect[0] + tip_rect[2] * 0.5,
+            tip_rect[1] + tip_rect[3] * 0.5,
+        );
+        rt.frame(1.0);
+        let hover_tip_snap = rt.frame_snapshot(2.0);
+        let hover_tip_texts: Vec<&str> = hover_tip_snap
+            .snapshot
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                PaintCommand::Text(run) => Some(run.display.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            hover_tip_texts.contains(&EXPLICIT_TIP),
+            "{case_name}: hovering tooltipped link badge must show explicit tooltip, got {hover_tip_texts:?}"
+        );
+
+        // 6b. Hovering truncated interactive link badge reveals full untruncated expansion tooltip,
+        //     and hovering explicit-tooltip interactive link badge reveals INTERACTIVE_TIP.
+        let interactive_rect = interactive_el.rect;
+        rt.pointer_move(
+            interactive_rect[0] + interactive_rect[2] * 0.5,
+            interactive_rect[1] + interactive_rect[3] * 0.5,
+        );
+        rt.frame(2.0);
+        let hover_int_snap = rt.frame_snapshot(3.0);
+        let hover_int_texts: Vec<&str> = hover_int_snap
+            .snapshot
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                PaintCommand::Text(run) => Some(run.display.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            hover_int_texts.contains(&LONG_LINK_LABEL),
+            "{case_name}: hovering truncated interactive link badge must reveal full untruncated expansion tooltip, got {hover_int_texts:?}"
+        );
+
+        let interactive_tip_rect = by_key("badge-link-interactive-tip").rect;
+        rt.pointer_move(
+            interactive_tip_rect[0] + interactive_tip_rect[2] * 0.5,
+            interactive_tip_rect[1] + interactive_tip_rect[3] * 0.5,
+        );
+        rt.frame(3.0);
+        let hover_int_tip_snap = rt.frame_snapshot(4.0);
+        let hover_int_tip_texts: Vec<&str> = hover_int_tip_snap
+            .snapshot
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                PaintCommand::Text(run) => Some(run.display.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            hover_int_tip_texts.contains(&INTERACTIVE_TIP),
+            "{case_name}: hovering explicit-tooltip interactive link badge must show tooltip, got {hover_int_tip_texts:?}"
+        );
+
+        // Move pointer off badges before keyboard focus check.
+        rt.pointer_move(1.0, 1.0);
+        rt.frame(4.1);
+
+        // 7. Keyboard Tab lands visible focus ring on wrapped interactive link badge, and
+        //    both Enter and click activate it.
+        send_key(&mut rt, Key::Tab);
+        assert_eq!(
+            focused_key(&rt).as_deref(),
+            Some("badge-link-interactive"),
+            "{case_name}: Tab must focus wrapped interactive link badge"
+        );
+        let focused_paint = rt.paint_at_scale(1.0).expect("focused paint");
+        assert!(
+            focused_paint.instances.len() > rest_paint.instances.len(),
+            "{case_name}: visible focus ring must add painted instances on interactive link badge (rest={}, focused={})",
+            rest_paint.instances.len(),
+            focused_paint.instances.len()
+        );
+        let focused_snap = rt.frame_snapshot(4.2);
+        let expected_ring = resolve_theme(&rt.state.spec).tokens.accent.focus_ring;
+        let has_focus_ring = focused_snap.snapshot.commands.iter().any(|cmd| match cmd {
+            PaintCommand::Outline {
+                width,
+                offset,
+                color,
+                ..
+            } => {
+                *color == expected_ring
+                    && (*width - pp_design::FOCUS_RING_WIDTH).abs() < 0.01
+                    && (*offset - pp_design::FOCUS_RING_OFFSET).abs() < 0.01
+            }
+            _ => false,
+        });
+        assert!(
+            has_focus_ring,
+            "{case_name}: focused interactive link badge must paint visible 2px focus ring with accent.focus_ring"
+        );
+
+        send_key(&mut rt, Key::Enter);
+        assert_eq!(
+            rt.state.activations, 1,
+            "{case_name}: Enter on focused interactive link badge must activate callback"
+        );
+
+        rt.click("badge-link-interactive");
+        rt.frame(3.3);
+        assert_eq!(
+            rt.state.activations, 2,
+            "{case_name}: pointer click on interactive link badge must activate callback"
+        );
+    }
 }

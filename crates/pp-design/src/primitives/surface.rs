@@ -7,7 +7,7 @@ use rune::{Color, El, col, el, row, text};
 use crate::a11y::{alert_region, status_region};
 use crate::icons::IconId;
 use crate::layout::TextFlow;
-use crate::tokens::composite_over;
+use crate::tokens::{DesignTokens, WCAG_AA_TEXT, composite_over, ensure_contrast_on_all};
 
 use super::button::{ButtonVariant, IconButton};
 use super::{ControlSize, Ds};
@@ -271,19 +271,79 @@ impl Well {
     }
 }
 
-/// Semantic tone for [`Badge`].
+/// Semantic tone for [`Badge`] and [`StatusDot`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BadgeTone {
     #[default]
     Neutral,
     Accent,
+    /// Hyperlink / informational tone (`accent.link` ink calibrated for WCAG AA `>= 4.5:1` over
+    /// composited subtle link fill/border in soft mode, or `ink_on(accent.link)` in solid mode).
+    Link,
     Ok,
     Warn,
     Err,
     Spark,
 }
 
+impl BadgeTone {
+    /// Resolves `(fill, ink, border)` for a [`Badge`] of this tone using `tokens`.
+    ///
+    /// For [`BadgeTone::Link`], soft mode uses a subtle translucent link wash (`accent.link` at
+    /// `14%` alpha) and subtle link hairline (`42%` alpha) with ink calibrated to WCAG 2.1 AA
+    /// (`>= 4.5:1`) against the composited badge fill across content surfaces (`pane`, `panel`,
+    /// `card`, `card_2`, `sheet`, `code_bg`, `raised`). Solid mode uses `accent.link` fill paired
+    /// with `tokens.ink_on(accent.link)` (`>= 4.5:1`).
+    pub fn badge_colors(self, tokens: &DesignTokens, solid: bool) -> (Color, Color, Color) {
+        let t = tokens;
+        match (self, solid) {
+            (Self::Neutral, false) => (
+                t.surface.card_2,
+                t.ink.muted,
+                composite_over(t.border.hair, t.surface.pane),
+            ),
+            (Self::Neutral, true) => (t.accent.count_fill, t.accent.count_ink, Color::TRANSPARENT),
+            (Self::Accent, false) => (t.accent.soft, t.accent.accent, t.accent.line),
+            (Self::Accent, true) => (t.accent.fill, t.accent.ink, Color::TRANSPARENT),
+            (Self::Link, false) => {
+                let fill = t.accent.link.alpha(0.14);
+                let composited = [
+                    composite_over(fill, t.surface.pane),
+                    composite_over(fill, t.surface.panel),
+                    composite_over(fill, t.surface.card),
+                    composite_over(fill, t.surface.card_2),
+                    composite_over(fill, t.surface.sheet),
+                    composite_over(fill, t.surface.code_bg),
+                    composite_over(fill, t.surface.raised),
+                ];
+                let ink =
+                    ensure_contrast_on_all(t.accent.link, &composited, WCAG_AA_TEXT, t.is_light);
+                (fill, ink, t.accent.link.alpha(0.42))
+            }
+            (Self::Link, true) => (t.accent.link, t.ink_on(t.accent.link), Color::TRANSPARENT),
+            (Self::Ok, false) => (t.status.ok_soft, t.status.ok, Color::TRANSPARENT),
+            (Self::Ok, true) => (t.status.ok, t.status.ok_ink, Color::TRANSPARENT),
+            (Self::Warn, false) => (t.status.warn_soft, t.status.warn, t.status.warn_line),
+            (Self::Warn, true) => (t.status.warn, t.status.warn_ink, Color::TRANSPARENT),
+            (Self::Err, false) => (t.status.err_soft, t.status.err, t.status.err_line),
+            (Self::Err, true) => (t.status.err, t.status.err_ink, Color::TRANSPARENT),
+            (Self::Spark, false) => (
+                t.accent.spark.alpha(0.14),
+                t.accent.spark,
+                Color::TRANSPARENT,
+            ),
+            (Self::Spark, true) => (t.accent.spark, t.ink_on(t.accent.spark), Color::TRANSPARENT),
+        }
+    }
+}
+
 /// 12. State-free compact status or count pill (`radius.pill`, WCAG-calibrated ink).
+///
+/// `Badge` is non-interactive by default (not focusable, no click handler). For interactive or
+/// focusable link pills, wrap `Badge::new(...).tone(BadgeTone::Link).build(ds)` in an interactive
+/// control with [`crate::a11y::ensure_hit_target`] (`>= 24×24pt`), [`crate::a11y::focus_ring`],
+/// and an explicit accessible label (e.g. `rune_kit::headless::Button` with `.role("link")` or
+/// `"button"`).
 pub struct Badge {
     key: Option<String>,
     label: String,
@@ -349,32 +409,7 @@ impl Badge {
 
     pub fn build(self, ds: Ds<'_>) -> El {
         let t = ds.tokens;
-        let (fill, ink, border): (Color, Color, Color) = match (self.tone, self.solid) {
-            (BadgeTone::Neutral, false) => (
-                t.surface.card_2,
-                t.ink.muted,
-                composite_over(t.border.hair, t.surface.pane),
-            ),
-            (BadgeTone::Neutral, true) => {
-                (t.accent.count_fill, t.accent.count_ink, Color::TRANSPARENT)
-            }
-            (BadgeTone::Accent, false) => (t.accent.soft, t.accent.accent, t.accent.line),
-            (BadgeTone::Accent, true) => (t.accent.fill, t.accent.ink, Color::TRANSPARENT),
-            (BadgeTone::Ok, false) => (t.status.ok_soft, t.status.ok, Color::TRANSPARENT),
-            (BadgeTone::Ok, true) => (t.status.ok, t.status.ok_ink, Color::TRANSPARENT),
-            (BadgeTone::Warn, false) => (t.status.warn_soft, t.status.warn, t.status.warn_line),
-            (BadgeTone::Warn, true) => (t.status.warn, t.status.warn_ink, Color::TRANSPARENT),
-            (BadgeTone::Err, false) => (t.status.err_soft, t.status.err, t.status.err_line),
-            (BadgeTone::Err, true) => (t.status.err, t.status.err_ink, Color::TRANSPARENT),
-            (BadgeTone::Spark, false) => (
-                t.accent.spark.alpha(0.14),
-                t.accent.spark,
-                Color::TRANSPARENT,
-            ),
-            (BadgeTone::Spark, true) => {
-                (t.accent.spark, t.ink_on(t.accent.spark), Color::TRANSPARENT)
-            }
-        };
+        let (fill, ink, border) = self.tone.badge_colors(t, self.solid);
 
         let mut pill = row()
             .items_center()
@@ -701,6 +736,7 @@ impl StatusDot {
         let color = match self.tone {
             BadgeTone::Neutral => t.ink.glyph,
             BadgeTone::Accent => t.accent.accent,
+            BadgeTone::Link => t.accent.link,
             BadgeTone::Ok => t.status.ok,
             BadgeTone::Warn => t.status.warn,
             BadgeTone::Err => t.status.err,

@@ -563,6 +563,13 @@ fn render_component_gallery(s: &SnapshotState, ds: Ds<'_>) -> El {
                 .tone(BadgeTone::Accent)
                 .build(ds),
         )
+        .child(
+            Badge::new("Link")
+                .key("gal-b-link")
+                .icon(IconId::External)
+                .tone(BadgeTone::Link)
+                .build(ds),
+        )
         .child(Badge::new("Ok").tone(BadgeTone::Ok).solid(true).build(ds))
         .child(Badge::new("Warn").tone(BadgeTone::Warn).build(ds))
         .child(Badge::new("Err").tone(BadgeTone::Err).solid(true).build(ds))

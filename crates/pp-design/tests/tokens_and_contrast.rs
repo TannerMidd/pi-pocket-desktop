@@ -8,7 +8,7 @@ use pp_design::tokens::{
     color_u32, composite_over, contrast_over, contrast_ratio, contrasting_ink, delta_e_oklab,
     mix_oklab, oklch_from, resolve_theme, resolve_tokens, validate_css_overrides,
 };
-use pp_design::{ColumnWidth, MotionPref};
+use pp_design::{BadgeTone, ColumnWidth, MotionPref};
 use rune::Color;
 
 #[test]
@@ -752,5 +752,136 @@ fn scroll_bar_thumb_uses_rune_active_blend_space_across_looks() {
                     .always_visible()
             );
         });
+    }
+}
+
+#[test]
+fn badge_link_tone_meets_wcag_aa_across_themes_densities_and_surfaces() {
+    // 1. Primary themes × all 3 densities × all content surfaces (soft and solid).
+    let primary_themes = [
+        ("pocket-dark", ThemeSpec::pocket_dark()),
+        ("pocket-light", ThemeSpec::pocket_light()),
+        ("lantern", ThemeSpec::lantern()),
+    ];
+
+    for (theme_name, base_spec) in &primary_themes {
+        for &density in Density::ALL {
+            let t = resolve_tokens(&base_spec.clone().with_density(density));
+            let ctx = format!("{theme_name}/{density:?}");
+
+            let (soft_fill, soft_ink, soft_border) = BadgeTone::Link.badge_colors(&t, false);
+            assert!(
+                soft_fill.a > 0.0 && soft_fill.a <= 0.20,
+                "{ctx}: soft link badge fill should be subtle translucent tint, got a={}",
+                soft_fill.a
+            );
+            assert!(
+                soft_border.a > 0.0 && soft_border.a <= 0.60,
+                "{ctx}: soft link badge border should be subtle hairline, got a={}",
+                soft_border.a
+            );
+
+            for (plane_name, plane) in [
+                ("pane", t.surface.pane),
+                ("panel", t.surface.panel),
+                ("card", t.surface.card),
+                ("card_2", t.surface.card_2),
+                ("sheet", t.surface.sheet),
+                ("code_bg", t.surface.code_bg),
+                ("raised", t.surface.raised),
+            ] {
+                let eff_bg = composite_over(soft_fill, plane);
+                let cr = contrast_over(soft_ink, eff_bg);
+                assert!(
+                    cr >= WCAG_AA_TEXT,
+                    "{ctx}: soft BadgeTone::Link on {plane_name} failed WCAG AA ({cr:.3} < {WCAG_AA_TEXT})"
+                );
+            }
+
+            // Solid link badge: opaque accent.link fill with >= 4.5:1 ink_on foreground.
+            let (solid_fill, solid_ink, solid_border) = BadgeTone::Link.badge_colors(&t, true);
+            assert_eq!(
+                solid_fill, t.accent.link,
+                "{ctx}: solid fill must be accent.link"
+            );
+            assert_eq!(solid_border, Color::TRANSPARENT);
+            let solid_cr = contrast_over(solid_ink, composite_over(solid_fill, t.surface.pane));
+            assert!(
+                solid_cr >= WCAG_AA_TEXT,
+                "{ctx}: solid BadgeTone::Link failed WCAG AA ({solid_cr:.3} < {WCAG_AA_TEXT})"
+            );
+
+            // In Pocket neutral dark/light, link badge ink must remain distinct from coral Accent.
+            if *theme_name == "pocket-dark" || *theme_name == "pocket-light" {
+                let (_, accent_ink, _) = BadgeTone::Accent.badge_colors(&t, false);
+                assert!(
+                    delta_e_oklab(soft_ink, accent_ink) > 0.15,
+                    "{ctx}: BadgeTone::Link ink must stay clearly distinct from coral BadgeTone::Accent"
+                );
+            }
+        }
+    }
+
+    // 2. Exhaustive matrix across all 12 built-in + 3 adversarial palettes × both looks.
+    let mut palettes: Vec<(&str, PaletteSpec)> = vec![
+        ("pocket-neutral", PaletteSpec::pocket_neutral()),
+        ("pocket-neutral-light", PaletteSpec::pocket_neutral_light()),
+        ("tokyo-night", PaletteSpec::tokyo_night()),
+        ("lantern", PaletteSpec::lantern()),
+        ("catppuccin", PaletteSpec::catppuccin()),
+        ("catppuccin-latte", PaletteSpec::catppuccin_latte()),
+        ("gruvbox", PaletteSpec::gruvbox()),
+        ("nord", PaletteSpec::nord()),
+        ("flexoki-light", PaletteSpec::flexoki_light()),
+        ("rose-pine", PaletteSpec::rose_pine()),
+        ("vantablack", PaletteSpec::vantablack()),
+        ("white", PaletteSpec::white()),
+    ];
+    palettes.extend(synthetic_adversarial_palettes());
+
+    for (name, palette) in palettes {
+        for &look in ThemeLook::ALL {
+            let t = resolve_tokens(&ThemeSpec {
+                palette,
+                look,
+                mode: if palette.is_light {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                },
+                system_is_light: palette.is_light,
+                density: Density::Comfortable,
+                motion_pref: MotionPref::Auto,
+                system_reduced_motion: false,
+                tiled: true,
+                stamp: name.to_string(),
+            });
+            let ctx = format!("{name}/{look:?}");
+
+            let (soft_fill, soft_ink, _) = BadgeTone::Link.badge_colors(&t, false);
+            for (plane_name, plane) in [
+                ("pane", t.surface.pane),
+                ("panel", t.surface.panel),
+                ("card", t.surface.card),
+                ("card_2", t.surface.card_2),
+                ("sheet", t.surface.sheet),
+                ("code_bg", t.surface.code_bg),
+                ("raised", t.surface.raised),
+            ] {
+                let eff_bg = composite_over(soft_fill, plane);
+                let cr = contrast_over(soft_ink, eff_bg);
+                assert!(
+                    cr >= WCAG_AA_TEXT - 0.01,
+                    "{ctx}: soft BadgeTone::Link on {plane_name} failed AA ({cr:.3} < {WCAG_AA_TEXT})"
+                );
+            }
+
+            let (solid_fill, solid_ink, _) = BadgeTone::Link.badge_colors(&t, true);
+            let solid_cr = contrast_over(solid_ink, composite_over(solid_fill, t.surface.pane));
+            assert!(
+                solid_cr >= WCAG_AA_TEXT - 0.01,
+                "{ctx}: solid BadgeTone::Link failed AA ({solid_cr:.3} < {WCAG_AA_TEXT})"
+            );
+        }
     }
 }
