@@ -52,6 +52,22 @@ The 4 cases below also had zero committed column and row rebuilds over 300 measu
 | 1,000 | Quick, 200 models | 5.608 | 6.222 | 6.400 | 6.520 |
 | 1,000 | Compare, 200 models | 6.848 | 7.643 | 8.102 | 8.700 |
 
+## Strict gate at `466bdae`
+
+The unoptimized test build passed all 9 p99 checks. Each stream had 0 committed transcript column and row rebuilds in 300 frames. Quick and Compare used 1,000 turns. All 5 density cases were below their original p99.
+
+| Case | p50 ms | p95 ms | p99 ms | Max ms |
+|---|---:|---:|---:|---:|
+| Session | 4.266 | 4.729 | 4.863 | 4.918 |
+| Files inspector | 5.504 | 5.888 | 5.965 | 6.209 |
+| Appearance | 8.840 | 9.350 | 9.813 | 9.941 |
+| Extensions | 4.921 | 5.387 | 5.515 | 5.819 |
+| Running board | 2.392 | 2.567 | 2.601 | 2.720 |
+| Stream · 10 turns | 3.777 | 4.410 | 4.628 | 5.379 |
+| Stream · 1,000 turns | 4.496 | 5.307 | 5.705 | 6.090 |
+| Quick · 200 models | 5.566 | 6.174 | 6.484 | 6.515 |
+| Compare · 200 models | 6.765 | 7.384 | 7.824 | 9.715 |
+
 ## Separate optimized measurement at `c61d3f1`
 
 With only the desktop package at opt-level 1 (insert `--config 'profile.dev.package.pp-desktop.opt-level=1'` between `cargo` and `test`), Appearance measured 10.559 ms p95 and 10.958 ms p99. The other four views were at or below 5.900 ms p99. Compare was the slowest streaming case at 7.294 ms p99. This passes the 12 ms CPU target in this build only. It does not replace the same-profile comparison above.
