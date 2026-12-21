@@ -634,6 +634,7 @@ pub(super) fn render_canvas_tab(
         } else {
             let spec = s.design_artifact_spec(conv_id, art, ver, DesignSlot::Canvas);
             let frame = s.design.render.frame(&spec);
+            let live = super::live::stage(s, &spec, k, t);
             let img_opt = s.decoded_images.get(&expected_key);
 
             let bezel_chrome = row()
@@ -693,7 +694,14 @@ pub(super) fn render_canvas_tab(
                     .gap(8.0)
                     .fill(canvas_bg)
             };
-            let viewport_content = if let Some(frame) = frame {
+            let viewport_content = if let Some(stage) = live {
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .h(frame_h)
+                    .fill(canvas_bg)
+                    .child(stage)
+            } else if let Some(frame) = frame {
                 col()
                     .w_full()
                     .min_w(0.0)
@@ -749,7 +757,9 @@ pub(super) fn render_canvas_tab(
             if art.is_deck() {
                 inner = inner.child(docks::render_deck_bar(s, conv_id, art, ver, k, t));
             }
-            if let Some(frame) = frame {
+            if s.design.render.live.is_some() {
+                inner = inner.child(super::live::controls(s, &spec, k, t));
+            } else if let Some(frame) = frame {
                 inner = inner.child(super::preview::toolbar(s, frame, k, t));
             }
 
@@ -773,11 +783,13 @@ pub(super) fn render_canvas_tab(
                             .fill(t.card)
                             .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
                             .child(
-                                text(if let Some(frame) = frame {
+                                text(if s.design.render.live.is_some() {
+                                    "Live preview. Stop discards text overrides. The page can save your personal state."
+                                } else if let Some(frame) = frame {
                                     if s.design.render.picking(frame.serial) {
                                         "Finding element…"
                                     } else {
-                                        "Select an element in the preview. Open in Browser to run the page."
+                                        if s.design_system_can_edit() { "Select an element or choose Run to interact with the page." } else { "Select an element in the preview. Open in Browser to run the page." }
                                     }
                                 } else if s.design_render_available() && img_opt.is_none() {
                                     "Preview does not write to the session. Open in Browser to run the page."

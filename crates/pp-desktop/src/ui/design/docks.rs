@@ -694,6 +694,14 @@ pub(super) fn render_text_edits_dock(
                 .child(sel_input)
                 .child(before_input)
                 .child(after_input)
+                .children(
+                    s.design
+                        .render
+                        .live
+                        .as_ref()
+                        .and_then(|live| live.frame.as_ref())
+                        .map(|frame| super::live::text_controls(frame.serial, k, t)),
+                )
                 .child(
                     row()
                         .w_full()

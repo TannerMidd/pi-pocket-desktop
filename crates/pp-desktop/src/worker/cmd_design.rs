@@ -6,7 +6,7 @@ use tracing::warn;
 
 use super::{BackendCommand, BackendEvent, user_facing_error};
 
-fn decode_snapshot(
+pub(super) fn decode_snapshot(
     mut snapshot: DesignSnapshot,
 ) -> Result<(rune::Image, Box<DesignSnapshot>), String> {
     const MAX_BYTES: usize = 12 * 1024 * 1024;
@@ -63,6 +63,15 @@ pub(super) async fn handle(
     cmd: BackendCommand,
 ) -> Result<(), pp_protocol::ProtocolError> {
     match cmd {
+        BackendCommand::StartDesignLive {
+            conv_id,
+            serial,
+            request,
+            present,
+        } => {
+            super::cmd_design_live::start(client, emit.clone(), conv_id, serial, *request, present)
+                .await;
+        }
         BackendCommand::RenderDesign {
             conv_id,
             serial,

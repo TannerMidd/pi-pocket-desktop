@@ -326,6 +326,9 @@ pub(super) fn toolbar(s: &DesktopState, frame: &DesignFrame, k: &Kit, t: &Pocket
         .gap(5.0)
         .flex_wrap()
         .items_center();
+    if s.design_system_can_edit() {
+        bar = bar.child(super::live::start_button(k, t));
+    }
     for (mode, label) in [
         (DesignPick::Inspect, "Inspect"),
         (DesignPick::Comment, "Comment"),
@@ -396,7 +399,9 @@ pub(super) fn presentation(
 ) -> El {
     let spec = s.design_artifact_spec(room, art, version, DesignSlot::Canvas);
     let stage = col().w_full().min_h(0.0).min_w(0.0).grow(1.0).fill(t.well);
-    if let Some(frame) = s.design.render.frame(&spec) {
+    if let Some(live) = super::live::stage(s, &spec, k, t) {
+        stage.child(live)
+    } else if let Some(frame) = s.design.render.frame(&spec) {
         stage.child(
             el().w_full()
                 .h_full()

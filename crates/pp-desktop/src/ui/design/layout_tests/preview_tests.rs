@@ -1,4 +1,5 @@
 use super::*;
+mod live_tests;
 use crate::app_state::{DesignPick, DesignSlot, DesignViewport};
 use crate::worker::{BackendCommand, BackendEvent};
 use pp_protocol::types::{DesignHit, DesignPoint, DesignRenderRequest, DesignSnapshot};

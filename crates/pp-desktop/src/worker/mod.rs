@@ -18,6 +18,7 @@ mod cmd_cleanup;
 mod cmd_composer;
 mod cmd_conversation;
 mod cmd_design;
+mod cmd_design_live;
 mod cmd_extensions;
 mod cmd_goal;
 mod cmd_hush;
@@ -47,6 +48,7 @@ mod spawn;
 mod tests;
 
 pub(crate) use cmd_artifacts::default_downloads_dir;
+pub use cmd_design_live::DesignLiveUpdate;
 pub use commands::{BackendCommand, BackendEvent, DesignCheckTarget, DesignSaveKind, HiddenToken};
 pub use spawn::{LaunchConfig, QUIT_SERVER_WAIT, QuitSignal, spawn_backend_worker};
 #[cfg(test)]

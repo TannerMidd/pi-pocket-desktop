@@ -1,5 +1,6 @@
 //! Non-writing Design snapshots. Each visible surface has one bounded cache slot.
 use std::collections::HashMap;
+mod live;
 
 use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignCommentTarget, DesignHit, DesignPoint,
@@ -69,6 +70,8 @@ pub(crate) struct DesignRender {
     pub component: Option<(String, Option<String>)>,
     pub variation: Option<String>,
     pub present: bool,
+    pub live: Option<live::Session>,
+    pub page: TextEdit,
     pub size: HashMap<DesignSlot, [f32; 2]>,
 }
 
@@ -78,6 +81,7 @@ impl DesignRender {
     }
 
     pub fn refresh(&mut self) {
+        self.live = None;
         self.generation = self.generation.wrapping_add(1);
         self.entries.retain(|_, entry| entry.result.is_none());
         self.pending = None;
@@ -129,11 +133,13 @@ impl DesignRender {
 
 impl DesktopState {
     pub fn open_design_present(&mut self) {
+        self.design.render.live = None;
         self.design.render.present = true;
         self.design.render.pending = None;
     }
 
     pub fn close_design_present(&mut self) {
+        self.design.render.live = None;
         self.design.render.present = false;
     }
 
@@ -427,16 +433,28 @@ impl DesktopState {
             );
             return;
         }
-        let target = if pick.action == DesignPick::Text {
-            hit.text_block
+        self.apply_design_pick(spec, pick.frame, pick.action, hit.target, hit.text_block);
+    }
+
+    fn apply_design_pick(
+        &mut self,
+        spec: RenderSpec,
+        frame: u64,
+        action: DesignPick,
+        element: Option<DesignCommentTarget>,
+        block: Option<DesignCommentTarget>,
+    ) {
+        let room = spec.room;
+        let target = if action == DesignPick::Text {
+            block
         } else {
-            hit.target
+            element
         };
         let Some(target) = target.filter(|t| !t.selector.trim().is_empty()) else {
             self.design.render.selected = None;
             self.app.push_notice(
                 "info",
-                if pick.action == DesignPick::Text {
+                if action == DesignPick::Text {
                     "No editable text here."
                 } else {
                     "No element here."
@@ -444,8 +462,8 @@ impl DesktopState {
             );
             return;
         };
-        self.design.render.selected = Some((pick.frame, target.clone()));
-        if pick.action == DesignPick::Inspect {
+        self.design.render.selected = Some((frame, target.clone()));
+        if action == DesignPick::Inspect {
             return;
         }
         let key = (
@@ -454,7 +472,7 @@ impl DesktopState {
             spec.request.version.unwrap(),
         );
         let draft = self.design.review_drafts.entry(key).or_default();
-        if pick.action == DesignPick::Comment {
+        if action == DesignPick::Comment {
             if !draft.comment.text.is_empty() || !draft.comment_selector.text.is_empty() {
                 self.app.push_notice(
                     "warning",

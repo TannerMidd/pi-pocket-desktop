@@ -5,6 +5,8 @@ mod docks;
 mod header;
 #[cfg(test)]
 mod layout_tests;
+mod live;
+mod live_input;
 mod present;
 mod preview;
 mod system;
@@ -360,8 +362,16 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
     });
     let check_resp: Option<&DesignCheckResponse> =
         check.and_then(|c| c.result.as_ref()?.as_ref().ok());
-    let check_errors = check_resp.map_or(0, |c| c.report.summary.errors);
-    let check_warnings = check_resp.map_or(0, |c| c.report.summary.warnings);
+    let report = selected_art
+        .zip(active_version)
+        .and_then(|(art, ver)| {
+            let spec =
+                s.design_artifact_spec(conv_id, art, ver, crate::app_state::DesignSlot::Check);
+            s.design.render.frame(&spec)?.snapshot.check.as_ref()
+        })
+        .or_else(|| check_resp.map(|r| &r.report));
+    let check_errors = report.map_or(0, |r| r.summary.errors);
+    let check_warnings = report.map_or(0, |r| r.summary.warnings);
 
     let system_resp: Option<&DesignSystemResponse> = s.design.system_by_room.get(&conv_id);
 

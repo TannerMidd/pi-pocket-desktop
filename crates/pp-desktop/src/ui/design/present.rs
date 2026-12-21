@@ -14,6 +14,7 @@ const STAGE: &str = "design-present";
 
 pub(super) fn open(st: &mut DesktopState, tx: &mut Tx) {
     st.open_design_present();
+    st.start_design_live();
     tx.focus(STAGE, tx.focus_visible());
 }
 

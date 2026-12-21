@@ -746,6 +746,12 @@ pub enum BackendCommand {
         artifact_id: String,
         version: u32,
     },
+    StartDesignLive {
+        conv_id: ConversationId,
+        serial: u64,
+        request: Box<pp_protocol::types::DesignRenderRequest>,
+        present: bool,
+    },
     RenderDesign {
         conv_id: ConversationId,
         serial: u64,
@@ -1273,6 +1279,7 @@ impl BackendCommand {
             | Self::LoadDesignSystem { .. }
             | Self::RunDesignCheck { .. }
             | Self::LoadDesignSource { .. }
+            | Self::StartDesignLive { .. }
             | Self::RenderDesign { .. } => true,
             Self::ExportDesign { .. }
             | Self::RestoreDesignVersion { .. }
@@ -2052,6 +2059,11 @@ pub enum BackendEvent {
         artifact_id: String,
         version: u32,
         html: String,
+    },
+    DesignLive {
+        conv_id: ConversationId,
+        serial: u64,
+        update: Box<super::DesignLiveUpdate>,
     },
     DesignRendered {
         conv_id: ConversationId,
