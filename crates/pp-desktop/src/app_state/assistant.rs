@@ -84,6 +84,7 @@ struct QueuedUtterance {
 struct PlayingUtterance {
     utterance_id: u64,
     kind: SpeechKind,
+    text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +164,10 @@ pub struct AssistantState {
     speech_queue: VecDeque<QueuedUtterance>,
     speech_playing: Option<PlayingUtterance>,
     speech_stopped: bool,
+    /// True after audio playback fails; later PiP text waits for Play reply.
+    speech_blocked: bool,
+    /// Ordered PiP speech segments kept for Play reply in the active turn.
+    speech_replay: Vec<String>,
     next_utterance_id: u64,
     last_instant_ack: Option<usize>,
     /// Pointer press state on the overlay's mic button (tap vs hold detection).
@@ -247,6 +252,15 @@ pub fn pippen_extension_present(s: &DesktopState) -> bool {
 /// Whether spoken replies are currently active (`assistantSpeak && pippenReady`).
 pub fn speaks_enabled(s: &DesktopState) -> bool {
     s.app.assistant_speak && s.assistant.pippen_ready()
+}
+
+fn speech_failure_waits_for_replay(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+
+    lower.contains("audio playback failed")
+        || lower.contains("audio output failed")
+        || lower.contains("notallowederror")
+        || lower.contains("allow sound")
 }
 
 /// Formats the quiet summary line above a streaming/completed answer (`web/assistant-state.js` `formatActivityDone`).
@@ -398,8 +412,12 @@ impl DesktopState {
     pub fn on_pippen_status_loaded(&mut self, status: LocalModelStatus) {
         let ready = status.state == "ready";
         self.assistant.pippen_status = Some(status);
-        if !ready && self.assistant.speech_playing.is_some() {
-            self.stop_assistant_speaking();
+        if !ready {
+            self.assistant.speech_replay.clear();
+            self.assistant.speech_blocked = false;
+            if self.assistant.speech_playing.is_some() {
+                self.stop_assistant_speaking();
+            }
         }
     }
 
@@ -416,6 +434,8 @@ impl DesktopState {
             "unloaded" | "disabled" => {
                 self.assistant.pippen_status = None;
                 self.hush_ui.pippen_marked_off();
+                self.assistant.speech_replay.clear();
+                self.assistant.speech_blocked = false;
                 if self.assistant.speech_playing.is_some() {
                     self.stop_assistant_speaking();
                 }
@@ -473,6 +493,8 @@ impl DesktopState {
         self.assistant.speech_stopped = true;
         self.assistant.speech_queue.clear();
         self.assistant.speech_playing = None;
+        self.assistant.speech_blocked = false;
+        self.assistant.speech_replay.clear();
         self.assistant.output_level = 0.0;
         self.send_command(BackendCommand::AssistantStopSpeech);
     }
@@ -536,6 +558,38 @@ impl DesktopState {
     /// Stops spoken playback while keeping Assistant mode and the answer visible.
     pub fn stop_assistant_speaking(&mut self) {
         self.stop_assistant_speech_internal();
+        self.reconcile_assistant_phase();
+    }
+
+    /// Whether the completed answer has blocked speech that can replay now.
+    pub fn can_replay_assistant(&self) -> bool {
+        self.assistant.is_open()
+            && self.assistant.phase == AssistantPhase::Done
+            && self.assistant.turn_seq > 0
+            && self
+                .assistant
+                .turn_snapshot
+                .as_ref()
+                .is_some_and(AssistantTurn::is_final)
+            && !self.assistant.speech_replay.is_empty()
+            && speaks_enabled(self)
+            && pippen_extension_present(self)
+    }
+
+    /// Replays the saved PiP speech once from its Play reply action.
+    pub fn replay_assistant_reply(&mut self) {
+        if !self.can_replay_assistant() {
+            return;
+        }
+        let text = self.assistant.speech_replay.join("\n\n");
+        self.assistant.speech_replay.clear();
+        self.assistant.speech_blocked = false;
+        if text.trim().is_empty() {
+            self.reconcile_assistant_phase();
+            return;
+        }
+        self.assistant.speech_stopped = false;
+        self.enqueue_assistant_speech(text, SpeechKind::Pip);
         self.reconcile_assistant_phase();
     }
 
@@ -915,6 +969,10 @@ impl DesktopState {
 
         let (answer, streaming, activity) = summarize_turn_snapshot(&snapshot);
         let terminal = snapshot.is_final();
+        if terminal && snapshot.state != "done" {
+            self.assistant.speech_replay.clear();
+            self.assistant.speech_blocked = false;
+        }
 
         if !activity.is_empty()
             && activity != "Thinking"
@@ -996,7 +1054,13 @@ impl DesktopState {
     }
 
     fn enqueue_assistant_speech(&mut self, text: String, kind: SpeechKind) {
-        if self.assistant.speech_stopped || text.trim().is_empty() {
+        if self.assistant.speech_stopped || text.trim().is_empty() || !speaks_enabled(self) {
+            return;
+        }
+        if self.assistant.speech_blocked {
+            if kind == SpeechKind::Pip {
+                self.assistant.speech_replay.push(text);
+            }
             return;
         }
         self.assistant.speech_queue.push_back(QueuedUtterance {
@@ -1020,7 +1084,7 @@ impl DesktopState {
     }
 
     fn pump_assistant_speech_queue(&mut self) {
-        if self.assistant.speech_stopped || !self.assistant.pippen_ready() {
+        if self.assistant.speech_stopped || !speaks_enabled(self) {
             self.assistant.speech_queue.clear();
             self.assistant.speech_playing = None;
             self.assistant.output_level = 0.0;
@@ -1038,6 +1102,7 @@ impl DesktopState {
         self.assistant.speech_playing = Some(PlayingUtterance {
             utterance_id,
             kind: next.kind,
+            text: next.text.clone(),
         });
         self.assistant.output_level = 0.0;
         let turn_seq = self.assistant.turn_seq;
@@ -1078,17 +1143,37 @@ impl DesktopState {
         if self.assistant.turn_seq != turn_seq {
             return;
         }
-        if let Some(playing) = self.assistant.speech_playing.as_ref()
-            && playing.utterance_id == utterance_id
-        {
-            let notify_err = playing.kind == SpeechKind::Pip && !error.trim().is_empty();
-            self.assistant.speech_playing = None;
-            if notify_err {
-                self.app
-                    .push_notice("error", format!("Spoken reply failed: {error}"));
+        let Some((kind, text)) = self
+            .assistant
+            .speech_playing
+            .as_ref()
+            .filter(|playing| playing.utterance_id == utterance_id)
+            .map(|playing| (playing.kind, playing.text.clone()))
+        else {
+            return;
+        };
+        self.assistant.speech_playing = None;
+        self.assistant.output_level = 0.0;
+        if speech_failure_waits_for_replay(&error) && speaks_enabled(self) {
+            self.assistant.speech_blocked = true;
+            if kind == SpeechKind::Pip && !text.trim().is_empty() {
+                self.assistant.speech_replay.push(text);
             }
-            self.pump_assistant_speech_queue();
+            let queued: Vec<String> = self
+                .assistant
+                .speech_queue
+                .drain(..)
+                .filter_map(|item| (item.kind == SpeechKind::Pip).then_some(item.text))
+                .collect();
+            self.assistant.speech_replay.extend(queued);
+            self.reconcile_assistant_phase();
+            return;
         }
+        if kind == SpeechKind::Pip && !error.trim().is_empty() {
+            self.app
+                .push_notice("error", format!("Spoken reply failed: {error}"));
+        }
+        self.pump_assistant_speech_queue();
     }
 
     fn reconcile_assistant_phase(&mut self) {
@@ -1152,6 +1237,52 @@ mod tests {
             out.push(cmd);
         }
         out
+    }
+
+    fn send_question(
+        st: &mut DesktopState,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+        text: &str,
+    ) -> u64 {
+        assert!(st.start_assistant_hold(HoldSource::Key));
+        let sid = st.assistant.dictation_session_id.expect("session id");
+        st.release_assistant_hold(Some(HoldSource::Key));
+        assert!(st.handle_assistant_dictation_result(sid, &[text.to_string()], ""));
+        assert!(st.handle_assistant_dictation_ended(sid));
+        drain(rx);
+        st.assistant.turn_seq
+    }
+
+    fn done_turn(text: &str) -> AssistantTurn {
+        AssistantTurn {
+            turn: 7,
+            pip: 55,
+            state: "done".into(),
+            rows: vec![ClientEntry::Assistant {
+                id: 1,
+                blocks: vec![ClientBlock::Text { text: text.into() }],
+                stop_reason: None,
+                error: None,
+                model: None,
+                provider: None,
+                at: None,
+                partial: None,
+            }],
+            speech: TurnSpeech {
+                ack: None,
+                rest: Some(text.into()),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn spoken_reply(cmd: &BackendCommand) -> Option<(u64, String)> {
+        match cmd {
+            BackendCommand::AssistantSpeak {
+                utterance_id, text, ..
+            } => Some((*utterance_id, text.clone())),
+            _ => None,
+        }
     }
 
     #[test]
@@ -1267,5 +1398,143 @@ mod tests {
         assert!(st.handle_assistant_dictation_ended(sid));
         assert_eq!(st.assistant.phase, AssistantPhase::Closed);
         assert!(st.app.notices.iter().any(|n| n.message == "Heard nothing."));
+    }
+
+    #[test]
+    fn replay_requires_speech_ready_voice_and_permissions() {
+        let (mut st, mut rx) = ready_state();
+        st.app.assistant_speak = false;
+        let seq = send_question(&mut st, &mut rx, "Answer?");
+        st.on_assistant_turn_snapshot(seq, done_turn("Answer."));
+        assert!(!drain(&mut rx).iter().any(|c| spoken_reply(c).is_some()));
+        assert!(!st.can_replay_assistant());
+
+        st.app.assistant_speak = true;
+        let seq = send_question(&mut st, &mut rx, "Answer again?");
+        st.on_assistant_turn_snapshot(seq, done_turn("Answer."));
+        let id = drain(&mut rx)
+            .iter()
+            .find_map(spoken_reply)
+            .expect("PiP speech")
+            .0;
+        st.on_assistant_speech_failed(seq, id, "Audio playback failed: device lost".into());
+        assert!(st.can_replay_assistant());
+
+        st.app.assistant_speak = false;
+        assert!(!st.can_replay_assistant());
+        st.replay_assistant_reply();
+        assert!(!drain(&mut rx).iter().any(|c| spoken_reply(c).is_some()));
+        assert_eq!(st.assistant.phase, AssistantPhase::Done);
+        st.app.assistant_speak = true;
+        assert!(st.can_replay_assistant());
+
+        st.app.user.role = "viewer".into();
+        assert!(!st.can_replay_assistant());
+        st.replay_assistant_reply();
+        assert!(!drain(&mut rx).iter().any(|c| spoken_reply(c).is_some()));
+        st.app.user.role = "owner".into();
+        assert!(st.can_replay_assistant());
+
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: "http://localhost".into(),
+        };
+        st.app.connection_id = Some("connected".into());
+        st.app.server_meta.pocket_version = Some("0.31.9".into());
+        assert!(!st.can_replay_assistant());
+        st.app.server_meta.pocket_version = Some("0.36.7".into());
+        assert!(st.can_replay_assistant());
+
+        st.on_pippen_status_loaded(LocalModelStatus {
+            state: "installing".into(),
+            ..Default::default()
+        });
+        assert!(!st.can_replay_assistant());
+        st.replay_assistant_reply();
+        assert!(!drain(&mut rx).iter().any(|c| spoken_reply(c).is_some()));
+        assert_eq!(st.assistant.phase, AssistantPhase::Done);
+    }
+
+    #[test]
+    fn blocked_audio_failure_preserves_order_and_replays_once() {
+        let (mut st, mut rx) = ready_state();
+        let seq = send_question(&mut st, &mut rx, "Question?");
+        st.on_assistant_turn_snapshot(seq, done_turn("First."));
+        let first_id = drain(&mut rx)
+            .iter()
+            .find_map(spoken_reply)
+            .expect("first PiP speech")
+            .0;
+
+        st.enqueue_assistant_speech("Second.".into(), SpeechKind::Pip);
+        st.enqueue_assistant_speech("Third.".into(), SpeechKind::Pip);
+        st.enqueue_assistant_speech("Not spoken.".into(), SpeechKind::Instant);
+        drain(&mut rx);
+        st.on_assistant_speech_failed(
+            seq,
+            first_id,
+            "Audio output failed: device unavailable".into(),
+        );
+        assert!(st.can_replay_assistant());
+        assert_eq!(
+            st.assistant.speech_replay,
+            vec![
+                "First.".to_string(),
+                "Second.".to_string(),
+                "Third.".to_string()
+            ]
+        );
+        assert!(
+            !st.app
+                .notices
+                .iter()
+                .any(|n| n.message.starts_with("Spoken reply failed"))
+        );
+
+        st.replay_assistant_reply();
+        let cmds = drain(&mut rx);
+        let speaks: Vec<(u64, String)> = cmds.iter().filter_map(spoken_reply).collect();
+        assert_eq!(speaks.len(), 1);
+        assert_eq!(speaks[0].1, "First.\n\nSecond.\n\nThird.");
+        assert_ne!(speaks[0].0, first_id);
+        let replay_id = speaks[0].0;
+        assert_eq!(st.assistant.phase, AssistantPhase::Speaking);
+
+        st.replay_assistant_reply();
+        assert!(!drain(&mut rx).iter().any(|c| spoken_reply(c).is_some()));
+        assert_eq!(st.assistant.phase, AssistantPhase::Speaking);
+
+        st.on_assistant_speech_ended(seq, first_id);
+        st.on_assistant_speech_failed(seq, first_id, "Audio playback failed: stale".into());
+        assert_eq!(st.assistant.phase, AssistantPhase::Speaking);
+        assert!(!drain(&mut rx).iter().any(|c| spoken_reply(c).is_some()));
+
+        st.on_assistant_speech_ended(seq, replay_id);
+        assert_eq!(st.assistant.phase, AssistantPhase::Done);
+        assert!(!st.can_replay_assistant());
+    }
+
+    #[test]
+    fn stale_speech_events_and_turn_change_clear_replay() {
+        let (mut st, mut rx) = ready_state();
+        let seq = send_question(&mut st, &mut rx, "Question?");
+        st.on_assistant_turn_snapshot(seq, done_turn("Answer."));
+        let id = drain(&mut rx)
+            .iter()
+            .find_map(spoken_reply)
+            .expect("PiP speech")
+            .0;
+        st.on_assistant_speech_failed(seq, id, "Audio playback failed: lost".into());
+        assert!(st.can_replay_assistant());
+
+        st.on_assistant_speech_failed(seq + 1, id + 99, "Audio playback failed: stale".into());
+        st.on_assistant_speech_ended(seq + 1, id);
+        assert!(st.can_replay_assistant());
+        assert_eq!(st.assistant.speech_replay, vec!["Answer.".to_string()]);
+
+        let _next_seq = send_question(&mut st, &mut rx, "Next?");
+        assert!(st.assistant.speech_replay.is_empty());
+        assert!(!st.can_replay_assistant());
+        st.close_assistant();
+        assert!(st.assistant.speech_replay.is_empty());
     }
 }

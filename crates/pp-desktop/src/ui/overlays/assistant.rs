@@ -234,8 +234,18 @@ pub fn render_assistant_overlay(s: &DesktopState, k: &Kit) -> Option<El> {
         _ => (t.muted, t.well),
     };
 
-    // 1. Top bar: PiP + visual state pill, Open in PiP, Close (Esc).
+    // 1. Top bar: PiP + visual state pill, Play reply, Open in PiP, Close (Esc).
     let mut top_actions = row().gap(8.0).items_center().flex_wrap();
+    if s.can_replay_assistant() {
+        top_actions = top_actions.child(header_button(
+            "assistant-replay",
+            "Play reply",
+            "Play reply",
+            k,
+            &t,
+            |st| st.replay_assistant_reply(),
+        ));
+    }
     if show_answer_area {
         top_actions = top_actions.child(header_button(
             "assistant-open-pip",
@@ -773,7 +783,7 @@ mod tests {
         AssistantTurn, ClientBlock, ClientEntry, HushStatus, LocalModelStatus, TurnApproval,
         TurnSpeech,
     };
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use tokio::sync::mpsc::unbounded_channel;
 
     fn run_overlay(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
@@ -795,6 +805,77 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn blocked_replay_state() -> (
+        DesktopState,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let (tx, mut rx) = unbounded_channel::<BackendCommand>();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_meta.pip = true;
+        st.app.server_meta.pocket_version = Some("0.36.7".into());
+        st.app.user.role = "owner".into();
+        let mut hush = HushStatus::default();
+        hush.model.state = "ready".into();
+        st.on_hush_status_loaded(hush);
+        st.on_pippen_status_loaded(LocalModelStatus {
+            state: "ready".into(),
+            size_mb: 38,
+            ..Default::default()
+        });
+        st.app.assistant_speak = true;
+
+        assert!(st.start_assistant_hold(HoldSource::Key));
+        let sid = st.assistant.dictation_session_id.unwrap();
+        st.release_assistant_hold(Some(HoldSource::Key));
+        st.handle_assistant_dictation_result(sid, &["Deploy status?".into()], "");
+        st.handle_assistant_dictation_ended(sid);
+        let turn_seq = st.assistant.turn_seq;
+        st.on_assistant_turn_snapshot(
+            turn_seq,
+            AssistantTurn {
+                turn: 12,
+                pip: 55,
+                state: "done".into(),
+                rows: vec![ClientEntry::Assistant {
+                    id: 1,
+                    blocks: vec![ClientBlock::Text {
+                        text: "All tests pass.".into(),
+                    }],
+                    stop_reason: None,
+                    error: None,
+                    model: None,
+                    provider: None,
+                    at: None,
+                    partial: None,
+                }],
+                speech: TurnSpeech {
+                    ack: None,
+                    rest: Some("All tests pass.".into()),
+                },
+                ..Default::default()
+            },
+        );
+        let mut utterance_id = None;
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::AssistantSpeak {
+                utterance_id: id, ..
+            } = cmd
+            {
+                utterance_id = Some(id);
+            }
+        }
+        let utterance_id = utterance_id.expect("PiP speech");
+        st.on_assistant_speech_failed(
+            turn_seq,
+            utterance_id,
+            "Audio output failed: device unavailable".into(),
+        );
+        assert!(st.can_replay_assistant());
+        (st, rx)
     }
 
     #[test]
@@ -893,5 +974,44 @@ mod tests {
             }
         }
         assert!(stopped_cmd, "Stop button must dispatch AssistantStopSpeech");
+    }
+
+    #[test]
+    fn done_overlay_play_reply_uses_return_and_speaks_once() {
+        let (st, mut rx) = blocked_replay_state();
+        assert_eq!(st.assistant.phase, AssistantPhase::Done);
+        let mut rt = run_overlay(st, (1280.0, 800.0));
+        assert!(has_key(&rt, "assistant-replay"));
+        assert!(has_text(&rt, "Play reply"));
+        assert_no_horizontal_overflow(&rt, "assistant-stage", "done replay 1280x800");
+
+        rt.update(|_, tx| tx.focus("assistant-replay", true));
+        rt.frame(1.0);
+        assert_eq!(rt.presented_focus_key(), Some("assistant-replay"));
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        rt.frame(1.05);
+        assert_eq!(rt.state.assistant.phase, AssistantPhase::Speaking);
+        assert!(!has_key(&rt, "assistant-replay"));
+
+        let mut speaks = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::AssistantSpeak { text, .. } = cmd {
+                speaks.push(text);
+            }
+        }
+        assert_eq!(speaks, vec!["All tests pass.".to_string()]);
+    }
+
+    #[test]
+    fn play_reply_action_is_hidden_when_speech_is_disabled() {
+        let (mut st, _rx) = blocked_replay_state();
+        st.app.assistant_speak = false;
+        assert!(!st.can_replay_assistant());
+        let rt = run_overlay(st, (1280.0, 800.0));
+        assert!(!has_key(&rt, "assistant-replay"));
+        assert!(!has_text(&rt, "Play reply"));
     }
 }
