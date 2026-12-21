@@ -554,7 +554,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                         .gap(1.5)
                         .child(
                             text("Subagents Board")
-                                .font(TextStyle::new(12.5, 540.0).lh(16.0))
+                                .font(k.ty.small_medium)
                                 .color(if subagents_board_open {
                                     t.brand
                                 } else {
@@ -564,7 +564,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                         )
                         .child(
                             text(subagents_subtitle.as_str())
-                                .font(TextStyle::new(11.0, 420.0).lh(14.5))
+                                .font(k.ty.small)
                                 .color(t.muted)
                                 .truncate()
                                 .a11y_hidden(),
@@ -617,13 +617,13 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                         .gap(1.5)
                         .child(
                             text("Running Board")
-                                .font(TextStyle::new(12.5, 540.0).lh(16.0))
+                                .font(k.ty.small_medium)
                                 .color(if running_board_open { t.brand } else { t.text })
                                 .truncate(),
                         )
                         .child(
                             text(running_subtitle.as_str())
-                                .font(TextStyle::new(11.0, 420.0).lh(14.5))
+                                .font(k.ty.small)
                                 .color(t.muted)
                                 .truncate()
                                 .a11y_hidden(),

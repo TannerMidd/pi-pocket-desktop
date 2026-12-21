@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use pp_protocol::types::{BranchStatus, ChangedFile, ConversationId, PiEditedFile};
 use pp_state::{AppAction, DiffLayout, RoomState};
-use rune::{Color, El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 use rune_kit::diff::DiffMode;
 
@@ -439,7 +439,7 @@ fn render_pi_only_section(
         "Pi wrote or edited"
     };
     let home = s.app.server_meta.home.as_deref();
-    let path_style = TextStyle::new(12.0, 500.0).mono().lh(16.0);
+    let path_style = k.ty.small_medium.mono();
 
     let mut list = col()
         .w_full()

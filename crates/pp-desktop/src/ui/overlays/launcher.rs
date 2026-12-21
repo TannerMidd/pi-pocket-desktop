@@ -1,7 +1,6 @@
 use pp_state::{AppAction, LauncherItem, LauncherItemKind, query_launcher};
 use rune::{
-    AutoComplete, Color, Cursor, El, Key, KeyEvent, Orientation, ScrollSpec, TextStyle, Tx,
-    col, el, row, text,
+    AutoComplete, Color, Cursor, El, Key, KeyEvent, Orientation, ScrollSpec, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, TextInput};
 
@@ -1347,7 +1346,7 @@ fn main_command_bar(
         .height(44.0)
         .plain()
         .text_style(crate::ui::controls::editor_style(
-            k.text(TextStyle::new(15.0, 440.0).lh(22.0)),
+            k.text(pp_design::TypeScale::chrome().section),
         ))
         .autofocus()
         .active_descendant(selected_row_key.clone())
@@ -1438,7 +1437,7 @@ fn branch_command_bar(
         .height(44.0)
         .plain()
         .text_style(crate::ui::controls::editor_style(
-            k.text(TextStyle::new(15.0, 440.0).lh(22.0)),
+            k.text(pp_design::TypeScale::chrome().section),
         ))
         .autofocus()
         .auto_complete(AutoComplete::List)

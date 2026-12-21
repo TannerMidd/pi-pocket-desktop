@@ -1,6 +1,6 @@
 use pp_protocol::types::{ConversationId, MemoryLesson, MemoryLimits, MemoryView};
 use pp_state::AppAction;
-use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextArea, TextInput};
 
 use crate::app_state::DesktopState;
@@ -381,25 +381,15 @@ fn confirm_danger_btn(
     key: impl Into<String>,
     label: &str,
     k: &Kit,
-    t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_w(24.0)
-        .min_h(38.0)
-        .px(9.0)
-        .py(4.0)
-        .gap(5.0)
-        .items_center()
-        .justify_center()
-        .radius(t.r_control)
-        .fill(t.err)
-        .border(1.0, t.err)
-        .hover_fill(t.err.alpha(0.88))
-        .child(icons::svg(&icons::TRASH, 12.0, Color::WHITE).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(Color::WHITE));
-    sheet_button(body, label, false, k, on_press)
+    let design = k.ext::<pp_design::DesignTokens>();
+    pp_design::Button::new(key, label)
+        .danger()
+        .icon(pp_design::IconId::Trash)
+        .size(pp_design::ControlSize::Sm)
+        .build(pp_design::Ds::new(k, &design), on_press)
+        .min_h(crate::ui::modal::ACTION_HEIGHT)
 }
 
 // ---------------------------------------------------------------------------
@@ -1315,7 +1305,6 @@ fn render_memory_lesson_card(
                     format!("mem-rm-{}", lesson.id),
                     "Remove?",
                     k,
-                    t,
                     move |st| {
                         st.memory_ui.clear_remove_confirm();
                         st.dispatch(AppAction::RemoveMemory {

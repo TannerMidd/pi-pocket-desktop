@@ -2,9 +2,7 @@ use pp_protocol::types::{
     SessionListItem, SubagentBoardEntry, SubagentSummary,
 };
 use pp_state::{AppAction, InspectorTab, RoomState};
-use rune::{
-    Cursor, El, ScrollSpec, TextStyle, col, el, row, text,
-};
+use rune::{Cursor, El, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
@@ -296,7 +294,7 @@ fn row_open_icon_shortcut(
         .key(key)
         .size(24.0, 24.0)
         .center()
-        .radius(5.0)
+        .radius(t.r_row)
         .hover_fill(t.well)
         .help(tooltip)
         .cursor(Cursor::Pointer)
@@ -333,12 +331,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
         .grow(1.0)
         .fluid()
         .gap(3.0)
-        .child(
-            text(name)
-                .font(TextStyle::new(12.5, 600.0).lh(16.0))
-                .color(t.text)
-                .flow(),
-        );
+        .child(text(name).font(k.ty.small_medium).color(t.text).flow());
 
     if let Some(model) = model_opt {
         title_col = title_col.child(
@@ -357,7 +350,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
             .min_h(24.0)
             .gap(6.0)
             .items_start()
-            .radius(4.0)
+            .radius(t.r_row)
             .child(
                 el().size(16.0, 16.0)
                     .mt(1.0)
@@ -460,12 +453,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
                 .w_full()
                 .min_w(0.0)
                 .pl(22.0)
-                .child(
-                    text(snippet)
-                        .font(TextStyle::new(11.5, 420.0).lh(15.0))
-                        .color(snippet_color)
-                        .flow(),
-                ),
+                .child(text(snippet).font(k.ty.small).color(snippet_color).flow()),
         );
     }
 
@@ -500,7 +488,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
             .min_h(24.0)
             .gap(6.0)
             .items_start()
-            .radius(4.0)
+            .radius(t.r_row)
             .child(
                 el().size(16.0, 16.0)
                     .mt(1.0)
@@ -509,12 +497,10 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
                     .child(state_icon_for_derived(derived, 13.5, t)),
             )
             .child(
-                col().grow(1.0).fluid().child(
-                    text(name)
-                        .font(TextStyle::new(12.5, 600.0).lh(16.0))
-                        .color(t.text)
-                        .flow(),
-                ),
+                col()
+                    .grow(1.0)
+                    .fluid()
+                    .child(text(name).font(k.ty.small_medium).color(t.text).flow()),
             ),
         title_label,
         false,
@@ -609,12 +595,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
                 .w_full()
                 .min_w(0.0)
                 .pl(22.0)
-                .child(
-                    text(snippet)
-                        .font(TextStyle::new(11.5, 420.0).lh(15.0))
-                        .color(snippet_color)
-                        .flow(),
-                ),
+                .child(text(snippet).font(k.ty.small).color(snippet_color).flow()),
         );
     }
 
@@ -643,16 +624,12 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
         None => format!("{}, open session", display_title.trim()),
     };
 
-    let mut title_col = col()
-        .grow(1.0)
-        .fluid()
-        .gap(3.0)
-        .child(
-            text(display_title)
-                .font(TextStyle::new(12.5, 600.0).lh(16.0))
-                .color(t.text)
-                .flow(),
-        );
+    let mut title_col = col().grow(1.0).fluid().gap(3.0).child(
+        text(display_title)
+            .font(k.ty.small_medium)
+            .color(t.text)
+            .flow(),
+    );
 
     if let Some(model) = model_opt {
         title_col = title_col.child(
@@ -671,7 +648,7 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
             .min_h(24.0)
             .gap(6.0)
             .items_start()
-            .radius(4.0)
+            .radius(t.r_row)
             .child(
                 el().size(16.0, 16.0)
                     .mt(1.0)
@@ -746,16 +723,12 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
         .role("group")
         .child(line_one)
         .child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .pl(22.0)
-                .child(
-                    text(subtitle)
-                        .font(TextStyle::new(11.5, 420.0).lh(15.0))
-                        .color(if is_waiting { t.warn } else { t.muted })
-                        .flow(),
-                ),
+            col().w_full().min_w(0.0).pl(22.0).child(
+                text(subtitle)
+                    .font(k.ty.small)
+                    .color(if is_waiting { t.warn } else { t.muted })
+                    .flow(),
+            ),
         )
 }
 

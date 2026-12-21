@@ -2,7 +2,7 @@ use std::hash::{Hash, Hasher};
 
 use pp_protocol::types::{ChangedFile, ConversationId};
 use pp_state::AppAction;
-use rune::{Color, Cursor, El, TextStyle, Tx, WakeKey, el, row, text};
+use rune::{Color, Cursor, El, Tx, WakeKey, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -194,7 +194,7 @@ pub(super) fn render_changed_file_row_for_state(
     let viewed_box = row()
         .size(16.0, 16.0)
         .center()
-        .radius(4.0)
+        .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
         .fill(if viewed { t.ok_soft } else { t.well })
         .border(
             1.0,
@@ -253,7 +253,7 @@ pub(super) fn render_changed_file_row_for_state(
         .child(
             el().size(18.0, 18.0)
                 .center()
-                .radius(4.0)
+                .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
                 .fill(badge_bg)
                 .child(text(badge_ch).font(k.ty.small_medium).color(badge_fg)),
         )
@@ -280,7 +280,7 @@ pub(super) fn render_changed_file_row_for_state(
     let added_n = file.added.filter(|&n| n > 0);
     let removed_n = file.removed.filter(|&n| n > 0);
     if added_n.is_some() || removed_n.is_some() {
-        let stat_style = TextStyle::new(11.0, 600.0).mono().lh(13.0);
+        let stat_style = k.text(crate::theme_kit::KEYCAP);
         let mut stats = row()
             .px(5.0)
             .py(1.5)

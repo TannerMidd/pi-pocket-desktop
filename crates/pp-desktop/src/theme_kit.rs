@@ -152,9 +152,9 @@ impl PocketPaletteSpec {
 }
 
 // Unscaled roles. Use Kit::text for both measurement and painting.
-pub(crate) const METADATA: TextStyle = TextStyle::new(11.5, 440.0).mono().lh(15.0);
-pub(crate) const BADGE: TextStyle = TextStyle::new(10.0, 600.0).lh(12.0);
-pub(crate) const KEYCAP: TextStyle = TextStyle::new(11.0, 520.0).mono().lh(14.0);
+pub(crate) const METADATA: TextStyle = pp_design::TypeScale::chrome().metadata;
+pub(crate) const BADGE: TextStyle = pp_design::TypeScale::chrome().badge;
+pub(crate) const KEYCAP: TextStyle = pp_design::TypeScale::chrome().keycap;
 
 /// Pi Pocket semantic design tokens attached to a [`rune_kit::Kit`] via [`Kit::with_ext`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -325,11 +325,9 @@ pub fn apply_view_defaults(cx: &mut Cx<DesktopState>, k: &Kit) {
 /// `muted` under the pointer. It stays visible while the content overflows, so a long list
 /// shows that it scrolls (L-032).
 pub fn scroll_bar_style(k: &Kit) -> ScrollBarStyle {
-    let t = k.ext::<PocketTokens>();
-    ScrollBarStyle::native(t.hair_strong, t.muted)
-        .webkit_parts(8.0, 2.0, 4.0)
-        .inside()
-        .always_visible()
+    // Rune resolves translucent hairlines in the host's active blend space.
+    pp_design::scroll_bar_style(&k.ext::<pp_design::DesignTokens>())
+        .thumb(k.ext::<PocketTokens>().hair_strong)
 }
 
 /// `viewport.pocket_scroll_bar(k)`: the [`scroll_bar_style`] bar on a scroll viewport. Use it
