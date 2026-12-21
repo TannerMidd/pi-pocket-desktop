@@ -644,7 +644,7 @@ fn scope_chip(
     sheet_button_tx(body, visible, false, k, on_press)
 }
 
-fn action_icon(id: &str) -> &'static rune::Icon {
+pub(super) fn action_icon(id: &str) -> &'static rune::Icon {
     match id {
         "branch-picker" => &icons::BRANCH,
         "switch-model" | "model-picker" | "default-model" => &icons::SPARKLE,
@@ -654,7 +654,11 @@ fn action_icon(id: &str) -> &'static rune::Icon {
         "copy-folder-path" | "copy-session-link" => &icons::COPY,
         "appearance" => &icons::PALETTE,
         "toggle-plan" | "session-instructions" => &icons::PLAN,
-        "fork-session" => &icons::FORK,
+        "fork-session" | "fork" => &icons::FORK,
+        "worktree-info" => &icons::BRANCH,
+        "agy-defaults" | "agy-runs" => &icons::CPU,
+        "sandbox" => &icons::TILES,
+        "notifications" => &icons::ALERT,
         "open-files" | "toggle-files" | "export-markdown" => &icons::FILE,
         "open-changes" | "toggle-changes" => &icons::DIFF,
         "chat-people" | "people-manage" | "invite" | "ask-someone" => &icons::USERS,

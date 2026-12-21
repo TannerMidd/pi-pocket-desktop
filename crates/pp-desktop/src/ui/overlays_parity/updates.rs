@@ -536,15 +536,11 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     let polling = s.updates.polling_since.is_some();
     let in_progress = active_step.is_some() || s.updates.applying || polling;
 
-    let subtitle = status
-        .map(|st| {
-            if st.version.is_empty() {
-                "Server version status".to_string()
-            } else {
-                format!("Current v{}", st.version)
-            }
-        })
-        .unwrap_or_else(|| "Checking server update status…".to_string());
+    let subtitle = if status.is_some() {
+        "Desktop app and connected server"
+    } else {
+        "Checking server update status…"
+    };
 
     let check_btn = check_now_btn(s, true, k, t);
 
@@ -552,7 +548,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         &icons::RELOAD,
         t.brand,
         "Update Pi Pocket",
-        Some(&subtitle),
+        Some(subtitle),
         vec![check_btn],
         k,
     );
@@ -601,7 +597,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     .justify_between()
                     .child(
                         col().grow(1.0).fluid().child(
-                            text(format!("Pi Pocket v{}", st.version))
+                            text(format!("Pi Pocket server v{}", st.version))
                                 .font(k.ty.ui_medium)
                                 .color(t.text)
                                 .truncate(),
@@ -1175,7 +1171,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 updates_disabled_btn(
                     "updates-apply-disabled",
                     Some(&icons::RELOAD),
-                    "Update & Restart",
+                    "Update & restart server",
                     k,
                     t,
                 )
@@ -1184,7 +1180,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 updates_primary_btn(
                     "updates-apply",
                     &icons::RELOAD,
-                    "Update & Restart",
+                    "Update & restart server",
                     k,
                     t,
                     move |st| {
@@ -1205,7 +1201,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
             updates_disabled_btn(
                 "updates-apply-disabled",
                 Some(&icons::RELOAD),
-                "Update & Restart",
+                "Update & restart server",
                 k,
                 t,
             )
@@ -1214,7 +1210,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         updates_disabled_btn(
             "updates-apply-disabled",
             Some(&icons::RELOAD),
-            "Update & Restart",
+            "Update & restart server",
             k,
             t,
         )
@@ -1351,9 +1347,9 @@ mod tests {
             !elems.iter().any(|e| {
                 e.key.as_deref() == Some("updates-apply")
                     || e.key.as_deref() == Some("updates-apply-disabled")
-                    || e.text.as_deref() == Some("Update & Restart")
+                    || e.text.as_deref() == Some("Update & restart server")
             }),
-            "out-of-range target must not render an Apply / Update & Restart button"
+            "out-of-range target must not render an Apply / Update & restart server button"
         );
         assert!(
             elems

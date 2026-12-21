@@ -702,7 +702,7 @@ mod tests {
         assert!(all.contains("Update Pi Pocket Desktop"), "{all}");
         assert!(has_key(&rt, "app-update"), "the app section");
         assert!(all.contains("Up to date"), "{all}");
-        for server in ["Checking server update status", "Unknown extension route", "Update & Restart", "Loading update status"] {
+        for server in ["Checking server update status", "Unknown extension route", "Update & restart server", "Loading update status"] {
             assert!(!all.contains(server), "no server part ({server}): {all}");
         }
         assert!(!has_key(&rt, "updates-try-again"), "no server error card");
