@@ -52,21 +52,21 @@ The 4 cases below also had zero committed column and row rebuilds over 300 measu
 | 1,000 | Quick, 200 models | 5.608 | 6.222 | 6.400 | 6.520 |
 | 1,000 | Compare, 200 models | 6.848 | 7.643 | 8.102 | 8.700 |
 
-## Strict gate at `ba0f1eb`
+## Strict gate at `8216a6f`
 
 The unoptimized test build passed all 9 p99 checks. Each stream had 0 committed transcript column and row rebuilds in 300 frames. Quick and Compare used 1,000 turns. All 5 density cases were below their original p99.
 
 | Case | p50 ms | p95 ms | p99 ms | Max ms |
 |---|---:|---:|---:|---:|
-| Session | 4.287 | 4.768 | 5.242 | 5.445 |
-| Files inspector | 5.410 | 5.797 | 6.176 | 6.481 |
-| Appearance | 8.804 | 9.266 | 9.750 | 10.130 |
-| Extensions | 4.941 | 5.680 | 5.892 | 5.899 |
-| Running board | 2.414 | 2.650 | 2.842 | 2.894 |
-| Stream · 10 turns | 3.719 | 4.374 | 4.519 | 4.715 |
-| Stream · 1,000 turns | 4.641 | 5.190 | 5.367 | 5.825 |
-| Quick · 200 models | 5.558 | 6.334 | 6.664 | 9.153 |
-| Compare · 200 models | 6.856 | 7.575 | 8.200 | 8.844 |
+| Session | 4.161 | 4.450 | 5.009 | 5.407 |
+| Files inspector | 5.406 | 6.326 | 6.647 | 6.794 |
+| Appearance | 8.952 | 9.971 | 11.057 | 11.464 |
+| Extensions | 4.821 | 5.187 | 5.535 | 6.189 |
+| Running board | 2.410 | 2.641 | 2.764 | 2.810 |
+| Stream · 10 turns | 3.755 | 4.408 | 4.870 | 5.033 |
+| Stream · 1,000 turns | 4.463 | 4.983 | 5.118 | 5.241 |
+| Quick · 200 models | 5.511 | 6.014 | 6.137 | 6.445 |
+| Compare · 200 models | 6.771 | 7.376 | 7.744 | 7.858 |
 
 ## Separate optimized measurement at `c61d3f1`
 
