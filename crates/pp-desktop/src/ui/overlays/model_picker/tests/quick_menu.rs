@@ -85,6 +85,37 @@ fn assert_filter_target(rt: &Runtime<DesktopState>, key: &str) {
         serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
     assert_eq!(active(&tree), Some(key));
     assert_eq!(find_by_key(rt, key).unwrap().role, "option");
+    assert_eq!(
+        find_by_key(rt, "model-picker-list").unwrap().role,
+        "listbox"
+    );
+    fn selected(node: &serde_json::Value, keys: &mut Vec<String>) {
+        if let Some(id) = node["key"]
+            .as_str()
+            .filter(|id| id.starts_with("model-row-"))
+        {
+            let states = node["states"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            assert!(
+                !states
+                    .iter()
+                    .any(|state| state == "checked" || state == "unchecked")
+            );
+            if states.iter().any(|state| state == "selected") {
+                keys.push(id.to_owned());
+            }
+        }
+        if let Some(children) = node["children"].as_array() {
+            for child in children {
+                selected(child, keys);
+            }
+        }
+    }
+    let mut keys = Vec::new();
+    selected(&tree, &mut keys);
+    assert_eq!(keys, [key]);
 }
 
 #[test]

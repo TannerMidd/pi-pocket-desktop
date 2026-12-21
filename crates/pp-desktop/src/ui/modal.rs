@@ -1,3 +1,4 @@
+use pp_design::primitives::overlay::{MODAL_EDGE as EDGE, WORKSPACE_MAX_HEIGHT, WORKSPACE_WIDTH};
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
@@ -7,7 +8,6 @@ use crate::theme_kit::{PocketScrollBar, PocketTokens};
 
 pub(super) const INSET: f32 = 28.0;
 pub(super) const ACTION_HEIGHT: f32 = 38.0;
-const EDGE: f32 = 24.0;
 const TITLE: TextStyle = TextStyle::new(17.0, 600.0).lh(24.0);
 
 pub(super) fn shell(
@@ -79,9 +79,6 @@ pub(super) fn shell(
             ),
     )
 }
-
-pub(super) const WORKSPACE_WIDTH: f32 = 1040.0;
-pub(super) const WORKSPACE_MAX_HEIGHT: f32 = 820.0;
 
 /// Opt-in wide workspace shell (`1040 x 820` max) used by the unified Settings workspace.
 /// Existing modal callers keep [`shell`] unchanged.
@@ -184,17 +181,9 @@ pub(super) fn sheet(key: &str, header: El, body: El, footer: Option<El>, k: &Kit
         .children(footer)
 }
 
-pub(super) fn footer(t: &PocketTokens) -> El {
-    row()
-        .w_full()
-        .min_w(0.0)
-        .px(INSET)
-        .py(16.0)
-        .gap(12.0)
-        .items_center()
-        .justify_end()
-        .flex_wrap()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+pub(super) fn footer(k: &Kit) -> El {
+    let tokens = k.ext::<pp_design::DesignTokens>();
+    pp_design::sheet_footer(pp_design::Ds::new(k, &tokens)).px(INSET)
 }
 
 pub(super) fn close_button(
@@ -280,7 +269,7 @@ mod tests {
             &k,
         );
         let body = body("body").child(el().key("content").w_full().h(1200.0));
-        let actions = footer(&t).child(primary_btn("save", "Save", &k, &t, close_modal));
+        let actions = footer(&k).child(primary_btn("save", "Save", &k, &t, close_modal));
         let card = sheet("review", header, body, Some(actions), &k);
         let large = active == ActiveModal::Sandbox;
         root.child(shell(

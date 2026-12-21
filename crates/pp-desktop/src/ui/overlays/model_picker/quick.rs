@@ -255,8 +255,15 @@ fn option(
     let path = format!("option-{epoch}-{}-{level:?}", row_key(key));
     let key = key.clone();
     let help = format!("{}/{}", key.provider, key.id);
-    // ListRow::selected adds aria-checked; listbox options use aria-selected instead.
     let item = item
+        .listbox_option(true)
+        .selected(selected)
+        .tab_index(if selected { 0 } else { -1 })
+        .tooltip(help)
+        .aria_label(format!(
+            "{name} {detail}{}",
+            if current { ", current model" } else { "" }
+        ))
         .build(ds, move |st: &mut DesktopState| {
             if epoch != st.window_ui.picker_epoch || !model_exists(st, &key) {
                 return;
@@ -268,20 +275,7 @@ fn option(
             }
         })
         .h(OPTION_HEIGHT)
-        .py(3.0)
-        .fill(if selected {
-            ds.tokens.surface.row_on
-        } else {
-            Color::TRANSPARENT
-        })
-        .help(help)
-        .label(format!(
-            "{name} {detail}{}",
-            if current { ", current model" } else { "" }
-        ))
-        .role("option")
-        .a11y_selected(selected)
-        .tab_index(if selected { 0 } else { -1 });
+        .py(3.0);
     el().key(path)
         .w_full()
         .min_w(0.0)

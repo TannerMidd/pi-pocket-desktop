@@ -1653,7 +1653,7 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
                 body_inner =
                     body_inner.child(render_error_box("relay-form-error".into(), err, k, &t));
             }
-            let mut footer = modal::footer(&t);
+            let mut footer = modal::footer(k);
             if connector.is_some() {
                 footer = footer.child(danger_icon_btn(
                     "relay-form-remove",
@@ -1981,7 +1981,7 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
             }
 
             // Action bar
-            let mut footer = modal::footer(&t).key("relay-form-footer");
+            let mut footer = modal::footer(k).key("relay-form-footer");
 
             if connector.is_some() {
                 footer = footer.child(danger_icon_btn(
@@ -2017,7 +2017,7 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
     if form.confirm_delete
         && let Some(conn) = connector
     {
-        actions = Some(modal::footer(&t).child(render_form_remove_confirm(conn, k, &t)));
+        actions = Some(modal::footer(k).child(render_form_remove_confirm(conn, k, &t)));
     }
     modal::sheet("relay", header, body_inner, actions, k)
 }

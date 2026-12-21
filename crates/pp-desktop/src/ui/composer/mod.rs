@@ -15,7 +15,7 @@ use rune::{
     AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, RichStyle, Tx, auto_grow, col, el,
     row, text, text_input,
 };
-use rune_kit::{Badge, Kit, TextAreaMetrics, TextRole, headless};
+use rune_kit::{Kit, TextAreaMetrics, TextRole, headless};
 
 use crate::app_state::{DesktopState, mentions_files};
 use crate::theme_kit::PocketTokens;
@@ -249,16 +249,14 @@ fn render_composer_card(
     // composer-card-inner supplies padding, not the shared card's default insets.
     let card = pp_design::Card::new()
         .key("composer-card")
-        .tone(pp_design::CardTone::Raised);
+        .tone(pp_design::CardTone::Raised)
+        .flush()
+        .radius(design.radius.sheet);
     let card = match banner {
         Some(banner) => card.build(ds, banner).child(inner),
         None => card.build(ds, inner),
     };
-    card.px(0.0)
-        .py(0.0)
-        .gap(0.0)
-        .radius(design.radius.sheet)
-        .motion(crate::ui::motion::control())
+    card.motion(crate::ui::motion::control())
         .frame_motion(rune::Anim::INSTANT)
         .busy(sending)
         .border(1.0, border_color)
@@ -327,16 +325,16 @@ pub(super) fn parse_send_mode(raw: &str) -> SendMode {
     }
 }
 
-pub(super) fn mode_badge(mode: SendMode, k: &Kit, t: &PocketTokens) -> El {
-    let (fill, fg) = match mode {
-        SendMode::Steer => (t.link.alpha(0.14), t.link),
-        SendMode::FollowUp => (t.card_raised, t.muted),
-        SendMode::Interrupt => (t.warn_soft, t.warn),
+pub(super) fn mode_badge(mode: SendMode, k: &Kit) -> El {
+    let design = k.ext::<pp_design::DesignTokens>();
+    let tone = match mode {
+        SendMode::Steer => pp_design::BadgeTone::Accent,
+        SendMode::FollowUp => pp_design::BadgeTone::Neutral,
+        SendMode::Interrupt => pp_design::BadgeTone::Warn,
     };
-    Badge::new(mode.label())
-        .non_live()
-        .colors(fill, fg, Some(fg.alpha(0.3)))
-        .build(k)
+    pp_design::Badge::new(mode.label())
+        .tone(tone)
+        .build(pp_design::Ds::new(k, &design))
 }
 
 pub(super) fn status_tint(status: &str, t: &PocketTokens) -> (Color, Color) {
@@ -352,7 +350,7 @@ pub(super) fn status_tint(status: &str, t: &PocketTokens) -> (Color, Color) {
 
 /// Minimum hit height of the composer editor (`A11Y-18`): at least 24 pt when empty so the
 /// field passes `SmallTarget` and does not jump when the first line is typed.
-const COMPOSER_INPUT_MIN_H: f32 = 24.0;
+const COMPOSER_INPUT_MIN_H: f32 = pp_design::MIN_HIT_TARGET;
 
 fn render_composer_editor(
     s: &DesktopState,

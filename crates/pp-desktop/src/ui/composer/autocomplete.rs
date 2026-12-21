@@ -8,9 +8,7 @@ use pp_state::{
 use rune::{
     Align, Color, Cursor, El, Key, KeyEvent, ScrollSpec, Shadow, Side, TextEdit, Tx, col, row, text,
 };
-use rune_kit::{
-    Badge, BadgeVariant, Kit,
-};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -830,6 +828,8 @@ pub(super) fn render_autocomplete_popup(
     };
 
     let scroll_key = ac.scroll_key();
+    let design = k.ext::<pp_design::DesignTokens>();
+    let ds = pp_design::Ds::new(k, &design);
 
     let (title, list_el) = match ac {
         AutocompleteKind::Slash(items) => {
@@ -880,10 +880,9 @@ pub(super) fn render_autocomplete_popup(
 
                 if let Some(badge_label) = item.badge {
                     row_el = row_el.child(
-                        Badge::new(badge_label)
-                            .variant(BadgeVariant::Accent)
-                            .non_live()
-                            .build(k),
+                        pp_design::Badge::new(badge_label)
+                            .tone(pp_design::BadgeTone::Accent)
+                            .build(ds),
                     );
                 }
 

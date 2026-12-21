@@ -640,7 +640,7 @@ pub(super) fn render_relay_list_modal(s: &DesktopState, k: &Kit) -> El {
                 }
                 body_inner = body_inner.child(list_col);
                 actions = Some(
-                    modal::footer(&t)
+                    modal::footer(k)
                         .key("relay-list-footer")
                         .child(primary_icon_btn(
                             "relay-add-btn",

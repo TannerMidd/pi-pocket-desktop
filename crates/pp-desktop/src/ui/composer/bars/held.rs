@@ -154,7 +154,7 @@ pub(crate) fn render_held_bar_for_state(
             .py(3.0)
             .radius(t.r_row)
             .fill(t.well)
-            .child(mode_badge(mode, k, t));
+            .child(mode_badge(mode, k));
 
         if let Some(author) = author {
             item_row = item_row.child(
