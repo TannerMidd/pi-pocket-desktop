@@ -75,7 +75,7 @@ fn render_index_shortcut(
     )
 }
 
-pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
+pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, width: f32) -> El {
     #[cfg(test)]
     let has_test_tz = s
         .session_index
@@ -109,35 +109,47 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
     let header = row()
         .key("sidebar-sessions-header")
         .w_full()
-        .px(12.0)
-        .pt(12.0)
-        .pb(8.0)
-        .gap(7.0)
+        .pl(12.0)
+        .pr(8.0)
+        .pt(11.0)
+        .pb(10.0)
+        .gap(8.0)
         .items_center()
         .child(
             text("Sessions")
-                .font(TextStyle::new(15.5, 650.0).lh(20.0).tracking(-0.15))
+                .font(TextStyle::new(19.0, 700.0).lh(23.0).tracking(-0.5))
                 .color(t.text),
         )
         .child(
-            text(total_visible.to_string())
-                .font(TextStyle::new(12.0, 500.0).mono().lh(16.0))
-                .color(t.muted),
+            el().px(5.0)
+                .py(1.0)
+                .radius(t.r_row)
+                .fill(t.body.alpha(0.07))
+                .child(
+                    text(total_visible.to_string())
+                        .font(TextStyle::new(12.0, 550.0).lh(17.0))
+                        .color(t.body),
+                ),
         )
         .child(el().grow(1.0))
         .child(sheet_button(
             row()
                 .key("sidebar-new-session")
-                .h(26.0)
-                .px(10.0)
-                .gap(4.0)
+                .h(32.0)
+                .pl(8.0)
+                .pr(10.0)
+                .gap(5.0)
                 .items_center()
                 .radius(t.r_control)
                 .fill(t.brand_fill)
                 .hover_fill(t.brand_fill_hover)
                 .help("Start a new session")
-                .child(icons::svg(&icons::PLUS, 12.5, t.brand_fill_ink).a11y_hidden())
-                .child(text("New").font(k.ty.small_medium).color(t.brand_fill_ink)),
+                .child(icons::svg(&icons::PLUS, 14.0, t.brand_fill_ink).a11y_hidden())
+                .child(
+                    text("New")
+                        .font(TextStyle::new(13.0, 650.0).lh(20.0))
+                        .color(t.brand_fill_ink),
+                ),
             "New session",
             false,
             k,
@@ -148,7 +160,8 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
 
     let (list_inner, first_visible) =
         render_grouped_sessions_list(s, family, by_id, ref_now_ms, t, k);
-    let (search_row, active_tag_pills) = render_search_and_filters(s, first_visible, t, k);
+    let (search_row, active_tag_pills) = render_search_and_filters(s, first_visible, t, k, width);
+    let compact = width < 264.0;
 
     // 4 grouping tabs in a sleek segmented control: a keyboard tab list (AY-02, web
     // `role="tablist"` "Session views").
@@ -160,21 +173,17 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
     let mut tabs_bar = row()
         .key("sidebar-tabs-segmented")
         .w_full()
-        .padding(2.5)
-        .gap(2.0)
+        .padding(2.0)
         .radius(t.r_control)
-        .fill(t.well)
-        .border(1.0, t.hair);
+        .fill(crate::ui::rail_surface(t));
 
     for (index, &tab) in SidebarTab::ALL.iter().enumerate() {
         let active = s.app.sidebar_tab == tab;
         let mut btn = row()
             .key(format!("sidebar-tab-{}", tab.label()))
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h(25.0)
-            .px(4.0)
+            .min_w(24.0)
+            .h(29.0)
+            .px(3.0)
             .gap(4.0)
             .center()
             .radius(t.r_row)
@@ -183,25 +192,22 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
             } else {
                 Color::TRANSPARENT
             })
-            .border(
-                1.0,
-                if active {
-                    t.hair_strong
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .hover_fill(if active { t.card_raised } else { t.card })
-            .child(
+            .hover_fill(if active { t.card_raised } else { t.card });
+        let ink = if active { t.text } else { t.muted };
+        btn = if tab == SidebarTab::Archived {
+            btn.w(if compact { 26.0 } else { 41.0 })
+                .help(tab.label())
+                .child(icons::svg(&icons::ARCHIVE, 14.0, ink).a11y_hidden())
+        } else {
+            let size = if compact { 11.0 } else { 12.5 };
+            btn.grow(1.0).shrink().child(
                 text(tab.label())
-                    .font(if active {
-                        k.ty.small_medium
-                    } else {
-                        k.ty.small
-                    })
-                    .color(if active { t.text } else { t.muted })
-                    .truncate(),
-            );
+                    .font(TextStyle::new(size, if active { 600.0 } else { 500.0 }).lh(18.0))
+                    .color(ink)
+                    .truncate()
+                    .fluid(),
+            )
+        };
 
         let name = if tab == SidebarTab::Priority && needs_you_count > 0 {
             let verb = if needs_you_count == 1 { "needs" } else { "need" };
@@ -235,8 +241,8 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
     let tabs_wrap = row()
         .key("sidebar-tabs-wrap")
         .w_full()
-        .px(12.0)
-        .pb(7.0)
+        .px(8.0)
+        .pb(4.0)
         .child(tabs_bar);
 
     // Session Index shortcut links (`web/sessions.js:3902-3912`, X-173):
@@ -375,9 +381,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         page = page.child(shortcuts);
     }
 
-    page = page
-        .child(el().key("sidebar-sessions-divider").w_full().h(1.0).fill(t.hair))
-        .child(list_scroll);
+    page = page.child(list_scroll);
 
     if !s.app.multi_selected.is_empty() {
         page = page.child(render_bulk_select_bar(s, t, k));

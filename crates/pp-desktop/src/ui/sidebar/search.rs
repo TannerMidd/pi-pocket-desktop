@@ -11,6 +11,7 @@ use crate::worker::BackendCommand;
 
 /// Key of the sidebar search Find-in-session hand-off button (`P-003`).
 pub(super) const KEY_FIND_MESSAGES_HANDOFF: &str = "sidebar-search-find-messages";
+const TAG_BUTTON_WIDTH: f32 = 26.0;
 
 /// Picks a search placeholder that fits cleanly inside the search field without clipping mid-word
 /// (`SA-05`), shortening when tag filter badges or a narrow sidebar shrink the input width.
@@ -22,7 +23,7 @@ pub(super) fn search_placeholder(
 ) -> &'static str {
     let scale = (font_size / 13.0).max(0.5);
     let tag_w = if tag_filter_count == 0 {
-        30.0
+        TAG_BUTTON_WIDTH
     } else {
         42.0 + (tag_filter_count.to_string().len() as f32) * 6.5
     };
@@ -160,11 +161,12 @@ pub(super) fn render_search_and_filters(
     first_visible: Option<(ConversationId, String)>,
     t: &PocketTokens,
     k: &Kit,
+    width: f32,
 ) -> (El, Option<El>) {
     let tag_filter_count = s.app.tag_filter.len();
     let cmd_chord = icons::mod_chord("K");
     let placeholder = search_placeholder(
-        s.sidebar_pane.width(),
+        width,
         tag_filter_count,
         &cmd_chord,
         k.ty.ui_compact.size,
@@ -172,12 +174,13 @@ pub(super) fn render_search_and_filters(
     let has_find_handoff =
         !s.app.sidebar_search.trim().is_empty() && s.app.active_session.is_some();
 
-    // Search row: TextInput + Tag Filter icon button + platform Command Palette shortcut
     let mut search_input = TextInput::new(&s.sidebar_search_edit)
+        .plain()
         .placeholder(placeholder)
         .leading_icon(k.glyph.search)
+        .leading_icon_size(14.0)
         .width(None)
-        .height(30.0)
+        .height(32.0)
         .on_edit(|st: &mut DesktopState| &mut st.sidebar_search_edit)
         .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
             st.app.sidebar_search = st.sidebar_search_edit.text.clone();
@@ -263,25 +266,13 @@ pub(super) fn render_search_and_filters(
 
     let mut tag_filter_btn = row()
         .key("sidebar-tag-filter-btn")
-        .h(30.0)
-        .min_w(28.0)
-        .px(7.0)
+        .h(26.0)
+        .min_w(TAG_BUTTON_WIDTH)
+        .px(5.0)
         .gap(4.0)
         .center()
-        .radius(t.r_control)
-        .fill(if tag_filter_count > 0 {
-            t.brand_soft
-        } else {
-            t.card
-        })
-        .border(
-            1.0,
-            if tag_filter_count > 0 {
-                t.brand.alpha(0.45)
-            } else {
-                t.hair
-            },
-        )
+        .radius(t.r_row)
+        .fill(if tag_filter_count > 0 { t.brand_soft } else { Color::TRANSPARENT })
         .hover_fill(if tag_filter_count > 0 {
             t.brand.alpha(0.22)
         } else {
@@ -338,13 +329,12 @@ pub(super) fn render_search_and_filters(
     // AY-02: a keyboard button whose name starts with its visible chord (web "Open the launcher").
     let launcher_btn = sheet_button(
         el().key("sidebar-launcher-btn")
-            .h(30.0)
+            .h(24.0)
             .min_w(28.0)
-            .px(7.0)
+            .px(6.0)
             .center()
-            .radius(t.r_control)
-            .fill(t.well)
-            .border(1.0, t.hair)
+            .radius(t.r_row)
+            .fill(crate::ui::sidebar_surface(t))
             .hover_fill(t.card_raised)
             .help(format!("Open Command Palette ({cmd_chord})"))
             .child(
@@ -360,23 +350,31 @@ pub(super) fn render_search_and_filters(
         },
     );
 
-    let search_row = row()
-        .key("sidebar-search-row")
+    let field = row()
+        .key("sidebar-search-field")
         .w_full()
-        .px(12.0)
-        .pb(if s.app.tag_filter.is_empty() { 8.0 } else { 5.0 })
-        .gap(5.0)
+        .h(34.0)
+        .pr(6.0)
+        .gap(3.0)
         .items_center()
+        .radius(t.r_control)
+        .fill(t.card)
+        .border(1.0, if s.sidebar_search_edit.focused { k.c.border_focus } else { t.hair })
         .child(
             row()
                 .key("sidebar-search-wrap")
                 .grow(1.0)
-                .shrink()
-                .min_w(0.0)
+                .fluid()
                 .child(search_input.build(k).key("sidebar-search-input")),
         )
         .child(tag_filter_btn)
         .child(launcher_btn);
+    let search_row = row()
+        .key("sidebar-search-row")
+        .w_full()
+        .px(8.0)
+        .pb(if s.app.tag_filter.is_empty() { 8.0 } else { 5.0 })
+        .child(field);
 
     // Removable active tag filter pills (AND filter)
     let active_tag_pills = if !s.app.tag_filter.is_empty() {

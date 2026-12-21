@@ -668,8 +668,7 @@ pub(super) fn render_grouped_sessions_list(
         .key("sidebar-grouped-list")
         .w_full()
         .px(8.0)
-        .py(6.0)
-        .gap(2.5);
+        .pb(10.0);
     let mut first_visible: Option<(ConversationId, String)> = None;
     let mut note_first = |id: ConversationId, tag: &str| {
         if first_visible.is_none() {
@@ -749,6 +748,24 @@ pub(super) fn render_grouped_sessions_list(
                     ref_now_ms,
                 };
 
+                if needs_you.is_empty() && !flat {
+                    let summary = if super::row::can_steer(s) {
+                        "Nothing needs you"
+                    } else {
+                        "Nothing needs attention"
+                    };
+                    list_inner = list_inner.child(
+                        row()
+                            .key("sidebar-no-attention")
+                            .w_full()
+                            .h(36.0)
+                            .px(10.0)
+                            .gap(7.0)
+                            .items_center()
+                            .child(icons::svg(&icons::CHECK, 12.0, t.ok).a11y_hidden())
+                            .child(text(summary).font(super::GROUP_COUNT).color(t.muted)),
+                    );
+                }
                 if !needs_you.is_empty() {
                     let items = priority_items(&needs_you, Slot::Needs, &shown, &family, &by_id, flat);
                     list_inner = list_inner.child(render_section_header(
@@ -861,34 +878,27 @@ pub(super) fn render_grouped_sessions_list(
                     let quiet_head = row()
                         .key("sec-quiet-toggle")
                         .w_full()
-                        .min_h(24.0)
-                        .px(6.0)
-                        .pt(6.0)
-                        .pb(2.0)
-                        .gap(5.0)
+                        .min_h(44.0)
+                        .px(8.0)
+                        .pt(12.0)
+                        .pb(6.0)
+                        .gap(7.0)
                         .items_center()
                         .radius(t.r_row)
                         .hover_fill(t.card)
                         .child(icons::svg(quiet_chevron, 12.0, t.faint).a11y_hidden())
                         .child(
-                            text("Quiet")
-                                .font(k.ty.small_medium)
-                                .color(t.muted)
+                            text("QUIET")
+                                .font(super::GROUP_LABEL)
+                                .color(t.body)
                                 .truncate()
-                                .shrink()
-                                .min_w(0.0),
+                                .fluid(),
                         )
                         .child(
-                            el().px(5.0)
-                                .py(1.0)
-                                .radius(t.r_pill)
-                                .fill(t.well)
-                                .child(
-                                    text(quiet_count.to_string())
-                                        .key("badge-sec-quiet-toggle")
-                                        .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                                        .color(t.muted),
-                                ),
+                            text(quiet_count.to_string())
+                                .key("badge-sec-quiet-toggle")
+                                .font(super::GROUP_COUNT)
+                                .color(t.muted),
                         );
                     // AY-03 (web `group-head`): a keyboard disclosure button.
                     list_inner = list_inner.child(group_head_button(
@@ -1213,7 +1223,10 @@ pub(super) fn render_grouped_sessions_list(
                         || filtering_tags
                         || !s.app.expanded_groups.contains(&collapse_key);
                     let dot = color_u32(folder_color_hex(&cwd));
-                    let label = if base.is_empty() {
+                    let short = pp_state::paths::short_path(&cwd, s.app.server_meta.home.as_deref());
+                    let label = if short != cwd {
+                        short
+                    } else if base.is_empty() {
                         "Workspace".to_string()
                     } else {
                         base
@@ -1642,17 +1655,15 @@ mod tests {
         assert!(!has_undo_mark_read());
     }
 
-    /// T-05 follow-up: the active indicator bar in `row.rs` must have a `.key(...)` so switching
-    /// active sessions does not trigger Rune's unkeyed sibling shift warning.
     #[test]
-    fn b226c_t05_active_bar_has_key() {
+    fn b226c_t05_active_mark_has_key() {
         let mut st = DesktopState::new_with_demo(None, None, true);
         st.apply_scene("chat");
         st.app.sidebar_tab = SidebarTab::Priority;
         let active_id = st.app.active_session.expect("active demo session");
 
         let rt = run(st, (1280.0, 800.0));
-        let key = format!("sess-active-bar-needs-{active_id}");
+        let key = format!("sess-active-mark-needs-{active_id}");
         let _ = rect_of(&rt, &key);
     }
 
@@ -1788,7 +1799,7 @@ mod tests {
 
         let mut rt = run(st, (1280.0, 800.0));
         for key in [
-            "sess-active-bar-needs-101",
+            "sess-active-mark-needs-101",
             "sess-pin-needs-101",
             "sess-branch-ico-needs-101",
             "sess-branch-needs-101",
@@ -1819,14 +1830,14 @@ mod tests {
         rt.frame(3.0);
         rt.click("sess-main-recent-pinned-kid-102-108");
         rt.frame(3.5);
-        let _ = rect_of(&rt, "sess-active-bar-recent-pinned-kid-102-108");
+        let _ = rect_of(&rt, "sess-active-mark-recent-pinned-kid-102-108");
 
         // Switch to Archived and activate archived session 109.
         rt.click("sidebar-tab-Archived");
         rt.frame(4.0);
         rt.click("sess-main-archived-109");
         rt.frame(4.5);
-        let _ = rect_of(&rt, "sess-active-bar-archived-109");
+        let _ = rect_of(&rt, "sess-active-mark-archived-109");
     }
 
     /// The number in the badge of the section header `key`.

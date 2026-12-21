@@ -77,7 +77,7 @@ fn render_badge_pill(count: usize, fg: Color, bg: Color, t: &PocketTokens) -> El
         .px(3.5)
         .radius(t.r_pill)
         .fill(bg)
-        .border(1.0, t.rail)
+        .border(1.0, super::rail_surface(t))
         .center()
         .child(
             text(label)
@@ -99,44 +99,22 @@ struct NavItemSpec<'a> {
 
 fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) + 'static) -> El {
     let t = spec.t;
-    let label_style = TextStyle::new(9.5, if spec.active { 580.0 } else { 460.0 }).lh(11.5);
+    let label_style = TextStyle::new(11.0, 500.0).lh(14.0);
     let fg = if spec.active { t.text } else { t.muted };
     let icon_fg = if spec.active { t.brand } else { t.muted };
-    let base_fill = if spec.active {
-        t.card_raised
-    } else {
-        Color::TRANSPARENT
-    };
-
-    // Keep the icon strictly centered on the rail axis regardless of badge presence.
-    let icon_slot = el()
-        .w_full()
-        .h(20.0)
-        .center()
-        .child(icons::svg(spec.icon, 17.0, icon_fg));
-
-    let left_pip = el().w(2.5).h(18.0).radius(t.r_pill).fill(if spec.active {
-        t.brand
-    } else {
-        Color::TRANSPARENT
-    });
-
-    let right_balance = el().w(2.5).h(18.0);
+    let base_fill = if spec.active { t.brand_soft } else { Color::TRANSPARENT };
 
     let mut button_body = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .py(6.0)
-        .px(2.0)
-        .gap(2.5)
+        .key(spec.key)
+        .size(56.0, 48.0)
+        .gap(2.0)
         .center()
         .radius(t.r_control)
         .fill(base_fill)
-        .hover_fill(if spec.active { t.card_raised } else { t.card })
+        .hover_fill(if spec.active { base_fill } else { t.card })
         .cursor(Cursor::Pointer)
         .on_press(on_click)
-        .child(icon_slot)
+        .child(icons::svg(spec.icon, 19.0, icon_fg))
         .child(text(spec.label).font(label_style).color(fg).truncate());
     let name = match spec.badge {
         Some((count, ..)) => format!("{} ({count})", spec.label),
@@ -149,26 +127,15 @@ fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) +
             .child(render_badge_pill(count, badge_fg, badge_bg, t).pin(None, Some(2.0), Some(2.0), None));
     }
 
-    row()
-        .key(spec.key)
-        .w(58.0)
-        .gap(1.0)
-        .items_center()
-        .child(left_pip)
-        .child(button_body)
-        .child(right_balance)
+    button_body
 }
 
 fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El {
     let initials = user_initials(&s.app.user.name);
     let conn_color = connection_dot_color(&s.app.connection, t);
-    let label_style = TextStyle::new(9.5, if active { 580.0 } else { 460.0 }).lh(11.5);
+    let label_style = TextStyle::new(11.0, 500.0).lh(14.0);
     let fg = if active { t.text } else { t.muted };
-    let base_fill = if active {
-        t.card_raised
-    } else {
-        Color::TRANSPARENT
-    };
+    let base_fill = if active { t.brand_soft } else { Color::TRANSPARENT };
     let avatar_border = if active {
         t.brand.alpha(0.55)
     } else {
@@ -218,29 +185,18 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
             el().size(7.5, 7.5)
                 .radius(t.r_round)
                 .fill(conn_color)
-                .border(1.0, t.rail)
+                .border(1.0, super::rail_surface(t))
                 .absolute(18.0, 18.0),
         );
 
-    let left_pip = el().w(2.5).h(18.0).radius(t.r_pill).fill(if active {
-        t.brand
-    } else {
-        Color::TRANSPARENT
-    });
-
-    let right_balance = el().w(2.5).h(18.0);
-
     let button_body = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .py(5.0)
-        .px(2.0)
-        .gap(3.0)
+        .key("rail-dest-Account")
+        .size(56.0, 48.0)
+        .gap(2.0)
         .center()
         .radius(t.r_control)
         .fill(base_fill)
-        .hover_fill(if active { t.card_raised } else { t.card })
+        .hover_fill(if active { base_fill } else { t.card })
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut DesktopState| {
             s.sync_account_name_from_state();
@@ -259,16 +215,7 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
     } else {
         format!("Account · {tip}")
     };
-    let button_body = rail_button(button_body, name, tip, active);
-
-    row()
-        .key("rail-dest-Account")
-        .w(58.0)
-        .gap(1.0)
-        .items_center()
-        .child(left_pip)
-        .child(button_body)
-        .child(right_balance)
+    rail_button(button_body, name, tip, active)
 }
 
 fn render_folded_session_tile(
@@ -365,7 +312,7 @@ fn render_utility_button(
     rail_button(body, tooltip.clone(), tooltip, false)
 }
 
-/// Renders the 56px left Places navigation rail flush against the Sidebar.
+/// Renders the 64px left Places navigation rail flush against the Sidebar.
 pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let on_home = s.app.active_session.is_none();
@@ -390,21 +337,24 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
     // Top π brand mark button (Pocket: a tile in the accent fill; Lantern: the π alone), returning Home
     let brand_btn = el()
         .key("rail-brand-home")
-        .size(36.0, 36.0)
+        .size(31.0, 31.0)
         .center()
-        .radius(t.r_card)
+        .radius(t.r_control)
         .fill(t.mark_fill)
-        .hover_fill(t.mark_fill_hover)
+        .child(
+            text("π")
+                .font(TextStyle::new(20.0, t.mark_weight).lh(22.0))
+                .color(t.mark_ink)
+                .a11y_hidden(),
+        );
+    let brand_btn = el()
+        .size(56.0, 44.0)
+        .center()
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut DesktopState| {
             s.run_named_action("home");
         })
-        .child(
-            text("π")
-                .font(TextStyle::new(22.0, t.mark_weight).lh(24.0))
-                .color(t.mark_ink)
-                .a11y_hidden(),
-        );
+        .child(brand_btn.hover_fill(t.mark_fill_hover));
     let brand_btn = rail_button(
         brand_btn,
         "Home",
@@ -445,7 +395,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
     let nav_group = col()
         .key("rail-destinations")
         .w_full()
-        .gap(3.0)
+        .gap(6.0)
         .items_center()
         .child(render_nav_item(
             NavItemSpec {
@@ -458,8 +408,12 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 t: &t,
             },
             |s: &mut DesktopState| {
-                s.app.rail_dest = RailDestination::Sessions;
-                s.app.sidebar_folded = false;
+                if s.app.rail_dest == RailDestination::Sessions {
+                    s.run_named_action("toggle-sidebar");
+                } else {
+                    s.app.rail_dest = RailDestination::Sessions;
+                    s.app.sidebar_folded = false;
+                }
             },
         ))
         .child(render_nav_item(
@@ -499,14 +453,18 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             NavItemSpec {
                 key: "rail-dest-Tools".to_string(),
                 label: "Tools",
-                icon: &icons::SLIDERS,
+                icon: &icons::GRID,
                 active: dest_active(RailDestination::Tools),
                 badge: None,
                 tooltip: "Workspace tools".into(),
                 t: &t,
             },
             |s: &mut DesktopState| {
-                s.app.rail_dest = RailDestination::Tools;
+                s.app.rail_dest = if !s.app.sidebar_folded && s.app.rail_dest == RailDestination::Tools {
+                    RailDestination::Sessions
+                } else {
+                    RailDestination::Tools
+                };
                 s.app.sidebar_folded = false;
             },
         ))
@@ -547,7 +505,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
     let mut pins_col = col()
         .key("rail-pins")
         .w_full()
-        .gap(3.0)
+        .gap(6.0)
         .items_center();
     for id in &s.rail_pins {
         if id == "core:peeks" && !s.supports_peeks() {
@@ -594,8 +552,17 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         ));
     }
 
-    // Middle area: flexible spacer, or compact 1..9 session tiles when sidebar is folded
-    let middle = if s.app.sidebar_folded {
+    let mut places = col()
+        .key("rail-places-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(6.0)
+        .items_center()
+        .scroll(ScrollSpec::default())
+        .child(nav_group)
+        .children((!s.rail_pins.is_empty()).then_some(pins_col));
+    if s.app.sidebar_folded {
         let new_btn = el()
             .key("rail-folded-new")
             .size(40.0, 28.0)
@@ -612,11 +579,8 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         let new_btn = rail_button(new_btn, "New session", "New session", false);
 
         let mut tiles = col()
-            .key("rail-folded-sessions-scroll")
+            .key("rail-folded-sessions")
             .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
             .items_center()
             .gap(4.0);
 
@@ -632,19 +596,17 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             ));
         }
 
-        col()
-            .key("rail-folded-workspace")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .items_center()
-            .gap(5.0)
-            .child(el().w(28.0).h(1.0).fill(t.hair))
-            .child(new_btn)
-            .child(tiles.pocket_scroll_bar(k))
-    } else {
-        el().key("rail-spacer").grow(1.0)
-    };
+        places = places.child(
+            col()
+                .key("rail-folded-workspace")
+                .w_full()
+                .items_center()
+                .gap(5.0)
+                .child(el().w(28.0).h(1.0).fill(t.hair))
+                .child(new_btn)
+                .child(tiles),
+        );
+    }
 
     // Bottom utility icons: Sidebar toggle, Appearance & Themes, Settings, Account avatar
     let fold_tip = if s.app.sidebar_folded {
@@ -708,16 +670,14 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         .w(64.0)
         .h_full()
         .min_h(0.0)
-        .py(10.0)
-        .px(3.0)
-        .gap(8.0)
+        .pt(5.0)
+        .pb(12.0)
+        .px(4.0)
+        .gap(6.0)
         .items_center()
-        .fill(t.rail)
-        .border_sides([0.0, 1.0, 0.0, 0.0], t.hair)
+        .fill(super::rail_surface(&t))
         .child(brand_btn)
-        .child(nav_group)
-        .children((!s.rail_pins.is_empty()).then_some(pins_col))
-        .child(middle)
+        .child(places.pocket_scroll_bar(k))
         .child(bottom_controls)
 }
 
@@ -784,6 +744,41 @@ mod tests {
         rt.frame(*clock);
         *clock += 1.0;
         rt.frame(*clock);
+    }
+
+    #[test]
+    fn rail_mark_and_destinations_match_web_sizes() {
+        let rt = run(DesktopState::default());
+        let mark = key_rect(&rt, "rail-brand-home");
+        assert_eq!(&mark[2..], &[31.0, 31.0]);
+        for key in ["rail-dest-Sessions", "rail-dest-Tools", "rail-dest-Account"] {
+            let rect = key_rect(&rt, key);
+            assert_eq!(&rect[2..], &[56.0, 48.0], "{key}");
+        }
+    }
+
+    #[test]
+    fn short_rail_scrolls_places_and_keeps_account_and_toggle_visible() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.rail_pins = ["core:subagents", "core:running", "core:pip", "core:peeks"]
+            .map(String::from).to_vec();
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1080.0, 480.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        let area = key_rect(&rt, "rail-places-scroll");
+        let bottom = area[1] + area[3];
+        assert!(key_rect(&rt, "rail-pin-core:peeks")[1] > bottom);
+        assert!(key_rect(&rt, "rail-toggle-sidebar")[1] >= bottom);
+        let account = key_rect(&rt, "rail-dest-Account");
+        assert!(account[1] + account[3] <= 480.0);
+        for (i, folded) in [true, false].into_iter().enumerate() {
+            rt.click("rail-dest-Sessions");
+            rt.frame(2.0 + i as f64 * 0.5);
+            assert_eq!(rt.state.app.sidebar_folded, folded);
+            assert_eq!(key_rect(&rt, "rail-dest-Account"), account);
+        }
     }
 
     #[test]

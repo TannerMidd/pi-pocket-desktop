@@ -257,6 +257,29 @@ fn description_of(rt: &Runtime<DesktopState>, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+#[test]
+fn folder_rows_keep_distinct_accessible_descriptions_without_the_second_line() {
+    let rows = ["/home/me/one/app", "/home/me/two/app", ""]
+        .into_iter()
+        .enumerate()
+        .map(|(i, cwd)| SessionListItem {
+            id: i as u64 + 1,
+            title: Some("New session".into()),
+            cwd: cwd.into(),
+            updated_at: NOW - i as u64,
+            ..Default::default()
+        })
+        .collect();
+    let mut st = state_with(rows, &[]);
+    st.app.sidebar_tab = SidebarTab::Folders;
+    st.app.server_meta.home = Some("/home/me".into());
+    let rt = run(st);
+    for (id, context) in [(1, "~/one/app"), (2, "~/two/app"), (3, "#3")] {
+        let description = description_of(&rt, &format!("sess-main-folder-{id}")).unwrap();
+        assert!(description.starts_with(context), "{description}");
+    }
+}
+
 fn set(rt: &mut Runtime<DesktopState>, id: u64, clock: f64, f: impl FnOnce(&mut SessionListItem)) {
     let sess = rt
         .state
