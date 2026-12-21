@@ -373,7 +373,7 @@ pub(super) fn render_check_tab(
             inner = inner.child(
                 text(format!("Accepted ({})", rep.accepted.len()))
                     .font(k.ty.small_medium)
-                    .color(t.faint),
+                    .color(t.muted),
             );
             for (i, f) in rep.accepted.iter().enumerate() {
                 inner = inner.child(render_finding_card(
@@ -473,17 +473,6 @@ fn render_finding_card(
             t,
         ));
     }
-    if !finding.selector.trim().is_empty() {
-        head = head.child(
-            text(finding.selector.trim())
-                .font(pp_design::TypeScale::chrome().badge.mono())
-                .color(t.faint)
-                .truncate()
-                .fluid()
-                .max_w(180.0),
-        );
-    }
-
     head = head.child(el().grow(1.0));
 
     if let Some(fid) = finding.id.clone().filter(|s| !s.is_empty()) {
@@ -542,28 +531,22 @@ fn render_finding_card(
                 .flow(),
         );
 
-    if let Some(sug) = finding
-        .suggestion
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        card = card.child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .gap(6.0)
-                .flex_wrap()
-                .items_center()
-                .child(text("Suggestion:").font(k.ty.small_medium).color(t.muted))
-                .child(pill_badge(
-                    sug,
-                    t.brand,
-                    t.brand_soft,
-                    t.brand.alpha(0.4),
-                    k,
-                    t,
-                )),
-        );
+    for (label, value) in [
+        ("Selector", Some(finding.selector.as_str())),
+        ("data-pid", finding.pid.as_deref()),
+        ("Value", finding.value.as_deref()),
+        ("Suggestion", finding.suggestion.as_deref()),
+    ] {
+        if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            card = card.child(
+                text(format!("{label}: {value}"))
+                    .font(pp_design::TypeScale::chrome().metadata)
+                    .color(t.body)
+                    .w_full()
+                    .flow()
+                    .selectable(true),
+            );
+        }
     }
 
     card

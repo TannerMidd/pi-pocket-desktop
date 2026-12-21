@@ -541,6 +541,8 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                             rule: "contrast".into(),
                             level: "error".into(),
                             selector: format!("section.hero > button.cta.{LONG_TOKEN}"),
+                            pid: Some("signup".into()),
+                            value: Some(format!("var(--color-{LONG_TOKEN})")),
                             suggestion: Some(format!("--color-brand-{LONG_TOKEN}")),
                             message: format!(
                                 "Foreground contrast ratio 2.8:1 is below 4.5:1 on {LONG_TOKEN}"
@@ -602,6 +604,23 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                 PANE_KEY,
                 &format!("populated {tab:?} at {width:.0}pt (long={long_strings})"),
             );
+            if tab == DesignTab::Check {
+                let elements = rt.elements();
+                for expected in [
+                    format!("Selector: section.hero > button.cta.{LONG_TOKEN}"),
+                    "data-pid: signup".into(),
+                    format!("Value: var(--color-{LONG_TOKEN})"),
+                    format!("Suggestion: --color-brand-{LONG_TOKEN}"),
+                    "Selector: footer h4".into(),
+                ] {
+                    assert!(
+                        elements
+                            .iter()
+                            .any(|el| !el.exiting && el.text.as_deref() == Some(expected.as_str())),
+                        "missing: {expected}"
+                    );
+                }
+            }
         }
     }
 }
