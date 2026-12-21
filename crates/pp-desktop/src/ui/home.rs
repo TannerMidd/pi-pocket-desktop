@@ -2233,6 +2233,7 @@ mod t65_tests {
     struct MarkPaints {
         fills: Vec<Color>,
         borders: Vec<Color>,
+        chat_tint: Option<Color>,
     }
 
     struct OpenSidebarMarks {
@@ -2258,8 +2259,22 @@ mod t65_tests {
         let snap = rt.frame_snapshot(2.0);
         let mut fills = Vec::new();
         let mut borders = Vec::new();
+        let mut chat_tint = None;
         for cmd in &snap.snapshot.commands {
             match cmd {
+                PaintCommand::Icon {
+                    element_index: Some(idx),
+                    name,
+                    tint,
+                    rect,
+                    ..
+                } if *idx == root_idx
+                    && name == crate::ui::icons::CHAT.name
+                    && rect[2] > 0.0
+                    && rect[3] > 0.0 =>
+                {
+                    chat_tint = *tint;
+                }
                 PaintCommand::Fill {
                     element_index: Some(idx),
                     color,
@@ -2287,7 +2302,7 @@ mod t65_tests {
                 _ => {}
             }
         }
-        MarkPaints { fills, borders }
+        MarkPaints { fills, borders, chat_tint }
     }
 
     fn classify_mark(
@@ -2672,7 +2687,13 @@ mod t65_tests {
             let t = open.tokens;
 
             let home_m = classify_mark(&open.home.fills, &open.home.borders, folder, &t);
-            let row_m = classify_mark(&open.row.fills, &open.row.borders, folder, &t);
+            let row_m = if let Some(tint) = open.row.chat_tint {
+                assert_eq!(tint, t.muted, "an inactive, read row uses the muted chat icon");
+                assert!(open.row.fills.is_empty() && open.row.borders.is_empty());
+                VisualMark::Seen
+            } else {
+                classify_mark(&open.row.fills, &open.row.borders, folder, &t)
+            };
             let tile_m = classify_mark(&tile_p.fills, &tile_p.borders, folder, &t);
             let tab_m = classify_mark(&open.tab.fills, &open.tab.borders, folder, &t);
 
