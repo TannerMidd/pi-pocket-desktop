@@ -10,7 +10,7 @@ use pp_state::{
     AppAction, RoomState,
     SendMode,
 };
-use rune::{Color, El, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, full_entry_markdown};
@@ -253,7 +253,7 @@ pub(crate) fn render_assistant_entry(
             .pt(1.0)
             .child(
                 text("π")
-                    .font(TextStyle::new(15.0, 700.0).lh(22.0))
+                    .font(pp_design::TypeScale::chrome().section)
                     .color(t.brand),
             );
 

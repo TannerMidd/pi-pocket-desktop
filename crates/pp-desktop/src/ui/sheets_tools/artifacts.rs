@@ -220,23 +220,22 @@ fn render_session_group(
                 .color(t.muted),
         );
 
+    let design = k.ext::<pp_design::DesignTokens>();
     let mut rows_col = col()
         .key(format!("art-group-rows-{}", group.session))
         .w_full()
-        .padding(12.0)
-        .gap(12.0);
+        .px(design.space.sx(12.0))
+        .py(design.space.sy(12.0))
+        .gap(design.space.sy(12.0));
     for (idx, art) in group.entries.iter().enumerate() {
         rows_col = rows_col.child(render_artifact_row(idx, art, can_delete, k, t));
     }
 
-    col()
+    pp_design::Card::new()
         .key(format!("art-group-{}", group.session))
-        .w_full()
-        .radius(10.0)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .clip_rounded(10.0)
-        .child(group_header)
+        .flush()
+        .build(pp_design::Ds::new(k, &design), group_header)
+        .clip_rounded(design.radius.card)
         .child(rows_col)
 }
 
@@ -355,7 +354,7 @@ fn render_artifact_row(
             .min_w(0.0)
             .min_h(42.0)
             .gap(4.0)
-            .radius(6.0)
+            .radius(t.r_row)
             .child(
                 row()
                     .w_full()
@@ -387,14 +386,16 @@ fn render_artifact_row(
     )
     .description(row_body_desc);
 
+    let design = k.ext::<pp_design::DesignTokens>();
     row()
         .key(format!("art-row-{sess_id}-{idx}-{}", art.id))
         .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(10.0)
+        .px(design.space.sx(14.0))
+        .py(design.space.sy(12.0))
+        .gap(design.space.sx(10.0))
         .items_center()
-        .radius(8.0)
+        .radius(design.radius.card)
+        .motion(design.motion.control_spring())
         .fill(t.well.alpha(0.45))
         .border(1.0, t.hair)
         .hover_fill(t.card_raised)

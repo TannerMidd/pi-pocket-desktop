@@ -177,7 +177,7 @@ pub(crate) fn section_card(
                         .child(
                             el().size(28.0, 28.0)
                                 .center()
-                                .radius(6.0)
+                                .radius(design.radius.row)
                                 .fill(t.brand_soft)
                                 .child(icons::svg(icon, 13.5, t.brand)),
                         )
@@ -202,15 +202,15 @@ pub(crate) fn metric_tile(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(16.0)
+    let design = k.ext::<pp_design::DesignTokens>();
+    pp_design::Card::new()
+        .padding(16.0, 16.0)
         .gap(6.0)
-        .radius(10.0)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .child(text(label).font(k.ty.small).color(t.muted).truncate())
+        .build(
+            pp_design::Ds::new(k, &design),
+            text(label).font(k.ty.small).color(t.muted).truncate(),
+        )
+        .grow(1.0)
         .child(
             text(value)
                 .font(k.ty.body_medium)

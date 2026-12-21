@@ -1,6 +1,6 @@
 
 use pp_state::InspectorTab;
-use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, RAIL_PIN_IDS};
@@ -27,7 +27,7 @@ pub(crate) fn render_sidebar_section_label(label: &str, top_pad: bool, t: &Pocke
         .px(10.0)
         .child(
             text(label)
-                .font(TextStyle::new(10.5, 620.0).lh(14.0).tracking(0.6))
+                .font(pp_design::TypeScale::chrome().badge.tracking(0.6))
                 .color(t.faint),
         )
 }
@@ -59,7 +59,7 @@ pub(crate) fn render_tool_row(
         .py(7.0)
         .gap(10.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_card)
         .fill(if is_active {
             t.card
         } else {
@@ -82,7 +82,7 @@ pub(crate) fn render_tool_row(
                 .gap(1.5)
                 .child(
                     text(title)
-                        .font(TextStyle::new(12.5, 540.0).lh(16.0))
+                        .font(pp_design::TypeScale::chrome().small_medium)
                         .color(t.text)
                         .truncate()
                         .shrink()
@@ -90,7 +90,7 @@ pub(crate) fn render_tool_row(
                 )
                 .child(
                     text(subtitle)
-                        .font(TextStyle::new(11.0, 420.0).lh(14.5))
+                        .font(pp_design::TypeScale::chrome().badge)
                         .color(t.muted)
                         .truncate()
                         .shrink()
@@ -110,7 +110,7 @@ pub(crate) fn render_tool_row(
                     .a11y_hidden()
                     .child(
                         text(count.to_string())
-                            .font(TextStyle::new(10.5, 540.0).mono().lh(13.0))
+                            .font(pp_design::TypeScale::chrome().keycap)
                             .color(t.muted),
                     ),
             );
@@ -119,13 +119,13 @@ pub(crate) fn render_tool_row(
             r = r.child(
                 el().px(6.0)
                     .py(2.0)
-                    .radius(5.0)
+                    .radius(t.r_row)
                     .fill(t.well)
                     .border(1.0, t.hair)
                     .a11y_hidden()
                     .child(
                         text(chord)
-                            .font(TextStyle::new(10.5, 540.0).mono().lh(13.0))
+                            .font(pp_design::TypeScale::chrome().keycap)
                             .color(t.muted),
                     ),
             );
@@ -147,7 +147,7 @@ pub(crate) fn render_tool_row(
                         .child(el().size(5.5, 5.5).radius(t.r_pill).fill(t.brand))
                         .child(
                             text(active_label)
-                                .font(TextStyle::new(10.5, 560.0).lh(13.0))
+                                .font(pp_design::TypeScale::chrome().badge)
                                 .color(t.brand),
                         ),
                 );
@@ -162,7 +162,7 @@ pub(crate) fn render_tool_row(
                     .a11y_hidden()
                     .child(
                         text(mode_label)
-                            .font(TextStyle::new(10.5, 520.0).lh(13.0))
+                            .font(pp_design::TypeScale::chrome().badge)
                             .color(t.muted),
                     ),
             );
@@ -258,7 +258,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
         .items_center()
         .child(
             text("Tools")
-                .font(TextStyle::new(15.5, 650.0).lh(20.0).tracking(-0.15))
+                .font(pp_design::TypeScale::chrome().section.tracking(-0.15))
                 .color(t.text),
         );
 
@@ -477,11 +477,11 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
                 .py(4.0)
                 .gap(9.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r_card)
                 .child(icons::svg(icon, 14.0, t.muted).a11y_hidden())
                 .child(
                     text(label)
-                        .font(TextStyle::new(12.0, 500.0).lh(15.5))
+                        .font(pp_design::TypeScale::chrome().small_medium)
                         .color(t.text)
                         .grow(1.0)
                         .min_w(0.0)

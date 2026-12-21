@@ -708,18 +708,15 @@ fn render_launcher_badge(
         || badge == "?"
         || badge == "Esc";
     if is_shortcut {
-        let mut caps = row().gap(3.0).items_center().a11y_hidden();
+        let design = k.ext::<pp_design::DesignTokens>();
+        let ds = pp_design::Ds::new(k, &design);
+        let mut caps = row().gap(design.space.sx(3.0)).items_center().a11y_hidden();
         for token in badge.split_whitespace() {
-            caps = caps.child(
-                row()
-                    .px(5.0)
-                    .py(1.0)
-                    .items_center()
-                    .radius(t.r_row)
-                    .border(1.0, t.hair_strong)
-                    .fill(if selected { t.card_raised } else { t.card })
-                    .child(text(token).font(k.ty.small.mono()).color(t.muted)),
-            );
+            caps = caps.child(pp_design::Keycap::new(token).build(ds).fill(if selected {
+                t.card_raised
+            } else {
+                t.card
+            }));
         }
         caps
     } else if badge == "Current" || badge == "Active" {

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, IndexFilter, IndexScope, index_scope_counts};
 use pp_state::{Priority, SidebarTab};
-use rune::{Color, El, Icon, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
+use rune::{Color, El, Icon, ScrollSpec, TextEdit, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
@@ -116,12 +116,12 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .items_center()
         .child(
             text("Sessions")
-                .font(TextStyle::new(15.5, 650.0).lh(20.0).tracking(-0.15))
+                .font(pp_design::TypeScale::chrome().section.tracking(-0.15))
                 .color(t.text),
         )
         .child(
             text(total_visible.to_string())
-                .font(TextStyle::new(12.0, 500.0).mono().lh(16.0))
+                .font(pp_design::TypeScale::chrome().small_medium.mono())
                 .color(t.muted),
         )
         .child(el().grow(1.0))
@@ -219,7 +219,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                     .fill(t.brand_fill)
                     .child(
                         text(needs_you_count.to_string())
-                            .font(TextStyle::new(9.5, 650.0).mono().lh(11.0))
+                            .font(pp_design::TypeScale::chrome().badge.mono())
                             .color(t.brand_fill_ink),
                     ),
             );
@@ -272,7 +272,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                         )
                         .child(
                             text("Titles, folders and more · Not messages")
-                                .font(TextStyle::new(10.5, 450.0).lh(13.0))
+                                .font(pp_design::TypeScale::chrome().badge)
                                 .color(t.muted)
                                 .truncate(),
                         ),

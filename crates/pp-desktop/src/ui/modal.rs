@@ -8,7 +8,7 @@ use crate::theme_kit::{PocketScrollBar, PocketTokens};
 
 pub(super) const INSET: f32 = 28.0;
 pub(super) const ACTION_HEIGHT: f32 = 38.0;
-const TITLE: TextStyle = TextStyle::new(17.0, 600.0).lh(24.0);
+const TITLE: TextStyle = pp_design::TypeScale::chrome().title;
 
 pub(super) fn shell(
     key: &str,

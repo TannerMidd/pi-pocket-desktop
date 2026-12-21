@@ -14,7 +14,7 @@ mod tools_page;
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::LocalDateBucket;
 use pp_state::RailDestination;
-use rune::{Color, Cursor, El, TextStyle, col, el, row, text};
+use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -147,16 +147,12 @@ fn section_header(
             .min_w(0.0),
     )
     .child(
-        el().px(5.0)
-            .py(1.0)
-            .radius(t.r_pill)
-            .fill(t.well)
-            .child(
-                text(count.to_string())
-                    .key(count_key)
-                    .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                    .color(t.muted),
-            ),
+        el().px(5.0).py(1.0).radius(t.r_pill).fill(t.well).child(
+            text(count.to_string())
+                .key(count_key)
+                .font(pp_design::TypeScale::chrome().badge.mono())
+                .color(t.muted),
+        ),
     )
 }
 
@@ -208,16 +204,12 @@ pub(super) fn render_foldable_section_header(
                 .fluid(),
         )
         .child(
-            el().px(5.0)
-                .py(1.0)
-                .radius(t.r_pill)
-                .fill(t.well)
-                .child(
-                    text(count.to_string())
-                        .key(count_key)
-                        .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                        .color(t.muted),
-                ),
+            el().px(5.0).py(1.0).radius(t.r_pill).fill(t.well).child(
+                text(count.to_string())
+                    .key(count_key)
+                    .font(pp_design::TypeScale::chrome().badge.mono())
+                    .color(t.muted),
+            ),
         );
 
     group_head_button(hdr, format!("{title} {count}"), is_open, k)
@@ -257,12 +249,12 @@ pub(super) fn render_date_bucket_header(
             .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
             .child(
                 text(label)
-                    .font(TextStyle::new(10.5, 620.0).lh(13.0).tracking(0.55))
+                    .font(pp_design::TypeScale::chrome().badge.tracking(0.55))
                     .color(t.muted),
             )
             .child(
                 text(count.to_string())
-                    .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                    .font(pp_design::TypeScale::chrome().keycap)
                     .color(t.faint),
             ),
         format!("{label} {count}"),

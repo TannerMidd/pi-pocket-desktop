@@ -110,13 +110,12 @@ pub fn render_inspector(s: &DesktopState, k: &Kit, frame: InspectorFrame) -> El 
         .min_h(0.0)
         .fill(t.panel);
     let window = if frame.overlay {
-        window
+        let design = k.ext::<pp_design::DesignTokens>();
+        design
+            .elevation
+            .pop
+            .apply(window)
             .border_sides([0.0, 0.0, 0.0, 1.0], t.window_border)
-            .shadow(
-                0.0,
-                24.0,
-                rune::Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.45 }),
-            )
             .clip_x()
     } else if s.app.tiling {
         window
