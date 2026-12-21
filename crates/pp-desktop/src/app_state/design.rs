@@ -380,6 +380,18 @@ pub fn design_system_change_of(
 /// Compact signature of `room.artifacts` (ids and newest versions) per conversation (ST-12).
 pub type DesignArtifactsSignature = Vec<(String, u32, u32)>;
 
+/// Local input belongs to the same session, artifact and version as its submission.
+#[derive(Default)]
+pub struct DesignReviewDraft {
+    pub comment: TextEdit,
+    pub comment_selector: TextEdit,
+    pub selector: TextEdit,
+    pub before: TextEdit,
+    pub after: TextEdit,
+    /// A picked CSS selector such as "h1" must not be interpreted as a typed data-pid.
+    pub picked: Option<(String, Option<String>)>,
+}
+
 /// State for the native Design Studio (`InspectorTab::Design`).
 pub struct DesignStudioState {
     pub tab: DesignTab,
@@ -405,9 +417,7 @@ pub struct DesignStudioState {
     pub canvas_dock: DesignCanvasDock,
     /// Queued text edits per `(conv_id, artifact_id, version)` (P-224).
     pub text_edits_by_key: HashMap<(ConversationId, String, u32), Vec<DesignTextEdit>>,
-    pub text_edit_selector: TextEdit,
-    pub text_edit_before: TextEdit,
-    pub text_edit_after: TextEdit,
+    pub review_drafts: HashMap<(ConversationId, String, u32), DesignReviewDraft>,
     /// Parsed `pocket-tweaks` manifest knobs per `(conv_id, artifact_id, version)` (P-225).
     pub tweaks_knobs_by_key: HashMap<(ConversationId, String, u32), Vec<DesignTweakKnob>>,
     /// Working tweak values per `(conv_id, artifact_id)` (P-225).
@@ -452,8 +462,6 @@ pub struct DesignStudioState {
     pub check_mode: Option<String>,
     check_request: u64,
     pub last_export: Option<(ConversationId, String, Option<u32>, DesignExportResponse)>,
-    pub comment_text_edit: TextEdit,
-    pub comment_selector_edit: TextEdit,
 }
 
 impl Default for DesignStudioState {
@@ -474,9 +482,7 @@ impl Default for DesignStudioState {
             deck_slide_count_by_key: HashMap::new(),
             canvas_dock: DesignCanvasDock::None,
             text_edits_by_key: HashMap::new(),
-            text_edit_selector: TextEdit::default(),
-            text_edit_before: TextEdit::default(),
-            text_edit_after: TextEdit::default(),
+            review_drafts: HashMap::new(),
             tweaks_knobs_by_key: HashMap::new(),
             tweaks_draft_by_key: HashMap::new(),
             tweaks_text_edits: HashMap::new(),
@@ -508,8 +514,6 @@ impl Default for DesignStudioState {
             check_mode: None,
             check_request: 0,
             last_export: None,
-            comment_text_edit: TextEdit::default(),
-            comment_selector_edit: TextEdit::default(),
         }
     }
 }

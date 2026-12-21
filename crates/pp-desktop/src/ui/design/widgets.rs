@@ -6,7 +6,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{sheet_button_tx, sheet_toggle};
 
 pub(super) fn token_color_hex<'a>(token: &'a DesignResolvedToken, mode: Option<&str>) -> Option<&'a str> {
     let mv = mode
@@ -97,6 +97,18 @@ pub(super) fn small_action_btn(
     t: &PocketTokens,
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
+    small_action_btn_tx(key, icon, label, primary, k, t, move |st, _| on_click(st))
+}
+
+pub(super) fn small_action_btn_tx(
+    key: impl Into<String>,
+    icon: &'static Icon,
+    label: &str,
+    primary: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_click: impl Fn(&mut DesktopState, &mut rune::Tx) + 'static,
+) -> El {
     let (fill, border, hover, fg, icon_fg) = if primary {
         (t.brand_fill, t.brand_fill, t.brand_fill_hover, t.brand_fill_ink, t.brand_fill_ink)
     } else {
@@ -119,7 +131,7 @@ pub(super) fn small_action_btn(
         .motion(crate::ui::motion::control())
         .child(icons::svg(icon, 12.5, icon_fg).a11y_hidden())
         .child(text(label).font(k.ty.small_medium).color(fg).truncate().fluid());
-    sheet_button(body, label, false, k, on_click)
+    sheet_button_tx(body, label, false, k, on_click)
 }
 
 pub(super) fn seg_btn(
