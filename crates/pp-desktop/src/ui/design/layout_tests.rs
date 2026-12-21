@@ -20,6 +20,8 @@ use crate::theme_kit::build_kit_cached_for_state;
 
 use super::render_design_studio;
 
+mod preview_tests;
+
 const INSPECTOR_W: f32 = 420.0;
 const PANE_KEY: &str = "design-test-pane";
 const TOL: f32 = 1.0;
@@ -548,6 +550,7 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                                 "Foreground contrast ratio 2.8:1 is below 4.5:1 on {LONG_TOKEN}"
                             ),
                             fixable: true,
+                            ..Default::default()
                         },
                         DesignCheckFinding {
                             id: Some("tap-2".into()),
@@ -812,7 +815,15 @@ fn long_decks_support_direct_slide_selection_without_exporting() {
     rt.click("design-deck-go");
     rt.frame(2.0);
     assert_eq!(rt.state.design.deck_slide, 42, "reject out-of-range input");
-    assert!(rx.try_recv().is_err(), "navigation must not write a file");
+    while let Ok(cmd) = rx.try_recv() {
+        assert!(
+            matches!(
+                cmd,
+                crate::worker::BackendCommand::RenderDesign { point: None, .. }
+            ),
+            "navigation must only read previews"
+        );
+    }
 }
 
 #[test]
@@ -958,6 +969,10 @@ fn review_drafts_are_scoped_and_only_the_current_comment_can_seed_a_text_edit() 
     rt.click("design-comment-edit-title-3");
     rt.frame(0.5);
     assert_eq!(rt.state.design.tab, DesignTab::Canvas);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::RenderDesign { point: None, .. })
+    ));
     type_text(&mut rt, "New title");
     assert_eq!(rt.state.design.review_drafts[&key].after.text, "New title");
     rt.update(|st, _| st.design.selected_version = Some(2));
@@ -1022,6 +1037,10 @@ fn design_share_opens_review_for_the_selected_version_without_creating_a_link() 
     st.cmd_tx = Some(tx);
     st.app.demo_mode = false;
     let mut rt = run_studio_at(st, 320.0, 1300.0);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::RenderDesign { point: None, .. })
+    ));
     a11y9_assert_button(&rt, "design-share", "Share a link");
     assert_fits_pane(&rt, PANE_KEY, "Design share action");
     rt.click("design-share");
@@ -1067,6 +1086,10 @@ fn design_export_save_locally_uses_the_origin_and_relative_path() {
     assert!(st.design.last_export.is_none());
     st.apply_backend_event(exported(cid, 3));
     let mut rt = run_studio_at(st, 640.0, 1400.0);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::RenderDesign { point: None, .. })
+    ));
     rt.click("design-save-locally");
     rt.frame(2.0);
     let (kind, options) = rt.file_dialog().unwrap();

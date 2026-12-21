@@ -58,6 +58,7 @@ pub(super) fn render_studio_header(
         k,
         t,
         move |st: &mut DesktopState| {
+            st.design.render.refresh();
             st.design.artifacts_loading = true;
             st.design.artifacts_error = None;
             st.send_command(BackendCommand::LoadDesignArtifacts { conv_id });

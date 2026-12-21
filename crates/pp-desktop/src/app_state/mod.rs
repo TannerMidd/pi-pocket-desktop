@@ -84,6 +84,7 @@ pub(crate) use composer::{
     inline_quotes, mentions_files, quoted_line, restored_attachment_preview_key,
     restored_image_upload_path,
 };
+pub(crate) use design::render::{DesignFrame, DesignPick, DesignSlot, RenderSpec};
 pub use design::{
     DesignBackdrop, DesignCheck, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
     design_mode_name_error, design_token_raw_text,

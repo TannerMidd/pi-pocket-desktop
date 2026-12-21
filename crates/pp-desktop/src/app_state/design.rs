@@ -20,6 +20,8 @@ pub struct DesignCheck {
     pub result: Option<Result<DesignCheckResponse, String>>,
 }
 
+pub(crate) mod render;
+
 use super::DesktopState;
 use super::design_tools::{
     DesignCanvasDock, DesignCompareState, DesignTextEdit, DesignTweakKnob, DesignZoom,
@@ -386,6 +388,7 @@ pub struct DesignReviewDraft {
     pub slide_number: TextEdit,
     pub comment: TextEdit,
     pub comment_selector: TextEdit,
+    pub comment_target: Option<pp_protocol::types::DesignCommentTarget>,
     pub selector: TextEdit,
     pub before: TextEdit,
     pub after: TextEdit,
@@ -395,6 +398,7 @@ pub struct DesignReviewDraft {
 
 /// State for the native Design Studio (`InspectorTab::Design`).
 pub struct DesignStudioState {
+    pub(crate) render: render::DesignRender,
     pub tab: DesignTab,
     pub selected_artifact: Option<String>,
     pub selected_version: Option<u32>,
@@ -470,6 +474,7 @@ impl Default for DesignStudioState {
     fn default() -> Self {
         Self {
             tab: DesignTab::Canvas,
+            render: render::DesignRender::default(),
             selected_artifact: None,
             selected_version: None,
             viewport: DesignViewport::Desktop,
@@ -1332,6 +1337,7 @@ impl DesktopState {
     }
 
     pub(super) fn reset_design_selection(&mut self) {
+        self.design.render.reset();
         self.design.selected_artifact = None;
         self.design.selected_version = None;
         self.design.compare.active = false;
@@ -1453,6 +1459,7 @@ impl DesktopState {
         self.design.selected_version = resolved_ver;
         self.design.artifacts_error = None;
         if changed_artifact {
+            self.design.render.reset();
             self.design.compare.active = false;
             self.design.deck_slide = 1;
         } else if let Some(version) = resolved_ver
@@ -1531,6 +1538,7 @@ impl DesktopState {
             return;
         }
         let target = self.design_check_target(cid, id, version);
+        self.design.render.invalidate_check();
         self.design.check_request = self.design.check_request.wrapping_add(1);
         self.design.check = Some(DesignCheck {
             target: target.clone(),

@@ -60,14 +60,13 @@ pub(super) fn render_check_tab(
     };
 
     let ver = active_version.unwrap_or_else(|| art.latest_version());
-    if !s.design_system_can_edit() {
-        return inner.child(
-            text("Design checks require permission to steer this session.")
-                .font(k.ty.small)
-                .color(t.muted)
-                .flow(),
-        );
-    }
+    let read_only = !s.design_system_can_edit();
+    let spec = s.design_artifact_spec(conv_id, art, ver, crate::app_state::DesignSlot::Check);
+    let snapshot = s
+        .design
+        .render
+        .frame(&spec)
+        .and_then(|frame| frame.snapshot.check.as_ref());
     let target = s.design_check_target(conv_id, &art.id, ver);
     let vp_str = target.viewport.clone();
     let loading = check.is_some_and(|c| c.result.is_none());
@@ -214,7 +213,15 @@ pub(super) fn render_check_tab(
         }
     }
 
-    inner = inner.child(actions);
+    if !read_only {
+        inner = inner.child(actions);
+    } else {
+        inner = inner.child(
+            text("Read-only preview check")
+                .font(k.ty.small)
+                .color(t.muted),
+        );
+    }
 
     if let Some(Err(err)) = result {
         inner = inner.child(
@@ -232,8 +239,13 @@ pub(super) fn render_check_tab(
         );
     }
 
-    if let Some(resp) = check_resp {
-        let rep = &resp.report;
+    if read_only || (s.design_render_available() && check_resp.is_some()) {
+        inner = inner.child(super::preview::panel(s, spec, 300.0, k, t));
+    }
+    if let Some(rep) = snapshot
+        .filter(|_| read_only || check_resp.is_some())
+        .or_else(|| check_resp.map(|resp| &resp.report))
+    {
         // Summary metrics strip
         let mut summary_row = row()
             .key("design-check-summary")
@@ -297,17 +309,11 @@ pub(super) fn render_check_tab(
             ));
         }
         inner = inner.child(summary_row);
-
-        let errors: Vec<&DesignCheckFinding> = rep
+        let (errors, warnings): (Vec<_>, Vec<_>) = rep
             .findings
             .iter()
-            .filter(|f| f.level.eq_ignore_ascii_case("error"))
-            .collect();
-        let warnings: Vec<&DesignCheckFinding> = rep
-            .findings
-            .iter()
-            .filter(|f| !f.level.eq_ignore_ascii_case("error"))
-            .collect();
+            .enumerate()
+            .partition(|(_, f)| f.level.eq_ignore_ascii_case("error"));
 
         if errors.is_empty() && warnings.is_empty() {
             inner = inner.child(
@@ -337,9 +343,17 @@ pub(super) fn render_check_tab(
                         .font(k.ty.small_medium)
                         .color(t.err),
                 );
-                for (i, f) in errors.iter().enumerate() {
+                for (i, (index, f)) in errors.into_iter().enumerate() {
+                    if snapshot.is_some() {
+                        inner = inner.child(
+                            text(format!("Finding {}", index + 1))
+                                .key(format!("design-finding-label-{index}"))
+                                .font(k.ty.small_medium)
+                                .color(t.muted),
+                        );
+                    }
                     inner = inner.child(render_finding_card(
-                        conv_id,
+                        (!read_only).then_some(conv_id),
                         &art.id,
                         f,
                         false,
@@ -355,9 +369,17 @@ pub(super) fn render_check_tab(
                         .font(k.ty.small_medium)
                         .color(t.warn),
                 );
-                for (i, f) in warnings.iter().enumerate() {
+                for (i, (index, f)) in warnings.into_iter().enumerate() {
+                    if snapshot.is_some() {
+                        inner = inner.child(
+                            text(format!("Finding {}", index + 1))
+                                .key(format!("design-finding-label-{index}"))
+                                .font(k.ty.small_medium)
+                                .color(t.muted),
+                        );
+                    }
                     inner = inner.child(render_finding_card(
-                        conv_id,
+                        (!read_only).then_some(conv_id),
                         &art.id,
                         f,
                         false,
@@ -377,7 +399,7 @@ pub(super) fn render_check_tab(
             );
             for (i, f) in rep.accepted.iter().enumerate() {
                 inner = inner.child(render_finding_card(
-                    conv_id,
+                    (!read_only).then_some(conv_id),
                     &art.id,
                     f,
                     true,
@@ -387,7 +409,7 @@ pub(super) fn render_check_tab(
                 ));
             }
         }
-    } else if !loading {
+    } else if !loading && !read_only {
         inner = inner.child(
             col()
                 .key("design-check-empty")
@@ -431,7 +453,7 @@ pub(super) fn render_check_tab(
 }
 
 fn render_finding_card(
-    conv_id: ConversationId,
+    origin: Option<ConversationId>,
     art_id: &str,
     finding: &DesignCheckFinding,
     is_accepted: bool,
@@ -475,7 +497,9 @@ fn render_finding_card(
     }
     head = head.child(el().grow(1.0));
 
-    if let Some(fid) = finding.id.clone().filter(|s| !s.is_empty()) {
+    if let Some(conv_id) = origin
+        && let Some(fid) = finding.id.clone().filter(|s| !s.is_empty())
+    {
         let aid = art_id.to_string();
         let rule = finding.rule.clone();
         let msg = finding.message.clone();
@@ -487,6 +511,9 @@ fn render_finding_card(
             k,
             t,
             move |st: &mut DesktopState| {
+                if !st.design_system_can_edit() || st.app.active_session != Some(conv_id) {
+                    return;
+                }
                 if is_accepted {
                     st.send_command(BackendCommand::UnacceptDesignFinding {
                         conv_id,

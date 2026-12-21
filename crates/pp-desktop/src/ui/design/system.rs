@@ -531,10 +531,6 @@ fn render_populated_design_system(
             .min_w(0.0)
             .gap(6.0);
         for comp in &components {
-            let mut states_row = row().w_full().min_w(0.0).gap(4.0).flex_wrap();
-            for st_name in &comp.states {
-                states_row = states_row.child(pill_badge(st_name, t.muted, t.well, t.hair, k, t));
-            }
             comp_col = comp_col.child(
                 col()
                     .key(format!("design-comp-{}", comp.slug))
@@ -574,7 +570,14 @@ fn render_populated_design_system(
                             .w_full()
                             .flow(),
                     )
-                    .children((!comp.states.is_empty()).then_some(states_row))
+                    .child(super::preview::component(
+                        s,
+                        conv_id,
+                        comp,
+                        active_mode,
+                        k,
+                        t,
+                    ))
                     .children((!comp.tokens.is_empty()).then(|| {
                         text(format!("Tokens: {}", comp.tokens.join(", ")))
                             .key(format!("design-comp-tokens-{}", comp.slug))

@@ -269,7 +269,22 @@ fn render_compare_pane(
                 .pocket_scroll_bar(k),
         );
     let frame = col().w_full().min_w(0.0).h(300.0).fill(canvas_bg);
-    let content = if let Some(img) = s.decoded_images.get(&cache_key) {
+    let slot = if is_left {
+        crate::app_state::DesignSlot::Before
+    } else {
+        crate::app_state::DesignSlot::After
+    };
+    let spec = s.design_artifact_spec(conv_id, art, version, slot);
+    let active_frame = s.design.render.frame(&spec);
+    let saved = s.decoded_images.get(&cache_key);
+    let content = if active_frame.is_none()
+        && s.design_render_available()
+        && (saved.is_none() || s.design.render.error(&spec).is_none())
+    {
+        frame
+            .fill(t.well)
+            .child(super::preview::waiting(s, spec, k, t))
+    } else if let Some(img) = active_frame.map(|f| &f.image).or(saved) {
         crate::ui::motion::loaded(
             frame
                 .key(format!("design-compare-img-{side_key}-{cache_key}"))
@@ -464,6 +479,15 @@ pub(super) fn render_deck_bar(
 
     let browser_url =
         design_browser_url(&s.app.server_url, conv_id, Some(art), Some(active_version));
+    let native_btn = super::widgets::small_action_btn_tx(
+        super::present::TRIGGER,
+        &icons::EYE,
+        "Present",
+        true,
+        k,
+        t,
+        super::present::open,
+    );
     let present_body = row()
         .key("design-deck-present")
         .min_w(24.0)
@@ -473,17 +497,17 @@ pub(super) fn render_deck_bar(
         .items_center()
         .fluid()
         .radius(t.r_control)
-        .fill(t.brand_fill)
-        .border(1.0, t.brand_fill)
-        .hover_fill(t.brand_fill_hover)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(t.card_raised)
         .cursor(Cursor::Pointer)
         .help("Open live full-screen presentation in your browser")
         .hit()
-        .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_fill_ink).a11y_hidden())
+        .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted).a11y_hidden())
         .child(
             text("Present in Browser")
                 .font(k.ty.small_medium)
-                .color(t.brand_fill_ink)
+                .color(t.text)
                 .truncate()
                 .fluid(),
         );
@@ -519,6 +543,7 @@ pub(super) fn render_deck_bar(
         .fill(t.card)
         .border(1.0, t.hair)
         .child(nav)
+        .child(native_btn)
         .child(present_btn)
 }
 
@@ -678,7 +703,7 @@ pub(super) fn render_text_edits_dock(
                         .gap(6.0)
                         .items_center()
                         .child(
-                            text("Open in Browser to click text directly on the live page.")
+                            text("Choose Pick text in the preview, or enter a target below.")
                                 .font(k.ty.small)
                                 .color(t.muted)
                                 .grow(1.0)

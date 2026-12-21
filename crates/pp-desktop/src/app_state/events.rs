@@ -1855,6 +1855,20 @@ impl DesktopState {
                     self.app.push_notice("error", format!("Tweaks: {error}"));
                 }
             }
+            BackendEvent::DesignRendered {
+                conv_id,
+                serial,
+                result,
+            } => {
+                self.finish_design_render(conv_id, serial, result);
+            }
+            BackendEvent::DesignHitTested {
+                conv_id,
+                serial,
+                result,
+            } => {
+                self.finish_design_hit(conv_id, serial, result);
+            }
             BackendEvent::DesignSourceLoaded {
                 conv_id,
                 artifact_id,

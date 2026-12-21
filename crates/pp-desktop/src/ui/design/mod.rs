@@ -5,6 +5,8 @@ mod docks;
 mod header;
 #[cfg(test)]
 mod layout_tests;
+mod present;
+mod preview;
 mod system;
 mod system_edit;
 mod versions;
@@ -332,6 +334,13 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
             .selected_version
             .unwrap_or_else(|| a.latest_version())
     });
+
+    if s.design.render.present
+        && let Some(art) = selected_art.filter(|a| a.is_deck())
+        && let Some(version) = active_version
+    {
+        return present::render(s, conv_id, art, version, k, &t);
+    }
 
     let detail: Option<&DesignDetailResponse> = active_art_id
         .as_deref()

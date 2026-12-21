@@ -276,6 +276,13 @@ pub(super) fn render_comments_tab(
                             }
                             let sel = draft.comment_selector.text.trim().to_string();
                             let selector = (!sel.is_empty()).then_some(sel);
+                            let picked = draft
+                                .comment_target
+                                .take()
+                                .filter(|target| {
+                                    selector.as_deref() == Some(target.selector.as_str())
+                                })
+                                .map(Box::new);
                             draft.comment.clear();
                             draft.comment_selector.clear();
                             st.send_command(BackendCommand::AddDesignComment {
@@ -284,6 +291,7 @@ pub(super) fn render_comments_tab(
                                 version: ver,
                                 text: body,
                                 selector,
+                                picked,
                             });
                         },
                     )),
