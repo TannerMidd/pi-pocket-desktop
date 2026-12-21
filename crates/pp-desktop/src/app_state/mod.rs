@@ -2121,11 +2121,22 @@ impl DesktopState {
         self.reset_history_browsing();
     }
 
-    /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
-    fn switch_session_inspector(&mut self, next: Option<ConversationId>) {
+    pub(crate) fn dismiss_model_picker_for_switch(&mut self) {
+        self.model_picker = None;
+        self.model_filter_edit.clear();
+        if self.app.active_modal == Some(ActiveModal::ModelPicker) {
+            self.app.active_modal = None;
+        }
+        if self.overlay == Some(Overlay::ModelPicker) {
+            self.overlay = None;
+        }
+    }
+
+    fn prepare_session_switch(&mut self, next: Option<ConversationId>) {
         if self.app.active_session == next {
             return;
         }
+        self.dismiss_model_picker_for_switch();
         self.reset_design_selection();
         let prev_tab = self.app.inspector;
         if !inspector_is_session_panel(prev_tab) {
@@ -2155,6 +2166,7 @@ impl DesktopState {
         self.save_prefs();
     }
 
+    /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
     pub fn dispatch(&mut self, action: AppAction) {
         if self.app.demo_mode || self.cmd_tx.is_none() {
             self.apply_local_fallback(&action);
@@ -2207,7 +2219,7 @@ impl DesktopState {
             AppAction::SwitchSession(id) => {
                 let prev = self.app.active_session;
                 let changed = prev != *id;
-                self.switch_session_inspector(*id);
+                self.prepare_session_switch(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
@@ -2318,7 +2330,7 @@ impl DesktopState {
             AppAction::SwitchSession(id) => {
                 let prev = self.app.active_session;
                 let changed = prev != *id;
-                self.switch_session_inspector(*id);
+                self.prepare_session_switch(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {

@@ -64,6 +64,133 @@ pub(super) fn catalog(
     (rt, tx, base)
 }
 
+fn staged_picker() -> (
+    Runtime<DesktopState>,
+    mpsc::Sender<BackendEvent>,
+    tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+) {
+    let (mut rt, tx, _) = catalog(3, false, MotionPref::Reduced);
+    let (out, commands) = tokio::sync::mpsc::unbounded_channel();
+    rt.update(|s, _| {
+        s.cmd_tx = Some(out);
+        s.composer_edit.replace_text("draft");
+    });
+    rt.click(CHIP);
+    settle(&mut rt);
+    key(&mut rt, Key::Text("199".into()));
+    let picker = rt.state.model_picker.as_ref().unwrap();
+    assert_eq!(picker.candidate.as_ref().unwrap().id, "m199");
+    (rt, tx, commands)
+}
+
+fn assert_dismissed(
+    rt: &Runtime<DesktopState>,
+    mut commands: tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+) {
+    assert!(rt.state.model_picker.is_none());
+    assert!(rt.state.app.active_modal.is_none());
+    assert!(!has_key(rt, PANEL));
+    assert!(!has_key(rt, "model-picker-card"));
+    while let Ok(cmd) = commands.try_recv() {
+        match cmd {
+            BackendCommand::App(AppAction::Configure { .. } | AppAction::ConfigurePip { .. }) => {
+                panic!("dismissal must not configure a session")
+            }
+            BackendCommand::App(AppAction::UpdateServerSetting { key, .. }) => {
+                assert_ne!(key, "defaultModel");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn picker_scope_keyboard_switch_dismisses_staged_choice() {
+    for digit in [true, false] {
+        let (mut rt, _tx, commands) = staged_picker();
+        // Let Alt chords reach the window even on platforms where Option inserts text.
+        key(&mut rt, Key::Tab);
+        let ordered = rt.state.app.ordered_sessions_for_shortcuts();
+        let index = ordered.iter().position(|s| s.id == 101).unwrap();
+        let next = if index == 0 { 1 } else { index - 1 };
+        let target = ordered[next].id;
+        let key = if digit {
+            Key::Text((next + 1).to_string())
+        } else if next > index {
+            Key::Down
+        } else {
+            Key::Up
+        };
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::ALT,
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.app.active_session, Some(target));
+        assert_eq!(rt.state.draft_for(101), "draft");
+        assert_dismissed(&rt, commands);
+    }
+}
+
+fn start_picker_ime(rt: &mut Runtime<DesktopState>) {
+    rt.ime(Ime::Preedit("とう".into(), Some((6, 6)), vec![]));
+    rt.frame(FRAME_SECS);
+    let picker = rt.state.model_picker.as_ref().unwrap();
+    assert_eq!(picker.filter.preedit().unwrap().0, "とう");
+}
+
+#[test]
+fn picker_scope_worker_switch_dismisses_only_on_change() {
+    let (mut rt, tx, commands) = staged_picker();
+    tx.send(BackendEvent::SwitchedToNewSession(101)).unwrap();
+    settle(&mut rt);
+    assert!(has_key(&rt, PANEL));
+    assert_eq!(rt.state.model_picker.as_ref().unwrap().filter.text, "199");
+    start_picker_ime(&mut rt);
+    tx.send(BackendEvent::SwitchedToNewSession(102)).unwrap();
+    settle(&mut rt);
+    assert_eq!(rt.state.app.active_session, Some(102));
+    assert_eq!(rt.state.draft_for(101), "draft");
+    assert!(rt.state.composer_edit.preedit().is_none());
+    assert_dismissed(&rt, commands);
+}
+
+#[test]
+fn picker_scope_dismiss_during_ime_discards_preedit() {
+    let (mut rt, _tx, commands) = staged_picker();
+    start_picker_ime(&mut rt);
+    rt.pointer_down(4.0, 4.0);
+    rt.pointer_up(4.0, 4.0);
+    settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some(CHIP));
+    rt.ime(Ime::Commit("東京".into()));
+    rt.frame(FRAME_SECS);
+    assert_dismissed(&rt, commands);
+    assert_eq!(rt.state.composer_edit.text, "draft");
+    assert!(rt.state.composer_edit.preedit().is_none());
+    rt.click(CHIP);
+    settle(&mut rt);
+    let picker = rt.state.model_picker.as_ref().unwrap();
+    assert!(picker.filter.text.is_empty());
+    assert!(picker.filter.preedit().is_none());
+}
+
+#[test]
+fn picker_scope_apply_rejects_a_mismatched_session() {
+    for button in ["model-picker-use", "model-picker-make-default"] {
+        let (mut rt, _tx, commands) = staged_picker();
+        rt.click("quick-model-compare");
+        settle(&mut rt);
+        // Bypass normal switch cleanup to exercise the last check at dispatch.
+        rt.update(|s, _| s.app.active_session = Some(102));
+        settle(&mut rt);
+        assert!(has_key(&rt, button));
+        rt.click(button);
+        settle(&mut rt);
+        assert_dismissed(&rt, commands);
+    }
+}
+
 #[test]
 fn picker_stream_preserves_draft_ime_selection_anchor_and_focus() {
     for (light, motion) in [(true, MotionPref::Reduced), (false, MotionPref::Full)] {

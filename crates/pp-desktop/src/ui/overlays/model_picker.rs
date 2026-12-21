@@ -50,6 +50,7 @@ pub(crate) enum PickerPane {
 }
 
 pub(crate) struct ModelPickerState {
+    session_id: Option<pp_protocol::types::ConversationId>,
     pub(crate) quick: Option<QuickAnchor>,
     pub(crate) scope: PickerScope,
     pub(crate) candidate: Option<ModelKey>,
@@ -75,6 +76,7 @@ impl ModelPickerState {
         let mut filter = Box::new(TextEdit::default());
         filter.replace_text(&s.model_filter_edit.text);
         Self {
+            session_id: s.app.active_session,
             quick: None,
             scope,
             candidate,
@@ -624,9 +626,28 @@ fn handle_picker_container_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx
     false
 }
 
-fn use_candidate(st: &mut DesktopState) {
-    ensure_picker_state(st);
+fn prepare_picker_apply(st: &mut DesktopState) -> bool {
+    if st.app.active_modal != Some(pp_state::ActiveModal::ModelPicker)
+        && st.overlay != Some(crate::app_state::Overlay::ModelPicker)
+    {
+        return false;
+    }
+    if st
+        .model_picker
+        .as_ref()
+        .is_some_and(|p| p.session_id != st.app.active_session)
+    {
+        st.dismiss_model_picker_for_switch();
+        return false;
+    }
     sync_picker_state(st);
+    true
+}
+
+fn use_candidate(st: &mut DesktopState) {
+    if !prepare_picker_apply(st) {
+        return;
+    }
     let Some(session_id) = st.app.active_session else {
         return;
     };
@@ -862,8 +883,9 @@ pub(crate) fn handle_model_picker_escape(st: &mut DesktopState, tx: &mut Tx) -> 
 }
 
 fn apply_default_from_candidate(st: &mut DesktopState) {
-    ensure_picker_state(st);
-    sync_picker_state(st);
+    if !prepare_picker_apply(st) {
+        return;
+    }
     let Some(p) = st.model_picker.as_ref() else {
         return;
     };
