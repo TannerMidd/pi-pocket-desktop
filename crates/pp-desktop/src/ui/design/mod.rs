@@ -11,8 +11,8 @@ mod versions;
 mod widgets;
 
 use pp_protocol::types::{
-    DesignCheckFinding, DesignCheckResponse, DesignComment, DesignDetailResponse,
-    DesignSystemResponse,
+    ConversationId, DesignArtifactSummary, DesignCheckFinding, DesignCheckResponse, DesignComment,
+    DesignDetailResponse, DesignSystemResponse,
 };
 use rune::{Align, Color, El, col, text};
 use rune_kit::Kit;
@@ -264,6 +264,33 @@ pub fn format_raw_tweaks_for_pi(
     lines.join("\n")
 }
 
+fn selected_artifact<'a>(
+    s: &DesktopState,
+    artifacts: &'a [DesignArtifactSummary],
+) -> Option<&'a DesignArtifactSummary> {
+    match s.design.selected_artifact.as_deref() {
+        Some(id) => artifacts.iter().find(|a| {
+            a.id == id
+                && s.design
+                    .selected_version
+                    .is_none_or(|v| a.versions.iter().any(|m| m.version == v))
+        }),
+        None => artifacts.first(),
+    }
+}
+
+fn can_submit_review(s: &DesktopState, key: &(ConversationId, String, u32)) -> bool {
+    s.design_system_can_edit()
+        && s.app.active_session == Some(key.0)
+        && selected_artifact(s, &s.design_artifacts_for(key.0)).is_some_and(|art| {
+            art.id == key.1
+                && s.design
+                    .selected_version
+                    .unwrap_or_else(|| art.latest_version())
+                    == key.2
+        })
+}
+
 /// Renders the native Design Studio panel inside the right-hand inspector (`InspectorTab::Design`).
 pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
@@ -298,15 +325,7 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
     };
 
     let artifacts = s.design_artifacts_for(conv_id);
-    let selected_art = match s.design.selected_artifact.as_deref() {
-        Some(id) => artifacts.iter().find(|a| {
-            a.id == id
-                && s.design
-                    .selected_version
-                    .is_none_or(|v| a.versions.iter().any(|m| m.version == v))
-        }),
-        None => artifacts.first(),
-    };
+    let selected_art = selected_artifact(s, &artifacts);
     let active_art_id = selected_art.map(|a| a.id.clone());
     let active_version = selected_art.map(|a| {
         s.design

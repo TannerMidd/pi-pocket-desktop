@@ -874,6 +874,105 @@ fn design_starters_wait_for_a_successful_empty_response() {
 }
 
 #[test]
+fn review_drafts_are_scoped_and_only_the_current_comment_can_seed_a_text_edit() {
+    use crate::worker::BackendCommand;
+    let mut s = seeded_design_state(false);
+    let id = s.app.active_session.unwrap();
+    let key = (id, "landing".to_string(), 3);
+    s.design.tab = DesignTab::Comments;
+    s.design.detail_by_key.insert(
+        (id, "landing".into()),
+        DesignDetailResponse {
+            comments: [1, 3]
+                .into_iter()
+                .map(|version| DesignComment {
+                    version,
+                    id: format!("title-{version}"),
+                    text: "Make this clearer".into(),
+                    target: DesignCommentTarget {
+                        selector: "h1".into(),
+                        pid: Some("hero-title".into()),
+                        text: "Old title".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            tweaks: None,
+            accepted: HashMap::new(),
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    s.cmd_tx = Some(tx);
+    s.app.demo_mode = false;
+    let mut rt = run_studio_at(s, 320.0, 1800.0);
+    let has = |rt: &Runtime<DesktopState>, key: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    };
+    let type_text = |rt: &mut Runtime<DesktopState>, value: &str| {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(value.into()),
+            mods: rune::Mods::NONE,
+        });
+        rt.frame(0.5);
+    };
+    assert!(!has(&rt, "design-comment-edit-title-1"));
+    a11y9_assert_button(&rt, "design-comment-edit-title-3", "Edit target text");
+    assert_fits_pane(&rt, PANE_KEY, "Edit target action");
+    rt.click("design-comment-body");
+    type_text(&mut rt, "Keep this draft");
+    assert_eq!(
+        rt.state.design.review_drafts[&key].comment.text,
+        "Keep this draft"
+    );
+    rt.click("design-comment-edit-title-3");
+    rt.frame(0.5);
+    assert_eq!(rt.state.design.tab, DesignTab::Canvas);
+    type_text(&mut rt, "New title");
+    assert_eq!(rt.state.design.review_drafts[&key].after.text, "New title");
+    rt.update(|st, _| st.design.selected_version = Some(2));
+    rt.frame(0.5);
+    assert!(!super::can_submit_review(&rt.state, &key));
+    rt.click("design-edits-add");
+    rt.frame(0.5);
+    assert!(rt.state.design.text_edits_by_key.is_empty());
+    rt.update(|st, _| st.design.selected_version = Some(3));
+    rt.frame(0.5);
+    rt.click("design-edits-add");
+    rt.frame(0.5);
+    let edit = &rt.state.design.text_edits_by_key[&key][0];
+    assert_eq!(edit.selector, "h1");
+    assert_eq!(edit.pid.as_deref(), Some("hero-title"));
+    assert_eq!(edit.before, "Old title");
+    assert_eq!(edit.after, "New title");
+    rt.update(|st, _| st.app.user.role = "viewer".into());
+    rt.frame(0.5);
+    assert!(!has(&rt, "design-edit-rm-0"));
+    assert!(!super::can_submit_review(&rt.state, &key));
+    rt.update(|st, _| st.design.tab = DesignTab::Comments);
+    rt.frame(0.5);
+    assert!(!has(&rt, "design-comment-edit-title-3"));
+    rt.update(|st, _| {
+        st.app.user.role = "owner".into();
+        st.design.selected_version = Some(1);
+    });
+    rt.frame(0.5);
+    rt.click("design-add-comment-submit");
+    rt.frame(0.5);
+    assert!(rx.try_recv().is_err());
+    rt.update(|st, _| st.design.selected_version = Some(3));
+    rt.frame(0.5);
+    rt.click("design-add-comment-submit");
+    rt.frame(0.5);
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::AddDesignComment {conv_id, artifact_id, version:3, text, ..}) if conv_id == id && artifact_id == "landing" && text == "Keep this draft")
+    );
+    assert!(rt.state.design.review_drafts[&key].comment.text.is_empty());
+}
+
+#[test]
 fn design_export_save_locally_uses_the_origin_and_relative_path() {
     use crate::worker::{BackendCommand, BackendEvent};
     let mut st = seeded_design_state(false);

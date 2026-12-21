@@ -1,10 +1,11 @@
+use pp_design::{Button, ControlSize, DesignTokens, Ds, IconId};
 use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignComment, DesignDetailResponse,
 };
-use rune::{Align, Color, El, ScrollSpec, col, el, row, text};
+use rune::{Align, Color, El, ScrollSpec, TextEdit, col, el, row, text};
 use rune_kit::{Kit, TextArea, TextInput};
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesignCanvasDock, DesignTab, DesktopState};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
@@ -199,21 +200,41 @@ pub(super) fn render_comments_tab(
 
     // Add Comment Form (steer access only)
     if can_edit {
-        let art_id_add = art.id.clone();
-        let sel_input = TextInput::new(&s.design.comment_selector_edit)
+        let target = (conv_id, art.id.clone(), ver);
+        let selector_key = target.clone();
+        let body_key = target.clone();
+        let draft = s.design.review_drafts.get(&target);
+        let empty = TextEdit::default();
+        let sel_input = TextInput::new(draft.map_or(&empty, |d| &d.comment_selector))
             .label("CSS target selector")
             .placeholder("CSS target selector (optional, e.g. button.cta or body)")
             .width(None)
-            .on_edit(|st: &mut DesktopState| &mut st.design.comment_selector_edit)
-            .build(k);
+            .on_edit(move |st: &mut DesktopState| {
+                &mut st
+                    .design
+                    .review_drafts
+                    .entry(selector_key.clone())
+                    .or_default()
+                    .comment_selector
+            })
+            .build(k)
+            .key("design-comment-selector");
 
-        let body_input = TextArea::new(&s.design.comment_text_edit)
+        let body_input = TextArea::new(draft.map_or(&empty, |d| &d.comment))
             .label("Comment text")
             .placeholder("Describe what to change on this design…")
             .width(None)
             .max_height(96.0)
-            .on_edit(|st: &mut DesktopState| &mut st.design.comment_text_edit)
-            .build(k);
+            .on_edit(move |st: &mut DesktopState| {
+                &mut st
+                    .design
+                    .review_drafts
+                    .entry(body_key.clone())
+                    .or_default()
+                    .comment
+            })
+            .build(k)
+            .key("design-comment-body");
 
         let add_form = col()
             .key("design-add-comment-form")
@@ -244,19 +265,23 @@ pub(super) fn render_comments_tab(
                         k,
                         t,
                         move |st: &mut DesktopState| {
-                            let body = st.design.comment_text_edit.text.trim().to_string();
+                            if !super::can_submit_review(st, &target) {
+                                return;
+                            }
+                            let draft = st.design.review_drafts.entry(target.clone()).or_default();
+                            let body = draft.comment.text.trim().to_string();
                             if body.is_empty() {
                                 st.app
                                     .push_notice("warning", "Write a comment before adding.");
                                 return;
                             }
-                            let sel = st.design.comment_selector_edit.text.trim().to_string();
+                            let sel = draft.comment_selector.text.trim().to_string();
                             let selector = (!sel.is_empty()).then_some(sel);
-                            st.design.comment_text_edit.clear();
-                            st.design.comment_selector_edit.clear();
+                            draft.comment.clear();
+                            draft.comment_selector.clear();
                             st.send_command(BackendCommand::AddDesignComment {
                                 conv_id,
-                                artifact_id: art_id_add.clone(),
+                                artifact_id: target.1.clone(),
                                 version: ver,
                                 text: body,
                                 selector,
@@ -306,7 +331,7 @@ pub(super) fn render_comments_tab(
     } else {
         for c in &open {
             inner = inner.child(render_comment_card(
-                conv_id, &art.id, c, false, can_edit, k, t,
+                conv_id, &art.id, c, ver, can_edit, k, t,
             ));
         }
 
@@ -318,7 +343,7 @@ pub(super) fn render_comments_tab(
             );
             for c in &resolved {
                 inner = inner.child(render_comment_card(
-                    conv_id, &art.id, c, true, can_edit, k, t,
+                    conv_id, &art.id, c, ver, can_edit, k, t,
                 ));
             }
         }
@@ -339,11 +364,12 @@ fn render_comment_card(
     conv_id: ConversationId,
     art_id: &str,
     comment: &DesignComment,
-    is_resolved: bool,
+    active_version: u32,
     can_edit: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let is_resolved = comment.is_resolved();
     let art_toggle = art_id.to_string();
     let cid_toggle = comment.id.clone();
     let art_del = art_id.to_string();
@@ -439,7 +465,7 @@ fn render_comment_card(
         );
     }
 
-    col()
+    let mut card = col()
         .key(format!("design-comment-{}", comment.id))
         .w_full()
         .min_w(0.0)
@@ -455,5 +481,47 @@ fn render_comment_card(
                 .color(if is_resolved { t.muted } else { t.body })
                 .w_full()
                 .flow(),
-        )
+        );
+    let selector = comment.target.selector.trim();
+    let before = comment.target.text.trim();
+    if can_edit && comment.version == active_version && !selector.is_empty() && !before.is_empty() {
+        let target = (conv_id, art_id.to_owned(), active_version);
+        let selector = selector.to_owned();
+        let before = before.to_owned();
+        let pid = comment.target.pid.clone().filter(|p| !p.trim().is_empty());
+        card = card.child(
+            Button::new(
+                format!("design-comment-edit-{}", comment.id),
+                "Edit target text",
+            )
+            .size(ControlSize::Sm)
+            .icon(IconId::Edit)
+            .build_tx(
+                Ds::new(k, &k.ext::<DesignTokens>()),
+                move |st: &mut DesktopState, tx| {
+                    if !super::can_submit_review(st, &target) {
+                        return;
+                    }
+                    let draft = st.design.review_drafts.entry(target.clone()).or_default();
+                    if !draft.selector.text.is_empty()
+                        || !draft.before.text.is_empty()
+                        || !draft.after.text.is_empty()
+                    {
+                        st.app.push_notice(
+                            "warning",
+                            "Finish your current text edit before picking another target.",
+                        );
+                    } else {
+                        draft.selector = TextEdit::new(&selector);
+                        draft.before = TextEdit::new(&before);
+                        draft.picked = Some((selector.clone(), pid.clone()));
+                    }
+                    st.design.tab = DesignTab::Canvas;
+                    st.design.canvas_dock = DesignCanvasDock::Edits;
+                    tx.focus_in("design-edit-after", "input", true);
+                },
+            ),
+        );
+    }
+    card
 }
