@@ -36,6 +36,132 @@ fn popup(
     (rt, rx)
 }
 
+fn large_popup(
+    subagent: bool,
+) -> (
+    Runtime<DesktopState>,
+    mpsc::UnboundedReceiver<BackendCommand>,
+) {
+    let models = (0..400)
+        .map(|i| {
+            model(
+                "catalog",
+                &format!("m{i:03}"),
+                &format!("Model {i:03}"),
+                false,
+                &[],
+                Some(true),
+                Some(i == 399),
+            )
+        })
+        .collect();
+    let (mut st, rx) = fixture("owner", models, Some(("catalog", "m200")), "off", None);
+    close_model_picker(&mut st);
+    st.app.favorite_models.insert("catalog/m300".into());
+    let trigger = if subagent {
+        st.app.rooms.get_mut(&101).unwrap().header.kind = "subagent".into();
+        "topbar-subagent-model-101"
+    } else {
+        "composer-model-chip"
+    };
+    let mut rt = run(st, (1280.0, 800.0));
+    rt.click(trigger);
+    settle(&mut rt, 1.0);
+    (rt, rx)
+}
+
+fn assert_filter_target(rt: &Runtime<DesktopState>, key: &str) {
+    fn active(node: &serde_json::Value) -> Option<&str> {
+        if node["states"]
+            .as_array()
+            .is_some_and(|states| states.iter().any(|s| s == "focused"))
+        {
+            return node["activeDescendant"].as_str();
+        }
+        node["children"].as_array()?.iter().find_map(active)
+    }
+    assert!(focus_within(rt, "model-picker-filter"));
+    let tree: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
+    assert_eq!(active(&tree), Some(key));
+    assert_eq!(find_by_key(rt, key).unwrap().role, "option");
+}
+
+#[test]
+fn large_catalog_windows_rows_but_keeps_the_filter_target_mounted() {
+    let (mut rt, mut rx) = large_popup(false);
+    let current = "model-row-catalog-m200";
+    let favorite = "model-row-catalog-m300";
+    assert_filter_target(&rt, current);
+    assert!(rect_of(&rt, current)[1] < rect_of(&rt, favorite)[1]);
+    assert!(rect_of(&rt, favorite)[1] < rect_of(&rt, "model-row-catalog-m000")[1]);
+    assert!(find_by_key(&rt, "model-row-catalog-m399").is_none());
+    let mounted = rt
+        .elements()
+        .iter()
+        .filter(|e| !e.exiting && e.role == "option")
+        .count();
+    assert!((3..40).contains(&mounted), "mounted {mounted} options");
+    rt.update(|_, tx| tx.scroll_to_bottom_instant("model-picker-scroll"));
+    settle(&mut rt, 2.0);
+    assert_filter_target(&rt, current);
+    assert!(find_by_key(&rt, favorite).is_none());
+    assert!(
+        texts_under_key(&rt, "model-row-catalog-m399")
+            .iter()
+            .any(|s| s.contains("Needs sign-in"))
+    );
+    assert!(drain(&mut rx).is_empty());
+}
+
+#[test]
+fn large_catalog_keyboard_wrap_reveals_the_last_option_on_both_anchors() {
+    for subagent in [false, true] {
+        let (mut rt, mut rx) = large_popup(subagent);
+        let mut clock = 2.0;
+        for (key, id) in [
+            (Key::Up, "m399"),
+            (Key::Up, "m398"),
+            (Key::Down, "m399"),
+            (Key::Down, "m200"),
+        ] {
+            press(&mut rt, key, Mods::NONE, &mut clock);
+            settle(&mut rt, clock);
+            clock += 1.0;
+            let target = format!("model-row-catalog-{id}");
+            assert_filter_target(&rt, &target);
+            let [_, y, _, h] = rect_of(&rt, &target);
+            let [_, top, _, height] = rect_of(&rt, "model-picker-scroll");
+            assert!(
+                y >= top - 1.0 && y + h <= top + height + 1.0,
+                "{id} at {y}, viewport {top} + {height}"
+            );
+        }
+        assert!(drain(&mut rx).is_empty());
+    }
+}
+
+#[test]
+fn large_catalog_filter_resets_scroll_and_applies_only_the_match() {
+    let (mut rt, mut rx) = large_popup(false);
+    let mut clock = 2.0;
+    press(&mut rt, Key::Up, Mods::NONE, &mut clock);
+    press(&mut rt, Key::Text("m1".into()), Mods::NONE, &mut clock);
+    assert_filter_target(&rt, "model-row-catalog-m100");
+    assert!(rt.scroll_offset_f64("model-picker-scroll").unwrap().1 < 1.0);
+    press(&mut rt, Key::Text("75".into()), Mods::NONE, &mut clock);
+    assert_filter_target(&rt, "model-row-catalog-m175");
+    assert!(find_by_key(&rt, "model-row-catalog-m100").is_none());
+    press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+    let commands = drain(&mut rx);
+    assert!(
+        matches!(&commands[..], [BackendCommand::App(AppAction::Configure {
+        id: 101, model: Some(m), ..
+    })] if m.provider == "catalog" && m.model_id == "m175"),
+        "{commands:?}"
+    );
+}
+
 #[test]
 fn anchored_menu_escape_cancels_and_restores_focus() {
     for subagent in [false, true] {

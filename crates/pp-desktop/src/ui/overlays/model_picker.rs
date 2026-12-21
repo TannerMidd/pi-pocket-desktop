@@ -1052,10 +1052,9 @@ fn refresh_button(k: &Kit, t: &PocketTokens) -> El {
     )
 }
 
-fn catalog_filter_input(s: &DesktopState, view: &PickerView, k: &Kit) -> El {
+fn catalog_filter_input(s: &DesktopState, view: &PickerView, list: &CatalogList, k: &Kit) -> El {
     let has_state = s.model_picker.as_ref().is_some_and(|p| !p.stale.get());
     let active_descendant = {
-        let list = build_catalog(s, view.scope, &view.filter_text);
         view.candidate
             .as_ref()
             .filter(|c| list.entries.iter().any(|k| k == *c))
@@ -1152,10 +1151,11 @@ fn handle_picker_input_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) ->
 fn top_bar(
     s: &DesktopState,
     view: &PickerView,
+    catalog: &CatalogList,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let input = catalog_filter_input(s, view, k);
+    let input = catalog_filter_input(s, view, catalog, k);
     let close =
         crate::ui::modal::close_button("model-picker-close", "Close", k, close_model_picker);
     row()
@@ -2823,7 +2823,7 @@ pub(crate) fn push_model_picker(
                 .w_full()
                 .min_w(0.0)
                 .min_h(0.0)
-                .child(top_bar(s, &view, k, t))
+                .child(top_bar(s, &view, &catalog, k, t))
                 .child(rail)
                 .child(scroll)
                 .child(render_sticky_strip(s, &view, k, t))
@@ -2868,7 +2868,7 @@ pub(crate) fn push_model_picker(
                 .w_full()
                 .min_w(0.0)
                 .min_h(0.0)
-                .child(top_bar(s, &view, k, t))
+                .child(top_bar(s, &view, &catalog, k, t))
                 .child(rail)
                 .child(body)
                 .child(render_footer(s, &view, false, false, k, t))

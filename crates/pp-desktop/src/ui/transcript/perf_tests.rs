@@ -177,6 +177,9 @@ use pp_protocol::types::{
 };
 use std::sync::mpsc;
 
+#[path = "picker_stream_tests.rs"]
+mod picker_stream_tests;
+
 const FRAME_SECS: f64 = 1.0 / 60.0;
 
 fn stream_runtime(
@@ -189,7 +192,10 @@ fn stream_runtime(
     let (tx, rx) = mpsc::channel();
     let size = (1440.0, 900.0);
     let app = rune::App::new(rune::AppSpec {
+        fonts: crate::app_fonts(),
+        families: pp_design::DEFAULT_FAMILIES,
         poll: Some(crate::poll),
+        on_key: Some(crate::on_key),
         ..rune::AppSpec::without_init("stream benchmark", size, crate::ui::render_root)
     })
     .init(move || {
@@ -263,8 +269,15 @@ fn worker_stream_updates_live_text_without_rebuilding_committed_rows() {
 #[test]
 #[ignore = "local benchmark; timings depend on the machine and build profile"]
 fn perf_baseline() {
-    for history in [10, 1000] {
-        let (mut rt, tx, base) = stream_runtime(history);
+    for (history, picker) in [(10, false), (1000, false), (1000, true)] {
+        let (mut rt, tx, base) = if picker {
+            let (mut rt, tx, base) =
+                picker_stream_tests::catalog(history, false, pp_state::MotionPref::Full);
+            rt.click("composer-model-chip");
+            (rt, tx, base)
+        } else {
+            stream_runtime(history)
+        };
         for i in 0..20 {
             tx.send(view_delta(&base, i)).unwrap();
             rt.frame(FRAME_SECS);
@@ -273,6 +286,7 @@ fn perf_baseline() {
         let rows = rt.state.transcript_inputs.rows.get();
         let views = rt.state.window_ui.builds.root.get();
         let mut samples = Vec::with_capacity(300);
+        assert_eq!(has_key(&rt, "quick-model-picker"), picker);
         let start_clock = rt.clock();
         for i in 20..320 {
             let event = view_delta(&base, i);
@@ -292,7 +306,8 @@ fn perf_baseline() {
         eprintln!(
             "{}",
             json!({
-                "scenario":"worker_stream_inline_card", "turns":history, "frames":samples.len(),
+                "scenario":if picker { "worker_stream_picker_200" } else { "worker_stream_inline_card" },
+                "turns":history, "frames":samples.len(),
                 "p50_us":percentile(50), "p95_us":percentile(95), "p99_us":percentile(99),
                 "max_us":samples.last(), "views":rt.state.window_ui.builds.root.get()-views,
                 "column_builds":rt.state.transcript_inputs.columns.get()-columns,

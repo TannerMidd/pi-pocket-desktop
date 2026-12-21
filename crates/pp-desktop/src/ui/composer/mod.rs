@@ -10,16 +10,12 @@ mod trust_bar;
 
 use std::path::PathBuf;
 
-use pp_state::{
-    ColumnWidth, RoomState, SendMode,
-};
+use pp_state::{ColumnWidth, RoomState, SendMode};
 use rune::{
-    AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, RichStyle, Shadow, Tx, auto_grow,
-    col, el, row, text, text_input,
+    AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, RichStyle, Tx, auto_grow, col, el,
+    row, text, text_input,
 };
-use rune_kit::{
-    Badge, Kit, TextAreaMetrics, TextRole, headless,
-};
+use rune_kit::{Badge, Kit, TextAreaMetrics, TextRole, headless};
 
 use crate::app_state::{DesktopState, mentions_files};
 use crate::theme_kit::PocketTokens;
@@ -157,85 +153,57 @@ fn render_composer_card(
         None
     };
 
+    let design = k.ext::<pp_design::DesignTokens>();
+    let ds = pp_design::Ds::new(k, &design);
     let border_color = if sending {
-        t.hair
+        design.border.hair
     } else if shell_mode.is_some() {
-        t.warn.alpha(0.75)
+        design.status.warn.alpha(0.75)
     } else if s.composer_edit.focused {
-        t.brand
+        design.accent.brand
     } else {
-        t.hair_strong
+        design.border.hair_2
     };
 
-    let card_shadow = Shadow {
-        x: 0.0,
-        y: 3.0,
-        blur: 14.0,
-        spread: 0.0,
-        color: Color::BLACK.alpha(if t.is_light { 0.07 } else { 0.28 }),
-        inset: false,
-    };
-
-    let mut card = col()
-        .key("composer-card")
-        .motion(crate::ui::motion::control())
-        .frame_motion(rune::Anim::INSTANT)
-        .busy(sending)
-        .w_full()
-        .radius(14.0)
-        .fill(t.card)
-        .border(1.0, border_color)
-        .box_shadow(card_shadow)
-        .on_drop_files(
-            move |s: &mut DesktopState, paths: &[PathBuf], _tx: &mut Tx| {
-                for path in paths {
-                    s.enqueue_attachment_upload(room_id, path.clone());
-                }
-            },
-        );
-
-    // Shell mode banner inside top of composer card
-    if let Some(shared_with_pi) = shell_mode {
-        let (badge_text, desc_text, accent_fg, banner_bg) = if shared_with_pi {
+    let banner = shell_mode.map(|shared_with_pi| {
+        let (badge_text, tone, desc_text, accent_fg, banner_bg) = if shared_with_pi {
             (
                 "$ !",
+                pp_design::BadgeTone::Warn,
                 "Direct shell · shared with Pi",
-                t.warn,
-                t.warn_soft,
+                design.status.warn,
+                design.status.warn_soft,
             )
         } else {
             (
                 "$ !!",
+                pp_design::BadgeTone::Spark,
                 "Private shell · hidden from Pi",
-                t.spark,
-                t.spark.alpha(0.12),
+                design.accent.spark,
+                design.accent.spark.alpha(0.12),
             )
         };
-        card = card.child(
-            row()
-                .key("composer-shell-banner")
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .px(12.0)
-                .py(5.0)
-                .fill(banner_bg)
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-                .child(icons::svg(&icons::TERMINAL, 12.5, accent_fg))
-                .child(
-                    Badge::new(badge_text)
-                        .mono()
-                        .non_live()
-                        .colors(accent_fg.alpha(0.18), accent_fg, Some(accent_fg.alpha(0.35)))
-                        .build(k),
-                )
-                .child(
-                    text(desc_text)
-                        .font(k.ty.text_xsmall_medium)
-                        .color(accent_fg),
-                ),
-        );
-    }
+        row()
+            .key("composer-shell-banner")
+            .w_full()
+            .items_center()
+            .gap(8.0)
+            .px(12.0)
+            .py(5.0)
+            .fill(banner_bg)
+            .border_sides([0.0, 0.0, 1.0, 0.0], design.border.hair)
+            .child(
+                pp_design::IconId::Terminal
+                    .render(12.5, accent_fg)
+                    .a11y_hidden(),
+            )
+            .child(pp_design::Badge::new(badge_text).tone(tone).build(ds))
+            .child(
+                text(desc_text)
+                    .font(k.ty.text_xsmall_medium)
+                    .color(accent_fg),
+            )
+    });
 
     let mut inner = col()
         .key("composer-card-inner")
@@ -276,10 +244,33 @@ fn render_composer_card(
     }
 
     // Bottom toolbar row inside the composer card
-    let toolbar = render_composer_toolbar(s, room, room_id, shell_mode.is_some(), k, t);
+    let toolbar = render_composer_toolbar(s, room, room_id, shell_mode.is_some(), ds, t);
     inner = inner.child(toolbar);
 
-    card.child(inner)
+    // Keep the editor under the same keyed parent. The banner is full bleed; only
+    // composer-card-inner supplies padding, not the shared card's default insets.
+    let card = pp_design::Card::new()
+        .key("composer-card")
+        .tone(pp_design::CardTone::Raised);
+    let card = match banner {
+        Some(banner) => card.build(ds, banner).child(inner),
+        None => card.build(ds, inner),
+    };
+    card.px(0.0)
+        .py(0.0)
+        .gap(0.0)
+        .radius(design.radius.sheet)
+        .motion(crate::ui::motion::control())
+        .frame_motion(rune::Anim::INSTANT)
+        .busy(sending)
+        .border(1.0, border_color)
+        .on_drop_files(
+            move |s: &mut DesktopState, paths: &[PathBuf], _tx: &mut Tx| {
+                for path in paths {
+                    s.enqueue_attachment_upload(room_id, path.clone());
+                }
+            },
+        )
 }
 
 // ---------------------------------------------------------------------------

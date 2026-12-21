@@ -347,9 +347,10 @@ pub(super) fn render_composer_toolbar(
     room: &RoomState,
     room_id: ConversationId,
     is_shell: bool,
-    k: &Kit,
+    ds: pp_design::Ds<'_>,
     t: &PocketTokens,
 ) -> El {
+    let k = ds.kit;
     let plan_on = room.plan.as_ref().is_some_and(|p| p.on);
     let busy = room.is_busy();
     let sending = s.is_sending(room_id);
@@ -381,8 +382,8 @@ pub(super) fn render_composer_toolbar(
         0.0
     };
 
-    let name_natural_w = text_width(&model_label, k.ty.small_medium);
-    let eight_char_w = text_width("aaaaaaaa", k.ty.small_medium).max(MODEL_NAME_MIN_FLOOR);
+    let name_natural_w = text_width(&model_label, ds.ty.small_medium);
+    let eight_char_w = text_width("aaaaaaaa", ds.ty.small_medium).max(MODEL_NAME_MIN_FLOOR);
     let right_w = if busy {
         send_mode_segment_width(s.app.send_mode, k)
             + RIGHT_GAP
@@ -421,12 +422,12 @@ pub(super) fn render_composer_toolbar(
         name_natural_w,
         name_min_w: name_natural_w.min(eight_char_w),
         thinking_text_w: if has_thinking {
-            text_width(&thinking_lower, k.ty.small)
+            text_width(&thinking_lower, ds.ty.small)
         } else {
             0.0
         },
         dot_text_w: if has_thinking {
-            text_width("·", k.ty.small)
+            text_width("·", ds.ty.small)
         } else {
             0.0
         },
@@ -499,8 +500,7 @@ pub(super) fn render_composer_toolbar(
                     &thinking_lower,
                     has_thinking,
                     form,
-                    k,
-                    t,
+                    ds,
                 ));
             }
             "core:plan" if !is_subagent => {
@@ -946,8 +946,7 @@ fn render_model_chip(
     thinking_lower: &str,
     has_thinking: bool,
     form: ToolbarForm,
-    k: &Kit,
-    t: &PocketTokens,
+    ds: pp_design::Ds<'_>,
 ) -> El {
     let full_label = full_model_label(room);
     let unavailable_label = if room.agent.available { "" } else { ", unavailable" };
@@ -974,36 +973,37 @@ fn render_model_chip(
         )
     };
 
-    let mut chip = row()
+    // TagChip supplies the shrinkable label. Keep QuickAnchor as the only button
+    // and use the same horizontal insets that ToolbarMetrics measured.
+    let mut chip = pp_design::TagChip::new("composer-model-chip", model_label)
+        .build(ds)
         .help(chip_help)
-        .items_center()
         .h(ICON_BTN_SIZE)
         .gap(form.chip_gap())
-        .px(form.chip_px())
-        .radius(8.0)
-        .fill(t.well)
-        .hover_fill(t.card_raised)
-        .border(1.0, t.hair)
-        .shrink()
-        .min_w(0.0)
-        .child(
-            text(model_label)
-                .font(k.ty.small_medium)
-                .color(t.text)
-                .truncate(),
-        );
+        .pl(form.chip_px())
+        .pr(form.chip_px())
+        .radius(ds.tokens.radius.control)
+        .hover_fill(ds.tokens.surface.raised);
 
     if has_thinking && form.show_thinking {
         chip = chip
-            .child(text("·").font(k.ty.small).color(t.faint))
-            .child(text(thinking_lower).font(k.ty.small).color(t.muted));
+            .child(text("·").font(ds.ty.small).color(ds.tokens.ink.faint))
+            .child(
+                text(thinking_lower)
+                    .font(ds.ty.small)
+                    .color(ds.tokens.ink.muted),
+            );
     }
 
     if form.show_caret {
-        chip = chip.child(icons::svg(&icons::CHEVRON_DOWN, 12.0, t.muted).a11y_hidden());
+        chip = chip.child(
+            pp_design::IconId::ChevronDown
+                .render(12.0, ds.tokens.ink.muted)
+                .a11y_hidden(),
+        );
     }
 
-    crate::ui::overlays::QuickAnchor::Composer.trigger(chip, chip_label, k)
+    crate::ui::overlays::QuickAnchor::Composer.trigger(chip, chip_label, ds.kit)
 }
 
 #[cfg(test)]
@@ -1069,6 +1069,19 @@ mod tests {
             chip.rect
         );
 
+        assert_eq!(
+            chip.role, "button",
+            "{label}: the chip is the quick trigger"
+        );
+        assert!(
+            chip.focusable,
+            "{label}: the model trigger must be tabbable"
+        );
+        assert!(
+            !all.iter()
+                .any(|e| !e.exiting && e.parent == Some(chip_idx) && e.focusable),
+            "{label}: the model chip must not contain another focus target"
+        );
         let acc = chip
             .accessible_name
             .as_deref()

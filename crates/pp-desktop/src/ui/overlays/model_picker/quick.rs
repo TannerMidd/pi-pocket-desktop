@@ -1,8 +1,13 @@
 use super::*;
 use crate::app_state::Overlay;
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, kit_focus_ring_inset};
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use pp_design::{Button, ControlSize, Ds, ListRow, Toggle};
 use pp_protocol::types::ConversationId;
-use rune::{Align, HasPopup, Side};
+use rune::{Align, GrowthSpec, HasPopup, Side};
+use std::rc::Rc;
+
+const OPTION_HEIGHT: f32 = 44.0;
+const EAGER_LIMIT: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(crate) enum QuickAnchor {
@@ -59,27 +64,18 @@ pub(super) fn menu(
         QuickAnchor::Subagent(_) => ("Subagent model", Side::Bottom),
     };
     let catalog = build_catalog(s, view.scope, &view.filter_text);
-    let compare = sheet_button(
-        row()
-            .key("quick-model-compare")
-            .items_center()
-            .gap(7.0)
-            .h(28.0)
-            .px(6.0)
-            .radius(t.r_row)
-            .hover_fill(k.c.hover)
-            .child(text("Compare").font(k.ty.small_medium).color(t.text))
-            .child(
-                text(icons::mod_chord("M"))
-                    .font(k.ty.small.mono())
-                    .color(t.muted)
-                    .a11y_hidden(),
-            ),
-        format!("Compare models ({})", icons::mod_chord("M")),
-        false,
-        k,
-        |st| st.open_overlay(Overlay::ModelPicker),
-    );
+    let design = k.ext::<pp_design::DesignTokens>();
+    let ds = pp_design::Ds::new(k, &design);
+    let shortcut = icons::mod_chord("M");
+    let compare = Button::new("quick-model-compare", "Compare")
+        .ghost()
+        .size(ControlSize::Sm)
+        .aria_label(format!("Compare {shortcut} — compare models"))
+        .shortcut(shortcut)
+        .build(ds, |st: &mut DesktopState| {
+            st.open_overlay(Overlay::ModelPicker)
+        })
+        .h(28.0);
     let header = row()
         .w_full()
         .items_center()
@@ -87,8 +83,8 @@ pub(super) fn menu(
         .pl(4.0)
         .child(
             text(title)
-                .font(k.ty.body_medium)
-                .color(t.text)
+                .font(ds.ty.section)
+                .color(design.ink.text)
                 .fluid()
                 .truncate(),
         )
@@ -97,7 +93,7 @@ pub(super) fn menu(
         .w_full()
         .items_center()
         .gap(6.0)
-        .child(catalog_filter_input(s, view, k))
+        .child(catalog_filter_input(s, view, &catalog, k))
         .child(refresh_button(k, t));
     let mut panel = col()
         .key("quick-model-picker")
@@ -109,14 +105,8 @@ pub(super) fn menu(
         .min_h(0.0)
         .padding(10.0)
         .gap(7.0)
-        .radius(t.r_card)
-        .fill(t.panel)
-        .border(1.0, t.hair_strong)
-        .shadow(
-            8.0,
-            24.0,
-            Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-        )
+        .radius(design.radius.float)
+        .fill(design.surface.panel)
         .on_key(handle_picker_container_key)
         .child(header)
         .child(search);
@@ -177,11 +167,7 @@ pub(super) fn menu(
                 .padding(8.0),
         );
     }
-    for key in &catalog.entries {
-        if let Some(m) = find_model(s, key) {
-            list = list.child(option(s, key, m, view, k, t));
-        }
-    }
+    list = options(list, s, catalog.entries, view.candidate.as_ref(), ds);
     // Keep the search box in place while filtering a long list above the composer.
     let count = if view.scope == PickerScope::Scoped {
         catalog.scoped_count
@@ -192,7 +178,7 @@ pub(super) fn menu(
         .key("model-picker-scroll")
         .instant_changes()
         .w_full()
-        .h((count as f32 * 44.0).clamp(52.0, 242.0))
+        .h((count as f32 * OPTION_HEIGHT).clamp(52.0, 242.0))
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -205,9 +191,61 @@ pub(super) fn menu(
     {
         panel = panel
             .child(el().w_full().h(1.0).fill(t.hair))
-            .child(thinking(view, model, &levels, k, t));
+            .child(thinking(view, model, &levels, ds, t));
     }
-    panel
+    design.elevation.pop.apply(panel)
+}
+
+fn options(
+    mut list: El,
+    s: &DesktopState,
+    entries: Vec<ModelKey>,
+    candidate: Option<&ModelKey>,
+    ds: Ds<'_>,
+) -> El {
+    let count = entries.len();
+    if count <= EAGER_LIMIT {
+        for key in &entries {
+            list = list.child(option(s, key, Some(key) == candidate, ds));
+        }
+        return list;
+    }
+
+    // The input names a live option even when the user wheels it out of view.
+    // Keep that single Tab stop in flow, windowing the two sides in the same scroll.
+    let selected = candidate.and_then(|key| entries.iter().position(|k| k == key));
+    let entries = Rc::new(entries);
+    let window = |id: &'static str, start: usize, end: usize| {
+        let keys = entries.clone();
+        let rows = entries.clone();
+        let k = ds.kit.clone();
+        let tokens = *ds.tokens;
+        col()
+            .key(id)
+            .w_full()
+            .min_w(0.0)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                end - start,
+                OPTION_HEIGHT,
+                move |_: &DesktopState, i| row_key(&keys[start + i]).into(),
+                move |s: &DesktopState, i| {
+                    option(s, &rows[start + i], false, Ds::new(&k, &tokens))
+                        .position_in_set(start + i + 1, count)
+                },
+            )
+    };
+    let Some(index) = selected else {
+        return list.child(window("quick-model-before", 0, count));
+    };
+    if index > 0 {
+        list = list.child(window("quick-model-before", 0, index));
+    }
+    list = list.child(option(s, &entries[index], true, ds).position_in_set(index + 1, count));
+    if index + 1 < count {
+        list = list.child(window("quick-model-after", index + 1, count));
+    }
+    list
 }
 
 fn model_name(model: &ModelSummary) -> &str {
@@ -218,16 +256,11 @@ fn model_name(model: &ModelSummary) -> &str {
     }
 }
 
-fn option(
-    s: &DesktopState,
-    key: &ModelKey,
-    model: &ModelSummary,
-    view: &PickerView,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
+fn option(s: &DesktopState, key: &ModelKey, selected: bool, ds: Ds<'_>) -> El {
+    let Some(model) = find_model(s, key) else {
+        return el().h(OPTION_HEIGHT);
+    };
     let current = current_model_key(s).as_ref() == Some(key);
-    let selected = view.candidate.as_ref() == Some(key);
     let name = model_name(model);
     let mut detail = model.provider.clone();
     if model.sign_in == Some(true) {
@@ -238,99 +271,68 @@ fn option(
             format_context_window(model.context_window)
         ));
     }
-    let mut body = row()
-        .key(row_key(key))
-        .h(44.0)
-        .w_full()
-        .px(9.0)
-        .gap(8.0)
-        .items_center()
-        .radius(t.r_row)
-        .fill(if selected {
-            t.card_raised
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(k.c.hover)
-        .help(format!("{}/{}", key.provider, key.id))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(
-                    text(name)
-                        .font(k.ty.ui_medium)
-                        .color(if current { t.brand } else { t.text })
-                        .w_full()
-                        .truncate(),
-                )
-                .child(
-                    text(&detail)
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .w_full()
-                        .truncate(),
-                ),
-        );
-    if is_favorite(s, model) {
-        body = body.child(icons::svg(&icons::STAR, 13.0, t.warn).a11y_hidden());
-    }
-    if current {
-        body = body.child(icons::svg(&icons::CHECK, 15.0, t.brand).a11y_hidden());
+    let mut item = ListRow::new(row_key(key), name).subtitle(&detail);
+    let favorite = is_favorite(s, model);
+    if favorite || current {
+        let mut marks = row().grow(1.0).justify_end().items_center().gap(8.0);
+        if favorite {
+            marks =
+                marks.child(icons::svg(&icons::STAR, 13.0, ds.tokens.status.warn).a11y_hidden());
+        }
+        if current {
+            marks =
+                marks.child(icons::svg(&icons::CHECK, 15.0, ds.tokens.accent.brand).a11y_hidden());
+        }
+        item = item.trailing(marks);
     }
     let key = key.clone();
-    headless::Button::new(kit_focus_ring_inset(body.cursor(Cursor::Pointer).hit(), k))
-        .label(format!(
-            "{name} {detail}{}",
-            if current { ", current model" } else { "" }
-        ))
-        .press_on_return(true)
-        .on_press(move |st: &mut DesktopState| {
-            inspect_candidate(st, key.clone());
-            use_candidate(st);
-        })
-        .build()
-        .role("option")
-        .a11y_selected(selected)
-        .tab_index(if selected { 0 } else { -1 })
+    let help = format!("{}/{}", key.provider, key.id);
+    // ListRow::selected adds aria-checked; listbox options use aria-selected instead.
+    item.build(ds, move |st: &mut DesktopState| {
+        inspect_candidate(st, key.clone());
+        use_candidate(st);
+    })
+    .h(OPTION_HEIGHT)
+    .py(3.0)
+    .fill(if selected {
+        ds.tokens.surface.row_on
+    } else {
+        Color::TRANSPARENT
+    })
+    .help(help)
+    .label(format!(
+        "{name} {detail}{}",
+        if current { ", current model" } else { "" }
+    ))
+    .role("option")
+    .a11y_selected(selected)
+    .tab_index(if selected { 0 } else { -1 })
 }
 
 fn thinking(
     view: &PickerView,
     model: &ModelSummary,
     levels: &[String],
-    k: &Kit,
+    ds: Ds<'_>,
     t: &PocketTokens,
 ) -> El {
     let mut pills = row().w_full().flex_wrap().gap(4.0);
     for level in levels {
         let active = view.level.as_ref() == Some(level);
         let choice = level.clone();
-        pills = pills.child(sheet_toggle(
-            row()
-                .key(format!("think-lvl-{level}"))
+        pills = pills.child(
+            Toggle::new(format!("think-lvl-{level}"), level, active)
+                .size(ControlSize::Sm)
+                .build(ds, move |st: &mut DesktopState| {
+                    stage_level(st, &choice);
+                    use_candidate(st);
+                })
                 .min_h(28.0)
                 .min_w(28.0)
                 .px(7.0)
-                .grow(1.0)
-                .center()
-                .radius(t.r_row)
-                .fill(if active { t.brand_soft } else { t.well })
-                .hover_fill(if active { t.brand_soft } else { k.c.hover })
-                .child(text(level).font(k.ty.small_medium).color(if active {
-                    t.brand
-                } else {
-                    t.muted
-                })),
-            level,
-            None,
-            active,
-            k,
-            move |st| {
-                stage_level(st, &choice);
-                use_candidate(st);
-            },
-        ));
+                .py(3.0)
+                .grow(1.0),
+        );
     }
     col()
         .w_full()
@@ -340,11 +342,11 @@ fn thinking(
                 .w_full()
                 .items_center()
                 .gap(8.0)
-                .child(section_label("Thinking", k, t))
+                .child(section_label("Thinking", ds.kit, t))
                 .child(rune::spacer())
                 .child(
                     text(model_name(model))
-                        .font(k.ty.small)
+                        .font(ds.ty.small)
                         .color(t.muted)
                         .fluid()
                         .truncate(),
