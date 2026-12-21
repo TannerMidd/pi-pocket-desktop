@@ -1,5 +1,5 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary, DesignCheckFinding};
-use rune::{Align, El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Align, El, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
@@ -473,17 +473,6 @@ fn render_finding_card(
             t,
         ));
     }
-    if !finding.selector.trim().is_empty() {
-        head = head.child(
-            text(finding.selector.trim())
-                .font(TextStyle::new(10.0, 500.0).mono().lh(13.0))
-                .color(t.faint)
-                .truncate()
-                .fluid()
-                .max_w(180.0),
-        );
-    }
-
     head = head.child(el().grow(1.0));
 
     if let Some(fid) = finding.id.clone().filter(|s| !s.is_empty()) {
@@ -542,28 +531,22 @@ fn render_finding_card(
                 .flow(),
         );
 
-    if let Some(sug) = finding
-        .suggestion
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        card = card.child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .gap(6.0)
-                .flex_wrap()
-                .items_center()
-                .child(text("Suggestion:").font(k.ty.small_medium).color(t.muted))
-                .child(pill_badge(
-                    sug,
-                    t.brand,
-                    t.brand_soft,
-                    t.brand.alpha(0.4),
-                    k,
-                    t,
-                )),
-        );
+    for (label, value) in [
+        ("Selector", Some(finding.selector.as_str())),
+        ("data-pid", finding.pid.as_deref()),
+        ("Value", finding.value.as_deref()),
+        ("Suggestion", finding.suggestion.as_deref()),
+    ] {
+        if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            card = card.child(
+                text(format!("{label}: {value}"))
+                    .font(k.ty.small.mono())
+                    .color(t.body)
+                    .w_full()
+                    .flow()
+                    .selectable(true),
+            );
+        }
     }
 
     card

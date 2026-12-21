@@ -541,12 +541,13 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                             rule: "contrast".into(),
                             level: "error".into(),
                             selector: format!("section.hero > button.cta.{LONG_TOKEN}"),
+                            pid: Some("signup".into()),
+                            value: Some(format!("var(--color-{LONG_TOKEN})")),
                             suggestion: Some(format!("--color-brand-{LONG_TOKEN}")),
                             message: format!(
                                 "Foreground contrast ratio 2.8:1 is below 4.5:1 on {LONG_TOKEN}"
                             ),
                             fixable: true,
-                            ..Default::default()
                         },
                         DesignCheckFinding {
                             id: Some("tap-2".into()),
@@ -602,6 +603,23 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                 PANE_KEY,
                 &format!("populated {tab:?} at {width:.0}pt (long={long_strings})"),
             );
+            if tab == DesignTab::Check {
+                let elements = rt.elements();
+                for expected in [
+                    format!("Selector: section.hero > button.cta.{LONG_TOKEN}"),
+                    "data-pid: signup".into(),
+                    format!("Value: var(--color-{LONG_TOKEN})"),
+                    format!("Suggestion: --color-brand-{LONG_TOKEN}"),
+                    "Selector: footer h4".into(),
+                ] {
+                    assert!(
+                        elements
+                            .iter()
+                            .any(|el| !el.exiting && el.text.as_deref() == Some(expected.as_str())),
+                        "missing: {expected}"
+                    );
+                }
+            }
         }
     }
 }
@@ -766,6 +784,55 @@ fn t138_check_preview_caption_narrow_pane(width: f32) {
         .into_iter()
         .any(|e| !e.exiting && e.text.as_deref() == Some(CAPTION));
     assert!(found, "{label}: caption must render in narrow pane too");
+}
+
+#[test]
+fn compare_zoom_scales_both_saved_previews_without_growing_the_inspector() {
+    use crate::app_state::DesignZoom;
+    for width in [320.0, 720.0] {
+        let mut st = seeded_design_state(false);
+        let id = st.app.active_session.unwrap();
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        for (version, w) in [(1, 480), (3, 640)] {
+            st.decoded_images.insert(
+                format!("design:{id}:landing:{version}:desktop"),
+                cache.rgba(w, 400, vec![180; w as usize * 400 * 4]),
+            );
+        }
+        st.open_design_compare(1, 3);
+        let mut rt = run_studio_at(st, width, 1800.0);
+        let before = rect_of(&rt, "design-compare-pane-before");
+        rt.click("design-zoom-in");
+        rt.frame(0.5);
+        assert_eq!(rt.state.design.zoom, DesignZoom::Scale(1.25));
+        for (side, w) in [("before", 600.0), ("after", 800.0)] {
+            let key = format!("design-compare-zoom-{side}");
+            let scroll = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(&key))
+                .unwrap();
+            assert_eq!(scroll.scroll_axes, [true, true]);
+            assert!(scroll.rect[2] < w && scroll.rect[3] < 500.0);
+            let rect = rect_of(&rt, &format!("{key}-image"));
+            assert_eq!([rect[2], rect[3]], [w, 500.0]);
+        }
+        assert_eq!(before, rect_of(&rt, "design-compare-pane-before"));
+        assert_fits_pane(&rt, PANE_KEY, "Zoomed Design Compare");
+        rt.click("design-compare-swap");
+        rt.frame(0.5);
+        assert_eq!(rect_of(&rt, "design-compare-zoom-before-image")[2], 800.0);
+        rt.click("design-zoom-fit");
+        rt.frame(0.5);
+        assert_eq!(rt.state.design.zoom, DesignZoom::Fit);
+        assert!(!rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("design-compare-zoom-"))
+        }));
+        assert_fits_pane(&rt, PANE_KEY, "Fit Design Compare");
+    }
 }
 
 #[test]
