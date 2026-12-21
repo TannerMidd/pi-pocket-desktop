@@ -35,6 +35,14 @@ pub fn render_session_text_modal(s: &DesktopState, kind: ActiveModal, k: &Kit) -
         .map(|r| r.display_title().to_string())
         .unwrap_or_else(|| format!("Session #{cid}"));
 
+    // TextArea takes its editable line metrics from the kit, not from the field.
+    let mut editor = k.clone();
+    let mut metrics = k
+        .metrics
+        .text_area
+        .unwrap_or_else(|| rune_kit::TextAreaMetrics::kit(k));
+    metrics.style = crate::ui::controls::editor_style(metrics.style);
+    editor.metrics.text_area = Some(metrics);
     let (header_icon, title, subtitle, placeholder, cta_label, area) = match kind {
         ActiveModal::SessionInstructions => {
             let area = TextArea::new(&s.instructions_edit)
@@ -51,7 +59,7 @@ pub fn render_session_text_modal(s: &DesktopState, kind: ActiveModal, k: &Kit) -
                     st.app.active_modal = None;
                     st.dispatch(AppAction::SetInstructions { id: cid, text });
                 })
-                .build(k);
+                .build(&editor);
             (
                 &icons::EDIT,
                 "Session Instructions",
@@ -77,7 +85,7 @@ pub fn render_session_text_modal(s: &DesktopState, kind: ActiveModal, k: &Kit) -
                         instructions: (!raw.is_empty()).then_some(raw),
                     });
                 })
-                .build(k);
+                .build(&editor);
             (
                 &icons::COMPACT,
                 "Compact with Instructions",
@@ -103,7 +111,7 @@ pub fn render_session_text_modal(s: &DesktopState, kind: ActiveModal, k: &Kit) -
                         note: (!raw.is_empty()).then_some(raw),
                     });
                 })
-                .build(k);
+                .build(&editor);
             (
                 &icons::FORK,
                 "New Context with Handoff",

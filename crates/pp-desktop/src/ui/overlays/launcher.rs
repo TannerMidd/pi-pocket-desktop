@@ -1349,7 +1349,9 @@ fn main_command_bar(
         .width(None)
         .height(44.0)
         .plain()
-        .text_style(k.text(TextStyle::new(15.0, 440.0).lh(22.0)))
+        .text_style(crate::ui::controls::editor_style(
+            k.text(TextStyle::new(15.0, 440.0).lh(22.0)),
+        ))
         .autofocus()
         .active_descendant(selected_row_key.clone())
         .on_edit(|st: &mut DesktopState| &mut st.launcher_edit)
@@ -1438,7 +1440,9 @@ fn branch_command_bar(
         .width(None)
         .height(44.0)
         .plain()
-        .text_style(k.text(TextStyle::new(15.0, 440.0).lh(22.0)))
+        .text_style(crate::ui::controls::editor_style(
+            k.text(TextStyle::new(15.0, 440.0).lh(22.0)),
+        ))
         .autofocus()
         .auto_complete(AutoComplete::List)
         .active_descendant(active_row)

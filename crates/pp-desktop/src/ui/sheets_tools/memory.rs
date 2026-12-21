@@ -787,6 +787,7 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
         };
 
         let mut input_builder = TextInput::new(&s.memory_new_edit)
+            .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
             .placeholder("Add a lesson or preference for Pi to remember…")
             .width(None)
             .height(40.0)

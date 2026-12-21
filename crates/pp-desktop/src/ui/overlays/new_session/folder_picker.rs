@@ -78,6 +78,7 @@ pub(crate) fn push_change_folder_modal(
     let cwd_for_star = current_cwd.clone();
 
     let cwd_input = TextInput::new(&s.new_session_cwd_edit)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("/path/to/workspace")
         .width(None)
         .height(40.0)
@@ -549,6 +550,7 @@ pub(super) fn append_folder_picker_sections(
     let base_dir_btn = base_dir.clone();
 
     let new_folder_input = TextInput::new(new_folder_ref)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("New folder name (inside current directory)…")
         .width(None)
         .height(40.0)

@@ -513,6 +513,8 @@ pub(super) fn render_files_tab(
     };
 
     let filter_input = TextInput::new(&s.file_filter_edit)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
+        .height(28.0)
         .placeholder("Filter files…")
         .width(None)
         .on_edit(|st: &mut DesktopState| &mut st.file_filter_edit)

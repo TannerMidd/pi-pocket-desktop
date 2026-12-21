@@ -9,7 +9,7 @@
 //! Rule: "A fix package lowers only its own const." A change that adds an issue fails here.
 //!
 //! Each view is measured at 1280x800; the 4 WP-40 views also at 800x600. Kit keys count as keys:
-//! every single-line field is `input` (`BUDGET_OTHER`, INBOX T-127), and the diff chrome of the
+//! the inner editor is `input` (`BUDGET_OTHER`, no small targets), and the diff chrome of the
 //! Changes panel is `all`, `All` and `toggle` (A11Y-7).
 
 use std::collections::HashMap;
@@ -251,6 +251,42 @@ fn render(view: View, size: (f32, f32)) -> Vec<Item> {
         rt.frame(f64::from(step) * 0.25);
     }
     collect(&rt)
+}
+
+#[test]
+#[ignore = "headless CPU measurement; run serially with --nocapture"]
+fn density_reflow_baseline() {
+    use pp_state::Density;
+    use std::time::Instant;
+    for view in [
+        View::Session,
+        View::InspectorFiles,
+        View::Appearance,
+        View::Extensions,
+        View::RunningBoard,
+    ] {
+        let mut rt = Runtime::new(
+            view_state(view),
+            crate::ui::render_root,
+            WIDE,
+            Env::new(true, 1.0),
+        );
+        let mut samples = Vec::new();
+        for i in 0..132 {
+            let density = [Density::Comfortable, Density::Compact, Density::Tight][i % 3];
+            let start = Instant::now();
+            rt.update(|st, _| st.app.density = density);
+            rt.frame(1.0 / 60.0);
+            if i >= 12 {
+                samples.push(start.elapsed().as_micros());
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "{view:?}: density reflow us: p50={} p95={} p99={} max={}",
+            samples[59], samples[113], samples[118], samples[119]
+        );
+    }
 }
 
 fn collect(rt: &Runtime<DesktopState>) -> Vec<Item> {
@@ -755,39 +791,39 @@ const PACKAGES: &[(&str, &PkgBudget)] = &[
 
 /// The issues that no package prefix matches. No fix package edits it.
 const BUDGET_OTHER: &[Row] = &[
-    (View::Home, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::Home, SMALL, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::Session, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::Session, SMALL, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::NewSession, WIDE, budget(0, 0, 3, 0, 0, 0, 0)),
-    (View::NewSession, SMALL, budget(0, 0, 3, 0, 0, 0, 0)),
-    (View::RunningBoard, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
-    (View::RunningBoard, SMALL, budget(0, 0, 2, 0, 0, 0, 0)),
-    (View::SidebarSelect, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::InspectorFiles, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
-    (View::InspectorChanges, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::InspectorPeople, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
-    (View::InspectorPeeks, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::InspectorSubagents, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::InspectorRunning, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::InspectorBrowser, WIDE, budget(0, 0, 3, 0, 0, 0, 0)),
-    (View::InspectorPip, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
-    (View::InspectorDesign, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::SubagentsBoard, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
-    (View::SessionIndex, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
-    (View::TeamBar, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::Launcher, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::Find, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
+    (View::Home, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::Home, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::Session, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::Session, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::NewSession, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::NewSession, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::RunningBoard, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::RunningBoard, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::SidebarSelect, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorFiles, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorChanges, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorPeople, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorPeeks, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorBrowser, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorPip, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::SubagentsBoard, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::SessionIndex, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::TeamBar, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::Launcher, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::Find, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::MessageMenu, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
-    (View::BranchPicker, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::Connect, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
+    (View::BranchPicker, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::Connect, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::Appearance, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
-    (View::Memory, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
+    (View::Memory, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::Extensions, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::Artifacts, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
-    (View::PiSessions, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::SessionInstructions, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::ComposerBars, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
+    (View::PiSessions, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::SessionInstructions, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::ComposerBars, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::Notifications, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
 ];
 // BUDGETS-END
@@ -914,6 +950,17 @@ fn wp40_a11y_budget_other() {
     prefetch(&BUDGET_OTHER.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>());
     for &(view, size, b) in BUDGET_OTHER {
         let got = measure_other(view, size);
+        if got.small_target != 0 {
+            let items = items(view, size);
+            eprintln!(
+                "{view:?} {}: {:?}",
+                size_label(size),
+                items
+                    .iter()
+                    .filter(|i| package_of(&i.key).is_none())
+                    .collect::<Vec<_>>()
+            );
+        }
         assert_within(&format!("other {view:?} {}", size_label(size)), got, b);
     }
 }

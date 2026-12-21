@@ -1063,6 +1063,7 @@ fn catalog_filter_input(s: &DesktopState, view: &PickerView, list: &CatalogList,
     let input = if has_state {
         let edit = &s.model_picker.as_ref().expect("picker state").filter;
         let mut ti = TextInput::new(edit)
+            .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
             .placeholder("Filter models or providers…")
             .label("Filter models or providers")
             .leading_icon(k.glyph.search)
@@ -1087,6 +1088,7 @@ fn catalog_filter_input(s: &DesktopState, view: &PickerView, list: &CatalogList,
         ti.build(k)
     } else {
         let mut ti = TextInput::new(&s.model_filter_edit)
+            .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
             .placeholder("Filter models or providers…")
             .label("Filter models or providers")
             .leading_icon(k.glyph.search)

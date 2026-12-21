@@ -258,6 +258,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
         .unwrap_or(&fallback_edit);
     let init_search = s.subagents_board_search.clone();
     let mut search_input = TextInput::new(edit_ref)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("Search agents, sessions, models…")
         .leading_icon(k.glyph.search)
         .width(None)

@@ -82,6 +82,7 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         .child(text("Server URL").font(k.ty.ui_medium).color(t.muted))
         .child(
             TextInput::new(&s.connect_url_edit)
+                .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
                 .placeholder("http://127.0.0.1:8787")
                 .width(None)
                 .height(40.0)
@@ -118,6 +119,7 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         )
         .child(
             TextInput::new(&s.connect_token_edit)
+                .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
                 .secure()
                 .placeholder("Paste the server's access key…")
                 .width(None)

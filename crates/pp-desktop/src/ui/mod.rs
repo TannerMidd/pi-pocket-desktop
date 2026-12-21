@@ -3,6 +3,7 @@ mod a11y_budget_tests;
 pub mod account;
 pub mod boards;
 pub mod composer;
+mod controls;
 pub mod design;
 pub mod home;
 pub mod icons;

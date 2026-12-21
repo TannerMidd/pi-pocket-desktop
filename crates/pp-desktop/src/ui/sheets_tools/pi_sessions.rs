@@ -30,6 +30,7 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
     );
 
     let search_input = TextInput::new(&s.pi_sessions_search_edit)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("Search terminal sessions by title or folder…")
         .width(None)
         .height(40.0)

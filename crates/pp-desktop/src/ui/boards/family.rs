@@ -435,6 +435,7 @@ pub(super) fn render_family_board(
         IndexScope::All | IndexScope::Work | IndexScope::Attention => "Search titles or folders",
     };
     let mut search_input = TextInput::new(&idx.search)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder(search_placeholder)
         .leading_icon(k.glyph.search)
         .width(None)

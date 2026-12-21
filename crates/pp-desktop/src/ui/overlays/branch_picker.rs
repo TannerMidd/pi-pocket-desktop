@@ -408,6 +408,7 @@ pub(super) fn push_branch_picker(
         .unwrap_or(&fallback_edit);
 
     let search_input = TextInput::new(edit_ref)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("Switch to or make a branch")
         .width(None)
         .height(40.0)

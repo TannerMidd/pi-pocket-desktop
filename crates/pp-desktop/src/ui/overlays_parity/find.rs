@@ -672,6 +672,7 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
     let active_option = match_ids.get(selected_idx).map(|eid| find_row_key(*eid));
 
     let search_input = TextInput::new(edit_ref)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("Search user messages, assistant text, tool paths/commands, shell, notes…")
         .width(None)
         .height(40.0)

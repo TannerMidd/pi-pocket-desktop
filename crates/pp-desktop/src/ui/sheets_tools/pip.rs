@@ -1304,6 +1304,7 @@ fn render_pip_panel(
         "Ask PiP anything…"
     };
     let mut pip_input_builder = TextInput::new(&s.pip_edit)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder(pip_placeholder)
         .width(None)
         .height(40.0)

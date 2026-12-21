@@ -174,6 +174,7 @@ pub(super) fn render_search_and_filters(
 
     // Search row: TextInput + Tag Filter icon button + platform Command Palette shortcut
     let mut search_input = TextInput::new(&s.sidebar_search_edit)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder(placeholder)
         .leading_icon(k.glyph.search)
         .width(None)

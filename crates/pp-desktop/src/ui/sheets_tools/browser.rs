@@ -120,6 +120,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         ));
 
     let url_input = TextInput::new(&s.browser_url_edit)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder(
             bstate
                 .map(|b| b.url.as_str())
@@ -1099,6 +1100,7 @@ fn render_browser_live_stage(
     let tk_send = type_key;
 
     let type_input = TextInput::new(edit_ref)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("Type into the page…")
         .width(None)
         .height(40.0)

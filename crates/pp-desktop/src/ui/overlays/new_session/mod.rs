@@ -39,6 +39,7 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         .child(text("Title (optional)").font(k.ty.ui_medium).color(t.muted))
         .child(
             TextInput::new(&s.new_session_title_edit)
+                .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
                 .placeholder("e.g. Refactor diff renderer…")
                 .width(None)
                 .height(40.0)
@@ -56,6 +57,7 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     let cwd_for_star = current_cwd.clone();
 
     let cwd_input = TextInput::new(&s.new_session_cwd_edit)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("/path/to/workspace")
         .width(None)
         .height(40.0)

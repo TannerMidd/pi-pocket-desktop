@@ -569,6 +569,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
         .get(RUNNING_SEARCH_KEY)
         .unwrap_or(&fallback_edit);
     let search_input = TextInput::new(edit_ref)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
         .placeholder("Find a session, task, or schedule")
         .leading_icon(k.glyph.search)
         .width(None)

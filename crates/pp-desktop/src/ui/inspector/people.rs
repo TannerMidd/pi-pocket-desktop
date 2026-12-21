@@ -440,6 +440,8 @@ fn render_people_chat(
     }
 
     let chat_input = TextInput::new(&s.chat_edit)
+        .text_style(crate::ui::controls::editor_style(k.ty.ui_compact))
+        .height(28.0)
         .placeholder("Message team (hidden from Pi)…")
         .width(None)
         .on_edit(|st: &mut DesktopState| &mut st.chat_edit)
