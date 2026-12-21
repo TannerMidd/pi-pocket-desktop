@@ -724,7 +724,7 @@ mod t80_tests {
         let fonts = theme_fonts(&rt.state);
         assert_eq!(
             fonts.sans,
-            format!("Inter, {}", pp_design::DEFAULT_SANS_STACK)
+            "Inter, Geist, ui-sans-serif, system-ui, sans-serif"
         );
         assert_eq!(
             fonts.mono,
