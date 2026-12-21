@@ -28,6 +28,8 @@ mod connfix_tests;
 #[cfg(test)]
 mod connfix10_tests;
 #[cfg(test)]
+mod mono_probe;
+#[cfg(test)]
 mod paint_keep_tests;
 #[cfg(test)]
 mod platform_keys_tests;

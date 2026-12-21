@@ -1,15 +1,17 @@
+use std::rc::Rc;
+
 use pp_protocol::types::{
     ConversationId, DesignResolvedToken, DesignSystemData, DesignSystemResponse,
 };
 use pp_state::format_bytes;
-use rune::{Align, Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Align, Color, Cursor, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, kit_focus_ring_inset};
 use crate::ui::tab_list::{TabNav, tab_list};
 use crate::worker::BackendCommand;
 
@@ -205,7 +207,6 @@ fn render_populated_design_system(
         .filter(|m| sys.modes.iter().any(|x| x == m))
         .or_else(|| sys.modes.first().map(String::as_str));
     let can_edit = s.design_system_can_edit();
-    let edit_mode = active_mode.unwrap_or_default().to_string();
 
     let err_count = sys
         .problems
@@ -417,163 +418,30 @@ fn render_populated_design_system(
         inner = inner.child(system_edit::modes_panel(s, conv_id, sys, k, t));
     }
 
-    // 1. Color Swatches Grid
-    let color_tokens: Vec<&DesignResolvedToken> = sys
-        .tokens
-        .iter()
-        .filter(|tok| {
-            tok.token_type.eq_ignore_ascii_case("color")
-                || token_color_hex(tok, active_mode).is_some()
-        })
-        .collect();
-
-    if !color_tokens.is_empty() {
-        let mut swatch_grid = row()
-            .key("design-sys-swatches")
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .flex_wrap();
-        for tok in color_tokens.iter().take(48) {
-            let edited = can_edit
-                .then(|| system_edit::edited_hex(s, conv_id, tok, &edit_mode))
-                .flatten();
-            let hex_str = edited
-                .as_deref()
-                .or_else(|| token_color_hex(tok, active_mode))
-                .unwrap_or("");
-            let swatch_color = parse_hex_color(hex_str).unwrap_or(t.card_raised);
-            let disp_val = if !hex_str.is_empty() {
-                hex_str.to_string()
-            } else {
-                token_display_value(tok, active_mode)
-            };
-
-            swatch_grid = swatch_grid.child(
-                col()
-                    .key(format!("design-swatch-{}", tok.name))
-                    .flex_basis(118.0)
-                    .grow(1.0)
-                    .max_w(160.0)
-                    .fluid()
-                    .radius(t.r_row)
-                    .fill(t.card)
-                    .border(1.0, t.hair)
-                    .clip_rounded(t.r_row)
-                    .child(
-                        el().w_full()
-                            .h(36.0)
-                            .fill(swatch_color)
-                            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair),
-                    )
-                    .child(
-                        col()
-                            .w_full()
-                            .min_w(0.0)
-                            .px(7.0)
-                            .py(5.0)
-                            .gap(1.5)
-                            .child(
-                                text(&tok.name)
-                                    .font(TextStyle::new(10.5, 600.0).lh(13.0))
-                                    .color(t.text)
-                                    .truncate()
-                                    .fluid(),
-                            )
-                            .child(if can_edit {
-                                swatch_editor(s, conv_id, sys, tok, &edit_mode, k, t)
-                            } else {
-                                text(disp_val)
-                                    .font(TextStyle::new(9.5, 500.0).mono().lh(12.0))
-                                    .color(t.muted)
-                                    .truncate()
-                                    .fluid()
-                            }),
-                    ),
-            );
+    let mut swatches = Vec::new();
+    let mut scales = Vec::new();
+    for (i, tok) in sys.tokens.iter().enumerate() {
+        if tok.token_type.eq_ignore_ascii_case("color")
+            || token_color_hex(tok, active_mode).is_some()
+        {
+            swatches.push(i);
+        } else {
+            scales.push(i);
         }
-
-        inner = inner.child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(6.0)
-                .child(
-                    text(format!("Color Swatches ({})", color_tokens.len()))
-                        .font(k.ty.small_medium)
-                        .color(t.muted),
-                )
-                .child(swatch_grid),
-        );
     }
-
-    // 2. Typography & Spacing / Dimension scales
-    let scale_tokens: Vec<&DesignResolvedToken> = sys
-        .tokens
-        .iter()
-        .filter(|tok| {
-            !tok.token_type.eq_ignore_ascii_case("color")
-                && token_color_hex(tok, active_mode).is_none()
-        })
-        .collect();
-
-    if !scale_tokens.is_empty() {
-        let mut scale_list = col()
-            .key("design-sys-scales")
-            .w_full()
-            .min_w(0.0)
-            .radius(t.r_card)
-            .fill(t.card)
-            .border(1.0, t.hair);
-        for tok in scale_tokens.iter().take(40) {
-            let val = token_display_value(tok, active_mode);
-            scale_list = scale_list.child(
-                row()
-                    .key(format!("design-scale-{}", tok.name))
-                    .w_full()
-                    .min_w(0.0)
-                    .px(10.0)
-                    .py(6.0)
-                    .gap(8.0)
-                    .items_center()
-                    .flex_wrap()
-                    .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-                    .child(
-                        text(&tok.name)
-                            .font(k.ty.small_medium)
-                            .color(t.text)
-                            .truncate()
-                            .grow(1.0)
-                            .fluid(),
-                    )
-                    .child(pill_badge(&tok.token_type, t.faint, t.well, t.hair, k, t))
-                    .child(if can_edit {
-                        scale_editor(s, conv_id, sys, tok, &edit_mode, k, t)
-                    } else {
-                        text(val)
-                            .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
-                            .color(t.muted)
-                            .truncate()
-                            .fluid()
-                            .max_w(140.0)
-                    }),
-            );
-        }
-        inner = inner.child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(6.0)
-                .child(
-                    text(format!(
-                        "Typography & Spacing Scales ({})",
-                        scale_tokens.len()
-                    ))
-                    .font(k.ty.small_medium)
-                    .color(t.muted),
-                )
-                .child(scale_list),
-        );
+    let view = TokenView {
+        s,
+        conv_id,
+        sys,
+        active_mode,
+        k,
+        t,
+    };
+    if !swatches.is_empty() {
+        inner = inner.child(view.section(TokenKind::Swatch, swatches));
+    }
+    if !scales.is_empty() {
+        inner = inner.child(view.section(TokenKind::Scale, scales));
     }
 
     // 3. Components & Rules
@@ -730,6 +598,261 @@ fn render_populated_design_system(
     inner
 }
 
+#[derive(Clone, Copy)]
+enum TokenKind {
+    Swatch,
+    Scale,
+}
+
+impl TokenKind {
+    fn key(self, name: &str) -> String {
+        match self {
+            Self::Swatch => format!("design-swatch-{name}"),
+            Self::Scale => format!("design-scale-{name}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TokenView<'a> {
+    s: &'a DesktopState,
+    conv_id: ConversationId,
+    sys: &'a DesignSystemData,
+    active_mode: Option<&'a str>,
+    k: &'a Kit,
+    t: &'a PocketTokens,
+}
+
+impl TokenView<'_> {
+    fn section(self, kind: TokenKind, indices: Vec<usize>) -> El {
+        const SWATCH_LIMIT: usize = 48;
+        let count = indices.len();
+        let (title, limit, mut list) = match kind {
+            TokenKind::Swatch => (
+                "Color Swatches",
+                SWATCH_LIMIT,
+                if count <= SWATCH_LIMIT {
+                    row().flex_wrap()
+                } else {
+                    col()
+                }
+                .key("design-sys-swatches")
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0),
+            ),
+            TokenKind::Scale => (
+                "Typography & Spacing Scales",
+                40,
+                col()
+                    .key("design-sys-scales")
+                    .w_full()
+                    .min_w(0.0)
+                    .radius(self.t.r_card)
+                    .fill(self.t.card)
+                    .border(1.0, self.t.hair),
+            ),
+        };
+        if count <= limit {
+            for index in indices {
+                let tok = &self.sys.tokens[index];
+                list = list.child(self.item(kind, tok).key(kind.key(&tok.name)));
+            }
+        } else {
+            list = self
+                .virtual_list(list, kind, indices)
+                .role("list")
+                .label(title)
+                .focusable(true)
+                .focus_group()
+                .virtual_row_set_pos(move |i| Some((i + 1, Some(count))));
+        }
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(
+                text(format!("{title} ({count})"))
+                    .font(self.k.ty.small_medium)
+                    .color(self.t.muted),
+            )
+            .child(list)
+    }
+
+    fn virtual_list(self, list: El, kind: TokenKind, indices: Vec<usize>) -> El {
+        // Share only the filtered order. Rune can remount rows without rerunning the view;
+        // read the current room's tokens, permissions and drafts from the runtime state.
+        let conv_id = self.conv_id;
+        let indices = Rc::new(indices);
+        let count = indices.len();
+        let labels = indices.clone();
+        let keys = indices.clone();
+        let list = list.virtual_row_labels(move |s: &DesktopState, i| {
+            s.design_system_of(conv_id)
+                .and_then(|sys| sys.tokens.get(labels[i]))
+                .map_or("", |tok| tok.name.as_str())
+                .into()
+        });
+        let key = move |s: &DesktopState, i: usize| {
+            let name = s
+                .design_system_of(conv_id)
+                .and_then(|sys| sys.tokens.get(keys[i]))
+                .map_or("", |tok| tok.name.as_str());
+            kind.key(name)
+        };
+        let mode = self.active_mode.map(str::to_owned);
+        let k = self.k.clone();
+        let t = *self.t;
+        let build = move |s: &DesktopState, i: usize| {
+            let Some(sys) = s.design_system_of(conv_id) else {
+                return el();
+            };
+            let Some(tok) = sys.tokens.get(indices[i]) else {
+                return el();
+            };
+            let view = TokenView {
+                s,
+                conv_id,
+                sys,
+                active_mode: mode.as_deref(),
+                k: &k,
+                t: &t,
+            };
+            // A focusable row keeps its nested editors out of the roving group and in Tab order.
+            let item = view
+                .item(kind, tok)
+                .role("listitem")
+                .label(&tok.name)
+                .focusable(true);
+            kit_focus_ring_inset(item, &k)
+        };
+        match kind {
+            TokenKind::Swatch => {
+                let height = if self.s.design_system_can_edit() {
+                    100.0
+                } else {
+                    75.0
+                };
+                list.virtual_grid(count, (118.0, height), move |s, i| key(s, i).into(), build)
+            }
+            TokenKind::Scale => {
+                let height = if self.s.design_system_can_edit() {
+                    44.0
+                } else {
+                    32.0
+                };
+                list.growth(GrowthSpec::default()).virtual_rows(
+                    count,
+                    height,
+                    move |s, i| key(s, i).into(),
+                    build,
+                )
+            }
+        }
+    }
+
+    fn item(self, kind: TokenKind, tok: &DesignResolvedToken) -> El {
+        let Self {
+            s,
+            conv_id,
+            sys,
+            active_mode,
+            k,
+            t,
+        } = self;
+        let edit_mode = active_mode.unwrap_or_default();
+        let can_edit = s.design_system_can_edit();
+        match kind {
+            TokenKind::Swatch => {
+                let edited = can_edit
+                    .then(|| system_edit::edited_hex(s, conv_id, tok, edit_mode))
+                    .flatten();
+                let hex_str = edited
+                    .as_deref()
+                    .or_else(|| token_color_hex(tok, active_mode))
+                    .unwrap_or("");
+                let swatch_color = parse_hex_color(hex_str).unwrap_or(t.card_raised);
+                let disp_val = if !hex_str.is_empty() {
+                    hex_str.to_string()
+                } else {
+                    token_display_value(tok, active_mode)
+                };
+
+                col()
+                    .flex_basis(118.0)
+                    .grow(1.0)
+                    .max_w(160.0)
+                    .fluid()
+                    .radius(t.r_row)
+                    .fill(t.card)
+                    .border(1.0, t.hair)
+                    .clip_rounded(t.r_row)
+                    .child(
+                        el().w_full()
+                            .h(36.0)
+                            .fill(swatch_color)
+                            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair),
+                    )
+                    .child(
+                        col()
+                            .w_full()
+                            .min_w(0.0)
+                            .px(7.0)
+                            .py(5.0)
+                            .gap(1.5)
+                            .child(
+                                text(&tok.name)
+                                    .font(TextStyle::new(10.5, 600.0).lh(13.0))
+                                    .color(t.text)
+                                    .truncate()
+                                    .fluid(),
+                            )
+                            .child(if can_edit {
+                                swatch_editor(s, conv_id, sys, tok, edit_mode, k, t)
+                            } else {
+                                text(disp_val)
+                                    .font(TextStyle::new(9.5, 500.0).mono().lh(12.0))
+                                    .color(t.muted)
+                                    .truncate()
+                                    .fluid()
+                            }),
+                    )
+            }
+            TokenKind::Scale => {
+                let val = token_display_value(tok, active_mode);
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .gap(8.0)
+                    .items_center()
+                    .flex_wrap()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+                    .child(
+                        text(&tok.name)
+                            .font(k.ty.small_medium)
+                            .color(t.text)
+                            .truncate()
+                            .grow(1.0)
+                            .fluid(),
+                    )
+                    .child(pill_badge(&tok.token_type, t.faint, t.well, t.hair, k, t))
+                    .child(if can_edit {
+                        scale_editor(s, conv_id, sys, tok, edit_mode, k, t)
+                    } else {
+                        text(val)
+                            .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                            .color(t.muted)
+                            .truncate()
+                            .fluid()
+                            .max_w(140.0)
+                    })
+            }
+        }
+    }
+}
+
 /// The visual of 1 mode tab: the selected mode is filled with the accent.
 fn mode_tab(mode: &str, active: bool, k: &Kit, t: &PocketTokens) -> El {
     el().key(format!("design-sys-mode-{mode}"))
@@ -878,6 +1001,112 @@ mod t139_dump {
             },
         );
         s
+    }
+
+    fn token_runtime(role: &str, count: usize) -> Runtime<DesktopState> {
+        let mut s = seeded();
+        let id = s.app.active_session.unwrap_or(101);
+        s.app.user.role = role.into();
+        s.design.system_selected_mode = Some("dark".into());
+        let sys = s
+            .design
+            .system_by_room
+            .get_mut(&id)
+            .unwrap()
+            .system
+            .as_mut()
+            .unwrap();
+        let color = sys.tokens[0].clone();
+        let scale = sys.tokens[2].clone();
+        sys.tokens.clear();
+        for i in 0..count {
+            for (prefix, sample) in [("color", &color), ("space", &scale)] {
+                let mut tok = sample.clone();
+                tok.name = format!("{prefix}.{i}");
+                sys.tokens.push(tok);
+            }
+        }
+        let mut rt = Runtime::new(
+            s,
+            |s, _| {
+                let id = s.app.active_session.unwrap_or(101);
+                let k = crate::theme_kit::build_kit_cached_for_state(s);
+                let t = k.ext::<crate::theme_kit::PocketTokens>();
+                super::render_system_tab(s, id, s.design.system_by_room.get(&id), &k, &t)
+            },
+            (420.0, 540.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn mounted(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn token_lists_small_keep_all_rows_and_editors() {
+        let rt = token_runtime("owner", 40);
+        for name in ["color.39", "space.39"] {
+            assert!(mounted(&rt, &format!("design-sys-value-dark-{name}")));
+        }
+    }
+
+    #[test]
+    fn token_lists_large_viewer_reaches_unmounted_items_with_end() {
+        let mut rt = token_runtime("viewer", 300);
+        assert!(!mounted(&rt, "design-swatch-color.299"));
+        assert!(!mounted(&rt, "design-scale-space.299"));
+        for (list, target) in [
+            ("Color Swatches", "design-swatch-color.299"),
+            ("Typography & Spacing Scales", "design-scale-space.299"),
+        ] {
+            rt.focus_by_role("list", list);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::End,
+                mods: rune::Mods::NONE,
+            });
+            rt.frame(0.1);
+            assert_eq!(rt.presented_focus_key(), Some(target));
+            assert!(rt.scroll_offset_f64("design-system-scroll").unwrap().1 > 0.0);
+            assert!(!rt.elements().iter().any(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("design-sys-value-"))
+            }));
+        }
+    }
+
+    #[test]
+    fn token_lists_offscreen_editors_keep_focus_and_mode_drafts() {
+        let mut rt = token_runtime("owner", 300);
+        let id = rt.state.app.active_session.unwrap_or(101);
+        for (row, name) in [
+            ("design-swatch-color.299", "color.299"),
+            ("design-scale-space.299", "space.299"),
+        ] {
+            let field = format!("design-sys-value-dark-{name}");
+            assert!(!mounted(&rt, &field));
+            rt.update(|_, tx| tx.scroll_center_in_instant("design-system-scroll", row));
+            rt.frame(0.1);
+            assert!(mounted(&rt, &format!("design-sys-reset-dark-{name}")));
+            rt.click(&field);
+            rt.frame(0.1);
+            rt.update(|_, tx| tx.scroll_to_instant("design-system-scroll", 0.0, 0.0));
+            rt.frame(0.1);
+            assert!(rt.scroll_offset_f64("design-system-scroll").unwrap().1 < 1.0);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text("9".into()),
+                mods: rune::Mods::NONE,
+            });
+            rt.frame(0.1);
+            let draft = rt.state.design_system_draft(id).unwrap();
+            assert!(draft.values[&("dark".into(), name.into())].contains('9'));
+            assert!(!draft.values.contains_key(&("light".into(), name.into())));
+        }
     }
 
     #[test]

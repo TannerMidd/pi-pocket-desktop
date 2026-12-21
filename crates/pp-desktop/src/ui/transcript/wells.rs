@@ -93,11 +93,86 @@ pub(crate) fn render_mono_well(key: String, raw: &str, k: &Kit, t: &PocketTokens
     box_el
 }
 
-pub(crate) fn render_diff_well(key: String, lines: &[String], k: &Kit, t: &PocketTokens) -> El {
-    let total = lines.len();
-    let shown = total.min(MAX_DIFF_LINES);
-    let hidden = total.saturating_sub(shown);
+fn diff_line(line: &str, k: &Kit, t: &PocketTokens) -> El {
+    let (fg, bg) = if line.starts_with("@@") {
+        (t.link, mix(t.well, t.link, 0.09))
+    } else if line.starts_with('+') && !line.starts_with("+++") {
+        (t.ok, t.ok_soft)
+    } else if line.starts_with('-') && !line.starts_with("---") {
+        (t.err, t.err_soft)
+    } else {
+        (t.muted, Color::TRANSPARENT)
+    };
+    col().w_full().px(10.0).py(1.0).fill(bg).child(
+        text(if line.is_empty() { " " } else { line })
+            .font(k.ty.mono)
+            .color(fg)
+            .wrap_anywhere()
+            .selectable(true)
+            .selection_color(k.selection()),
+    )
+}
 
+fn windowed_diff(key: &str, lines: Vec<String>, k: &Kit, t: &PocketTokens) -> El {
+    use crate::app_state::DesktopState;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::rc::Rc;
+
+    let mut revision = DefaultHasher::new();
+    lines.hash(&mut revision);
+    let count = lines.len();
+    let doc: Rc<[String]> = lines.into();
+    let rows = doc.clone();
+    let (kit, tokens) = (k.clone(), *t);
+    let prefix = format!("{key}-l-");
+    col()
+        .key(format!("{key}-lines"))
+        .w_full()
+        .min_w(0.0)
+        .selection_group(true)
+        .growth(rune::GrowthSpec {
+            edge: rune::edge::NO_MASK,
+            ..Default::default()
+        })
+        .virtual_rows(
+            count,
+            k.ty.mono.line_height + 2.0,
+            move |_: &DesktopState, i| format!("{prefix}{i}").into(),
+            move |_: &DesktopState, i| diff_line(&rows[i], &kit, &tokens),
+        )
+        .virtual_overscan(0.75, 0.35)
+        .virtual_row_set_pos(move |i| Some((i + 1, Some(count))))
+        .virtual_document_copy(revision.finish(), move |range| {
+            let (start, end) = (range.start(), range.end());
+            let selected = doc.get(start.row_index()..=end.row_index())?;
+            let mut out = String::new();
+            for (i, line) in selected.iter().enumerate() {
+                if i != 0 {
+                    out.push('\n');
+                }
+                // Empty rows paint a spacer but have no source bytes.
+                if !line.is_empty() {
+                    let from = if i == 0 { start.byte_offset() } else { 0 };
+                    let to = if i + 1 == selected.len() {
+                        end.byte_offset()
+                    } else {
+                        line.len()
+                    };
+                    out.push_str(line.get(from..to)?);
+                }
+            }
+            Some(out)
+        })
+}
+
+pub(crate) fn render_diff_well(
+    key: String,
+    mut lines: Vec<String>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let hidden = lines.len().saturating_sub(MAX_DIFF_LINES);
+    lines.truncate(MAX_DIFF_LINES);
     let mut stack = col()
         .key(key.clone())
         .w_full()
@@ -106,37 +181,16 @@ pub(crate) fn render_diff_well(key: String, lines: &[String], k: &Kit, t: &Pocke
         .radius(t.r_row)
         .fill(t.well)
         .border(1.0, t.hair)
-        .clip_rounded(t.r_row)
-        .selection_group(true);
+        .clip_rounded(t.r_row);
 
-    for (idx, line) in lines.iter().take(shown).enumerate() {
-        let (fg, bg) = if line.starts_with("@@") {
-            (t.link, mix(t.well, t.link, 0.09))
-        } else if line.starts_with('+') && !line.starts_with("+++") {
-            (t.ok, t.ok_soft)
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            (t.err, t.err_soft)
-        } else {
-            (t.muted, Color::TRANSPARENT)
-        };
-
-        let display_line = if line.is_empty() { " " } else { line.as_str() };
-
-        stack = stack.child(
-            col().key(format!("{key}-l-{idx}"))
-                .w_full()
-                .px(10.0)
-                .py(1.0)
-                .fill(bg)
-                .child(
-                    text(display_line)
-                        .font(k.ty.mono)
-                        .color(fg)
-                        .wrap_anywhere()
-                        .selectable(true)
-                        .selection_color(k.selection()),
-                ),
-        );
+    // Keep short patches eager. Long patches share the transcript viewport, not a nested scroll.
+    if lines.len() > 48 {
+        stack = stack.child(windowed_diff(&key, lines, k, t));
+    } else {
+        stack = stack.selection_group(true);
+        for (idx, line) in lines.iter().enumerate() {
+            stack = stack.child(diff_line(line, k, t).key(format!("{key}-l-{idx}")));
+        }
     }
 
     if hidden > 0 {
@@ -156,6 +210,10 @@ pub(crate) fn render_diff_well(key: String, lines: &[String], k: &Kit, t: &Pocke
 
     stack
 }
+
+#[cfg(test)]
+#[path = "virtual_diff_tests.rs"]
+mod virtual_diff_tests;
 
 pub(crate) fn status_pill(
     key: String,

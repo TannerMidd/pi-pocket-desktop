@@ -402,7 +402,7 @@ pub(super) fn try_render_files_body(
         if !diff_lines.is_empty() {
             body = body.child(render_diff_well(
                 format!("{pane_key}-tc-{stable_id}-diff"),
-                &diff_lines,
+                diff_lines,
                 k,
                 t,
             ));
@@ -679,6 +679,47 @@ mod tests {
             .map(|n| format!("pub fn line_{n}() -> usize {{ let v = {n}; v }} // line {n}"))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn virtual_diff_keeps_the_transcript_anchor_and_sticky_bottom() {
+        let rows = (0..170).map(|i| format!("+ line {i}")).collect::<Vec<_>>();
+        let st = room_with_tool(
+            "patch",
+            "edit",
+            json!({"path":"x.rs"}),
+            &format!("@@ -0,0 +1,170 @@\n{}", rows.join("\n")),
+            false,
+            true,
+        );
+        let mut rt = run(st, (1280.0, 800.0));
+        let key = |i| format!("primary-tc-1-0-patch-diff-l-{i}");
+        let y = |rt: &Runtime<DesktopState>, i| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(&key(i)) && !e.exiting)
+                .map(|e| e.rect[1])
+        };
+        assert!(
+            y(&rt, 170).is_some() && y(&rt, 0).is_none(),
+            "start at the end of the transcript"
+        );
+        rt.update(|_, tx| tx.scroll_center_in_instant("primary-scroll", key(80)));
+        advance(&mut rt, 0.1, 4);
+        let before = y(&rt, 80).expect("offscreen diff row reached by key");
+        assert!((0.0..800.0).contains(&before));
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).unwrap();
+            room.live.busy = true;
+            room.live_blocks.push(ClientBlock::Text {
+                text: "new output".into(),
+            });
+        });
+        advance(&mut rt, 0.1, 4);
+        assert!((y(&rt, 80).unwrap() - before).abs() < 1.0);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("primary-scroll"));
+        advance(&mut rt, 0.1, 4);
+        assert!(y(&rt, 170).is_some() && y(&rt, 0).is_none());
     }
 
     #[test]

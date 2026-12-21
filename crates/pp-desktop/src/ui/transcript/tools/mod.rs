@@ -999,7 +999,7 @@ pub(crate) fn render_standalone_tool_result(
             let lines: Vec<String> = diff.lines().map(ToOwned::to_owned).collect();
             inner = inner.child(render_diff_well(
                 format!("{pane_key}-tr-{stable_id}-diff"),
-                &lines,
+                lines,
                 k,
                 t,
             ));
