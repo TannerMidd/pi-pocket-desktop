@@ -438,7 +438,7 @@ pub(super) fn render_file_viewer(
         } else {
             display_img_key
                 .as_ref()
-                .filter(|dk| s.decoded_images.contains_key(*dk))
+                .filter(|dk| s.decoded_images.contains_key(dk))
                 .cloned()
         };
         let decoded = decoded_key.is_some();

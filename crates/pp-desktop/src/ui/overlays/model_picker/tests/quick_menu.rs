@@ -325,7 +325,7 @@ fn large_catalog_compare_windows_groups_and_reveals_the_roving_choice() {
     assert!(find_by_key(&rt, "model-row-catalog-m200").is_some());
     // m300 and m000 start groups. m001 has neither a group heading nor the pin.
     assert_option_position(&rt, "model-row-catalog-m001", 3, 400);
-    rt.update(|s, tx| show_active(s, tx));
+    rt.update(show_active);
     settle(&mut rt, 3.0);
     assert_eq!(rt.presented_focus_key(), Some("model-row-catalog-m200"));
     let mut clock = 4.0;

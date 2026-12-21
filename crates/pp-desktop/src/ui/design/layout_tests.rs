@@ -548,7 +548,6 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                                 "Foreground contrast ratio 2.8:1 is below 4.5:1 on {LONG_TOKEN}"
                             ),
                             fixable: true,
-                            ..Default::default()
                         },
                         DesignCheckFinding {
                             id: Some("tap-2".into()),
