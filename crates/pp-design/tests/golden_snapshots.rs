@@ -16,11 +16,12 @@
 //! - `set_system_reduced_motion(true)`
 //!
 //! Visual regression checking uses a kind-aware, platform-neutral semantic paint digest
-//! ([`hash_scaled_paint`], manifest `schema_version: 3`) that hashes every [`rune::render::Kind`]'s
-//! visible semantics (geometry, colors, borders, radii, edge softness, positive-UV shadow cutouts,
-//! layer cutouts, affine translations, perspective homography coefficients, gradients, opacity,
-//! clips, fades, z-order, and per-kind counts) while intentionally excluding only genuinely
-//! nonvisual rasterizer/atlas/cache metadata (documented per kind on [`hash_instance`]).
+//! ([`hash_scaled_paint`], manifest `schema_version: 4`) that hashes every [`rune::render::Kind`]'s
+//! visible semantics (geometry, colors, borders, radii, edge softness, filtered glyph mask
+//! dimensions `uv.zw`, positive-UV shadow cutouts, layer cutouts, affine translations, perspective
+//! homography coefficients, element-shader `logical_size` and texture crop spans, gradients,
+//! opacity, clips, fades, z-order, and per-kind counts) while intentionally excluding only
+//! genuinely nonvisual rasterizer/atlas/cache metadata (documented per kind on [`hash_instance`]).
 //!
 //! Every scene verifies:
 //! - Zero `a11y_audit()` violations
@@ -52,14 +53,14 @@ use pp_design::typography::{
     DEFAULT_MONO_STACK, DEFAULT_SANS_STACK, MONO_PRIMARY, SANS_PRIMARY, core_font_bytes,
 };
 use rune::render::{
-    BACKDROP_FILTER_PARAM, Instance, Kind, LAYER_DROP_SHADOW_PARAM, LAYER_FADE_STOPS_PARAM,
-    LAYER_MASK_PARAM, LAYER_MOTION_BLUR_PARAM, LAYER_SCROLL_FADE_BLUR_PARAM, LAYER_SHADER_PARAM,
-    pack_u64_f32,
+    BACKDROP_FILTER_PARAM, ElementShaderDraw, ElementShaderTexture, Instance, Kind,
+    LAYER_DROP_SHADOW_PARAM, LAYER_FADE_STOPS_PARAM, LAYER_MASK_PARAM, LAYER_MOTION_BLUR_PARAM,
+    LAYER_SCROLL_FADE_BLUR_PARAM, LAYER_SHADER_PARAM, MAX_SHADER_TEXTURES, pack_u64_f32,
 };
 use rune::text::{FontConfig as RuneFontConfig, TextSystem};
 use rune::{
     Color, Cx, El, Env, Family, FontSmoothing, Key, KeyEvent, Mods, RendererKind, Runtime,
-    ScaledPaint, TextEdit, col, row, text,
+    ScaledPaint, ShaderPending, ShaderSpec, TextEdit, col, row, text,
 };
 use serde::{Deserialize, Serialize};
 
@@ -85,7 +86,7 @@ fn fnv_str(hash: &mut u64, s: &str) {
     }
 }
 
-const MANIFEST_SCHEMA_VERSION: u32 = 3;
+const MANIFEST_SCHEMA_VERSION: u32 = 4;
 
 #[inline]
 fn q_scaled(v: f32, scale: f64) -> i64 {
@@ -184,7 +185,8 @@ fn count_kinds(paint: &ScaledPaint) -> BTreeMap<String, usize> {
 /// Hashes one [`Instance`]'s platform-neutral visible semantics by exhaustive [`Kind`] dispatch,
 /// audited against Rune `24865d7` (`crates/rune-paint/shaders/shader.wgsl`, `clip.wgsl`,
 /// `backdrop_composite.wgsl`, `crates/rune-paint/src/{instance,bounds,homography,effects_pod,
-/// backdrop_math}.rs`, and `crates/rune-cpu-boot/src/{bin,shade}.rs`).
+/// backdrop_math,subtree_capture,shader_spec}.rs`, `crates/rune-render-core/src/element_shader/
+/// abi.rs`, and `crates/rune-cpu-boot/src/{bin,shade,raster/glyph}.rs`).
 ///
 /// Exact nonvisual / unused fields ignored per kind (and why):
 /// - `Kind::Rect`: unused `uv[1..4]` sentinel lanes in slant mode (`uv[2] == 0.0 && uv[3] < 0.0`,
@@ -192,10 +194,12 @@ fn count_kinds(paint: &ScaledPaint) -> BTreeMap<String, usize> {
 /// - `Kind::Shadow`: `border`, `params[0]`, `params[3]`, and `uv` when `uv[2] == 0.0` (never read
 ///   by `shader.wgsl` or `cpu_boot`; `uv[2] < 0.0` band windows and `uv[2] > 0.0` interior
 ///   cutout holes ARE hashed).
-/// - `Kind::Glyph`: `uv` (glyph atlas packing coords / flying mask span), `params[2]` (atlas
-///   overflow page index), `params[3]` (OS coverage gamma exponent), `border` (Windfoil outline
-///   store `[record, hint, radius, coverage]`), and `radii` (atlas LCD flag / outline `[pen, scale,
-///   zoom]`). All are rasterizer/atlas packing metadata that vary across hosts or allocation order.
+/// - `Kind::Glyph`: `uv[0..2]` (glyph atlas packing origin), `uv[3]` when `uv[2] <= 0.0` (unread
+///   outside filtered mode), `params[2]` (atlas overflow page index), `params[3]` (OS coverage
+///   gamma exponent), `border` (Windfoil outline store `[record, hint, radius, coverage]`), and
+///   `radii` (atlas LCD flag / outline `[pen, scale, zoom]`). Filtered glyph/icon mask dimensions
+///   `uv[2..4]` (when `uv[2] > 0.0`, read as `span` in `raster/glyph.rs:120-126` and
+///   `shader.wgsl:751-756`) and the filtered-mode flag ARE hashed.
 /// - `Kind::Inset`: `border`, `params[3]`, `uv[2..4]` (never read by `shader.wgsl` or `cpu_boot`).
 /// - `Kind::Gradient`: none (every field has visible effect, including `params[2]` edge softness).
 /// - `Kind::Segment`: `border`, `params[3]`, `uv` (never read by `shader.wgsl` or `cpu_boot`).
@@ -208,9 +212,10 @@ fn count_kinds(paint: &ScaledPaint) -> BTreeMap<String, usize> {
 ///     (`pack_u64_f32(cache_sig)`) are internal cache-residency keys (`bin.rs:257,276`,
 ///     `scan.rs:469,601`), never rendered as cutout holes.
 ///   - When `params[3] == LAYER_SHADER_PARAM` (`2.0`): `uv` carries `ElementShaderDraw::state_hash`
-///     which includes auxiliary texture atlas `page`/`atlas_uv` (`subtree_capture.rs:131-133`), so
-///     `uv` is skipped on the instance and portable shader state is hashed from
-///     `ScaledPaint::element_shaders` in [`hash_scaled_paint`].
+///     which includes auxiliary texture atlas `page`/`atlas_uv.xy`/`content_tag`
+///     (`subtree_capture.rs:130-139`), so `uv` is skipped on the instance and all portable shader
+///     inputs (including `logical_size` and auxiliary texture crop span `atlas_uv[2..4]`) are
+///     hashed from `ScaledPaint::element_shaders` in [`hash_scaled_paint`].
 ///   - For all non-cache layers (`params[3] != 1.0`), `radii` IS the visible `El::cutout_circle`
 ///     hole (`hole_alpha` in `shader.wgsl:529`, `clip.wgsl:246`, `bin.rs:257`) and IS hashed.
 ///   - Affine (`3.0`) and perspective (`5.0`) layers hash `uv[0..2]` translation (`[tx, ty]` /
@@ -279,10 +284,21 @@ fn hash_instance(h: &mut u64, inst: &Instance) {
             fnv_px4(h, inst.rect); // device-pixel glyph/icon placement & bounds
             fnv_col4(h, inst.fill); // premultiplied glyph color & alpha
             fnv_u64(h, q_param(inst.params[0]) as u64); // rotation angle (`turn`)
+            // Filtered glyph/icon mask span (`crates/rune-cpu-boot/src/raster/glyph.rs:120-126`,
+            // `crates/rune-paint/shaders/shader.wgsl:751-756`): `uv[2] > 0.0` enables bilinear
+            // filtering over mask span `[uv[2], uv[3]]`; `uv[0..2]` is only atlas packing origin.
+            if inst.uv[2] > 0.0 {
+                fnv_u64(h, 1);
+                fnv_u64(h, q_px(inst.uv[2]) as u64); // filtered mask span width (texels)
+                fnv_u64(h, q_px(inst.uv[3]) as u64); // filtered mask span height (texels)
+            } else {
+                fnv_u64(h, 0);
+            }
             fnv_px4(h, inst.clip);
             fnv_fade(h, inst.fade);
-            // Skip `uv` (atlas coords), `params[2]` (atlas page), `params[3]` (OS coverage
-            // gamma exponent), `border` (outline-store metadata), and `radii` (LCD/outline flags).
+            // Skip `uv[0..2]` (atlas packing origin), `uv[3]` when `uv[2] <= 0.0` (unread),
+            // `params[2]` (atlas page), `params[3]` (OS coverage gamma exponent), `border`
+            // (outline-store metadata), and `radii` (LCD/outline flags).
         }
         Some(Kind::Inset) => {
             fnv_u64(h, u64::from(Kind::Inset.as_u8()));
@@ -510,8 +526,11 @@ fn hash_instance(h: &mut u64, inst: &Instance) {
 /// [`ScaledPaint`] stream.
 ///
 /// Hashes canvas size, blend space, global scroll-fade stops, instance count, painter order,
-/// portable `element_shaders` side-table entries (excluding texture atlas page/UV), and each
-/// instance's kind-specific visible semantics while skipping only genuinely nonvisual metadata.
+/// portable `element_shaders` side-table entries (including `logical_size` passed to shaders as
+/// `u_rune.size` in `crates/rune-render-core/src/element_shader/abi.rs:91-94` and auxiliary
+/// texture crop span `atlas_uv[2..4]`, while excluding nonvisual `page`, atlas origin
+/// `atlas_uv[0..2]`, residency `content_tag`, and `state_hash`), and each instance's
+/// kind-specific visible semantics while skipping only genuinely nonvisual metadata.
 fn hash_scaled_paint(paint: &ScaledPaint) -> String {
     let mut h = FNV_OFFSET;
     fnv_u64(&mut h, paint.size.0 as u64);
@@ -523,6 +542,9 @@ fn hash_scaled_paint(paint: &ScaledPaint) -> String {
     for sh in &paint.element_shaders {
         fnv_u64(&mut h, u64::from(sh.layer_instance));
         fnv_u64(&mut h, sh.spec.content_hash());
+        // Logical element size in view points (`u_rune.size` in `element_shader/abi.rs:91-94`).
+        fnv_u64(&mut h, q_param(sh.logical_size[0]) as u64);
+        fnv_u64(&mut h, q_param(sh.logical_size[1]) as u64);
         fnv_px4(&mut h, sh.element_rect);
         fnv_u64(&mut h, q_param(sh.scale) as u64);
         fnv_u64(&mut h, q_param(sh.time) as u64);
@@ -535,13 +557,21 @@ fn hash_scaled_paint(paint: &ScaledPaint) -> String {
         for tex in &sh.textures {
             fnv_u64(&mut h, u64::from(tex.page.is_some()));
             if tex.page.is_some() {
-                // Skip `tex.page` and `tex.atlas_uv` (atlas allocation coords); hash visible placement/content.
+                // Skip `tex.page`, `tex.atlas_uv[0..2]` (atlas allocation origin), and
+                // `tex.content_tag` (process-global `Pixels` id + per-atlas `upload_rev`,
+                // never uploaded to `ShaderTexUniform`); hash all visible shader inputs
+                // including sampled crop/mip texel span `tex.atlas_uv[2..4]`.
+                if tex.atlas_uv[2] > 0.0 && tex.atlas_uv[3] > 0.0 {
+                    fnv_u64(&mut h, 1);
+                    fnv_u64(&mut h, q_px(tex.atlas_uv[2]) as u64);
+                    fnv_u64(&mut h, q_px(tex.atlas_uv[3]) as u64);
+                } else {
+                    fnv_u64(&mut h, 0);
+                }
                 fnv_px4(&mut h, tex.place_rect);
                 fnv_u64(&mut h, q_px(tex.size[0]) as u64);
                 fnv_u64(&mut h, q_px(tex.size[1]) as u64);
                 fnv_u64(&mut h, u64::from(tex.flags));
-                fnv_u64(&mut h, tex.content_tag.0);
-                fnv_u64(&mut h, tex.content_tag.1);
             }
         }
     }
@@ -1787,6 +1817,45 @@ fn synthetic_instance(kind: Kind) -> Instance {
     }
 }
 
+fn attach_synthetic_element_shader(paint: &mut ScaledPaint) -> (usize, usize) {
+    let layer_idx = paint.instances.len();
+    let mut textures = [ElementShaderTexture::default(); MAX_SHADER_TEXTURES];
+    textures[0] = ElementShaderTexture {
+        page: Some(0),
+        atlas_uv: [32.0, 48.0, 64.0, 40.0],
+        place_rect: [4.0, 6.0, 120.0, 60.0],
+        size: [128.0, 80.0],
+        flags: 1,
+        content_tag: (101, 7),
+    };
+    let mut params = [[0.0; 4]; 16];
+    params[0] = [0.25, 0.5, 0.75, 1.0];
+    let draw = ElementShaderDraw::new(
+        layer_idx as u32,
+        ShaderSpec::new("@fragment fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> { return rune_sample(in.uv); }"),
+        [120.0, 60.0],
+        [16.0, 24.0, 240.0, 120.0],
+        2.0,
+        1.25,
+        params,
+        4,
+    )
+    .with_pending(ShaderPending::Unshaded)
+    .with_textures(textures);
+    let mut layer = Instance::begin_layer(
+        [16.0, 24.0, 240.0, 120.0],
+        [0.0, 0.0, 1280.0, 840.0],
+        Default::default(),
+    );
+    layer.params[3] = LAYER_SHADER_PARAM;
+    layer.uv = pack_u64_f32(draw.state_hash);
+    paint.instances.push(layer);
+    paint.instances.push(Instance::end_layer());
+    let shader_idx = paint.element_shaders.len();
+    paint.element_shaders.push(draw);
+    (layer_idx, shader_idx)
+}
+
 #[test]
 fn paint_digest_ignores_nonvisual_rasterizer_and_atlas_metadata() {
     let gallery = capture_raw_paint(
@@ -1823,17 +1892,38 @@ fn paint_digest_ignores_nonvisual_rasterizer_and_atlas_metadata() {
 
     let baseline = hash_scaled_paint(&gallery);
 
-    // 1. Glyph atlas UV packing differences across parallel runs / platforms.
+    // 1. Glyph atlas packing origin (`uv.xy`) differences across parallel runs / platforms,
+    //    preserving visible filtered mask dimensions `uv.zw`.
     let mut uv_mutated = gallery.clone();
     for (i, inst) in uv_mutated.instances.iter_mut().enumerate() {
         if inst.kind() == Some(Kind::Glyph) {
-            inst.uv = [(i * 13 % 1024) as f32, (i * 29 % 1024) as f32, 18.0, 18.0];
+            inst.uv[0] = (i * 13 % 1024) as f32;
+            inst.uv[1] = (i * 29 % 1024) as f32;
         }
     }
     assert_eq!(
         hash_scaled_paint(&uv_mutated),
         baseline,
-        "glyph atlas UV allocation order must not affect paint_hash"
+        "glyph atlas origin uv.xy allocation order must not affect paint_hash"
+    );
+
+    // Also verify filtered glyph (`uv[2] > 0.0`) atlas origin (`uv.xy`) and page (`params[2]`)
+    // invariance while keeping its visible mask dimensions `uv.zw` intact.
+    let mut with_filtered_glyph = gallery.clone();
+    let mut filtered_glyph = synthetic_instance(Kind::Glyph);
+    filtered_glyph.uv = [12.0, 24.0, 18.0, 18.0];
+    filtered_glyph.params = [0.0, Kind::Glyph.as_f32(), 0.0, 1.0];
+    with_filtered_glyph.instances.push(filtered_glyph);
+    let filtered_base = hash_scaled_paint(&with_filtered_glyph);
+    let mut filtered_repacked = with_filtered_glyph.clone();
+    let fg = filtered_repacked.instances.last_mut().unwrap();
+    fg.uv[0] = 512.0; // atlas slot x
+    fg.uv[1] = 768.0; // atlas slot y
+    fg.params[2] = 3.0; // atlas overflow page
+    assert_eq!(
+        hash_scaled_paint(&filtered_repacked),
+        filtered_base,
+        "filtered glyph atlas origin uv.xy and page params[2] must not affect paint_hash"
     );
 
     // 2. Glyph atlas overflow page indices (`params[2]`).
@@ -1889,7 +1979,8 @@ fn paint_digest_ignores_nonvisual_rasterizer_and_atlas_metadata() {
     for (i, inst) in combined.instances.iter_mut().enumerate() {
         match inst.kind() {
             Some(Kind::Glyph) => {
-                inst.uv = [(i * 17 % 2048) as f32, (i * 31 % 2048) as f32, 0.0, 0.0];
+                inst.uv[0] = (i * 17 % 2048) as f32;
+                inst.uv[1] = (i * 31 % 2048) as f32;
                 inst.border = [(i as f32) * 3.0, 1.0, 0.25, 0.0];
                 inst.radii = [1.0, 0.0, 0.0, 0.0];
                 inst.params[2] = 2.0;
@@ -1984,6 +2075,28 @@ fn paint_digest_ignores_nonvisual_rasterizer_and_atlas_metadata() {
         hash_scaled_paint(&shadow_unused),
         shadow_base,
         "unused fields on plain Kind::Shadow must not affect paint_hash"
+    );
+
+    // 9. Element shader nonvisual atlas/residency metadata (`tex.page` index, `tex.atlas_uv.xy`
+    //    origin, `tex.content_tag` process-global pixel id / upload rev, `sh.state_hash`, and
+    //    the `LAYER_SHADER_PARAM` marker's `uv`) must not affect paint_hash.
+    let mut with_shader = gallery.clone();
+    let (sh_layer_idx, sh_idx) = attach_synthetic_element_shader(&mut with_shader);
+    let shader_base = hash_scaled_paint(&with_shader);
+    let mut shader_repacked = with_shader.clone();
+    {
+        let sh = &mut shader_repacked.element_shaders[sh_idx];
+        sh.textures[0].page = Some(4);
+        sh.textures[0].atlas_uv[0] = 640.0;
+        sh.textures[0].atlas_uv[1] = 320.0;
+        sh.textures[0].content_tag = (999_999, 42);
+        sh.state_hash ^= 0xDEAD_BEEF_CAFE_BABE;
+    }
+    shader_repacked.instances[sh_layer_idx].uv = pack_u64_f32(0x1357_9BDF_2468_ACE0);
+    assert_eq!(
+        hash_scaled_paint(&shader_repacked),
+        shader_base,
+        "element shader atlas page, atlas_uv.xy origin, content_tag, and state_hash must not affect paint_hash"
     );
 }
 
@@ -2168,6 +2281,47 @@ fn paint_digest_detects_visible_visual_regressions() {
     assert_mutates("glyph scroll fade word", &|p| {
         p.instances[glyph_idx].fade[0] ^= 1
     });
+    // Filtered glyph mask dimensions `uv.zw` (`crates/rune-cpu-boot/src/raster/glyph.rs:120-126`,
+    // `crates/rune-paint/shaders/shader.wgsl:751-756`): switching between unfiltered and filtered
+    // mode, or mutating mask span width `uv[2]` or height `uv[3]`, must change paint_hash.
+    assert_mutates("glyph filtered mask span enabled uv.zw", &|p| {
+        let g = &mut p.instances[glyph_idx];
+        if g.uv[2] > 0.0 {
+            g.uv[2] += 2.0;
+        } else {
+            g.uv[2] = 18.0;
+            g.uv[3] = 18.0;
+        }
+    });
+    let mut with_filtered_glyph = gallery.clone();
+    let mut filtered_glyph = synthetic_instance(Kind::Glyph);
+    filtered_glyph.params = [0.0, Kind::Glyph.as_f32(), 0.0, 1.0];
+    filtered_glyph.uv = [12.0, 24.0, 18.0, 18.0];
+    with_filtered_glyph.instances.push(filtered_glyph);
+    let fg_idx = with_filtered_glyph.instances.len() - 1;
+    let fg_base = hash_scaled_paint(&with_filtered_glyph);
+    for (label, mutate) in [
+        (
+            "filtered glyph mask span width uv[2]",
+            (|i: &mut Instance| i.uv[2] += 2.0) as fn(&mut Instance),
+        ),
+        (
+            "filtered glyph mask span height uv[3]",
+            (|i: &mut Instance| i.uv[3] += 2.0) as fn(&mut Instance),
+        ),
+        (
+            "filtered glyph mask span disabled uv[2] -> 0.0",
+            (|i: &mut Instance| i.uv[2] = 0.0) as fn(&mut Instance),
+        ),
+    ] {
+        let mut mutated = with_filtered_glyph.clone();
+        mutate(&mut mutated.instances[fg_idx]);
+        assert_ne!(
+            hash_scaled_paint(&mutated),
+            fg_base,
+            "visible mutation `{label}` must change paint_hash"
+        );
+    }
 
     // 4. Kind::Layer (real instance + plain cutout, affine, perspective, fade-stops, mask)
     tested_kinds.insert(Kind::Layer.as_u8());
@@ -2475,6 +2629,102 @@ fn paint_digest_detects_visible_visual_regressions() {
     assert_mutates("canvas size change", &|p| p.size.0 += 1);
     assert_mutates("blend space toggle", &|p| p.srgb_blend = !p.srgb_blend);
     assert_mutates("global fade_stops change", &|p| p.fade_stops[0] += 10.0);
+
+    // Element shader side-table visible inputs (`crates/rune-render-core/src/element_shader/
+    // abi.rs:91-110`): `logical_size` (`u_rune.size`), `element_rect`, `scale`, `time`,
+    // `param_count`, `params`, `pending`, `spec`, and auxiliary texture crop span `atlas_uv.zw`,
+    // `place_rect`, `size`, `flags`, and bound presence.
+    let mut with_shader = gallery.clone();
+    let (_, sh_idx) = attach_synthetic_element_shader(&mut with_shader);
+    let shader_base = hash_scaled_paint(&with_shader);
+    for (label, mutate) in [
+        (
+            "element_shader logical_size width +8pt",
+            (|sh: &mut ElementShaderDraw| sh.logical_size[0] += 8.0) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader logical_size width fractional +0.25pt",
+            (|sh: &mut ElementShaderDraw| sh.logical_size[0] += 0.25) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader logical_size height +4pt",
+            (|sh: &mut ElementShaderDraw| sh.logical_size[1] += 4.0) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader element_rect width +2px",
+            (|sh: &mut ElementShaderDraw| sh.element_rect[2] += 2.0) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader scale change",
+            (|sh: &mut ElementShaderDraw| sh.scale = 1.5) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader time change",
+            (|sh: &mut ElementShaderDraw| sh.time += 0.5) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader param_count change",
+            (|sh: &mut ElementShaderDraw| sh.param_count = 3) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader params value change",
+            (|sh: &mut ElementShaderDraw| sh.params[0][0] = 0.9) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader pending mode change",
+            (|sh: &mut ElementShaderDraw| sh.pending = ShaderPending::Hidden)
+                as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader spec source change",
+            (|sh: &mut ElementShaderDraw| {
+                sh.spec = ShaderSpec::new(
+                    "@fragment fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }",
+                );
+            }) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader texture crop span width atlas_uv[2]",
+            (|sh: &mut ElementShaderDraw| sh.textures[0].atlas_uv[2] += 8.0)
+                as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader texture crop span height atlas_uv[3]",
+            (|sh: &mut ElementShaderDraw| sh.textures[0].atlas_uv[3] += 8.0)
+                as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader texture crop span invalidated atlas_uv[2] -> 0.0",
+            (|sh: &mut ElementShaderDraw| sh.textures[0].atlas_uv[2] = 0.0)
+                as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader texture place_rect x shift",
+            (|sh: &mut ElementShaderDraw| sh.textures[0].place_rect[0] += 2.0)
+                as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader texture source size width",
+            (|sh: &mut ElementShaderDraw| sh.textures[0].size[0] += 16.0)
+                as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader texture flags bitmask",
+            (|sh: &mut ElementShaderDraw| sh.textures[0].flags |= 4) as fn(&mut ElementShaderDraw),
+        ),
+        (
+            "element_shader texture unbound page -> None",
+            (|sh: &mut ElementShaderDraw| sh.textures[0].page = None) as fn(&mut ElementShaderDraw),
+        ),
+    ] {
+        let mut mutated = with_shader.clone();
+        mutate(&mut mutated.element_shaders[sh_idx]);
+        assert_ne!(
+            hash_scaled_paint(&mutated),
+            shader_base,
+            "visible mutation `{label}` must change paint_hash"
+        );
+    }
 }
 
 fn count_notdef_glyphs(

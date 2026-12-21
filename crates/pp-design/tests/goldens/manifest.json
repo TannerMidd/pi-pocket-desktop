@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "entries": {
     "component_gallery/lantern/comfortable/1280x840@1x": {
       "viewport": [
@@ -20,7 +20,7 @@
         "rect": 37
       },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "135c3aae078a6017",
+      "paint_hash": "6de92d5bef581437",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -44,7 +44,7 @@
         "rect": 38
       },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "abd63e854151285b",
+      "paint_hash": "dd1102e94fcce97b",
       "focused_key": "gal-primary",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -69,7 +69,7 @@
         "rect": 37
       },
       "structure_hash": "3c6a28818c2fc4fb",
-      "paint_hash": "037392a37c3652bb",
+      "paint_hash": "ada38ca3e60354db",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -93,7 +93,7 @@
         "rect": 37
       },
       "structure_hash": "d6194024f8369dcf",
-      "paint_hash": "14007dcacc6910c2",
+      "paint_hash": "078c1eb4edba9862",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -117,7 +117,7 @@
         "rect": 36
       },
       "structure_hash": "abf26e1c1d50ceb2",
-      "paint_hash": "3042a4ec93fcb235",
+      "paint_hash": "0a06f3b2054cdaf5",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -142,7 +142,7 @@
         "rect": 37
       },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "5e59e44f2b51c429",
+      "paint_hash": "29ae44445c110e29",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -167,7 +167,7 @@
         "rect": 38
       },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "9170477665709d42",
+      "paint_hash": "628d97c3bdc33302",
       "focused_key": "gal-primary",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -193,7 +193,7 @@
         "rect": 37
       },
       "structure_hash": "3c6a28818c2fc4fb",
-      "paint_hash": "e74f0c5fbd939db7",
+      "paint_hash": "760b62cee0366637",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -218,7 +218,7 @@
         "rect": 37
       },
       "structure_hash": "d6194024f8369dcf",
-      "paint_hash": "8908f5a559c9f734",
+      "paint_hash": "49474647ca43bfb4",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -243,7 +243,7 @@
         "rect": 36
       },
       "structure_hash": "abf26e1c1d50ceb2",
-      "paint_hash": "4f0ec8118e62bf87",
+      "paint_hash": "cf08527f56521a27",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -268,7 +268,7 @@
         "rect": 37
       },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "8803ff17e526d312",
+      "paint_hash": "fcbe9df78bb3ce92",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -293,7 +293,7 @@
         "rect": 38
       },
       "structure_hash": "0a465eb33dc5bafb",
-      "paint_hash": "365bd1038369e894",
+      "paint_hash": "1d2d3e728007f294",
       "focused_key": "gal-primary",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -319,7 +319,7 @@
         "rect": 37
       },
       "structure_hash": "3c6a28818c2fc4fb",
-      "paint_hash": "284b4b0b14b18988",
+      "paint_hash": "ab44493a3a8b2988",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -344,7 +344,7 @@
         "rect": 37
       },
       "structure_hash": "d6194024f8369dcf",
-      "paint_hash": "08dd2dce541008b7",
+      "paint_hash": "62e70211ee944337",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -369,7 +369,7 @@
         "rect": 36
       },
       "structure_hash": "abf26e1c1d50ceb2",
-      "paint_hash": "edd06a512870b864",
+      "paint_hash": "332ccf3dedbdde04",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -393,7 +393,7 @@
         "rect": 24
       },
       "structure_hash": "7dc3b8b55f34d5e8",
-      "paint_hash": "d23ec487db17a9f8",
+      "paint_hash": "8d2b30ad2e6bc118",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -417,7 +417,7 @@
         "rect": 24
       },
       "structure_hash": "4b13d68c9761e8d8",
-      "paint_hash": "e946a7156d980b8c",
+      "paint_hash": "09181d5ff34ad76c",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -441,7 +441,7 @@
         "rect": 24
       },
       "structure_hash": "e5b2e04ee633a64e",
-      "paint_hash": "d1388384ccac6e68",
+      "paint_hash": "f306a0138e9a2f68",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -467,7 +467,7 @@
         "shadow": 4
       },
       "structure_hash": "7dc3b8b55f34d5e8",
-      "paint_hash": "b8b63f5e7ec05fec",
+      "paint_hash": "3b35f7908e8d7f2c",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -493,7 +493,7 @@
         "shadow": 4
       },
       "structure_hash": "4b13d68c9761e8d8",
-      "paint_hash": "7bcdf7b1381cb595",
+      "paint_hash": "98035e4a5ecec875",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -519,7 +519,7 @@
         "shadow": 4
       },
       "structure_hash": "e5b2e04ee633a64e",
-      "paint_hash": "b45a131aa3f37a93",
+      "paint_hash": "87f503421f7d3af3",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -545,7 +545,7 @@
         "shadow": 4
       },
       "structure_hash": "7dc3b8b55f34d5e8",
-      "paint_hash": "c4d5146dcc0e54a4",
+      "paint_hash": "23131f2f15d84c84",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -571,7 +571,7 @@
         "shadow": 4
       },
       "structure_hash": "4b13d68c9761e8d8",
-      "paint_hash": "686096ea35a90031",
+      "paint_hash": "6aa6aa4441134351",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -597,7 +597,7 @@
         "shadow": 4
       },
       "structure_hash": "e5b2e04ee633a64e",
-      "paint_hash": "728b9c548622895f",
+      "paint_hash": "8c195a4e27d29b5f",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -619,7 +619,7 @@
         "rect": 29
       },
       "structure_hash": "bc8cb6a24a921d2b",
-      "paint_hash": "e7b16d001d4c0d37",
+      "paint_hash": "354fb4d6a07d7337",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -641,7 +641,7 @@
         "rect": 26
       },
       "structure_hash": "d83624279eaa7ee7",
-      "paint_hash": "78405c11d52f8568",
+      "paint_hash": "4a90fa5851e8f408",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -663,7 +663,7 @@
         "rect": 29
       },
       "structure_hash": "bc8cb6a24a921d2b",
-      "paint_hash": "ea933c1a5e1dcd49",
+      "paint_hash": "ffd6206dd3f1e669",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -685,7 +685,7 @@
         "rect": 26
       },
       "structure_hash": "d83624279eaa7ee7",
-      "paint_hash": "d6b0050daff58b95",
+      "paint_hash": "f65dcb3707a9b6f5",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -707,7 +707,7 @@
         "rect": 29
       },
       "structure_hash": "bc8cb6a24a921d2b",
-      "paint_hash": "ae6320bc3a800bf3",
+      "paint_hash": "766fa2c9ef76e873",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -729,7 +729,7 @@
         "rect": 26
       },
       "structure_hash": "d83624279eaa7ee7",
-      "paint_hash": "50077112e5c4edb4",
+      "paint_hash": "fc6f28b5b4c30274",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -752,7 +752,7 @@
         "shadow": 5
       },
       "structure_hash": "d3af070faa56944c",
-      "paint_hash": "ecd67b7e6dc60372",
+      "paint_hash": "0a40e91ecefba732",
       "focused_key": "ov-sheet-close",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -776,7 +776,7 @@
         "shadow": 5
       },
       "structure_hash": "5a5bee63a57c6d00",
-      "paint_hash": "4c3b2ca696d78606",
+      "paint_hash": "f760c5a594ebf606",
       "focused_key": "ov-opt-0",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -801,7 +801,7 @@
         "shadow": 6
       },
       "structure_hash": "d3af070faa56944c",
-      "paint_hash": "eaf711fb984adc56",
+      "paint_hash": "8662adb39429ded6",
       "focused_key": "ov-sheet-close",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -826,7 +826,7 @@
         "shadow": 5
       },
       "structure_hash": "5a5bee63a57c6d00",
-      "paint_hash": "4a108f9b59302e7f",
+      "paint_hash": "e410111371850c3f",
       "focused_key": "ov-opt-0",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -851,7 +851,7 @@
         "shadow": 6
       },
       "structure_hash": "d3af070faa56944c",
-      "paint_hash": "6b644875bd9b91ee",
+      "paint_hash": "03b50c289bd3f3ce",
       "focused_key": "ov-sheet-close",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -876,7 +876,7 @@
         "shadow": 5
       },
       "structure_hash": "5a5bee63a57c6d00",
-      "paint_hash": "59077d306ad1265a",
+      "paint_hash": "c31584577a6c1aba",
       "focused_key": "ov-opt-0",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -902,7 +902,7 @@
         "shadow": 5
       },
       "structure_hash": "b6e4e5aedb8ba470",
-      "paint_hash": "49444f9a0a9fdf54",
+      "paint_hash": "cfbafeb5e645cb74",
       "focused_key": "ov-ctx-item-copy",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
@@ -929,7 +929,7 @@
         "shadow": 6
       },
       "structure_hash": "b6e4e5aedb8ba470",
-      "paint_hash": "6f09d0f95e4536fc",
+      "paint_hash": "f45603cd58b3dd7c",
       "focused_key": "ov-ctx-item-copy",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
@@ -956,7 +956,7 @@
         "shadow": 6
       },
       "structure_hash": "b6e4e5aedb8ba470",
-      "paint_hash": "ddf82459ab5cc0ef",
+      "paint_hash": "a19f572bf8f83aaf",
       "focused_key": "ov-ctx-item-copy",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
@@ -979,7 +979,7 @@
         "rect": 4
       },
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "1871832d3af85d8b",
+      "paint_hash": "cc4fc4d806e7256b",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -1001,7 +1001,7 @@
         "rect": 4
       },
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "98eee00295e87930",
+      "paint_hash": "c9c6c5d059714db0",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -1023,7 +1023,7 @@
         "rect": 4
       },
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "e76471d8f5f8f16d",
+      "paint_hash": "72ed2bd50f30236d",
       "surface_pane": "#211e1b",
       "ink_text": "#ebe3d6",
       "accent_fill": "#d0a463"
@@ -1045,7 +1045,7 @@
         "rect": 4
       },
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "0081650d7cae9576",
+      "paint_hash": "fe29e7702fefb516",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -1067,7 +1067,7 @@
         "rect": 4
       },
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "7124986135674861",
+      "paint_hash": "1a3a7cfc80177be1",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -1089,7 +1089,7 @@
         "rect": 4
       },
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "3f336f757cd22d8a",
+      "paint_hash": "bfe5b9518ac84f4a",
       "surface_pane": "#14161b",
       "ink_text": "#f6f8fc",
       "accent_fill": "#ff7455"
@@ -1111,7 +1111,7 @@
         "rect": 4
       },
       "structure_hash": "b3a796eb12e780a9",
-      "paint_hash": "2165b1227360acbd",
+      "paint_hash": "b2d50e8d4229fc1d",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -1133,7 +1133,7 @@
         "rect": 4
       },
       "structure_hash": "9f195a4991704ddd",
-      "paint_hash": "7b907f2ff2033ccf",
+      "paint_hash": "80d646514192c1ef",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
@@ -1155,7 +1155,7 @@
         "rect": 4
       },
       "structure_hash": "2f3508b04d18dc7d",
-      "paint_hash": "89bf8aec343719ad",
+      "paint_hash": "0b021e19d73c518d",
       "surface_pane": "#f5f7fa",
       "ink_text": "#10141c",
       "accent_fill": "#cf3104"
