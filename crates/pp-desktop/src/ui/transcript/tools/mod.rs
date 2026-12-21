@@ -42,6 +42,7 @@ const BODY_ARGS: [&str; 6] = [
 pub(crate) fn friendly_tool_label(name: &str, args: &Value) -> String {
     let lower = name.to_ascii_lowercase();
     match lower.as_str() {
+        "widget" => "Widget".to_string(),
         "artifact" | "artifact_inline" => "Artifact".to_string(),
         "subagent" => args
             .get("name")
@@ -1175,6 +1176,10 @@ pub(crate) fn extract_tool_subject(name: &str, args: &Value) -> String {
         "ask_someone" => get_str("question")
             .or_else(|| get_str("title"))
             .map(|s| s.lines().next().unwrap_or(s).to_string()),
+        "widget" => get_str("name")
+            .or_else(|| get_str("thing"))
+            .or_else(|| get_str("action"))
+            .map(str::to_owned),
         "artifact" | "artifact_inline" => get_str("title")
             .or_else(|| get_str("id"))
             .map(|s| s.lines().next().unwrap_or(s).to_string()),

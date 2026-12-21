@@ -941,6 +941,7 @@ impl DesktopState {
                 let room = self.app.rooms.entry(conv_id).or_default();
                 room.ask_someone_error = Some(error);
             }
+            BackendEvent::Widget { ticket, result } => self.widget_result(ticket, result),
             // ── lane: transcript.live ─────────────────────────────────────────
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──

@@ -37,6 +37,7 @@ pub const MAX_DOWNLOAD_BODY_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
 
 mod sessions;
+pub mod widgets;
 mod conversation;
 mod composer;
 pub use composer::MAX_UPLOAD_ERROR_BODY_BYTES;

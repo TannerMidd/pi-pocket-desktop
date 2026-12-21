@@ -174,6 +174,18 @@ pub struct Attachment {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ClientEntry {
+    WidgetSend {
+        id: u64,
+        thing: String,
+        name: String,
+        version: u64,
+        json: String,
+        by: String,
+        #[serde(rename = "byName")]
+        by_name: String,
+        #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+        at: Option<u64>,
+    },
     User {
         id: u64,
         #[serde(default)]
@@ -313,7 +325,8 @@ pub enum ClientEntry {
 impl ClientEntry {
     pub fn id(&self) -> u64 {
         match self {
-            Self::User { id, .. }
+            Self::WidgetSend { id, .. }
+            | Self::User { id, .. }
             | Self::Assistant { id, .. }
             | Self::ToolResult { id, .. }
             | Self::Compaction { id, .. }

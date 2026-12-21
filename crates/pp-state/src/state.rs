@@ -237,6 +237,7 @@ pub enum ActiveModal {
     Schedules,
     Background,
     Artifacts,
+    Widgets,
     Hooks,
     Notifications,
     Relay,

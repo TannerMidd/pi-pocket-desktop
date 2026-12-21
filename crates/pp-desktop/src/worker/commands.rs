@@ -305,6 +305,10 @@ pub enum BackendCommand {
         version: Option<u32>,
         dest_dir: Option<PathBuf>,
     },
+    Widget {
+        ticket: uuid::Uuid,
+        request: Box<pp_protocol::client::widgets::Request>,
+    },
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.
     // ── end of transcript.live lane header ──
@@ -1143,6 +1147,7 @@ impl BackendCommand {
             | Self::DeleteAskSomeone { .. }
             | Self::MarkAskSomeoneUsed { .. }
             | Self::DownloadArtifact { .. } => false,
+            Self::Widget { request, .. } => request.is_read(),
             // ── lane: transcript.live ─────────────────────────────────────────
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──
@@ -1552,6 +1557,10 @@ pub enum BackendEvent {
     AskSomeoneFailed {
         conv_id: ConversationId,
         error: String,
+    },
+    Widget {
+        ticket: uuid::Uuid,
+        result: Result<Box<pp_protocol::client::widgets::Reply>, String>,
     },
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.

@@ -438,6 +438,15 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             |st: &mut DesktopState| st.run_named_action("artifacts"),
         ))
         .child(render_tool_row(
+            "tool-widgets",
+            &icons::GRID,
+            "All Widgets",
+            "Reusable HTML across sessions",
+            ToolTrailing::None,
+            t,
+            |st: &mut DesktopState| st.run_named_action("widgets"),
+        ))
+        .child(render_tool_row(
             "tool-hooks",
             &icons::WEBHOOK,
             "Hooks & Repo Watches",

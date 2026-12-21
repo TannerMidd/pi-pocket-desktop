@@ -43,6 +43,7 @@ mod slash;
 #[cfg(test)]
 mod tests;
 mod viewer;
+pub(crate) mod widgets;
 
 /// An unsaved shared-notes edit and the notes revision it started from (`web/notes-drafts.js`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +131,9 @@ pub fn palette_to_spec(p: &PaletteDef, look: ThemeLook) -> PocketPaletteSpec {
 /// Extracts the full (untruncated) markdown/text content from a [`ClientEntry`].
 pub fn full_entry_markdown(entry: &ClientEntry) -> String {
     match entry {
+        ClientEntry::WidgetSend { by_name, name, version, json, .. } => {
+            format!("{by_name} · {name} v{version}\n{json}")
+        }
         ClientEntry::User { text, .. } => text.clone(),
         ClientEntry::Assistant { blocks, error, .. } => {
             let parts: Vec<&str> = blocks
@@ -561,6 +565,7 @@ pub struct DesktopState {
 
     // Native Design Studio state (`InspectorTab::Design`)
     pub design: Box<DesignStudioState>,
+    pub(crate) widgets: Box<widgets::WidgetLibrary>,
 
     // Resizable shell panes
     pub sidebar_pane: PaneState,
@@ -1085,6 +1090,7 @@ impl DesktopState {
             surface_text_edits: HashMap::new(),
             surface_confirm: None,
             design: Box::default(),
+            widgets: Box::default(),
             sidebar_pane: PaneState::new(312.0).range(220.0, 480.0),
             inspector_pane: PaneState::new(460.0).range(280.0, 960.0),
             active_resize: None,
@@ -2057,6 +2063,7 @@ impl DesktopState {
         }
         self.stash_kept_scope();
         pp_state::reset_server_scope(&mut self.app);
+        *self.widgets = Default::default();
         self.quiet_expanded = false;
         self.forget_server_notices();
         self.composer_edit.replace_text("");

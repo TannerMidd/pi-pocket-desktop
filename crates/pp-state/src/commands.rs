@@ -662,6 +662,15 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         "",
     );
 
+    push_action(
+        &mut out,
+        "widgets",
+        "All widgets",
+        "across sessions",
+        "library reusable html create share",
+        "",
+    );
+
     if files_available {
         push_action(
             &mut out,

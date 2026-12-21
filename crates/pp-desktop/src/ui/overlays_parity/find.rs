@@ -193,6 +193,7 @@ pub(super) fn entry_searchable_text(entry: &ClientEntry) -> (&'static str, Strin
             };
             ("Pi", body)
         }
+        ClientEntry::WidgetSend { .. } => ("Widget", crate::app_state::full_entry_markdown(entry)),
         ClientEntry::Other { .. } => ("Entry", String::new()),
     }
 }

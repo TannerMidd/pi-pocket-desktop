@@ -13,3 +13,18 @@ POST /api/x/design/c/*/render/sessions/*/commands  n/a: Interactive Design comma
 POST /api/x/design/c/*/render/sessions/*/bridge  n/a: The interactive Design bridge requires the render session routes after 0.36.7.
 DELETE /api/x/design/c/*/render/sessions/*  n/a: Stopping interactive Design sessions requires the render session routes after 0.36.7.
 GET /api/x/subscription-usage/usage  n/a: Owner-only GET usage is registered by the optional pocket-subscription-usage gallery extension, not the pinned server.
+GET /api/things  n/a: Saved widgets require the Things API after 0.36.7.
+POST /api/things  n/a: Saved widgets require the Things API after 0.36.7.
+GET /api/things/*  n/a: Saved widgets require the Things API after 0.36.7.
+PATCH /api/things/*  n/a: Saved widgets require the Things API after 0.36.7.
+DELETE /api/things/*  n/a: Saved widgets require the Things API after 0.36.7.
+GET /api/things/*/versions/*  n/a: Saved widgets require the Things API after 0.36.7.
+POST /api/things/*/versions  n/a: Saved widgets require the Things API after 0.36.7.
+GET /api/things/*/state  n/a: Saved widgets require the Things API after 0.36.7.
+GET /api/things/*/presence  n/a: Saved widgets require the Things API after 0.36.7.
+GET /api/things/*/grants  n/a: Saved widgets require the Things API after 0.36.7.
+PUT /api/things/*/grants/*  n/a: Saved widgets require the Things API after 0.36.7.
+GET /api/things/*/shares  n/a: Saved widgets require the Things API after 0.36.7.
+POST /api/things/*/shares  n/a: Saved widgets require the Things API after 0.36.7.
+DELETE /api/things/*/shares/*  n/a: Saved widgets require the Things API after 0.36.7.
+POST /api/things/*/send  n/a: Saved widgets require the Things API after 0.36.7.

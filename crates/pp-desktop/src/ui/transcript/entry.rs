@@ -1,19 +1,58 @@
-
+use crate::ui::sheets_settings::widgets::sheet_button;
 use pp_protocol::types::ClientEntry;
 use pp_state::RoomState;
-use rune::El;
+use rune::{El, col, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
+use super::TranscriptMetrics;
 use super::assistant::render_assistant_entry;
 use super::dividers::render_divider_card;
 use super::shell::render_shell_or_command_entry;
 use super::tools::{is_clipped_value, render_standalone_tool_result};
 use super::user::render_user_entry;
-use super::TranscriptMetrics;
+
+pub(super) fn widget_button(
+    key: String,
+    id: &str,
+    name: &str,
+    version: Option<u64>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let id = id.to_owned();
+    let suffix = version.map(|v| format!(" · v{v}")).unwrap_or_default();
+    let label = format!("Open widget · {name}{suffix}");
+    sheet_button(
+        row()
+            .key(key)
+            .w_full()
+            .min_h(38.)
+            .items_center()
+            .gap(8.)
+            .px(12.)
+            .radius(t.r_card)
+            .fill(t.card)
+            .border(1., t.hair_strong)
+            .hover_fill(k.c.hover)
+            .child(icons::svg(&icons::GRID, 14., t.brand).a11y_hidden())
+            .child(
+                text(&label)
+                    .font(k.ty.ui_medium)
+                    .color(t.text)
+                    .min_w(0.)
+                    .grow(1.)
+                    .truncate(),
+            ),
+        label,
+        false,
+        k,
+        move |st| st.open_widget(id.clone(), version),
+    )
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_entry(
@@ -29,6 +68,43 @@ pub(super) fn render_entry(
     t: &PocketTokens,
 ) -> Option<El> {
     match entry {
+        ClientEntry::WidgetSend {
+            id,
+            thing,
+            name,
+            version,
+            json,
+            by_name,
+            ..
+        } => {
+            let key = format!("{pane_key}-widget-send-{id}");
+            Some(
+                col()
+                    .key(key.clone())
+                    .w_full()
+                    .gap(6.)
+                    .child(
+                        text(format!("{by_name} sent from {name} · v{version}"))
+                            .font(k.ty.ui_medium)
+                            .color(t.text)
+                            .wrap(),
+                    )
+                    .child(super::wells::render_mono_well(
+                        format!("{key}-json"),
+                        json,
+                        k,
+                        t,
+                    ))
+                    .child(widget_button(
+                        format!("{key}-open"),
+                        thing,
+                        name,
+                        Some(*version),
+                        k,
+                        t,
+                    )),
+            )
+        }
         ClientEntry::User {
             id,
             text: body,
@@ -128,7 +204,11 @@ pub(super) fn render_entry(
             k,
             t,
         )),
-        ClientEntry::Note { id, text: body, name } => {
+        ClientEntry::Note {
+            id,
+            text: body,
+            name,
+        } => {
             let title = if name.trim().is_empty() {
                 "Note".to_string()
             } else {
@@ -202,4 +282,3 @@ pub(super) fn render_entry(
         }
     }
 }
-

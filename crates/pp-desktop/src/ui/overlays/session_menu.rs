@@ -481,6 +481,12 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
         "All artifacts",
         "Browse HTML, Markdown & SVG outputs",
     );
+    push_act(
+        &mut rows,
+        "widgets",
+        "All widgets",
+        "Create and share reusable HTML across sessions",
+    );
     if access.can_steer && access.triggers_available {
         push_act(
             &mut rows,
@@ -587,7 +593,7 @@ impl MenuRowSpec {
                 }
                 "history-search" | "compact" | "compact-custom" | "reset-handoff"
                 | "session-instructions" | "memory" => Section::Context,
-                "filter-tags" | "cleanup" | "pi-sessions" | "artifacts" => Section::Library,
+                "filter-tags" | "cleanup" | "pi-sessions" | "artifacts" | "widgets" => Section::Library,
                 "running-board" | "subagents-board" | "watch-pr" | "background" | "agy-runs"
                 | "schedules" => Section::Activity,
                 "settings" | "connect" | "people-manage" | "usage-spend" | "sandbox" => {
@@ -1677,6 +1683,7 @@ mod b223c_tests {
             "smenu-act-usage-spend",
             "smenu-act-extensions",
             "smenu-act-artifacts",
+            "smenu-act-widgets",
             "smenu-act-people-manage",
             "smenu-act-connect",
         ] {

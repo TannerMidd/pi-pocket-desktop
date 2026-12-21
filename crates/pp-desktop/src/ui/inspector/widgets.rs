@@ -306,6 +306,9 @@ pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
 
 pub(crate) fn entry_excerpt(entry: &ClientEntry) -> String {
     match entry {
+        ClientEntry::WidgetSend { name, json, .. } => {
+            truncate_chars(&format!("{name}: {json}"), 160)
+        }
         ClientEntry::User { text, .. } => truncate_chars(text, 160),
         ClientEntry::Assistant { blocks, .. } => {
             for block in blocks {
