@@ -501,6 +501,34 @@ mod t80_tests {
     }
 
     #[test]
+    fn palette_grid_reloads_server_colors_and_name_without_a_new_id() {
+        let mut rt = Runtime::new(
+            make_state(),
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.25);
+        rt.update(|s, _| {
+            let cat = &mut s.app.server_themes.as_mut().unwrap()[1];
+            cat.colors
+                .as_mut()
+                .unwrap()
+                .insert("background".into(), "#253049".into());
+        });
+        rt.frame(0.25);
+        let cat = |e: &rune::ElementInfo| !e.exiting && e.key.as_deref() == Some("pal-card-cat");
+        assert_eq!(
+            rt.elements().into_iter().find(cat).unwrap().fill,
+            super::color_u32(0x253049)
+        );
+        rt.update(|s, _| s.app.server_themes.as_mut().unwrap()[1].name = "Kitten".into());
+        rt.frame(0.25);
+        let card = rt.elements().into_iter().find(cat).unwrap();
+        assert!(card.help.as_deref().unwrap().contains("Kitten"));
+    }
+
+    #[test]
     fn t80_x180_server_card_hover_previews() {
         let mut rt = Runtime::new(
             make_state(),

@@ -26,6 +26,8 @@ At `0343e84`, all 5 views beat the original baseline and measured below 12 ms p9
 
 At `e6b4977`, a later run measured 13.066 ms p99 in Appearance despite a p95 of 11.219 ms. At `12e6231`, a single flex row now holds the reorder and visibility controls. Only items with notes and palettes with a light badge need a second container for text. This removed another 102 nodes, down to 1,471. All 5 views measured below 12 ms p99.
 
+The first strict gate with the shared sidebar, thumb, destructive actions and pinned lists failed in Appearance at 14.630 ms p99 (12.523 ms p95). The other 4 views and all 4 streams passed. At `e310421`, the Appearance segments and size presets draw their labels on the control itself. The size editor and palette grid reuse their trees until their inputs change. This removed 33 nodes and reduced solver visits from 742 to 711, without unmounting any controls. The same gate passed at 9.324 / 9.873 ms p95 / p99 in Appearance. Elapsed times vary with scheduling; the timing difference is not an estimate of the cost of 33 nodes.
+
 For phase diagnostics, add `--features perf` before `--` in the command above. The optional build prints thread CPU percentiles by Rune phase. Nested phases overlap. Do not add them together or compare that instrumented build directly to the table.
 
 ## Streaming at `c61d3f1`
