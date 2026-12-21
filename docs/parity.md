@@ -7,6 +7,8 @@
 - **P-149:** Assistant now offers **Play reply** when audio output fails. It retries the queued answer, not the acknowledgement. Headless tests cover replay, cancellation, voice availability and keyboard activation. They do not test a physical audio device.
 - **P-166:** Pocket Models now shows Lancet Guard status. Owners can set it up, manage the extension and confirm turning it off. Tests cover permissions, setup states, confirmation and an 800 × 600 layout.
 
+- **PiP:** The floating panel accepts file drops and clipboard files or images. Its feed uses the transcript’s image display, retry and lightbox controls. Model search checks name, ID and provider and puts favorites first. Choosing a model changes PiP only.
+
 The scores and remaining gaps below describe the pinned alpha.9 release, not this branch.
 
 ## By area

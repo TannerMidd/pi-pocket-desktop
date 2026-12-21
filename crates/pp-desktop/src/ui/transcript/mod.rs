@@ -47,6 +47,7 @@ use self::entry::render_entry;
 use self::live::render_live_section;
 pub(crate) use self::tools::{extract_tool_subject, friendly_tool_label};
 use self::user::parse_attached_image_lines;
+pub(super) use self::user::{render_entry_images, split_attachments};
 use self::util::folder_basename;
 
 /// Where a transcript pane's view is: far from its bottom, whether its approvals are in view,

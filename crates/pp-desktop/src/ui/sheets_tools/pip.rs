@@ -1328,6 +1328,15 @@ fn render_pip_panel(
         .width(None)
         .height(40.0)
         .on_edit(|st: &mut DesktopState| &mut st.pip_edit)
+        .on_input_paste(move |st: &mut DesktopState, content, _| {
+            if content.files().is_empty() && content.image().is_none() {
+                return false; // The PiP editor, not the session composer, owns pasted text.
+            }
+            if let Some(id) = pip_id.filter(|id| st.pip_conversation_id() == Some(*id)) {
+                st.handle_composer_paste(id, content);
+            }
+            true
+        })
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
             submit_pip_prompt(st);
         });
@@ -1475,7 +1484,15 @@ fn render_pip_panel(
         );
     }
 
-    root.child(composer)
+    let panel = root.child(composer);
+    let Some(id) = pip_id else { return panel };
+    panel.on_drop_files(move |st: &mut DesktopState, paths, _| {
+        if st.pip_conversation_id() == Some(id) {
+            for path in paths {
+                st.enqueue_attachment_upload(id, path.clone());
+            }
+        }
+    })
 }
 
 fn parse_pip_compact(prompt: &str) -> Option<Option<&str>> {
@@ -1770,25 +1787,40 @@ fn render_pip_entry(
     t: &PocketTokens,
 ) -> Option<El> {
     match entry {
-        ClientEntry::User { id, text: msg, .. } => Some(
-            col()
-                .key(format!("pip-u-{id}"))
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(8.0)
-                .gap(3.0)
-                .radius(t.r_row)
-                .fill(t.card_raised)
-                .border(1.0, t.hair)
-                .child(text("You").font(k.ty.small_medium).color(t.brand))
-                .child(
-                    col()
-                        .w_full()
-                        .min_w(0.0)
-                        .child(text(strip_from_prefix(msg)).font(k.ty.ui).color(t.text).flow()),
-                ),
-        ),
+        ClientEntry::User {
+            id,
+            text: msg,
+            images,
+            ..
+        } => {
+            let body = strip_from_prefix(msg);
+            let attachments = pip_id.and_then(|conv| {
+                crate::ui::transcript::render_entry_images(s, conv, *id, *images, body, "pip", k, t)
+            });
+            let written = if attachments.is_some() {
+                crate::ui::transcript::split_attachments(body).0
+            } else {
+                body
+            };
+            Some(
+                col()
+                    .key(format!("pip-u-{id}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .gap(3.0)
+                    .radius(t.r_row)
+                    .fill(t.card_raised)
+                    .border(1.0, t.hair)
+                    .child(text("You").font(k.ty.small_medium).color(t.brand))
+                    .children(
+                        (!written.is_empty())
+                            .then(|| text(written).font(k.ty.ui).color(t.text).flow()),
+                    )
+                    .children(attachments),
+            )
+        }
         ClientEntry::Assistant {
             id, blocks, error, ..
         } => {
@@ -2992,6 +3024,88 @@ mod tests {
             "T-140: clicking pip-start-btn must dispatch TogglePip(true), got {cmds:?}"
         );
     }
+    #[test]
+    fn floating_pip_drop_paste_and_entry_image_stay_in_pip() {
+        use rune::{ClipboardContent, ClipboardImage};
+        let (mut st, mut rx) = pip_state();
+        st.app.inspector = InspectorTab::None;
+        st.app.pip_mode = pp_state::PipMode::Floating;
+        st.app.pip_room.as_mut().unwrap().entries.insert(
+            1,
+            ClientEntry::User {
+                id: 1,
+                text: "Look at this".into(),
+                images: 1,
+                from: None,
+                files: None,
+                at: None,
+                presentation: None,
+            },
+        );
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+        rt.update(|s, _| s.toggle_pip());
+        settle(&mut rt, 1.0);
+        assert!(has_key(&rt, "pip-eimg-ph-1-0"));
+        assert_eq!(
+            drain(&mut rx)
+                .iter()
+                .filter(|cmd| matches!(
+                    cmd,
+                    BackendCommand::FetchEntryImage {
+                        conv_id: PIP_ID,
+                        entry_id: 1,
+                        index: 0
+                    }
+                ))
+                .count(),
+            1
+        );
+        let image = ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+        let png = image.png().to_vec();
+        let key = format!("entry:{PIP_ID}:1:0");
+        rt.update(|s, _| s.cache_image_bytes(key.clone(), png.clone()));
+        rt.state.decoded_images[&key].wait().unwrap();
+        settle(&mut rt, 1.5);
+        assert!(has_key(&rt, "pip-eimg-1-0"));
+        rt.click("pip-input-slot");
+        rt.paste_content(ClipboardContent::new("PiP draft"));
+        rt.frame(0.25);
+        assert_eq!(rt.state.pip_edit.text, "PiP draft");
+        rt.paste_content(ClipboardContent::new("").with_image(image));
+        rt.paste_content(ClipboardContent::new("").with_files(vec!["/tmp/pip-paste.txt".into()]));
+        settle(&mut rt, 2.0);
+        let [x, y, w, h] = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("pip-composer"))
+            .unwrap()
+            .rect;
+        rt.drop_files(
+            vec!["/tmp/pip-drop.txt".into()],
+            Some((x + w / 2.0, y + h / 2.0)),
+        );
+        settle(&mut rt, 2.5);
+        let paths = drain(&mut rx)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                BackendCommand::UploadAttachment { conv_id, path, .. } => {
+                    assert_eq!(conv_id, PIP_ID);
+                    Some(path)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), png);
+        let _ = std::fs::remove_file(&paths[0]);
+        assert!(paths[1].ends_with("pip-paste.txt") && paths[2].ends_with("pip-drop.txt"));
+        assert!(rt.state.pending_attachments.of(SESSION_ID).is_empty());
+        assert!(rt.state.composer_edit.text.is_empty());
+        assert_eq!(rt.state.pip_edit.text, "PiP draft");
+        assert_no_horizontal_overflow(&rt, "pip-inspector", "floating PiP image and uploads");
+    }
+
     #[test]
     fn p213_pip_attach_chips_send_and_restore_on_failure() {
         use std::path::PathBuf;

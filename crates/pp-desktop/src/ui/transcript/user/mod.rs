@@ -18,8 +18,8 @@ use crate::worker::BackendCommand;
 use super::util::format_clock_hm;
 use super::TranscriptMetrics;
 use super::agent_cards::{parse_agent_cards_authored, render_agent_cards};
-pub(crate) use self::attachments::{parse_attached_image_lines, render_entry_images};
-use self::attachments::{build_attachment_strip, split_attachments};
+pub(crate) use self::attachments::{parse_attached_image_lines, render_entry_images, split_attachments};
+use self::attachments::build_attachment_strip;
 use self::body::render_user_look_body;
 
 // ---------------------------------------------------------------------------
