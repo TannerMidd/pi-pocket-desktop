@@ -27,7 +27,7 @@ use self::search::{filter_entries, render_search_results};
 
 const WORKSPACE_KEY: &str = "settings-workspace";
 pub(super) const SCROLL_KEY: &str = "settings-workspace-scroll";
-const SIDEBAR_TITLE: TextStyle = TextStyle::new(17.0, 620.0).lh(22.0);
+const SIDEBAR_TITLE: TextStyle = pp_design::TypeScale::chrome().title;
 const PANE_TITLE: TextStyle = TextStyle::new(21.0, 650.0).lh(27.0);
 
 pub(crate) fn render_settings_workspace(
@@ -41,13 +41,31 @@ pub(crate) fn render_settings_workspace(
     let query = s.settings_ws.search_query().to_string();
     let searching = !query.is_empty();
 
+    let theme = crate::theme_kit::PocketTheme::from_state(s);
+    let chrome = (s.fixed_chrome_key(&theme), crate::ui::motion::reduced());
+    let summaries = SettingsSection::ALL.map(|section| section_summary(s, section));
+    let session = session_anchor_text(s);
+    // Fixed rail metrics do not depend on the reading density. Include the full
+    // editor state so selection, composition and focus remain live on cache hits.
+    let sidebar = rune::memo(
+        "settings-workspace-sidebar",
+        (
+            chrome,
+            section,
+            &summaries,
+            &session,
+            &s.settings_ws.search_edit,
+            &s.app.server_meta.pocket_version,
+        ),
+        || render_sidebar(s, k, &t, section, &query, &summaries, &session),
+    );
     let card = row()
         .key("settings-workspace-card")
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .child(render_sidebar(s, k, &t, section, &query))
+        .child(sidebar)
         .child(render_main(s, k, &t, section, &query, searching));
     // Staged Escape for the workspace modal layer: inner disclosure, then search, then close.
     // Not attached when another overlay/launcher owns the top layer.
@@ -307,6 +325,8 @@ fn render_sidebar(
     t: &PocketTokens,
     active_section: SettingsSection,
     query: &str,
+    summaries: &[String],
+    session: &(String, String),
 ) -> El {
     let version = s
         .app
@@ -322,7 +342,9 @@ fn render_sidebar(
         .leading_icon(k.glyph.search)
         .width(None)
         .height(36.0)
-        .text_style(TextStyle::new(13.5, 480.0).lh(24.0))
+        .text_style(crate::ui::controls::editor_style(
+            pp_design::TypeScale::chrome().ui,
+        ))
         .on_edit(|st: &mut DesktopState| &mut st.settings_ws.search_edit)
         .on_change(|_: &mut DesktopState, tx: &mut Tx| {
             tx.scroll_to_instant(SCROLL_KEY, 0.0, 0.0);
@@ -366,15 +388,11 @@ fn render_sidebar(
         });
 
     let search_trailing = if query.trim().is_empty() {
-        row()
+        let design = k.ext::<pp_design::DesignTokens>();
+        pp_design::Keycap::new("/")
+            .build(pp_design::Ds::new(k, &design))
             .key("settings-search-hint")
-            .px(5.0)
-            .py(2.0)
-            .radius(t.r_row)
-            .fill(t.well)
-            .border(1.0, t.hair)
             .a11y_hidden()
-            .child(text("/").font(k.ty.small.mono()).color(t.muted))
     } else {
         row()
             .key("settings-search-clear")
@@ -442,7 +460,7 @@ fn render_sidebar(
     let mut tabs: Vec<El> = Vec::with_capacity(SettingsSection::ALL.len());
     for (idx, &section) in SettingsSection::ALL.iter().enumerate() {
         let active = section == active_section;
-        let summary = section_summary(s, section);
+        let summary = &summaries[idx];
         let tab_body = row()
             .key(section.nav_key())
             .w_full()
@@ -505,7 +523,7 @@ fn render_sidebar(
                 tx.scroll_to_instant(SCROLL_KEY, 0.0, 0.0);
             },
         )
-        .description(section_summary(s, section))
+        .description(summary.as_str())
         .role("tab")
         .checked(active)
         .position_in_set(idx + 1, SettingsSection::ALL.len())
@@ -587,7 +605,7 @@ fn render_sidebar(
         .orientation(Orientation::Vertical)
         .child(nav);
 
-    let session_anchor = render_session_anchor(s, k, t);
+    let session_anchor = render_session_anchor(&session.0, &session.1, k, t);
 
     col()
         .key("settings-workspace-sidebar")
@@ -602,7 +620,7 @@ fn render_sidebar(
         .child(session_anchor)
 }
 
-fn render_session_anchor(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+fn session_anchor_text(s: &DesktopState) -> (String, String) {
     let room = s.app.active_room();
     let title = room
         .map(|r| r.header.title.trim().to_string())
@@ -628,6 +646,10 @@ fn render_session_anchor(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         })
         .unwrap_or_else(|| "No model".to_string());
 
+    (title, model_line)
+}
+
+fn render_session_anchor(title: &str, model_line: &str, k: &Kit, t: &PocketTokens) -> El {
     col()
         .key("settings-workspace-session")
         .w_full()

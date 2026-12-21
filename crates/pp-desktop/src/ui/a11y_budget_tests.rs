@@ -461,16 +461,34 @@ fn density_reflow_baseline() {
         );
         let mut view_samples = Vec::new();
         let mut samples = Vec::new();
+        #[cfg(feature = "perf")]
+        let mut phases = Vec::new();
         for i in 0..132 {
             let density = [Density::Comfortable, Density::Compact, Density::Tight][i % 3];
             rt.state.window_ui.builds.view_us.set(0);
+            #[cfg(feature = "perf")]
+            let _ = rune::take_frame_phases();
             let start = Instant::now();
             rt.update(|st, _| st.app.density = density);
             rt.frame(1.0 / 60.0);
             if i >= 12 {
                 samples.push(start.elapsed().as_micros());
                 view_samples.push(rt.state.window_ui.builds.view_us.get());
+                #[cfg(feature = "perf")]
+                phases.push(rune::take_frame_phases());
             }
+        }
+        #[cfg(feature = "perf")]
+        for (i, name) in ["view", "commit", "layout", "text", "paint", "apply"]
+            .iter()
+            .enumerate()
+        {
+            let mut cpu: Vec<_> = phases.iter().map(|frame| frame[rune::PHASES + i]).collect();
+            cpu.sort_unstable_by(f64::total_cmp);
+            eprintln!(
+                "{view:?}: {name} CPU ms: p50={:.3} p95={:.3}",
+                cpu[59], cpu[113]
+            );
         }
         view_samples.sort_unstable();
         eprintln!(
