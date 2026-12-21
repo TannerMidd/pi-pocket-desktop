@@ -170,11 +170,7 @@ impl DesktopState {
             request: DesignRenderRequest {
                 id: Some(art.id.clone()),
                 version: Some(version),
-                viewport: if check {
-                    target.viewport
-                } else {
-                    self.design.effective_viewport_api_str()
-                },
+                viewport: self.design.effective_viewport_api_str(),
                 color_scheme: target.color_scheme,
                 mode: target.mode,
                 tweaks: if check {
@@ -491,6 +487,7 @@ impl DesktopState {
 
 fn matches_snapshot(request: &DesignRenderRequest, snapshot: &DesignSnapshot) -> bool {
     if snapshot.render_key.is_empty()
+        || (request.check && snapshot.check.is_none())
         || snapshot.frame.css_width == 0
         || snapshot.frame.css_height == 0
     {

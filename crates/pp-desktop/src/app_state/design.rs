@@ -1538,7 +1538,6 @@ impl DesktopState {
             return;
         }
         let target = self.design_check_target(cid, id, version);
-        self.design.render.invalidate_check();
         self.design.check_request = self.design.check_request.wrapping_add(1);
         self.design.check = Some(DesignCheck {
             target: target.clone(),

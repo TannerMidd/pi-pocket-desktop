@@ -112,6 +112,49 @@ fn read_only_check_draws_scrolled_finding_bounds_without_write_actions() {
 }
 
 #[test]
+fn check_exact_size_uses_one_report_and_falls_back_when_preview_is_unavailable() {
+    let (mut s, id, mut rx) = connected("owner");
+    s.design.tab = DesignTab::Check;
+    s.design.viewport = DesignViewport::Mobile;
+    s.design.viewport_swapped = true;
+    s.design
+        .system_by_room
+        .insert(id, DesignSystemResponse::default());
+    let mut rt = run_studio_at(s, 420.0, 1600.0);
+    let (serial, spec, _) = request(&mut rx);
+    assert_eq!(spec.viewport, "844x390");
+    assert!(spec.check && rx.try_recv().is_err());
+    let mut shot = snapshot();
+    shot.frame.css_width = 844;
+    shot.frame.css_height = 390;
+    shot.check = Some(
+        serde_json::from_value(json!({
+            "findings":[{"level":"warning", "message":"Spacing", "fixable":true}],
+            "viewport":{"width":844,"height":390}
+        }))
+        .unwrap(),
+    );
+    rt.update(|st, _| provide(st, id, serial, shot));
+    rt.frame(2.0);
+    assert!(rt.presented("design-send-findings-pi").is_some());
+    assert!(rt.presented("design-check-autofix").is_none());
+    rt.click("design-run-check");
+    rt.frame(2.5);
+    let (retry, retry_spec, _) = request(&mut rx);
+    assert_eq!(spec, retry_spec);
+    rt.update(|st, _| st.finish_design_render(id, retry, Err("not supported".into())));
+    rt.frame(3.0);
+    assert!(rt.presented("design-retry-Check").is_some());
+    assert!(rt.presented("design-send-findings-pi").is_none());
+    rt.click("design-run-check");
+    let BackendCommand::RunDesignCheck { target, .. } = rx.try_recv().unwrap() else {
+        panic!("expected preset fallback")
+    };
+    assert_eq!(target.viewport, "tablet");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn compare_uses_distinct_read_only_requests_and_components_have_no_artifact_fields() {
     let (mut s, id, mut rx) = connected("viewer");
     s.open_design_compare(1, 3);

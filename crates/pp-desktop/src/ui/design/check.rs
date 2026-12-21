@@ -68,10 +68,26 @@ pub(super) fn render_check_tab(
         .frame(&spec)
         .and_then(|frame| frame.snapshot.check.as_ref());
     let target = s.design_check_target(conv_id, &art.id, ver);
-    let vp_str = target.viewport.clone();
-    let loading = check.is_some_and(|c| c.result.is_none());
-    let result = check.and_then(|c| c.result.as_ref());
-    let check_resp = result.and_then(|r| r.as_ref().ok());
+    let show_preview = s.design_render_available();
+    let use_preview = show_preview && s.design.render.error(&spec).is_none();
+    let vp_str = if use_preview || read_only {
+        spec.request.viewport.clone()
+    } else {
+        target.viewport.clone()
+    };
+    let result = check
+        .filter(|_| !use_preview && !read_only)
+        .and_then(|c| c.result.as_ref());
+    let loading = if use_preview {
+        snapshot.is_none()
+    } else {
+        check.is_some_and(|c| c.result.is_none())
+    };
+    let report = if use_preview {
+        snapshot
+    } else {
+        result.and_then(|r| r.as_ref().ok()).map(|r| &r.report)
+    };
     let mode = target.mode.as_ref().unwrap_or(&target.color_scheme);
     let mut options = row()
         .w_full()
@@ -132,14 +148,23 @@ pub(super) fn render_check_tab(
             true,
             k,
             t,
-            |st: &mut DesktopState| {
-                st.run_active_design_check();
+            move |st: &mut DesktopState| {
+                if !st.design_system_can_edit() || st.app.active_session != Some(conv_id) || loading
+                {
+                    return;
+                }
+                if use_preview {
+                    st.design.render.invalidate_check();
+                } else {
+                    st.run_active_design_check();
+                }
             },
         ));
 
-    if let Some(resp) = check_resp {
-        let fixable_count = resp.report.findings.iter().filter(|f| f.fixable).count();
-        if fixable_count > 0 {
+    if let Some(rep) = report {
+        let fixable_count = rep.findings.iter().filter(|f| f.fixable).count();
+        // The write route only supports preset viewports and cannot select a slide.
+        if fixable_count > 0 && (!use_preview || (target.viewport == vp_str && !art.is_deck())) {
             let aid_fix = art.id.clone();
             let vp_fix = vp_str.clone();
             let sc_fix = Some(target.color_scheme.clone());
@@ -169,19 +194,15 @@ pub(super) fn render_check_tab(
             ));
         }
 
-        if !resp.report.findings.is_empty() {
-            let findings_cloned = resp.report.findings.clone();
+        if !rep.findings.is_empty() {
+            let findings_cloned = rep.findings.clone();
             let title_owned = if art.title.is_empty() {
                 art.id.clone()
             } else {
                 art.title.clone()
             };
             let aid_send = art.id.clone();
-            let mode_label = resp
-                .report
-                .mode
-                .clone()
-                .unwrap_or_else(|| resp.report.color_scheme.clone());
+            let mode_label = rep.mode.clone().unwrap_or_else(|| rep.color_scheme.clone());
             let vp_send = vp_str.clone();
             actions = actions.child(small_action_btn(
                 "design-send-findings-pi",
@@ -239,13 +260,10 @@ pub(super) fn render_check_tab(
         );
     }
 
-    if read_only || (s.design_render_available() && check_resp.is_some()) {
+    if read_only || show_preview {
         inner = inner.child(super::preview::panel(s, spec, 300.0, k, t));
     }
-    if let Some(rep) = snapshot
-        .filter(|_| read_only || check_resp.is_some())
-        .or_else(|| check_resp.map(|resp| &resp.report))
-    {
+    if let Some(rep) = report {
         // Summary metrics strip
         let mut summary_row = row()
             .key("design-check-summary")
