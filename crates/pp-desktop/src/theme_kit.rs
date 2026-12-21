@@ -1780,22 +1780,29 @@ mod tests {
         for pal in pp_state::PALETTES {
             let card = keyed(&els, &format!("pal-card-{}", pal.id));
             assert_eq!(card.fill, color_u32(pal.bg), "{}: the card is in its own ground", pal.id);
-            let dots = keyed(&els, &format!("pal-dots-{}", pal.id));
-            let fills: Vec<Color> = els
-                .iter()
-                .filter(|e| {
-                    e.path.starts_with(&dots.path)
-                        && e.path != dots.path
-                        && (e.rect[2] - 10.0).abs() < 0.5
-                        && (e.rect[3] - 10.0).abs() < 0.5
-                })
-                .map(|e| e.fill)
-                .collect();
-            let want: Vec<Color> = [pal.red, pal.yellow, pal.green, pal.cyan, pal.blue, pal.magenta]
-                .into_iter()
-                .map(color_u32)
-                .collect();
-            assert_eq!(fills, want, "{}: red to magenta", pal.id);
+            // Inspect the actual CPU paint, including palettes below the scroll viewport.
+            let key = format!("pal-dots-{}", pal.id);
+            let dots = rt.capture_subtree_pixels(&key).unwrap();
+            assert_eq!(dots.size(), (80, 10), "{key}");
+            let rgba = dots.rgba();
+            let colors = [
+                pal.red,
+                pal.yellow,
+                pal.green,
+                pal.cyan,
+                pal.blue,
+                pal.magenta,
+            ];
+            for x in 0..80 {
+                let offset = (5 * 80 + x) * 4;
+                let pixel = &rgba[offset..offset + 4];
+                if x % 14 < 10 {
+                    let [_, r, g, b] = colors[x / 14].to_be_bytes();
+                    assert_eq!(pixel, [r, g, b, 255], "{key}: pixel {x}");
+                } else {
+                    assert_eq!(pixel[3], 0, "{key}: gap at {x}");
+                }
+            }
         }
 
         // Item 4: an Appearance switch that is on is the accent fill with the accent ink knob.

@@ -110,11 +110,11 @@ fn mini_desk(c: CardColors) -> El {
 
 /// `.tc-dots`: 10 pt squares, 3 pt corners, 4 pt apart.
 fn dot_row(dots: [u32; 6]) -> El {
-    let mut r = row().gap(4.0).items_center();
-    for dot in dots {
-        r = r.child(el().size(10.0, 10.0).radius(3.0).fill(color_u32(dot)));
+    let mut strip = rune::Shape::with_capacity(dots.len());
+    for (i, dot) in dots.into_iter().enumerate() {
+        strip = strip.rounded_rect([14.0 * i as f32, 0.0, 10.0, 10.0], 3.0, color_u32(dot));
     }
-    r
+    rune::canvas(strip).size(80.0, 10.0)
 }
 
 /// `.tc-name`, with `<small>light</small>` for a light palette. Wraps instead of truncating so
