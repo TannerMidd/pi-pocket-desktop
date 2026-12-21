@@ -1,3 +1,4 @@
+use pp_design::TypeScale;
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::at_work;
 use pp_state::{
@@ -436,7 +437,7 @@ fn render_session_row(
         if let Some((label, color)) = status_note {
             meta_row = meta_row.child(
                 text(label)
-                    .font(k.text(TextStyle::new(11.5, 540.0).lh(15.0)))
+                    .font(k.text(TypeScale::chrome().status.lh(15.0)))
                     .color(color),
             );
         } else if let Some(short_model) = short_model {
@@ -481,7 +482,7 @@ fn render_session_row(
                     .gap(2.0)
                     .child(
                         text(sess.display_title())
-                            .font(k.text(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08)))
+                            .font(k.text(TypeScale::chrome().section.lh(19.0).tracking(-0.08)))
                             .color(t.text)
                             .w_full()
                             .fluid()
@@ -519,14 +520,14 @@ fn render_session_row(
         .child(
             el().w(96.0).fluid().child(
                 text(folder_name)
-                    .font(k.text(TextStyle::new(12.0, 440.0).mono().lh(16.0)))
+                    .font(k.text(TypeScale::chrome().small.mono()))
                     .color(t.muted)
                     .truncate(),
             ),
         )
         .child(
             text(sess.display_title())
-                .font(k.text(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08)))
+                .font(k.text(TypeScale::chrome().section.lh(19.0).tracking(-0.08)))
                 .color(t.text)
                 .grow(1.0)
                 .fluid()
@@ -536,7 +537,7 @@ fn render_session_row(
     if let Some((label, color)) = status_note {
         row_el = row_el.child(
             text(label)
-                .font(k.text(TextStyle::new(12.0, 540.0).lh(16.0)))
+                .font(k.text(TypeScale::chrome().small_medium))
                 .color(color),
         );
     } else if let Some(short_model) = short_model {
@@ -593,7 +594,7 @@ fn render_meta_kv(
     }
     val_row = val_row.child(
         text(value)
-            .font(k.text(TextStyle::new(12.0, 460.0).lh(17.0)))
+            .font(k.text(TypeScale::chrome().small.lh(17.0)))
             .color(value_color)
             .grow(1.0)
             .fluid()
@@ -610,7 +611,7 @@ fn render_meta_kv(
         .child(
             el().w(k.text_size(62.0)).max_w_frac(0.48).child(
                 text(label)
-                    .font(k.text(TextStyle::new(12.0, 440.0).lh(17.0)))
+                    .font(k.text(TypeScale::chrome().small.lh(17.0)))
                     .color(t.muted)
                     .truncate(),
             ),
@@ -636,7 +637,7 @@ fn render_inline_link(
         .hover_fill(t.card)
         .child(
             text(label)
-                .font(k.text(TextStyle::new(12.0, 500.0).lh(16.0)))
+                .font(k.text(TypeScale::chrome().small_medium))
                 .color(t.muted),
         );
     sheet_button(body, label, false, k, on_click)
@@ -739,7 +740,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .child(icons::svg(&icons::KEY, 15.0, t.brand_fill_ink).a11y_hidden())
             .child(
                 text("Sign in to a provider")
-                    .font(k.text(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08)))
+                    .font(k.text(TypeScale::chrome().section.lh(18.0).tracking(-0.08)))
                     .color(t.brand_fill_ink),
             );
         sheet_button(body, "Sign in to a provider", false, k, |s: &mut DesktopState| {
@@ -780,13 +781,23 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .child(icons::svg(&icons::PLUS, 15.0, detail_ink).a11y_hidden())
             .child(
                 text("New session")
-                    .font(k.text(TextStyle::new(13.5, if is_primary { 620.0 } else { 540.0 }).lh(18.0).tracking(-0.08)))
+                    .font(
+                        k.text(
+                            (if is_primary {
+                                TypeScale::chrome().section
+                            } else {
+                                TypeScale::chrome().ui_medium
+                            })
+                            .lh(18.0)
+                            .tracking(-0.08),
+                        ),
+                    )
                     .color(ink),
             )
             .child(
                 el().max_w(110.0).fluid().child(
                     text(default_folder)
-                        .font(k.text(TextStyle::new(12.0, 480.0).mono().lh(16.0)))
+                        .font(k.text(TypeScale::chrome().small.mono()))
                         .color(detail_ink)
                         .truncate(),
                 ),
@@ -836,7 +847,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .child(icons::svg(&icons::SEARCH, 15.0, t.muted).a11y_hidden())
         .child(
             text(launcher_label)
-                .font(k.text(TextStyle::new(13.5, 460.0).lh(18.0)))
+                .font(k.text(TypeScale::chrome().ui.lh(18.0)))
                 .color(t.body)
                 .grow(1.0)
                 .fluid()
@@ -879,7 +890,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .child(icons::svg(&icons::PALETTE, 15.0, t.brand).a11y_hidden())
             .child(
                 text("Appearance")
-                    .font(k.text(TextStyle::new(13.0, 520.0).lh(18.0)))
+                    .font(k.text(TypeScale::chrome().ui_medium.lh(18.0)))
                     .color(t.text),
             ),
         "Appearance",
@@ -940,12 +951,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.card)
                 .child(
                     text("Needs attention")
-                        .font(k.text(TextStyle::new(12.0, 520.0).lh(16.0)))
+                        .font(k.text(TypeScale::chrome().small_medium))
                         .color(t.warn),
                 )
                 .child(
                     text(needs_attention.to_string())
-                        .font(k.text(TextStyle::new(11.5, 560.0).mono().lh(15.0)))
+                        .font(k.text(METADATA))
                         .color(t.warn),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.warn).a11y_hidden()),
@@ -973,12 +984,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.card)
                 .child(
                     text("Pinned & working")
-                        .font(k.text(TextStyle::new(12.0, 480.0).lh(16.0)))
+                        .font(k.text(TypeScale::chrome().small))
                         .color(t.muted),
                 )
                 .child(
                     text(pinned_or_working.to_string())
-                        .font(k.text(TextStyle::new(11.5, 520.0).mono().lh(15.0)))
+                        .font(k.text(METADATA))
                         .color(t.muted),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
@@ -994,7 +1005,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     } else if total_sessions > 0 && needs_attention == 0 {
         header_right = header_right.child(
             text("Jump back in")
-                .font(k.text(TextStyle::new(12.0, 460.0).lh(16.0)))
+                .font(k.text(TypeScale::chrome().small))
                 .color(t.muted),
         );
     }
@@ -1013,12 +1024,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.card)
                 .child(
                     text("All sessions")
-                        .font(k.text(TextStyle::new(12.0, 480.0).lh(16.0)))
+                        .font(k.text(TypeScale::chrome().small))
                         .color(t.muted),
                 )
                 .child(
                     text(total_sessions.to_string())
-                        .font(k.text(TextStyle::new(11.5, 520.0).mono().lh(15.0)))
+                        .font(k.text(METADATA))
                         .color(t.muted),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
@@ -1066,7 +1077,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .items_center()
             .child(
                 text("No active sessions yet")
-                    .font(k.text(TextStyle::new(14.5, 560.0).lh(20.0)))
+                    .font(k.text(TypeScale::chrome().section))
                     .color(t.text),
             )
             .child(
@@ -1234,18 +1245,18 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .fluid()
                 .child(
                     text(user_handle)
-                        .font(k.text(TextStyle::new(13.5, 640.0).mono().lh(18.0)))
+                        .font(k.text(TypeScale::chrome().section.mono().lh(18.0)))
                         .color(identity_color)
                         .truncate(),
                 )
                 .child(
                     text("@")
-                        .font(k.text(TextStyle::new(13.5, 500.0).mono().lh(18.0)))
+                        .font(k.text(TypeScale::chrome().ui_medium.mono().lh(18.0)))
                         .color(at_color),
                 )
                 .child(
                     text("pi-pocket")
-                        .font(k.text(TextStyle::new(13.5, 640.0).mono().lh(18.0)))
+                        .font(k.text(TypeScale::chrome().section.mono().lh(18.0)))
                         .color(identity_color),
                 ),
         )
@@ -1264,7 +1275,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .child(el().size(6.5, 6.5).radius(t.r_pill).fill(conn_color))
                 .child(
                     text(format!("Pi Pocket {version_str}"))
-                        .font(k.text(TextStyle::new(11.5, 460.0).mono().lh(15.0)))
+                        .font(k.text(METADATA))
                         .color(t.muted),
                 ),
             format!("Pi Pocket {version_str}, configure server connection"),

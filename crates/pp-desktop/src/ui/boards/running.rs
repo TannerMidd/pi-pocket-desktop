@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use pp_design::TypeScale;
 use pp_protocol::types::{ConversationId, RunningBoardTask, SessionListItem};
 use pp_state::AppAction;
 use pp_state::family::{at_work, relative_age};
@@ -676,7 +677,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             el().key("running-board-icon")
                 .size(30.0, 30.0)
                 .center()
-                .radius(8.0)
+                .radius(t.r_card)
                 .fill(t.card)
                 .border(1.0, t.hair)
                 .child(icons::svg(&icons::PULSE, 15.0, t.brand)),
@@ -690,7 +691,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 .child(
                     text("Running Board")
                         .key("running-board-heading")
-                        .font(TextStyle::new(14.5, 640.0).lh(18.0))
+                        .font(TypeScale::chrome().section.lh(18.0))
                         .color(t.text)
                         .truncate()
                         .fluid(),
@@ -1581,7 +1582,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             )
             .child(
                 text(count.to_string())
-                    .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
+                    .font(TypeScale::chrome().badge.mono())
                     .color(if active { t.text } else { t.faint }),
             );
         filter_bar = filter_bar.child(sheet_toggle(
@@ -1749,7 +1750,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 axis = axis.child(
                     el().grow(1.0).min_w(0.0).child(
                         text(*tick_lbl)
-                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.faint)
                             .truncate()
                             .fluid(),
@@ -2027,13 +2028,13 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 .gap(1.0)
                 .child(
                     text(label)
-                        .font(TextStyle::new(10.0, 600.0).mono().lh(12.0))
+                        .font(TypeScale::chrome().badge.mono())
                         .color(t.faint),
                 )
                 .child(
                     text(val)
                         .font(if mono {
-                            TextStyle::new(11.5, 500.0).mono().lh(15.0)
+                            TypeScale::chrome().metadata
                         } else {
                             k.ty.small
                         })
@@ -2249,7 +2250,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     .gap(4.0)
                     .child(
                         text("COMING UP")
-                            .font(TextStyle::new(10.0, 600.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.faint),
                     )
                     .child(up_row),
@@ -2353,7 +2354,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     .items_center()
                     .child(
                         text("SESSION")
-                            .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.faint)
                             .w(210.0)
                             .shrink()
@@ -2361,7 +2362,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     )
                     .child(
                         text("STATUS")
-                            .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.faint)
                             .w(120.0)
                             .shrink()
@@ -2369,7 +2370,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     )
                     .child(
                         text("NOW & SCHEDULE")
-                            .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.faint)
                             .grow(1.0)
                             .fluid(),
@@ -2514,7 +2515,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             if !mr.step.is_empty() {
                 detail_cell = detail_cell.child(
                     text(strip_markdown_preview(&mr.step))
-                        .font(TextStyle::new(11.0, 500.0).mono().lh(14.0))
+                        .font(TypeScale::chrome().keycap)
                         .color(t.faint)
                         .truncate()
                         .fluid(),
@@ -2549,7 +2550,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .hover_fill(t.card_raised)
                         .child(
                             text(&label_line)
-                                .font(TextStyle::new(11.5, 500.0).mono().lh(14.5))
+                                .font(TypeScale::chrome().metadata.lh(14.5))
                                 .color(t.text)
                                 .truncate()
                                 .grow(1.0)
@@ -2782,7 +2783,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         )
                         .child(
                             text(&preview_line)
-                                .font(TextStyle::new(11.5, 500.0).mono().lh(15.0))
+                                .font(TypeScale::chrome().metadata)
                                 .color(t.warn)
                                 .truncate()
                                 .fluid(),
@@ -2919,7 +2920,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             if !step_preview.is_empty() {
                 info_col = info_col.child(
                     text(&step_preview)
-                        .font(TextStyle::new(11.0, 480.0).mono().lh(14.0))
+                        .font(TypeScale::chrome().keycap)
                         .color(t.faint)
                         .truncate()
                         .fluid(),
@@ -3070,7 +3071,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                                 .gap(2.0)
                                 .child(
                                     text(&task_label_preview)
-                                        .font(TextStyle::new(12.0, 520.0).mono().lh(15.0))
+                                        .font(TypeScale::chrome().small_medium.mono().lh(15.0))
                                         .color(t.text)
                                         .truncate()
                                         .fluid(),

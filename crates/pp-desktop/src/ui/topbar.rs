@@ -1,3 +1,4 @@
+use pp_design::TypeScale;
 use pp_protocol::types::ConversationId;
 use pp_state::family::FamilyIndex;
 use pp_state::{InspectorTab, RoomState, SessionMark, folder_color_hex};
@@ -206,7 +207,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                     .a11y_hidden()
                     .child(
                         text(format!("{}", idx + 1))
-                            .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.brand),
                     )
             } else {
@@ -876,7 +877,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             .py(3.5)
             .child(
                 text(title)
-                    .font(TextStyle::new(13.5, 620.0).lh(17.0))
+                    .font(TypeScale::chrome().section.lh(17.0))
                     .color(t.text)
                     .truncate()
                     .shrink()
@@ -894,7 +895,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .help("Session actions, rename & archive")
                 .child(
                     text(title)
-                        .font(TextStyle::new(13.5, 620.0).lh(17.0))
+                        .font(TypeScale::chrome().section.lh(17.0))
                         .color(t.text)
                         .truncate()
                         .shrink()
@@ -1006,7 +1007,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .group_fill(t.card_raised)
                 .child(
                     text(link_text)
-                        .font(TextStyle::new(11.5, 450.0).lh(15.0))
+                        .font(TypeScale::chrome().status.lh(15.0))
                         .color(t.muted)
                         .truncate()
                         .fluid(),
@@ -1033,7 +1034,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             sub_line = sub_line.child(
                 text("subagent of ?")
                     .key(format!("topbar-subagent-parent-unknown-{room_id}"))
-                    .font(TextStyle::new(11.5, 450.0).lh(15.0))
+                    .font(TypeScale::chrome().status.lh(15.0))
                     .color(t.muted)
                     .truncate()
                     .shrink()
@@ -1174,11 +1175,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .fill(t.ok_soft)
                 .border(1.0, t.ok.alpha(0.38))
                 .group_fill(t.ok.alpha(0.22))
-                .child(
-                    text(wt_label)
-                        .font(TextStyle::new(10.0, 560.0).lh(12.0))
-                        .color(t.ok),
-                );
+                .child(text(wt_label).font(TypeScale::chrome().badge).color(t.ok));
             sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 el().key(format!("topbar-worktree-{room_id}"))
                     .min_w(24.0)
@@ -1779,7 +1776,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             .px(8.0)
             .gap(5.0)
             .center()
-            .radius(7.0)
+            .radius(t.r_control)
             .fill(Color::TRANSPARENT)
             .hover_fill(t.card_raised)
             .help("Session & App Menu (Settings, Extensions, Memory, Schedules, Providers)")
@@ -1801,7 +1798,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .key(format!("topbar-pip-close-{room_id}"))
                 .size(28.0, 28.0)
                 .center()
-                .radius(7.0)
+                .radius(t.r_control)
                 .fill(Color::TRANSPARENT)
                 .hover_fill(t.card_raised)
                 .help("Close PiP")
@@ -1855,7 +1852,7 @@ fn render_changes_pill(
         .px(9.0)
         .gap(5.5)
         .items_center()
-        .radius(7.0)
+        .radius(t.r_control)
         .fill(if active { t.brand_soft } else { t.card })
         .border(1.0, if active { t.brand.alpha(0.38) } else { t.hair })
         .hover_fill(if active {
@@ -1879,14 +1876,14 @@ fn render_changes_pill(
             .color(if active { t.brand } else { t.text })
     } else {
         text(count)
-            .font(TextStyle::new(11.0, 560.0).mono().lh(14.0))
+            .font(TypeScale::chrome().keycap)
             .color(if active { t.brand } else { t.text })
     });
 
     if let Some(add) = add {
         pill = pill.child(
             text(add.to_string())
-                .font(TextStyle::new(11.0, 560.0).mono().lh(14.0))
+                .font(TypeScale::chrome().keycap)
                 .color(t.ok)
                 .a11y_hidden(),
         );
@@ -1894,7 +1891,7 @@ fn render_changes_pill(
     if let Some(del) = del {
         pill = pill.child(
             text(del.to_string())
-                .font(TextStyle::new(11.0, 560.0).mono().lh(14.0))
+                .font(TypeScale::chrome().keycap)
                 .color(t.err)
                 .a11y_hidden(),
         );
@@ -1935,7 +1932,7 @@ fn render_subagents_pill(
         .px(8.0)
         .gap(5.0)
         .items_center()
-        .radius(7.0)
+        .radius(t.r_control)
         .fill(if bar_open {
             t.brand_soft
         } else if waiting > 0 {
@@ -1960,7 +1957,7 @@ fn render_subagents_pill(
         .child(icons::svg(&icons::CPU, 14.0, accent).a11y_hidden())
         .child(
             text(active.to_string())
-                .font(TextStyle::new(11.0, 620.0).mono().lh(13.0))
+                .font(TypeScale::chrome().keycap.lh(13.0))
                 .color(t.text),
         );
 
@@ -2124,7 +2121,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
                     .a11y_hidden()
                     .child(
                         text(format!("{} waiting", att.waiting))
-                            .font(TextStyle::new(10.0, 600.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.warn),
                     ),
             );
@@ -2140,7 +2137,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
                     .a11y_hidden()
                     .child(
                         text(format!("{} failed", att.failed))
-                            .font(TextStyle::new(10.0, 600.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.err),
                     ),
             );
@@ -2206,7 +2203,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
                     .a11y_hidden()
                     .child(
                         text(subagent_count.to_string())
-                            .font(TextStyle::new(10.0, 540.0).mono().lh(12.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(t.faint),
                     ),
             );

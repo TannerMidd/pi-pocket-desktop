@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use pp_design::TypeScale;
 use pp_protocol::types::{
     ApprovalRequest, ConversationId, SessionApprovalBrief, SessionListItem,
 };
@@ -1395,7 +1396,7 @@ fn render_team_item_row(
 
     title_click = title_click.child(
         text(&item.name)
-            .font(TextStyle::new(12.5, 600.0).lh(16.0))
+            .font(TypeScale::chrome().small_medium)
             .color(t.text)
             .truncate()
             .fluid(),
@@ -1691,7 +1692,7 @@ fn render_team_item_row(
             )
             .child(
                 text(&step.text)
-                    .font(TextStyle::new(12.5, 420.0).lh(16.0))
+                    .font(TypeScale::chrome().small)
                     .color(t.text)
                     .truncate()
                     .fluid(),
@@ -1707,7 +1708,7 @@ fn render_team_item_row(
                 .unwrap_or(local_now);
             step_row = step_row.child(
                 text(step_eta_label(eta, now_ms))
-                    .font(TextStyle::new(12.0, 420.0).mono().lh(16.0))
+                    .font(TypeScale::chrome().small.mono())
                     .color(t.muted),
             );
         }
@@ -1725,12 +1726,12 @@ fn render_team_item_row(
         };
         let snippet_text = if whole_approval {
             text(&item.snippet)
-                .font(TextStyle::new(12.0, 420.0).mono().lh(16.0))
+                .font(TypeScale::chrome().small.mono())
                 .color(snippet_color)
                 .flow()
         } else {
             text(&item.snippet)
-                .font(TextStyle::new(12.0, 420.0).lh(16.0))
+                .font(TypeScale::chrome().small)
                 .color(snippet_color)
                 .truncate()
                 .fluid()
@@ -1760,7 +1761,7 @@ fn render_team_item_row(
                 .pl(22.0)
                 .child(
                     text(asked)
-                        .font(TextStyle::new(12.0, 420.0).lh(16.0))
+                        .font(TypeScale::chrome().small)
                         .color(t.muted)
                         .truncate()
                         .fluid(),
@@ -1792,7 +1793,7 @@ fn render_team_item_row(
                 .child(icons::svg(&icons::FORK, 10.0, t.muted).a11y_hidden())
                 .child(
                     text(branch)
-                        .font(TextStyle::new(11.0, 420.0).mono().lh(16.0))
+                        .font(TypeScale::chrome().keycap.lh(16.0))
                         .color(t.muted),
                 )
                 .help("Its git worktree");

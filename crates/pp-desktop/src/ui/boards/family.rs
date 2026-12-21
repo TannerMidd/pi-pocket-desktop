@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use pp_design::TypeScale;
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{
     FamilyIndex, IndexFilter, IndexScope, IndexSort, LocalDateBucket, at_work, date_bucket_local,
@@ -412,7 +413,7 @@ pub(super) fn render_family_board(
             )
             .child(
                 text(count.to_string())
-                    .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
+                    .font(TypeScale::chrome().badge.mono())
                     .color(if active { t.text } else { t.faint }),
             );
 
@@ -704,7 +705,7 @@ pub(super) fn render_family_board(
                 page_data.total_pages
             ))
             .key("family-page-label")
-            .font(TextStyle::new(11.0, 540.0).mono().lh(14.0))
+            .font(TypeScale::chrome().keycap)
             .color(t.muted),
         )
         .child(next_btn);
@@ -844,7 +845,7 @@ fn render_filter_select(
                 )
                 .child(
                     text(count.to_string())
-                        .font(TextStyle::new(10.0, 540.0).mono().lh(12.0))
+                        .font(TypeScale::chrome().badge.mono())
                         .color(if is_active { t.brand } else { t.faint }),
                 );
             if is_active {
@@ -1108,7 +1109,7 @@ fn render_index_row(
                 .child(icons::svg(&icons::PIN, 10.0, t.brand).a11y_hidden())
                 .child(
                     text("Pinned")
-                        .font(TextStyle::new(10.0, 560.0).lh(12.0))
+                        .font(TypeScale::chrome().badge)
                         .color(t.brand),
                 ),
         );

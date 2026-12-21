@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use pp_design::TypeScale;
 use pp_protocol::types::{ConversationId, SubagentBoardEntry, SubagentRunsOn};
 use pp_state::family::FamilyIndex;
 use pp_state::AppAction;
@@ -305,7 +306,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
         .child(
             el().size(30.0, 30.0)
                 .center()
-                .radius(8.0)
+                .radius(t.r_card)
                 .fill(t.card)
                 .border(1.0, t.hair)
                 .child(icons::svg(&icons::LAYERS, 15.0, t.brand)),
@@ -317,7 +318,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 .gap(1.0)
                 .child(
                     text("Subagents Board")
-                        .font(TextStyle::new(14.5, 640.0).lh(18.0))
+                        .font(TypeScale::chrome().section.lh(18.0))
                         .color(t.text)
                         .truncate()
                         .fluid(),
@@ -471,7 +472,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
             )
             .child(
                 text(count.to_string())
-                    .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
+                    .font(TypeScale::chrome().badge.mono())
                     .color(if active { t.text } else { t.faint }),
             );
         pills = pills.child(sheet_toggle(
@@ -838,7 +839,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         )
                         .child(
                             text(&ag.name)
-                                .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                                .font(TypeScale::chrome().small_medium)
                                 .color(t.text)
                                 .truncate()
                                 .fluid(),
@@ -1159,7 +1160,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         .child(work_state_icon(ag.state, 13.0, &t))
                         .child(
                             text(&ag.name)
-                                .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                                .font(TypeScale::chrome().small_medium)
                                 .color(t.text)
                                 .truncate()
                                 .grow(1.0)
@@ -1240,7 +1241,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                     .child(work_state_icon(ag.state, 14.0, &t))
                     .child(
                         text(&ag.name)
-                            .font(TextStyle::new(13.0, 620.0).lh(17.0))
+                            .font(TypeScale::chrome().section.lh(17.0))
                             .color(t.text)
                             .truncate()
                             .grow(1.0)
