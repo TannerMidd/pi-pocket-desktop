@@ -171,7 +171,7 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
     let chrome = s.fixed_chrome_key(&resolved_theme);
     let palette_grid = render_palette_grid(s, is_desktop_theme, chrome, k, t);
     let inventory = |section| layout_items::render(section, s, k, t, chrome);
-    let mut layout_controls = render_layout_controls(s, k, t);
+    let mut layout_controls = render_layout_controls(s, k, t, chrome);
     let more_layout_controls = layout_controls.split_off(4);
     let mut conversation_controls = render_conversation_controls(s, k, t);
     let conversation_extras = conversation_controls.split_off(3);

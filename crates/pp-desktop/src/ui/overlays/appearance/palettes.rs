@@ -14,7 +14,7 @@ use crate::worker::BackendCommand;
 const CARD_MIN_W: f32 = 152.0;
 
 /// The palette tokens a card paints with (`themeVars`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 struct CardColors {
     bg: u32,
     bg_darker: u32,
@@ -266,11 +266,6 @@ pub(super) fn render_palette_grid(
         }
     });
 
-    let mut cards = el()
-        .key("pal-grid")
-        .w_full()
-        .auto_fill_columns(CARD_MIN_W)
-        .gap(12.0);
     let is_server_theme = !is_desktop_theme
         && palette_by_id(&s.theme_id).is_none()
         && s.app
@@ -280,29 +275,62 @@ pub(super) fn render_palette_grid(
                 server_palette(themes, &s.theme_id, crate::theme_kit::system_light(s))
             })
             .is_some();
-    for (idx, pal) in PALETTES.iter().enumerate() {
-        let selected = !is_desktop_theme && !is_server_theme && s.app.palette_index == idx;
-        let previewed = s.app.preview_palette_id.as_deref() == Some(pal.id);
-        cards = cards.child(rune::memo(
-            format!("pal-card-{}", pal.id),
-            (chrome, selected, previewed),
-            || render_palette_card(pal, selected, previewed, k, t),
-        ));
-    }
-    // The server's theme folders add their palettes after the app's own (web `folderPaletteIds`,
-    // P-051). One the app has built in (Lantern) shows once.
+    // Include every displayed server color and title: a folder can change without a new id.
+    let mut folders = Vec::new();
     if let Some(themes) = s.app.server_themes.as_deref() {
         for id in server_palette_ids(themes) {
-            if palette_by_id(&id).is_some() {
-                continue;
-            }
-            if let Some(pal) = server_palette(themes, &id, crate::theme_kit::system_light(s)) {
-                let selected = s.theme_id == id;
-                let previewed = s.app.preview_palette_id.as_deref() == Some(id.as_str());
-                cards = cards.child(render_server_palette_card(id, &pal, selected, previewed, k, t));
+            if palette_by_id(&id).is_none()
+                && let Some(pal) = server_palette(themes, &id, crate::theme_kit::system_light(s))
+            {
+                folders.push((id, pal));
             }
         }
     }
+    let folder_key: Vec<_> = folders
+        .iter()
+        .map(|(id, p)| (id, &p.name, p.is_light, CardColors::from(p)))
+        .collect();
+    let cards = rune::memo(
+        "pal-grid",
+        (
+            chrome,
+            is_desktop_theme,
+            is_server_theme,
+            &s.theme_id,
+            s.app.palette_index,
+            &s.app.preview_palette_id,
+            folder_key,
+        ),
+        || {
+            let mut cards = el()
+                .key("pal-grid")
+                .w_full()
+                .auto_fill_columns(CARD_MIN_W)
+                .gap(12.0);
+            for (idx, pal) in PALETTES.iter().enumerate() {
+                let selected = !is_desktop_theme && !is_server_theme && s.app.palette_index == idx;
+                let previewed = s.app.preview_palette_id.as_deref() == Some(pal.id);
+                cards = cards.child(rune::memo(
+                    format!("pal-card-{}", pal.id),
+                    (chrome, selected, previewed),
+                    || render_palette_card(pal, selected, previewed, k, t),
+                ));
+            }
+            for (id, pal) in &folders {
+                let selected = &s.theme_id == id;
+                let previewed = s.app.preview_palette_id.as_deref() == Some(id.as_str());
+                cards = cards.child(render_server_palette_card(
+                    id.clone(),
+                    pal,
+                    selected,
+                    previewed,
+                    k,
+                    t,
+                ));
+            }
+            cards
+        },
+    );
 
     col().w_full().gap(12.0).child(desktop_card).child(cards)
 }

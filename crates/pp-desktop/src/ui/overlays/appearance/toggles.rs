@@ -2,7 +2,7 @@ use pp_state::{
     CodeLigaturesPref, ColumnWidth, Density, FoldedLessons, MotionPref, PipMode, QuoteStyle,
     ThinkingMode, ToolCallsPref,
 };
-use rune::{Color, Cursor, El, col, row, text};
+use rune::{Align, Color, Cursor, El, col, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -11,10 +11,23 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{kit_focus_ring_inset, sheet_toggle};
 
-pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
+pub(super) fn render_layout_controls(
+    s: &DesktopState,
+    k: &Kit,
+    t: &PocketTokens,
+    chrome: u64,
+) -> Vec<El> {
     let mut rows = Vec::new();
 
-    rows.push(text_size_row(s, k, t));
+    rows.push(rune::memo(
+        "appearance-font-size-row",
+        (
+            chrome,
+            s.app.font_size.to_bits(),
+            &s.theme_ui.text_size_edit,
+        ),
+        || text_size_row(s, k, t),
+    ));
 
     rows.push(keyed_segmented_setting_row(
         "appearance-column-width",
@@ -407,34 +420,8 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
 
         for &style in QuoteStyle::ALL {
             let active = s.app.quote_style == style;
-            let pill = row()
-                .key(format!("appearance-quote-style-{}", style.id()))
-                .min_w(24.0)
-                .min_h(36.0)
-                .px(10.0)
-                .py(4.0)
-                .items_center()
-                .justify_center()
-                .radius(t.r_row)
-                .fill(if active {
-                    t.card_raised
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if active {
-                        t.hair_strong
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .hover_fill(if active { t.card_raised } else { k.c.hover })
-                .child(text(style.label()).font(k.ty.ui_medium).color(if active {
-                    t.text
-                } else {
-                    t.muted
-                }));
+            let pill = segment(style.label(), active, k, t)
+                .key(format!("appearance-quote-style-{}", style.id()));
             group = group.child(sheet_toggle(
                 pill,
                 style.label(),
@@ -546,6 +533,33 @@ fn keyed_toggle_setting_row(
         .build()
 }
 
+fn segment(label: &str, active: bool, k: &Kit, t: &PocketTokens) -> El {
+    text(label)
+        .font(k.ty.ui_medium)
+        .color(if active { t.text } else { t.muted })
+        .min_w(24.0)
+        .min_h(36.0)
+        .px(10.0)
+        .py(4.0)
+        .align(Align::Center)
+        .align_y(Align::Center)
+        .radius(t.r_row)
+        .fill(if active {
+            t.card_raised
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if active {
+                t.hair_strong
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover_fill(if active { t.card_raised } else { k.c.hover })
+}
+
 fn keyed_segmented_setting_row<'a>(
     row_key: &'static str,
     title: &'static str,
@@ -562,34 +576,7 @@ fn keyed_segmented_setting_row<'a>(
         .border(1.0, t.hair);
 
     for (opt_key, opt_label, active, on_press) in options {
-        let pill = row()
-            .key(opt_key)
-            .min_w(24.0)
-            .min_h(36.0)
-            .px(10.0)
-            .py(4.0)
-            .items_center()
-            .justify_center()
-            .radius(t.r_row)
-            .fill(if active {
-                t.card_raised
-            } else {
-                Color::TRANSPARENT
-            })
-            .border(
-                1.0,
-                if active {
-                    t.hair_strong
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .hover_fill(if active { t.card_raised } else { k.c.hover })
-            .child(text(opt_label).font(k.ty.ui_medium).color(if active {
-                t.text
-            } else {
-                t.muted
-            }));
+        let pill = segment(opt_label, active, k, t).key(opt_key);
         group = group.child(sheet_toggle(
             pill,
             opt_label,
@@ -676,19 +663,17 @@ fn text_size_row(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         ("appearance-font-20", "20", 20.0),
     ] {
         let active = px == size;
-        let button = row()
+        let button = text(label)
             .key(key)
             .size(36.0, 36.0)
-            .center()
+            .align(Align::Center)
+            .align_y(Align::Center)
+            .font(k.ty.ui_medium)
+            .color(if active { t.brand_fill_ink } else { t.text })
             .radius(t.r_control)
             .fill(if active { t.brand_fill } else { t.card })
             .border(1.0, if active { t.brand_fill } else { t.hair_strong })
-            .hover_fill(if active { t.brand_fill } else { k.c.hover })
-            .child(text(label).font(k.ty.ui_medium).color(if active {
-                t.brand_fill_ink
-            } else {
-                t.text
-            }));
+            .hover_fill(if active { t.brand_fill } else { k.c.hover });
         presets = presets.child(sheet_toggle(
             button,
             format!("{label} pixels"),
