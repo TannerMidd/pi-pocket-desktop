@@ -1,5 +1,5 @@
-//! Typography scale, bundled font contracts (Geist, JetBrains Mono, NerdFontsSymbolsMono,
-//! plus optional theme families), and pure ligature / family-stack resolution.
+//! Typography scale, bundled OFL-1.1 font contracts (Geist, JetBrains Mono, plus optional
+//! Fira Code and Iosevka theme families), and pure ligature / family-stack resolution.
 
 use rune::TextStyle;
 use serde::{Deserialize, Serialize};
@@ -23,14 +23,12 @@ pub const POCKET_CODE_SCALE: f32 = 0.87;
 pub const SANS_PRIMARY: &str = "Geist";
 /// Primary monospace family name (`Pocket Mono` in `web/style.css:48`).
 pub const MONO_PRIMARY: &str = "JetBrains Mono";
-/// Monospace Nerd Font symbol fallback family (`Pocket Nerd Symbols` in `web/style.css:76`).
-pub const NERD_SYMBOLS_FAMILY: &str = "Symbols Nerd Font Mono";
 
 /// Canonical default Rune sans family fallback stack matching `web/style.css:334`.
 pub const DEFAULT_SANS_STACK: &str = "Geist, Inter, ui-sans-serif, system-ui, sans-serif";
-/// Canonical default Rune mono family fallback stack matching `web/style.css:331-333`.
-pub const DEFAULT_MONO_STACK: &str =
-    "JetBrains Mono, Symbols Nerd Font Mono, IBM Plex Mono, ui-monospace, monospace";
+/// Canonical default Rune mono family fallback stack (clearly licensed OFL-1.1 bundled fonts;
+/// `NerdFontsSymbolsMono` is intentionally excluded due to upstream unlicensed Font Logos icons).
+pub const DEFAULT_MONO_STACK: &str = "JetBrains Mono, IBM Plex Mono, ui-monospace, monospace";
 
 /// Default `(sans, mono)` tuple suitable for `rune::AppSpec::families`.
 pub const DEFAULT_FAMILIES: (&str, &str) = (DEFAULT_SANS_STACK, DEFAULT_MONO_STACK);
@@ -60,7 +58,7 @@ pub struct FontAsset {
     pub bytes: &'static [u8],
 }
 
-/// Core Pi Pocket font assets (Geist, JetBrains Mono upright & italic, NerdFontsSymbolsMono).
+/// Core Pi Pocket font assets (Geist, JetBrains Mono upright & italic — all SIL OFL 1.1).
 pub const CORE_FONT_ASSETS: &[FontAsset] = &[
     FontAsset {
         id: "geist-variable",
@@ -97,18 +95,6 @@ pub const CORE_FONT_ASSETS: &[FontAsset] = &[
         license: "SIL Open Font License 1.1",
         license_file: "assets/fonts/JetBrainsMono-OFL.txt",
         bytes: include_bytes!("../../../assets/fonts/JetBrainsMono-Italic.woff2"),
-    },
-    FontAsset {
-        id: "nerd-fonts-symbols-mono",
-        web_alias: "Pocket Nerd Symbols",
-        family: NERD_SYMBOLS_FAMILY,
-        weight_min: 400,
-        weight_max: 400,
-        italic: false,
-        unicode_range: Some("U+E000-F8FF, U+F0000-F1AF0"),
-        license: "MIT + upstream icon-set licenses (see NerdFonts-README.txt)",
-        license_file: "assets/fonts/NerdFonts-LICENSE.txt",
-        bytes: include_bytes!("../../../assets/fonts/NerdFontsSymbolsMono.woff2"),
     },
 ];
 
@@ -200,7 +186,7 @@ pub const OPTIONAL_FONT_ASSETS: &[FontAsset] = &[
     },
 ];
 
-/// Returns raw WOFF2 slices for the core font stack (`Geist`, `JetBrains Mono`, `NerdFontsSymbolsMono`).
+/// Returns raw WOFF2 slices for the core OFL-1.1 font stack (`Geist`, `JetBrains Mono` upright & italic).
 pub fn core_font_bytes() -> Vec<&'static [u8]> {
     CORE_FONT_ASSETS.iter().map(|a| a.bytes).collect()
 }
@@ -282,14 +268,16 @@ impl FontConfig {
     }
 }
 
-/// Maps a Pi Pocket web `@font-face` alias (e.g. `"Pocket Sans"`, `"Pocket Mono"`,
-/// `"Pocket Nerd Symbols"`) to its bundled native family name.
+/// Maps a bundled Pi Pocket web `@font-face` alias (e.g. `"Pocket Sans"`, `"Pocket Mono"`,
+/// `"Pocket Fira Code"`) to its bundled native family name.
+///
+/// `"Pocket Nerd Symbols"` intentionally returns `None` because `NerdFontsSymbolsMono.woff2` is
+/// not bundled (its upstream Font Logos icon set is unlicensed).
 pub fn map_web_font_alias(family: &str) -> Option<&'static str> {
     match family.trim().trim_matches('"') {
         "Pocket Sans" => Some(SANS_PRIMARY),
         "Pocket Inter" => Some("Inter"),
         "Pocket Mono" => Some(MONO_PRIMARY),
-        "Pocket Nerd Symbols" => Some(NERD_SYMBOLS_FAMILY),
         "Pocket Fira Code" => Some("Fira Code"),
         "Pocket IBM Plex Mono" => Some("IBM Plex Mono"),
         "Pocket Iosevka" => Some("Iosevka"),

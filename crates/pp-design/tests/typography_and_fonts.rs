@@ -6,8 +6,8 @@ use pp_design::tokens::{Density, SpacingScale, ThemeLook};
 use pp_design::typography::{
     CODE_SCALE, CORE_FONT_ASSETS, CodeLigaturesPref, DEFAULT_FAMILIES, DEFAULT_MONO_STACK,
     DEFAULT_SANS_STACK, DEFAULT_TEXT_SIZE, FontConfig, MAX_TEXT_SIZE, MIN_TEXT_SIZE, MONO_PRIMARY,
-    NERD_SYMBOLS_FAMILY, OPTIONAL_FONT_ASSETS, POCKET_CODE_SCALE, SANS_PRIMARY, TEXT_SIZE_STEP,
-    TypeScale, all_font_bytes, build_family_stack, conversation_text_size, core_font_bytes,
+    OPTIONAL_FONT_ASSETS, POCKET_CODE_SCALE, SANS_PRIMARY, TEXT_SIZE_STEP, TypeScale,
+    all_font_bytes, build_family_stack, conversation_text_size, core_font_bytes,
     map_web_font_alias,
 };
 
@@ -18,10 +18,10 @@ fn bundled_fonts_have_valid_woff2_headers_and_license_files() {
         .and_then(Path::parent)
         .expect("workspace root");
 
-    assert_eq!(CORE_FONT_ASSETS.len(), 4);
+    assert_eq!(CORE_FONT_ASSETS.len(), 3);
     assert_eq!(OPTIONAL_FONT_ASSETS.len(), 7);
-    assert_eq!(core_font_bytes().len(), 4);
-    assert_eq!(all_font_bytes().len(), 11);
+    assert_eq!(core_font_bytes().len(), 3);
+    assert_eq!(all_font_bytes().len(), 10);
 
     for asset in CORE_FONT_ASSETS.iter().chain(OPTIONAL_FONT_ASSETS.iter()) {
         assert!(
@@ -37,6 +37,18 @@ fn bundled_fonts_have_valid_woff2_headers_and_license_files() {
         );
         assert!(asset.weight_min >= 100 && asset.weight_min <= asset.weight_max);
         assert!(asset.weight_max <= 900);
+        // Every shipped font must carry SIL OFL 1.1 with an `*-OFL.txt` notice file collected by `scripts/notices.sh`.
+        assert_eq!(
+            asset.license, "SIL Open Font License 1.1",
+            "font asset {} must have resolved SIL OFL 1.1 license",
+            asset.id
+        );
+        assert!(
+            asset.license_file.ends_with("-OFL.txt"),
+            "license file {} for {} must match scripts/notices.sh *-OFL.txt convention",
+            asset.license_file,
+            asset.id
+        );
         let lic = repo_root.join(asset.license_file);
         assert!(
             lic.is_file(),
@@ -46,13 +58,18 @@ fn bundled_fonts_have_valid_woff2_headers_and_license_files() {
         );
     }
 
-    // Verify NerdFontsSymbolsMono carries PUA unicode range metadata.
-    let nerd = CORE_FONT_ASSETS
-        .iter()
-        .find(|a| a.family == NERD_SYMBOLS_FAMILY)
-        .expect("NerdFontsSymbolsMono asset");
-    assert_eq!(nerd.web_alias, "Pocket Nerd Symbols");
-    assert_eq!(nerd.unicode_range, Some("U+E000-F8FF, U+F0000-F1AF0"));
+    // Ensure unresolved NerdFontsSymbolsMono binary and notices are not present in assets/fonts.
+    assert!(
+        !repo_root
+            .join("assets/fonts/NerdFontsSymbolsMono.woff2")
+            .exists()
+    );
+    assert!(
+        !repo_root
+            .join("assets/fonts/NerdFonts-LICENSE.txt")
+            .exists()
+    );
+    assert!(!repo_root.join("assets/fonts/NerdFonts-README.txt").exists());
 }
 
 #[test]
@@ -60,14 +77,11 @@ fn default_family_stacks_and_web_aliases_match_web_style_css() {
     assert_eq!(DEFAULT_FAMILIES, (DEFAULT_SANS_STACK, DEFAULT_MONO_STACK));
     assert!(DEFAULT_SANS_STACK.starts_with(SANS_PRIMARY));
     assert!(DEFAULT_MONO_STACK.starts_with(MONO_PRIMARY));
-    assert!(DEFAULT_MONO_STACK.contains(NERD_SYMBOLS_FAMILY));
+    assert!(!DEFAULT_MONO_STACK.contains("Nerd"));
 
     assert_eq!(map_web_font_alias("Pocket Sans"), Some("Geist"));
     assert_eq!(map_web_font_alias("Pocket Mono"), Some("JetBrains Mono"));
-    assert_eq!(
-        map_web_font_alias("Pocket Nerd Symbols"),
-        Some("Symbols Nerd Font Mono")
-    );
+    assert_eq!(map_web_font_alias("Pocket Nerd Symbols"), None);
     assert_eq!(map_web_font_alias("Pocket Fira Code"), Some("Fira Code"));
     assert_eq!(map_web_font_alias("Pocket Iosevka"), Some("Iosevka"));
     assert_eq!(map_web_font_alias("Pocket Inter"), Some("Inter"));
@@ -92,7 +106,7 @@ fn default_family_stacks_and_web_aliases_match_web_style_css() {
     );
     assert_eq!(
         build_family_stack(
-            Some("\"Pocket Fira Code\", \"Pocket Nerd Symbols\", monospace"),
+            Some("\"Pocket Fira Code\", \"Pocket IBM Plex Mono\", monospace"),
             DEFAULT_MONO_STACK
         ),
         format!("Fira Code, {DEFAULT_MONO_STACK}")
@@ -121,7 +135,8 @@ fn font_config_resolves_ligatures_and_named_families() {
     assert!(named.contains(&"Geist"));
     assert!(named.contains(&"Fira Code"));
     assert!(named.contains(&"JetBrains Mono"));
-    assert!(named.contains(&"Symbols Nerd Font Mono"));
+    assert!(named.contains(&"IBM Plex Mono"));
+    assert!(!named.iter().any(|f| f.contains("Nerd")));
     assert!(!named.contains(&"sans-serif"));
     assert!(!named.contains(&"monospace"));
 

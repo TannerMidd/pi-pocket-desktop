@@ -16,568 +16,250 @@ pub enum TokenSupport {
     WebOnly,
 }
 
+/// Whether a recognized Theme API 1 token is directly writable via native theme overrides or
+/// read-only/derived/web-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverrideAccess {
+    /// Directly writable through [`super::PaletteSpec::apply_css_tokens`] (`--o-*` palette vars).
+    WritablePalette,
+    /// Directly writable through [`crate::typography::FontConfig::resolve`] (`--sans`, `--mono`, `--ligatures`).
+    WritableTypography,
+    /// Recognized Theme API 1 token computed from palette/look/density/motion/layout (not directly
+    /// writable by `PaletteSpec::apply_css_tokens`).
+    ReadOnlyDerived,
+    /// Recognized Theme API 1 token with no native CSS equivalent (`--wallpaper`).
+    WebOnly,
+}
+
+impl OverrideAccess {
+    #[inline]
+    pub const fn is_writable(self) -> bool {
+        matches!(self, Self::WritablePalette | Self::WritableTypography)
+    }
+}
+
 /// Mapping record for one canonical Theme API 1 CSS variable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WebTokenMapping {
     pub css_var: &'static str,
     pub support: TokenSupport,
+    pub access: OverrideAccess,
     pub native_path: &'static str,
+}
+
+impl WebTokenMapping {
+    #[inline]
+    pub const fn is_writable(&self) -> bool {
+        self.access.is_writable()
+    }
+}
+
+/// Structured result of validating custom CSS override variable names against Theme API 1.
+///
+/// Clearly separates writable overrides (`writable_palette`, `writable_typography`) from
+/// recognized-but-non-writable tokens (`read_only_recognized`, `web_only`) and genuinely
+/// unrecognized CSS custom properties (`unknown`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CssOverrideReport<'a> {
+    /// `--o-*` palette tokens directly applied by [`super::PaletteSpec::apply_css_tokens`].
+    pub writable_palette: Vec<&'a str>,
+    /// Typography tokens applied via [`crate::typography::FontConfig::resolve`] (`--sans`, `--mono`, `--ligatures`).
+    pub writable_typography: Vec<&'a str>,
+    /// Recognized Theme API 1 tokens that are derived/read-only and NOT directly writable as palette overrides.
+    pub read_only_recognized: Vec<&'a str>,
+    /// Recognized Theme API 1 web-only tokens (e.g. `--wallpaper`).
+    pub web_only: Vec<&'a str>,
+    /// Unrecognized CSS custom properties outside Theme API 1.
+    pub unknown: Vec<&'a str>,
+}
+
+impl<'a> CssOverrideReport<'a> {
+    /// All tokens that are directly writable via either palette or typography resolvers.
+    pub fn writable(&self) -> Vec<&'a str> {
+        self.writable_palette
+            .iter()
+            .chain(self.writable_typography.iter())
+            .copied()
+            .collect()
+    }
+
+    /// All recognized Theme API 1 tokens that are NOT directly writable (read-only derived + web-only).
+    pub fn non_writable_recognized(&self) -> Vec<&'a str> {
+        self.read_only_recognized
+            .iter()
+            .chain(self.web_only.iter())
+            .copied()
+            .collect()
+    }
+}
+
+const fn pal(css_var: &'static str, native_path: &'static str) -> WebTokenMapping {
+    WebTokenMapping {
+        css_var,
+        support: TokenSupport::Native,
+        access: OverrideAccess::WritablePalette,
+        native_path,
+    }
+}
+
+const fn typo(css_var: &'static str, native_path: &'static str) -> WebTokenMapping {
+    WebTokenMapping {
+        css_var,
+        support: TokenSupport::Derived,
+        access: OverrideAccess::WritableTypography,
+        native_path,
+    }
+}
+
+const fn ro_native(css_var: &'static str, native_path: &'static str) -> WebTokenMapping {
+    WebTokenMapping {
+        css_var,
+        support: TokenSupport::Native,
+        access: OverrideAccess::ReadOnlyDerived,
+        native_path,
+    }
+}
+
+const fn ro_derived(css_var: &'static str, native_path: &'static str) -> WebTokenMapping {
+    WebTokenMapping {
+        css_var,
+        support: TokenSupport::Derived,
+        access: OverrideAccess::ReadOnlyDerived,
+        native_path,
+    }
+}
+
+const fn web_only(css_var: &'static str, native_path: &'static str) -> WebTokenMapping {
+    WebTokenMapping {
+        css_var,
+        support: TokenSupport::WebOnly,
+        access: OverrideAccess::WebOnly,
+        native_path,
+    }
 }
 
 /// All 108 canonical Theme API 1 CSS tokens from `web/theme-surface.js` (0.36.7 / 0.36.10).
 pub const WEB_TOKENS: &[WebTokenMapping] = &[
-    // Palette (--o-*)
-    WebTokenMapping {
-        css_var: "--o-bg",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.bg",
-    },
-    WebTokenMapping {
-        css_var: "--o-bg-dark",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.bg_dark",
-    },
-    WebTokenMapping {
-        css_var: "--o-bg-darker",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.bg_darker",
-    },
-    WebTokenMapping {
-        css_var: "--o-bg-light",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.bg_light",
-    },
-    WebTokenMapping {
-        css_var: "--o-fg",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.fg",
-    },
-    WebTokenMapping {
-        css_var: "--o-fg-dim",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.fg_dim",
-    },
-    WebTokenMapping {
-        css_var: "--o-fg-light",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.fg_light",
-    },
-    WebTokenMapping {
-        css_var: "--o-fg-bright",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.fg_bright",
-    },
-    WebTokenMapping {
-        css_var: "--o-accent",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.accent",
-    },
-    WebTokenMapping {
-        css_var: "--o-selection",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.selection",
-    },
-    WebTokenMapping {
-        css_var: "--o-red",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.red",
-    },
-    WebTokenMapping {
-        css_var: "--o-yellow",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.yellow",
-    },
-    WebTokenMapping {
-        css_var: "--o-orange",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.brand",
-    },
-    WebTokenMapping {
-        css_var: "--o-green",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.green",
-    },
-    WebTokenMapping {
-        css_var: "--o-cyan",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.cyan",
-    },
-    WebTokenMapping {
-        css_var: "--o-blue",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.blue",
-    },
-    WebTokenMapping {
-        css_var: "--o-magenta",
-        support: TokenSupport::Native,
-        native_path: "PaletteSpec.magenta",
-    },
-    // Surfaces
-    WebTokenMapping {
-        css_var: "--desk",
-        support: TokenSupport::Native,
-        native_path: "surface.desk",
-    },
-    WebTokenMapping {
-        css_var: "--bg",
-        support: TokenSupport::Native,
-        native_path: "surface.pane",
-    },
-    WebTokenMapping {
-        css_var: "--panel",
-        support: TokenSupport::Native,
-        native_path: "surface.panel",
-    },
-    WebTokenMapping {
-        css_var: "--card",
-        support: TokenSupport::Native,
-        native_path: "surface.card",
-    },
-    WebTokenMapping {
-        css_var: "--card-2",
-        support: TokenSupport::Native,
-        native_path: "surface.card_2",
-    },
-    WebTokenMapping {
-        css_var: "--raised",
-        support: TokenSupport::Native,
-        native_path: "surface.raised",
-    },
-    WebTokenMapping {
-        css_var: "--hover",
-        support: TokenSupport::Native,
-        native_path: "surface.hover",
-    },
-    WebTokenMapping {
-        css_var: "--pressed",
-        support: TokenSupport::Native,
-        native_path: "surface.pressed",
-    },
-    WebTokenMapping {
-        css_var: "--scrim",
-        support: TokenSupport::Native,
-        native_path: "surface.scrim",
-    },
-    WebTokenMapping {
-        css_var: "--code-bg",
-        support: TokenSupport::Native,
-        native_path: "surface.code_bg",
-    },
+    // Palette (--o-*) — directly writable via PaletteSpec::apply_css_tokens
+    pal("--o-bg", "PaletteSpec.bg"),
+    pal("--o-bg-dark", "PaletteSpec.bg_dark"),
+    pal("--o-bg-darker", "PaletteSpec.bg_darker"),
+    pal("--o-bg-light", "PaletteSpec.bg_light"),
+    pal("--o-fg", "PaletteSpec.fg"),
+    pal("--o-fg-dim", "PaletteSpec.fg_dim"),
+    pal("--o-fg-light", "PaletteSpec.fg_light"),
+    pal("--o-fg-bright", "PaletteSpec.fg_bright"),
+    pal("--o-accent", "PaletteSpec.accent"),
+    pal("--o-selection", "PaletteSpec.selection"),
+    pal("--o-red", "PaletteSpec.red"),
+    pal("--o-yellow", "PaletteSpec.yellow"),
+    pal("--o-orange", "PaletteSpec.brand"),
+    pal("--o-green", "PaletteSpec.green"),
+    pal("--o-cyan", "PaletteSpec.cyan"),
+    pal("--o-blue", "PaletteSpec.blue"),
+    pal("--o-magenta", "PaletteSpec.magenta"),
+    // Surfaces (derived/read-only semantic tokens)
+    ro_native("--desk", "surface.desk"),
+    ro_native("--bg", "surface.pane"),
+    ro_native("--panel", "surface.panel"),
+    ro_native("--card", "surface.card"),
+    ro_native("--card-2", "surface.card_2"),
+    ro_native("--raised", "surface.raised"),
+    ro_native("--hover", "surface.hover"),
+    ro_native("--pressed", "surface.pressed"),
+    ro_native("--scrim", "surface.scrim"),
+    ro_native("--code-bg", "surface.code_bg"),
     // Lines
-    WebTokenMapping {
-        css_var: "--line",
-        support: TokenSupport::Native,
-        native_path: "border.line",
-    },
-    WebTokenMapping {
-        css_var: "--line-strong",
-        support: TokenSupport::Native,
-        native_path: "border.line_strong",
-    },
-    WebTokenMapping {
-        css_var: "--edge",
-        support: TokenSupport::Native,
-        native_path: "border.edge",
-    },
-    WebTokenMapping {
-        css_var: "--hair",
-        support: TokenSupport::Native,
-        native_path: "border.hair",
-    },
-    WebTokenMapping {
-        css_var: "--hair-2",
-        support: TokenSupport::Native,
-        native_path: "border.hair_2",
-    },
+    ro_native("--line", "border.line"),
+    ro_native("--line-strong", "border.line_strong"),
+    ro_native("--edge", "border.edge"),
+    ro_native("--hair", "border.hair"),
+    ro_native("--hair-2", "border.hair_2"),
     // Text
-    WebTokenMapping {
-        css_var: "--text",
-        support: TokenSupport::Native,
-        native_path: "ink.text",
-    },
-    WebTokenMapping {
-        css_var: "--body",
-        support: TokenSupport::Native,
-        native_path: "ink.body",
-    },
-    WebTokenMapping {
-        css_var: "--muted",
-        support: TokenSupport::Native,
-        native_path: "ink.muted",
-    },
-    WebTokenMapping {
-        css_var: "--faint",
-        support: TokenSupport::Native,
-        native_path: "ink.faint",
-    },
+    ro_native("--text", "ink.text"),
+    ro_native("--body", "ink.body"),
+    ro_native("--muted", "ink.muted"),
+    ro_native("--faint", "ink.faint"),
     // Accent and status
-    WebTokenMapping {
-        css_var: "--accent",
-        support: TokenSupport::Native,
-        native_path: "accent.accent",
-    },
-    WebTokenMapping {
-        css_var: "--accent-ink",
-        support: TokenSupport::Native,
-        native_path: "accent.ink",
-    },
-    WebTokenMapping {
-        css_var: "--accent-fill",
-        support: TokenSupport::Native,
-        native_path: "accent.fill",
-    },
-    WebTokenMapping {
-        css_var: "--accent-soft",
-        support: TokenSupport::Native,
-        native_path: "accent.soft",
-    },
-    WebTokenMapping {
-        css_var: "--accent-line",
-        support: TokenSupport::Native,
-        native_path: "accent.line",
-    },
-    WebTokenMapping {
-        css_var: "--accent-2",
-        support: TokenSupport::Native,
-        native_path: "accent.spark",
-    },
-    WebTokenMapping {
-        css_var: "--focus-ring",
-        support: TokenSupport::Native,
-        native_path: "accent.focus_ring",
-    },
-    WebTokenMapping {
-        css_var: "--spark",
-        support: TokenSupport::Native,
-        native_path: "accent.spark",
-    },
-    WebTokenMapping {
-        css_var: "--brand",
-        support: TokenSupport::Native,
-        native_path: "accent.brand",
-    },
-    WebTokenMapping {
-        css_var: "--ok",
-        support: TokenSupport::Native,
-        native_path: "status.ok",
-    },
-    WebTokenMapping {
-        css_var: "--ok-soft",
-        support: TokenSupport::Native,
-        native_path: "status.ok_soft",
-    },
-    WebTokenMapping {
-        css_var: "--warn",
-        support: TokenSupport::Native,
-        native_path: "status.warn",
-    },
-    WebTokenMapping {
-        css_var: "--warn-soft",
-        support: TokenSupport::Native,
-        native_path: "status.warn_soft",
-    },
-    WebTokenMapping {
-        css_var: "--warn-line",
-        support: TokenSupport::Native,
-        native_path: "status.warn_line",
-    },
-    WebTokenMapping {
-        css_var: "--err",
-        support: TokenSupport::Native,
-        native_path: "status.err",
-    },
-    WebTokenMapping {
-        css_var: "--err-soft",
-        support: TokenSupport::Native,
-        native_path: "status.err_soft",
-    },
-    WebTokenMapping {
-        css_var: "--err-line",
-        support: TokenSupport::Native,
-        native_path: "status.err_line",
-    },
+    ro_native("--accent", "accent.accent"),
+    ro_native("--accent-ink", "accent.ink"),
+    ro_native("--accent-fill", "accent.fill"),
+    ro_native("--accent-soft", "accent.soft"),
+    ro_native("--accent-line", "accent.line"),
+    ro_native("--accent-2", "accent.spark"),
+    ro_native("--focus-ring", "accent.focus_ring"),
+    ro_native("--spark", "accent.spark"),
+    ro_native("--brand", "accent.brand"),
+    ro_native("--ok", "status.ok"),
+    ro_native("--ok-soft", "status.ok_soft"),
+    ro_native("--warn", "status.warn"),
+    ro_native("--warn-soft", "status.warn_soft"),
+    ro_native("--warn-line", "status.warn_line"),
+    ro_native("--err", "status.err"),
+    ro_native("--err-soft", "status.err_soft"),
+    ro_native("--err-line", "status.err_line"),
     // Syntax
-    WebTokenMapping {
-        css_var: "--hl-kw",
-        support: TokenSupport::Native,
-        native_path: "syntax.kw",
-    },
-    WebTokenMapping {
-        css_var: "--hl-str",
-        support: TokenSupport::Native,
-        native_path: "syntax.str_",
-    },
-    WebTokenMapping {
-        css_var: "--hl-num",
-        support: TokenSupport::Native,
-        native_path: "syntax.num",
-    },
-    WebTokenMapping {
-        css_var: "--hl-fn",
-        support: TokenSupport::Native,
-        native_path: "syntax.fn_",
-    },
-    WebTokenMapping {
-        css_var: "--hl-type",
-        support: TokenSupport::Native,
-        native_path: "syntax.ty",
-    },
-    WebTokenMapping {
-        css_var: "--hl-op",
-        support: TokenSupport::Native,
-        native_path: "syntax.op",
-    },
-    WebTokenMapping {
-        css_var: "--hl-tag",
-        support: TokenSupport::Native,
-        native_path: "syntax.tag",
-    },
-    // Typography
-    WebTokenMapping {
-        css_var: "--sans",
-        support: TokenSupport::Derived,
-        native_path: "typography.FontConfig.sans",
-    },
-    WebTokenMapping {
-        css_var: "--mono",
-        support: TokenSupport::Derived,
-        native_path: "typography.FontConfig.mono",
-    },
-    WebTokenMapping {
-        css_var: "--ligatures",
-        support: TokenSupport::Derived,
-        native_path: "typography.FontConfig.ligatures",
-    },
+    ro_native("--hl-kw", "syntax.kw"),
+    ro_native("--hl-str", "syntax.str_"),
+    ro_native("--hl-num", "syntax.num"),
+    ro_native("--hl-fn", "syntax.fn_"),
+    ro_native("--hl-type", "syntax.ty"),
+    ro_native("--hl-op", "syntax.op"),
+    ro_native("--hl-tag", "syntax.tag"),
+    // Typography — writable via FontConfig::resolve
+    typo("--sans", "typography.FontConfig.sans"),
+    typo("--mono", "typography.FontConfig.mono"),
+    typo("--ligatures", "typography.FontConfig.ligatures"),
     // Corners
-    WebTokenMapping {
-        css_var: "--r-mark",
-        support: TokenSupport::Native,
-        native_path: "radius.mark",
-    },
-    WebTokenMapping {
-        css_var: "--r-tag",
-        support: TokenSupport::Native,
-        native_path: "radius.tag",
-    },
-    WebTokenMapping {
-        css_var: "--r-seg",
-        support: TokenSupport::Native,
-        native_path: "radius.seg",
-    },
-    WebTokenMapping {
-        css_var: "--r-row",
-        support: TokenSupport::Native,
-        native_path: "radius.row",
-    },
-    WebTokenMapping {
-        css_var: "--r-control",
-        support: TokenSupport::Native,
-        native_path: "radius.control",
-    },
-    WebTokenMapping {
-        css_var: "--r-card",
-        support: TokenSupport::Native,
-        native_path: "radius.card",
-    },
-    WebTokenMapping {
-        css_var: "--r-window",
-        support: TokenSupport::Native,
-        native_path: "radius.window",
-    },
-    WebTokenMapping {
-        css_var: "--r-sheet",
-        support: TokenSupport::Native,
-        native_path: "radius.sheet",
-    },
-    WebTokenMapping {
-        css_var: "--r-float",
-        support: TokenSupport::Native,
-        native_path: "radius.float",
-    },
-    WebTokenMapping {
-        css_var: "--r-pill",
-        support: TokenSupport::Native,
-        native_path: "radius.pill",
-    },
-    WebTokenMapping {
-        css_var: "--radius",
-        support: TokenSupport::Native,
-        native_path: "radius.control",
-    },
+    ro_native("--r-mark", "radius.mark"),
+    ro_native("--r-tag", "radius.tag"),
+    ro_native("--r-seg", "radius.seg"),
+    ro_native("--r-row", "radius.row"),
+    ro_native("--r-control", "radius.control"),
+    ro_native("--r-card", "radius.card"),
+    ro_native("--r-window", "radius.window"),
+    ro_native("--r-sheet", "radius.sheet"),
+    ro_native("--r-float", "radius.float"),
+    ro_native("--r-pill", "radius.pill"),
+    ro_native("--radius", "radius.control"),
     // Space and layout
-    WebTokenMapping {
-        css_var: "--gap-out",
-        support: TokenSupport::Native,
-        native_path: "space.gap_out",
-    },
-    WebTokenMapping {
-        css_var: "--gap-in",
-        support: TokenSupport::Native,
-        native_path: "space.gap_in",
-    },
-    WebTokenMapping {
-        css_var: "--border",
-        support: TokenSupport::Native,
-        native_path: "space.border",
-    },
-    WebTokenMapping {
-        css_var: "--space-x",
-        support: TokenSupport::Native,
-        native_path: "space.x",
-    },
-    WebTokenMapping {
-        css_var: "--space-y",
-        support: TokenSupport::Native,
-        native_path: "space.y",
-    },
-    WebTokenMapping {
-        css_var: "--leading",
-        support: TokenSupport::Native,
-        native_path: "space.leading",
-    },
-    WebTokenMapping {
-        css_var: "--transcript-width",
-        support: TokenSupport::Derived,
-        native_path: "layout.ColumnMetrics.transcript",
-    },
-    WebTokenMapping {
-        css_var: "--composer-width",
-        support: TokenSupport::Derived,
-        native_path: "layout.ColumnMetrics.composer",
-    },
-    WebTokenMapping {
-        css_var: "--transcript-gutter",
-        support: TokenSupport::Derived,
-        native_path: "layout.ColumnMetrics.gutter",
-    },
-    WebTokenMapping {
-        css_var: "--timeline-x",
-        support: TokenSupport::Native,
-        native_path: "space.timeline_x",
-    },
-    WebTokenMapping {
-        css_var: "--step-mark-size",
-        support: TokenSupport::Native,
-        native_path: "space.step_mark_size",
-    },
-    WebTokenMapping {
-        css_var: "--step-gap",
-        support: TokenSupport::Native,
-        native_path: "space.step_gap",
-    },
-    WebTokenMapping {
-        css_var: "--wallpaper",
-        support: TokenSupport::WebOnly,
-        native_path: "desktop wallpaper texture",
-    },
+    ro_native("--gap-out", "space.gap_out"),
+    ro_native("--gap-in", "space.gap_in"),
+    ro_native("--border", "space.border"),
+    ro_native("--space-x", "space.x"),
+    ro_native("--space-y", "space.y"),
+    ro_native("--leading", "space.leading"),
+    ro_derived("--transcript-width", "layout.ColumnMetrics.transcript"),
+    ro_derived("--composer-width", "layout.ColumnMetrics.composer"),
+    ro_derived("--transcript-gutter", "layout.ColumnMetrics.gutter"),
+    ro_native("--timeline-x", "space.timeline_x"),
+    ro_native("--step-mark-size", "space.step_mark_size"),
+    ro_native("--step-gap", "space.step_gap"),
+    web_only("--wallpaper", "desktop wallpaper texture"),
     // Windows
-    WebTokenMapping {
-        css_var: "--window-border",
-        support: TokenSupport::Native,
-        native_path: "border.window",
-    },
-    WebTokenMapping {
-        css_var: "--window-border-active",
-        support: TokenSupport::Native,
-        native_path: "border.window_active",
-    },
-    WebTokenMapping {
-        css_var: "--window-ring",
-        support: TokenSupport::Native,
-        native_path: "elevation.window_ring_color",
-    },
+    ro_native("--window-border", "border.window"),
+    ro_native("--window-border-active", "border.window_active"),
+    ro_native("--window-ring", "elevation.window_ring_color"),
     // Shadows
-    WebTokenMapping {
-        css_var: "--sh",
-        support: TokenSupport::Native,
-        native_path: "elevation.shadow_color",
-    },
-    WebTokenMapping {
-        css_var: "--shadow",
-        support: TokenSupport::Native,
-        native_path: "elevation.lift",
-    },
-    WebTokenMapping {
-        css_var: "--pop",
-        support: TokenSupport::Native,
-        native_path: "elevation.pop",
-    },
+    ro_native("--sh", "elevation.shadow_color"),
+    ro_native("--shadow", "elevation.lift"),
+    ro_native("--pop", "elevation.pop"),
     // Motion
-    WebTokenMapping {
-        css_var: "--ease-out",
-        support: TokenSupport::Derived,
-        native_path: "motion.EASE_OUT",
-    },
-    WebTokenMapping {
-        css_var: "--ease-in-out",
-        support: TokenSupport::Derived,
-        native_path: "motion.EASE_IN_OUT",
-    },
-    WebTokenMapping {
-        css_var: "--ease-almost",
-        support: TokenSupport::Derived,
-        native_path: "motion.EASE_ALMOST",
-    },
-    WebTokenMapping {
-        css_var: "--t-in",
-        support: TokenSupport::Derived,
-        native_path: "motion.T_IN",
-    },
-    WebTokenMapping {
-        css_var: "--t-out",
-        support: TokenSupport::Derived,
-        native_path: "motion.T_OUT",
-    },
-    WebTokenMapping {
-        css_var: "--t-fade",
-        support: TokenSupport::Derived,
-        native_path: "motion.T_FADE",
-    },
-    WebTokenMapping {
-        css_var: "--t-border",
-        support: TokenSupport::Derived,
-        native_path: "motion.T_BORDER",
-    },
-    WebTokenMapping {
-        css_var: "--t-hover",
-        support: TokenSupport::Derived,
-        native_path: "motion.T_HOVER",
-    },
-    WebTokenMapping {
-        css_var: "--ease-spring",
-        support: TokenSupport::Derived,
-        native_path: "motion.FLUID_SPRING",
-    },
-    WebTokenMapping {
-        css_var: "--ease-glide",
-        support: TokenSupport::Derived,
-        native_path: "motion.EASE_GLIDE",
-    },
-    WebTokenMapping {
-        css_var: "--ease-exit",
-        support: TokenSupport::Derived,
-        native_path: "motion.EASE_EXIT",
-    },
-    WebTokenMapping {
-        css_var: "--t-spring",
-        support: TokenSupport::Derived,
-        native_path: "motion.T_SPRING",
-    },
-    WebTokenMapping {
-        css_var: "--t-glide",
-        support: TokenSupport::Derived,
-        native_path: "motion.T_GLIDE",
-    },
-    WebTokenMapping {
-        css_var: "--t-exit",
-        support: TokenSupport::Derived,
-        native_path: "motion.T_EXIT",
-    },
-    WebTokenMapping {
-        css_var: "--stagger",
-        support: TokenSupport::Derived,
-        native_path: "motion.STAGGER",
-    },
+    ro_derived("--ease-out", "motion.EASE_OUT"),
+    ro_derived("--ease-in-out", "motion.EASE_IN_OUT"),
+    ro_derived("--ease-almost", "motion.EASE_ALMOST"),
+    ro_derived("--t-in", "motion.T_IN"),
+    ro_derived("--t-out", "motion.T_OUT"),
+    ro_derived("--t-fade", "motion.T_FADE"),
+    ro_derived("--t-border", "motion.T_BORDER"),
+    ro_derived("--t-hover", "motion.T_HOVER"),
+    ro_derived("--ease-spring", "motion.FLUID_SPRING"),
+    ro_derived("--ease-glide", "motion.EASE_GLIDE"),
+    ro_derived("--ease-exit", "motion.EASE_EXIT"),
+    ro_derived("--t-spring", "motion.T_SPRING"),
+    ro_derived("--t-glide", "motion.T_GLIDE"),
+    ro_derived("--t-exit", "motion.T_EXIT"),
+    ro_derived("--stagger", "motion.STAGGER"),
 ];
 
 /// Returns the complete Theme API 1 token contract slice.
@@ -586,25 +268,34 @@ pub const fn token_contract_table() -> &'static [WebTokenMapping] {
     WEB_TOKENS
 }
 
-/// Validates a set of custom CSS token names against the Theme API 1 contract, partitioning them
-/// into `(supported, web_only, unknown)` so Appearance UI can surface unsupported rules clearly.
-pub fn validate_css_overrides<'a, I>(keys: I) -> (Vec<&'a str>, Vec<&'a str>, Vec<&'a str>)
+/// Looks up one Theme API 1 CSS variable by exact name, returning its support & override access.
+#[inline]
+pub fn classify_css_override(key: &str) -> Option<&'static WebTokenMapping> {
+    WEB_TOKENS.iter().find(|m| m.css_var == key)
+}
+
+/// Validates a set of custom CSS token names against the Theme API 1 contract, distinguishing
+/// writable palette/typography overrides from recognized-but-read-only tokens, web-only tokens,
+/// and genuinely unknown variable names.
+pub fn validate_css_overrides<'a, I>(keys: I) -> CssOverrideReport<'a>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let mut supported = Vec::new();
-    let mut web_only = Vec::new();
-    let mut unknown = Vec::new();
+    let mut report = CssOverrideReport::default();
     let mut seen = BTreeSet::new();
     for key in keys {
         if !seen.insert(key) {
             continue;
         }
-        match WEB_TOKENS.iter().find(|m| m.css_var == key) {
-            Some(m) if m.support == TokenSupport::WebOnly => web_only.push(key),
-            Some(_) => supported.push(key),
-            None => unknown.push(key),
+        match classify_css_override(key) {
+            Some(m) => match m.access {
+                OverrideAccess::WritablePalette => report.writable_palette.push(key),
+                OverrideAccess::WritableTypography => report.writable_typography.push(key),
+                OverrideAccess::ReadOnlyDerived => report.read_only_recognized.push(key),
+                OverrideAccess::WebOnly => report.web_only.push(key),
+            },
+            None => report.unknown.push(key),
         }
     }
-    (supported, web_only, unknown)
+    report
 }

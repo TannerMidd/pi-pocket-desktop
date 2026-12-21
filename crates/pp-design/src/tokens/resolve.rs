@@ -621,14 +621,16 @@ pub fn resolve_tokens(spec: &ThemeSpec) -> DesignTokens {
         err_ink: contrasting_ink(err, desk, text),
     };
 
-    // 5. Syntax colors (`style.css:231-237,370-376`), guaranteed >= 3.0:1 on `code_bg`.
+    // 5. Syntax colors (`style.css:231-237,370-376`), calibrated for ordinary text WCAG AA >= 4.5:1
+    //    on `code_bg` (fenced code blocks) and `pane`/`card` (inline code).
+    let syntax_surfaces = [code_bg, pane, card];
     let syntax_mix = |c: Color, light_keep: f32| {
         let base = if is_light {
             mix_oklab(raw_body, c, light_keep)
         } else {
             c
         };
-        ensure_contrast(base, code_bg, WCAG_AA_UI, is_light)
+        ensure_contrast_on_all(base, &syntax_surfaces, WCAG_AA_TEXT, is_light)
     };
     let syntax = SyntaxTokens {
         kw: syntax_mix(o_magenta, 0.50),

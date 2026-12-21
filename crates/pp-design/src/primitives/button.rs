@@ -7,7 +7,7 @@ use rune::{Color, Cursor, El, Orientation, Shadow, Tx, el, row, text};
 use rune_kit::headless;
 
 use crate::a11y::{
-    MIN_HIT_TARGET, RovingAxis, attach_roving_keys, ensure_hit_target_size, focus_ring,
+    FocusGroupConfig, MIN_HIT_TARGET, apply_focus_group, ensure_hit_target_size, focus_ring,
     focus_ring_inset,
 };
 use crate::icons::IconId;
@@ -698,12 +698,16 @@ impl SegmentItem {
     }
 }
 
-/// 6. State-free mutually exclusive segmented control (`role="radiogroup"`, roving horizontal arrows).
+/// 6. State-free mutually exclusive segmented control (`role="radiogroup"`, native Rune
+/// roving `focus_group` with single Tab stop, horizontal arrows, Home/End, disabled-item skipping,
+/// wraparound, and selection-follows-focus by default).
 pub struct SegmentedControl {
     key: String,
     label: String,
     items: Vec<SegmentItem>,
     selected: usize,
+    wrap: bool,
+    manual_activation: bool,
 }
 
 impl SegmentedControl {
@@ -718,35 +722,50 @@ impl SegmentedControl {
             label: label.into(),
             items,
             selected,
+            wrap: true,
+            manual_activation: false,
         }
+    }
+
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// When `true`, arrow/Home/End keys move focus without selecting until Enter/Space is pressed.
+    pub fn manual_activation(mut self, manual: bool) -> Self {
+        self.manual_activation = manual;
+        self
     }
 
     pub fn build<S: 'static>(self, ds: Ds<'_>, on_select: impl Fn(&mut S, usize) + 'static) -> El {
         let t = ds.tokens;
         let on_select = Rc::new(on_select);
-        let keys: Rc<[String]> = self
-            .items
-            .iter()
-            .map(|item| format!("{}-seg-{}", self.key, item.id))
-            .collect();
-        let enabled: Rc<[bool]> = self.items.iter().map(|item| !item.disabled).collect();
+        let group_cfg = FocusGroupConfig {
+            wrap: self.wrap,
+            follows_selection: !self.manual_activation,
+            ..FocusGroupConfig::radio_group()
+        };
 
-        let mut track = row()
-            .key(self.key)
-            .role("radiogroup")
-            .label(self.label)
-            .orientation(Orientation::Horizontal)
-            .items_center()
-            .gap(2.0)
-            .padding(3.0)
-            .radius(t.radius.control)
-            .fill(t.surface.field)
-            .border(1.0, composite_over(t.border.hair, t.surface.pane));
+        let mut track = apply_focus_group(
+            row()
+                .key(self.key.clone())
+                .role("radiogroup")
+                .label(self.label)
+                .orientation(Orientation::Horizontal)
+                .items_center()
+                .gap(2.0)
+                .padding(3.0)
+                .radius(t.radius.control)
+                .fill(t.surface.field)
+                .border(1.0, composite_over(t.border.hair, t.surface.pane)),
+            group_cfg,
+        );
 
         let total = self.items.len();
         for (idx, item) in self.items.into_iter().enumerate() {
             let is_selected = idx == self.selected;
-            let seg_key = keys[idx].clone();
+            let seg_key = format!("{}-seg-{}", self.key, item.id);
             let fill = if is_selected {
                 t.surface.raised
             } else {
@@ -796,24 +815,15 @@ impl SegmentedControl {
                     .hit(),
                     t,
                 );
-                let with_press = headless::Button::new(interactive)
+                headless::Button::new(interactive)
                     .label(item.label)
                     .press_on_return(true)
                     .on_press(move |s: &mut S| cb(s, idx))
                     .build()
                     .role("radio")
                     .checked(is_selected)
-                    .position_in_set(idx + 1, total);
-
-                attach_roving_keys::<S>(
-                    with_press,
-                    idx,
-                    Rc::clone(&keys),
-                    Rc::clone(&enabled),
-                    RovingAxis::Horizontal,
-                    true,
-                    None,
-                )
+                    .focus_selected(is_selected)
+                    .position_in_set(idx + 1, total)
             };
 
             track = track.child(built);

@@ -7,7 +7,7 @@ use rune::{Color, Cursor, El, HasPopup, Transition, col, el, row, text};
 use rune_kit::headless;
 
 use crate::a11y::{
-    MIN_HIT_TARGET, RovingAxis, alert_region, attach_roving_keys, ensure_hit_target_size,
+    FocusGroupConfig, MIN_HIT_TARGET, alert_region, apply_focus_group, ensure_hit_target_size,
     focus_ring_inset, status_region,
 };
 use crate::icons::IconId;
@@ -400,12 +400,15 @@ impl MenuItem {
     }
 }
 
-/// 17b. State-free context / action menu (`role="menu"`, vertical keyboard roving, `>= 24pt` rows).
+/// 17b. State-free context / action menu (`role="menu"`, native Rune roving `focus_group`
+/// with single Tab stop, vertical arrow / Home / End navigation, disabled-item skipping,
+/// wraparound, manual Enter/Space activation, and `>= 24pt` rows).
 pub struct ContextMenu {
     key: String,
     label: String,
     items: Vec<MenuItem>,
     min_width: f32,
+    wrap: bool,
 }
 
 impl ContextMenu {
@@ -415,6 +418,7 @@ impl ContextMenu {
             label: label.into(),
             items,
             min_width: 184.0,
+            wrap: true,
         }
     }
 
@@ -423,27 +427,33 @@ impl ContextMenu {
         self
     }
 
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
     /// Builds the menu surface directly (use inside [`Popover`] or as a floating context layer).
     pub fn build<S: 'static>(self, ds: Ds<'_>, on_select: impl Fn(&mut S, usize) + 'static) -> El {
         let t = ds.tokens;
         let on_select = Rc::new(on_select);
-        let keys: Rc<[String]> = self
-            .items
-            .iter()
-            .map(|item| format!("{}-item-{}", self.key, item.id))
-            .collect();
-        let enabled: Rc<[bool]> = self.items.iter().map(|item| !item.disabled).collect();
         let total = self.items.len();
+        let group_cfg = FocusGroupConfig {
+            wrap: self.wrap,
+            ..FocusGroupConfig::menu()
+        };
 
-        let mut list = col()
-            .key(self.key)
-            .role("menu")
-            .label(self.label)
-            .min_w(self.min_width)
-            .padding(4.0)
-            .gap(2.0)
-            .radius(t.radius.float)
-            .fill(t.surface.sheet);
+        let mut list = apply_focus_group(
+            col()
+                .key(self.key.clone())
+                .role("menu")
+                .label(self.label)
+                .min_w(self.min_width)
+                .padding(4.0)
+                .gap(2.0)
+                .radius(t.radius.float)
+                .fill(t.surface.sheet),
+            group_cfg,
+        );
 
         for (idx, item) in self.items.into_iter().enumerate() {
             let ink = if item.danger {
@@ -451,8 +461,9 @@ impl ContextMenu {
             } else {
                 t.ink.body
             };
+            let item_key = format!("{}-item-{}", self.key, item.id);
             let mut line = row()
-                .key(keys[idx].clone())
+                .key(item_key)
                 .w_full()
                 .min_w(0.0)
                 .items_center()
@@ -495,23 +506,13 @@ impl ContextMenu {
                         .hit(),
                     t,
                 );
-                let with_press = headless::Button::new(interactive)
+                headless::Button::new(interactive)
                     .label(item.label)
                     .press_on_return(true)
                     .on_press(move |s: &mut S| cb(s, idx))
                     .build()
                     .role("menuitem")
-                    .position_in_set(idx + 1, total);
-
-                attach_roving_keys::<S>(
-                    with_press,
-                    idx,
-                    Rc::clone(&keys),
-                    Rc::clone(&enabled),
-                    RovingAxis::Vertical,
-                    true,
-                    None,
-                )
+                    .position_in_set(idx + 1, total)
             };
 
             list = list.child(built);

@@ -415,4 +415,78 @@ fn dock_budget_enforces_share_compaction_folding_floor_and_short_mode() {
             max_height: Some(240.0),
         }
     );
+
+    // 8. Exact `web/dock.js:46,190-205,237-255` parity:
+    // (a) `clamp(v, low, high) = Math.max(low, Math.min(high, v))` lets `low` win when `low > high`.
+    // Here pane_height = 200 -> 28% = 56, but queue_row = 70 (> 56): queue keeps at least queue_row.
+    let low_wins_queue = fit_dock(&DockInput {
+        pane_height: 200.0,
+        composer_chrome_height: 40.0,
+        queue_total: 140.0,
+        queue_row: 70.0,
+        ..DockInput::default()
+    });
+    assert!(
+        low_wins_queue.queue_height >= 70.0,
+        "web/dock.js:46,239 low must win over high when queue_row > 0.28 * pane_height: got {}",
+        low_wins_queue.queue_height
+    );
+
+    // (b) Measured row height below 24pt is NOT artificially inflated to 24pt (matches web/dock.js:182,193).
+    let compact_rows = fit_dock(&DockInput {
+        pane_height: 700.0,
+        composer_chrome_height: 80.0,
+        queue_total: 40.0,
+        queue_row: 18.0,
+        list_total: 100.0,
+        list_min_row: 18.0,
+        ..DockInput::default()
+    });
+    assert!(!compact_rows.queue_folded);
+    assert_eq!(compact_rows.queue_height, 40.0);
+
+    // (c) Two-row queue floor (`2 * queue_row + gap`) wins over 14% cap in list+queue split when list still fits.
+    // pane = 800, composer = 100 -> together = 700, room = 315; 14% of 800 = 112 (6*rem = 96).
+    // queue_row = 60, gap = 2 -> two_rows = 122 (> 96), truncated (< 200) so queue_margin (3) + count_h (24) are also taken:
+    // list gets 315 - (122 + 3 + 24) = 166 >= list_least (41).
+    let two_row_floor = fit_dock(&DockInput {
+        pane_height: 800.0,
+        composer_chrome_height: 100.0,
+        queue_total: 200.0,
+        queue_row: 60.0,
+        queue_gap: 2.0,
+        list_total: 260.0,
+        list_min_row: 40.0,
+        ..DockInput::default()
+    });
+    assert!(!two_row_floor.queue_folded);
+    assert!(
+        (two_row_floor.queue_height - 122.0).abs() < 0.01,
+        "expected two-row floor 122.0 (low > 6*rem / 14% high), got {}",
+        two_row_floor.queue_height
+    );
+    assert!(
+        (two_row_floor.list_height - 166.0).abs() < 0.01,
+        "expected list_height 166.0 (= 315 - 122 - 3 margin - 24 count_h), got {}",
+        two_row_floor.list_height
+    );
+
+    // (d) Short-dock waiting-team approval reservation (`web/dock.js:210-220`) uses
+    // `max(list_least, waiting_approval_reach)` without clipping by `list_total`.
+    let waiting_short = fit_dock(&DockInput {
+        pane_height: 300.0,
+        composer_chrome_height: 120.0,
+        fixed_bars_full: 140.0,
+        fixed_bars_compact: 100.0,
+        list_total: 80.0,
+        list_min_row: 40.0,
+        waiting_approval_reach: 118.0,
+        ..DockInput::default()
+    });
+    assert!(waiting_short.short_dock);
+    assert!(
+        (waiting_short.list_height - 118.0).abs() < 0.01,
+        "waiting_approval_reach must be preserved in short_dock without list_total clamping: got {}",
+        waiting_short.list_height
+    );
 }

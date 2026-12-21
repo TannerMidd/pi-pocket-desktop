@@ -3,7 +3,7 @@
 //! Compile-time isolated from `DesktopState`, `pp-protocol`, and `tokio`, with zero
 //! `thread_local!` globals. Provides:
 //! - Semantic tokens, OKLab/OKLCH derivation, and WCAG 2.1 AA contrast calibration ([`tokens`])
-//! - Typography roles and bundled font contracts for Geist, JetBrains Mono, and NerdFontsSymbolsMono ([`typography`])
+//! - Typography roles and bundled OFL-1.1 font contracts for Geist and JetBrains Mono ([`typography`])
 //! - Web-aligned curves, durations, reduced-motion policy, and retargetable springs ([`motion`])
 //! - Responsive column metrics, density scaling, text flow, and dock height budgets ([`layout`])
 //! - Semantic 24×24 Lucide vector icon registry ([`icons`])
@@ -21,9 +21,10 @@ pub mod tokens;
 pub mod typography;
 
 pub use a11y::{
-    FOCUS_RING_OFFSET, FOCUS_RING_WIDTH, MIN_HIT_TARGET, MOD_KEY, PRIMARY_CONTROL_HEIGHT,
-    RovingAxis, RovingStep, TOUCH_HIT_TARGET, ensure_hit_target, focus_ring, focus_ring_inset,
-    mod_chord, roving_key_step,
+    FOCUS_RING_OFFSET, FOCUS_RING_WIDTH, FocusGroupConfig, MIN_HIT_TARGET, MOD_KEY,
+    PRIMARY_CONTROL_HEIGHT, RovingAxis, RovingStep, TOUCH_HIT_TARGET, apply_focus_group,
+    ensure_hit_target, focus_ring, focus_ring_for, focus_ring_for_inset, focus_ring_inset,
+    focus_visible_within_ring, mod_chord, roving_key_step,
 };
 pub use icons::{IconId, IconSize};
 pub use layout::{
@@ -43,15 +44,16 @@ pub use primitives::{
     sheet_header,
 };
 pub use tokens::{
-    AccentHue, AccentTokens, BorderTokens, ChromeThemeKey, Density, DesignTokens, ElevationLevel,
-    ElevationScale, InkTokens, MotionKey, PaletteSpec, RadiusScale, ReadingThemeKey, ResolvedTheme,
-    SpacingScale, StatusTokens, SurfaceTokens, SyntaxTokens, THEME_API, ThemeLook, ThemeMode,
-    ThemeSpec, TokenSupport, WCAG_AA_TEXT, WCAG_AA_UI, WEB_TOKENS, build_kit, resolve_theme,
-    resolve_tokens, scroll_bar_style, tooltip_look,
+    AccentHue, AccentTokens, BorderTokens, ChromeThemeKey, CssOverrideReport, Density,
+    DesignTokens, ElevationLevel, ElevationScale, InkTokens, MotionKey, OverrideAccess,
+    PaletteSpec, RadiusScale, ReadingThemeKey, ResolvedTheme, SpacingScale, StatusTokens,
+    SurfaceTokens, SyntaxTokens, THEME_API, ThemeLook, ThemeMode, ThemeSpec, TokenSupport,
+    WCAG_AA_TEXT, WCAG_AA_UI, WEB_TOKENS, build_kit, classify_css_override, resolve_theme,
+    resolve_tokens, scroll_bar_style, tooltip_look, validate_css_overrides,
 };
 pub use typography::{
     CODE_SCALE, CORE_FONT_ASSETS, CodeLigaturesPref, DEFAULT_FAMILIES, DEFAULT_MONO_STACK,
     DEFAULT_SANS_STACK, DEFAULT_TEXT_SIZE, FontAsset, FontConfig, MAX_TEXT_SIZE, MIN_TEXT_SIZE,
-    MONO_PRIMARY, NERD_SYMBOLS_FAMILY, OPTIONAL_FONT_ASSETS, POCKET_CODE_SCALE, SANS_PRIMARY,
-    TEXT_SIZE_STEP, TypeScale, all_font_bytes, conversation_text_size, core_font_bytes,
+    MONO_PRIMARY, OPTIONAL_FONT_ASSETS, POCKET_CODE_SCALE, SANS_PRIMARY, TEXT_SIZE_STEP, TypeScale,
+    all_font_bytes, conversation_text_size, core_font_bytes,
 };

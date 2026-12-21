@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 
 use pp_design::tokens::{
-    AccentHue, Density, PaletteSpec, RadiusScale, THEME_API, ThemeLook, ThemeMode, ThemeSpec,
-    TokenSupport, WCAG_AA_TEXT, WCAG_AA_UI, WEB_TOKENS, color_u32, composite_over, contrast_over,
-    contrast_ratio, delta_e_oklab, mix_oklab, oklch_from, resolve_theme, resolve_tokens,
-    validate_css_overrides,
+    AccentHue, Density, OverrideAccess, PaletteSpec, RadiusScale, THEME_API, ThemeLook, ThemeMode,
+    ThemeSpec, TokenSupport, WCAG_AA_TEXT, WCAG_AA_UI, WEB_TOKENS, classify_css_override,
+    color_u32, composite_over, contrast_over, contrast_ratio, contrasting_ink, delta_e_oklab,
+    mix_oklab, oklch_from, resolve_theme, resolve_tokens, validate_css_overrides,
 };
 use pp_design::{ColumnWidth, MotionPref};
 use rune::Color;
@@ -31,22 +31,85 @@ fn theme_api_1_contract_has_108_unique_tokens_and_validates_overrides() {
         assert!(!entry.native_path.is_empty());
     }
 
-    let (supported, web_only, unknown) = validate_css_overrides([
+    let report = validate_css_overrides([
         "--o-bg",
+        "--sans",
+        "--mono",
+        "--ligatures",
         "--accent",
+        "--card",
         "--r-sheet",
+        "--ease-out",
         "--wallpaper",
         "--custom-unsupported-rule",
         "--o-bg", // duplicate deduplicated
     ]);
-    assert_eq!(supported, vec!["--o-bg", "--accent", "--r-sheet"]);
-    assert_eq!(web_only, vec!["--wallpaper"]);
-    assert_eq!(unknown, vec!["--custom-unsupported-rule"]);
-    assert!(
-        WEB_TOKENS
-            .iter()
-            .any(|t| t.css_var == "--wallpaper" && t.support == TokenSupport::WebOnly)
+    assert_eq!(report.writable_palette, vec!["--o-bg"]);
+    assert_eq!(
+        report.writable_typography,
+        vec!["--sans", "--mono", "--ligatures"]
     );
+    assert_eq!(
+        report.read_only_recognized,
+        vec!["--accent", "--card", "--r-sheet", "--ease-out"]
+    );
+    assert_eq!(report.web_only, vec!["--wallpaper"]);
+    assert_eq!(report.unknown, vec!["--custom-unsupported-rule"]);
+    assert_eq!(
+        report.writable(),
+        vec!["--o-bg", "--sans", "--mono", "--ligatures"]
+    );
+    assert_eq!(
+        report.non_writable_recognized(),
+        vec![
+            "--accent",
+            "--card",
+            "--r-sheet",
+            "--ease-out",
+            "--wallpaper"
+        ]
+    );
+
+    // Recognized-but-read-only tokens are never conflated with unknown tokens or writable overrides.
+    let accent_entry = classify_css_override("--accent").expect("--accent is recognized");
+    assert_eq!(accent_entry.support, TokenSupport::Native);
+    assert_eq!(accent_entry.access, OverrideAccess::ReadOnlyDerived);
+    assert!(!accent_entry.is_writable());
+
+    let wallpaper_entry = classify_css_override("--wallpaper").expect("--wallpaper is recognized");
+    assert_eq!(wallpaper_entry.support, TokenSupport::WebOnly);
+    assert_eq!(wallpaper_entry.access, OverrideAccess::WebOnly);
+    assert!(!wallpaper_entry.is_writable());
+
+    let bg_entry = classify_css_override("--o-bg").expect("--o-bg is recognized");
+    assert_eq!(bg_entry.access, OverrideAccess::WritablePalette);
+    assert!(bg_entry.is_writable());
+
+    let sans_entry = classify_css_override("--sans").expect("--sans is recognized");
+    assert_eq!(sans_entry.access, OverrideAccess::WritableTypography);
+    assert!(sans_entry.is_writable());
+
+    assert!(classify_css_override("--not-in-theme-api").is_none());
+
+    // Exact bijection between WritablePalette contract entries and PaletteSpec::apply_css_tokens / to_css_tokens.
+    let writable_palette_vars: HashSet<&str> = WEB_TOKENS
+        .iter()
+        .filter(|t| t.access == OverrideAccess::WritablePalette)
+        .map(|t| t.css_var)
+        .collect();
+    let exported_palette = PaletteSpec::pocket_neutral().to_css_tokens();
+    let exported_vars: HashSet<&str> = exported_palette.keys().copied().collect();
+    assert_eq!(writable_palette_vars.len(), 17);
+    assert_eq!(writable_palette_vars, exported_vars);
+
+    let mut test_spec = PaletteSpec::pocket_neutral();
+    let applied = test_spec.apply_css_tokens(WEB_TOKENS.iter().map(|t| (t.css_var, "#334455")));
+    let applied_set: HashSet<&str> = applied.iter().map(String::as_str).collect();
+    assert_eq!(
+        applied_set, writable_palette_vars,
+        "apply_css_tokens must accept exactly the WritablePalette contract tokens"
+    );
+
     assert!(
         WEB_TOKENS
             .iter()
@@ -451,21 +514,27 @@ fn wcag_aa_contrast_matrix_holds_for_all_builtin_and_adversarial_palettes() {
                 }
             }
 
-            // 5. Syntax tokens >= 3.0:1 on code_bg
-            for (hl_name, hl) in [
-                ("kw", t.syntax.kw),
-                ("str", t.syntax.str_),
-                ("num", t.syntax.num),
-                ("fn", t.syntax.fn_),
-                ("ty", t.syntax.ty),
-                ("op", t.syntax.op),
-                ("tag", t.syntax.tag),
+            // 5. Ordinary syntax text tokens >= 4.5:1 (WCAG AA text) on code_bg, pane, and card.
+            for (plane_name, plane) in [
+                ("code_bg", t.surface.code_bg),
+                ("pane", t.surface.pane),
+                ("card", t.surface.card),
             ] {
-                let cr = contrast_over(hl, t.surface.code_bg);
-                assert!(
-                    cr >= WCAG_AA_UI - 0.01,
-                    "{ctx}: syntax.{hl_name} on code_bg contrast {cr:.2} < 3.0"
-                );
+                for (hl_name, hl) in [
+                    ("kw", t.syntax.kw),
+                    ("str", t.syntax.str_),
+                    ("num", t.syntax.num),
+                    ("fn", t.syntax.fn_),
+                    ("ty", t.syntax.ty),
+                    ("op", t.syntax.op),
+                    ("tag", t.syntax.tag),
+                ] {
+                    let cr = contrast_over(hl, plane);
+                    assert!(
+                        cr >= WCAG_AA_TEXT - 0.01,
+                        "{ctx}: syntax.{hl_name} on {plane_name} contrast {cr:.2} < 4.5"
+                    );
+                }
             }
 
             // 6. ink_on helper guarantees >= 4.5:1 on arbitrary fills
@@ -476,6 +545,86 @@ fn wcag_aa_contrast_matrix_holds_for_all_builtin_and_adversarial_palettes() {
                         >= WCAG_AA_TEXT - 0.01
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn contrasting_ink_and_resolve_primary_hold_aa_on_mid_greys_including_777777() {
+    // Regression: `#777777` previously failed against `#0c0e12` fallback (4.313 < 4.5).
+    // Pure black/white fallback guarantees >= sqrt(21) (~4.58:1) across every opaque grey.
+    let dim_dark = color_u32(0x14161b);
+    let dim_light = color_u32(0xdce1ea);
+
+    let grey_777 = color_u32(0x777777);
+    let ink_777 = contrasting_ink(grey_777, dim_dark, dim_light);
+    assert_eq!(ink_777, Color::BLACK);
+    assert!(
+        contrast_ratio(ink_777, grey_777) >= WCAG_AA_TEXT,
+        "expected >= 4.5:1 on #777777, got {:.3}",
+        contrast_ratio(ink_777, grey_777)
+    );
+
+    for v in 0u32..=255 {
+        let hex = (v << 16) | (v << 8) | v;
+        let surface = color_u32(hex);
+        let chosen = contrasting_ink(surface, dim_dark, dim_light);
+        let cr = contrast_ratio(chosen, surface);
+        assert!(
+            cr >= WCAG_AA_TEXT,
+            "contrasting_ink failed AA on #{hex:06x}: cr={cr:.3}"
+        );
+    }
+
+    // Resolve primary CTA fills with `#777777` and nearby mid-greys across both looks and modes.
+    for hex in [0x757575, 0x767676, 0x777777, 0x787878, 0x797979] {
+        for (is_light, look) in [
+            (false, ThemeLook::Lantern),
+            (true, ThemeLook::Lantern),
+            (false, ThemeLook::Pocket),
+            (true, ThemeLook::Pocket),
+        ] {
+            let mut palette = if is_light {
+                PaletteSpec::pocket_neutral_light()
+            } else {
+                PaletteSpec::lantern()
+            };
+            palette.accent = hex;
+            palette.brand = hex;
+            palette.accent_hue = AccentHue::Palette;
+
+            let spec = ThemeSpec {
+                palette,
+                look,
+                mode: if is_light {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                },
+                system_is_light: is_light,
+                density: Density::Comfortable,
+                motion_pref: MotionPref::Auto,
+                system_reduced_motion: false,
+                tiled: true,
+                stamp: format!("midgrey-{hex:06x}"),
+            };
+            let t = resolve_tokens(&spec);
+            for (state, fill) in [
+                ("fill", t.accent.fill),
+                ("fill_hover", t.accent.fill_hover),
+                ("fill_pressed", t.accent.fill_pressed),
+            ] {
+                let cr = contrast_ratio(t.accent.ink, fill);
+                assert!(
+                    cr >= WCAG_AA_TEXT - 0.01,
+                    "accent #{hex:06x} ({look:?}, light={is_light}): accent.ink on {state} failed AA (cr={cr:.3})"
+                );
+            }
+            let brand_cr = contrast_ratio(t.accent.brand_ink, t.accent.brand);
+            assert!(
+                brand_cr >= WCAG_AA_TEXT - 0.01,
+                "brand #{hex:06x} ({look:?}, light={is_light}): brand_ink failed AA (cr={brand_cr:.3})"
+            );
         }
     }
 }

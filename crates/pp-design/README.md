@@ -11,7 +11,7 @@ Lean, state-free native Rust design-system foundation for Pi Pocket Desktop.
 ## Modules
 
 - `tokens`: Semantic tokens mirroring Pi Pocket Web Theme API 1 (`THEME_API = 1`, all 108 canonical CSS tokens including `--o-fg-light` and `--window-ring`), Pocket/Lantern/Base radii, OKLab/OKLCH surface & accent derivation, built-in `web/themes.js` palettes, `ThemeMode` (`Auto` / `Light` / `Dark`), WCAG 2.1 AA contrast solver (`>= 4.5:1` text, `>= 3.0:1` UI/focus/syntax), `rune_kit::Kit` builder, and split invalidation keys (`ChromeThemeKey`, `ReadingThemeKey`, `MotionKey`).
-- `typography`: Chrome and scaled conversation `TypeScale` roles (including Pocket `0.87×` vs Lantern `5/6` code scaling), `10..=32pt` half-point reading quantization, `FontConfig` comma-separated family stack & ligature resolution, and bundled WOFF2 font contracts (`Geist`, `JetBrains Mono`, `NerdFontsSymbolsMono`, plus optional `Fira Code` and `Iosevka`).
+- `typography`: Chrome and scaled conversation `TypeScale` roles (including Pocket `0.87×` vs Lantern `5/6` code scaling), `10..=32pt` half-point reading quantization, `FontConfig` comma-separated family stack & ligature resolution, and bundled SIL OFL 1.1 WOFF2 font contracts (`Geist`, `JetBrains Mono`, plus optional `Fira Code` and `Iosevka`).
 - `motion`: Web-aligned Hyprland/Fluid curves and durations, `MotionPref` / `MotionPolicy` (including `fold_spring` and Fluid layout-morph gating), single-exit-owner overlay helpers, and `RetargetableSpring` backed by `rune_motion::Animated<f32>`.
 - `layout`: Responsive `ColumnMetrics` (Pocket, Lantern, Wide, Full), `TextFlow` (`fluid` / `flow`), sidebar width clamping, out-of-flow composer popup placement (`fit_composer_popup`), and deterministic `fit_dock` height-budgeting (`web/dock.js` / P-045).
 - `icons`: Semantic `IconId` registry (80+ 24×24 Lucide geometries aligned with `web/ui.js` 0.36.10, `1.85` stroke, single-segment dot capsules for crisp 11–13pt rendering at 1×) with accessible names and `IconSize`.
@@ -25,9 +25,9 @@ Lean, state-free native Rust design-system foundation for Pi Pocket Desktop.
 
 ## Font Provenance & Licenses
 
-All bundled font binaries live in `assets/fonts/` with full provenance and SHA-256 digests in `assets/fonts/SOURCES.md`:
+All bundled font binaries live in `assets/fonts/` under SIL Open Font License 1.1 with full provenance and SHA-256 digests in `assets/fonts/SOURCES.md` (collected into `THIRD-PARTY-NOTICES` via `scripts/notices.sh`):
 
 - **Geist** (`Pocket Sans`) — SIL Open Font License 1.1 (`assets/fonts/Geist-OFL.txt`)
 - **JetBrains Mono** (`Pocket Mono`, upright & italic) — SIL Open Font License 1.1 (`assets/fonts/JetBrainsMono-OFL.txt`)
-- **Symbols Nerd Font Mono** (`Pocket Nerd Symbols`, v3.5.1 PUA subset) — MIT + upstream icon-set notices (`assets/fonts/NerdFonts-LICENSE.txt`, `assets/fonts/NerdFonts-README.txt`)
 - **Fira Code VF** & **Iosevka** (optional theme families) — SIL Open Font License 1.1 (`assets/fonts/FiraCode-OFL.txt`, `assets/fonts/Iosevka-OFL.txt`)
+- *Note:* `NerdFontsSymbolsMono.woff2` is intentionally omitted because its upstream Font Logos set is marked unlicensed in Nerd Fonts v3.5.1.

@@ -1,7 +1,7 @@
 //! Deterministic headless Rune render + structural golden snapshot tests across
 //! Pocket Dark, Pocket Light, Lantern, and Comfortable/Compact/Tight densities.
 //!
-//! Uses bundled WOFF2 fonts (`Geist`, `JetBrains Mono`, `NerdFontsSymbolsMono`) with
+//! Uses bundled SIL OFL 1.1 WOFF2 fonts (`Geist`, `JetBrains Mono`) with
 //! `RendererKind::Cpu` and `Runtime::paint_at_scale`, verifying:
 //! - Zero `a11y_audit()` violations
 //! - Zero `paint_keep_mismatches()` on CPU

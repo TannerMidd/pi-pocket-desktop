@@ -5,8 +5,8 @@ use rune::{El, TextEdit, col, row, text};
 use rune_kit::headless;
 
 use crate::a11y::{
-    MIN_HIT_TARGET, PRIMARY_CONTROL_HEIGHT, ensure_hit_target_size, focus_ring, join_description,
-    resolve_accessible_name,
+    MIN_HIT_TARGET, PRIMARY_CONTROL_HEIGHT, ensure_hit_target_size, focus_ring_for_inset,
+    join_description, resolve_accessible_name,
 };
 use crate::icons::IconId;
 use crate::layout::TextFlow;
@@ -107,8 +107,9 @@ impl<'a> TextField<'a> {
             t.border.control_ui
         };
 
+        let input_key = format!("{}-input", self.key);
         let mut field = headless::TextField::input(self.edit, ds.ty.ui)
-            .key(format!("{}-input", self.key))
+            .key(input_key.clone())
             .placeholder(self.placeholder, t.ink.muted)
             .label(a11y_name)
             .invalid(self.invalid)
@@ -124,6 +125,7 @@ impl<'a> TextField<'a> {
 
         let editor = field
             .build()
+            .no_focus_ring()
             .w_full()
             .min_w(0.0)
             .min_h(MIN_HIT_TARGET)
@@ -148,7 +150,7 @@ impl<'a> TextField<'a> {
         let shell = if self.disabled {
             shell.opacity(0.48)
         } else {
-            focus_ring(shell, t)
+            focus_ring_for_inset(shell, input_key, t)
         };
 
         let mut stack = col()
@@ -262,8 +264,9 @@ impl<'a> TextArea<'a> {
             t.border.control_ui
         };
 
+        let input_key = format!("{}-input", self.key);
         let mut area = headless::TextField::area(self.edit, ds.ty.ui)
-            .key(format!("{}-input", self.key))
+            .key(input_key.clone())
             .placeholder(self.placeholder, t.ink.muted)
             .label(a11y_name)
             .return_inserts_newline(self.return_inserts_newline)
@@ -278,6 +281,7 @@ impl<'a> TextArea<'a> {
 
         let editor = area
             .build()
+            .no_focus_ring()
             .w_full()
             .min_w(0.0)
             .min_h(self.min_h.max(MIN_HIT_TARGET))
@@ -301,7 +305,7 @@ impl<'a> TextArea<'a> {
         let shell = if self.disabled {
             shell.opacity(0.48)
         } else {
-            focus_ring(shell, t)
+            focus_ring_for_inset(shell, input_key, t)
         };
 
         let mut stack = col()
@@ -365,13 +369,15 @@ impl<'a> SearchField<'a> {
     ) -> El {
         let t = ds.tokens;
         let has_query = !self.edit.text.is_empty();
+        let input_key = format!("{}-input", self.key);
         let editor = headless::TextField::input(self.edit, ds.ty.ui)
-            .key(format!("{}-input", self.key))
+            .key(input_key.clone())
             .placeholder(self.placeholder, t.ink.muted)
             .label(self.label)
             .disabled(self.disabled)
             .on_edit(lens)
             .build()
+            .no_focus_ring()
             .role("searchbox")
             .w_full()
             .min_w(0.0)
@@ -409,7 +415,7 @@ impl<'a> SearchField<'a> {
         if self.disabled {
             bar.opacity(0.48)
         } else {
-            focus_ring(bar, t)
+            focus_ring_for_inset(bar, input_key, t)
         }
     }
 }

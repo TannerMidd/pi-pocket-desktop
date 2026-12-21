@@ -6,13 +6,14 @@ Mono are already bundled via `rune_theme_opencode::FONTS`.
 
 ## Licenses
 
-Four text families are licensed under the SIL Open Font License, Version 1.1, and the Nerd Fonts symbols are under MIT (plus upstream icon-set licenses documented in `NerdFonts-README.txt`):
+All four bundled text families are licensed under the SIL Open Font License, Version 1.1, and their `*-OFL.txt` notices are collected into `THIRD-PARTY-NOTICES` by `scripts/notices.sh`:
 
 - **Geist** — `Geist-OFL.txt`
 - **JetBrains Mono** — `JetBrainsMono-OFL.txt` (from `web/fonts/OFL.txt`)
 - **Fira Code** — `FiraCode-OFL.txt`
 - **Iosevka** — `Iosevka-OFL.txt` (subset to drop unused `ss`/`cv` stylistic variants, keeping every character and name record, matching `pi-pocket/web/fonts/SOURCES.md`)
-- **Symbols Nerd Font Mono** — `NerdFonts-LICENSE.txt` and `NerdFonts-README.txt` (Nerd Fonts v3.5.1 `SymbolsNerdFontMono-Regular.ttf`, subset to PUA icon ranges `U+E000-F8FF`, `U+F0000-F1AF0`, matching `pi-pocket/web/fonts/SOURCES.md`)
+
+`NerdFontsSymbolsMono.woff2` is intentionally **not** bundled because Nerd Fonts v3.5.1 includes upstream `Font Logos` icons marked `unlicensed` in its README.
 
 ## Files and SHA-256
 
@@ -28,6 +29,5 @@ Four text families are licensed under the SIL Open Font License, Version 1.1, an
 | `Iosevka-SemiBoldItalic.woff2` | 292276 | `1771884aa8087711bf423eda72136ed1ac0fc1589479873c8cbd38bf994dcd17` |
 | `Iosevka-Bold.woff2` | 254988 | `4456f039689dff41e712108d32cff333c1d87fb96fb093a6ef02c895fdd0f111` |
 | `Iosevka-BoldItalic.woff2` | 292552 | `43044061a40578d1e7b6d22c75798de0b85de5cfec3f8fd93208be445eb613b3` |
-| `NerdFontsSymbolsMono.woff2` | 1167148 | `6874ea10824785e9e6fd88a6dae5cfb663945dd09e151c3c2e329064d89d9752` |
 
-Total embedded font bytes: 3,229,336 bytes (~3.08 MiB).
+Total embedded font bytes: 2,062,188 bytes (~1.97 MiB).

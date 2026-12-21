@@ -6,7 +6,10 @@ use std::borrow::Cow;
 use rune::{Color, Current, Cursor, El, GrowthSpec, ScrollSpec, col, row, text};
 use rune_kit::{ScrollBar, headless};
 
-use crate::a11y::{MIN_HIT_TARGET, ensure_hit_target_size, focus_ring, focus_ring_inset};
+use crate::a11y::{
+    FocusGroupConfig, MIN_HIT_TARGET, apply_focus_group, ensure_hit_target_size, focus_ring,
+    focus_ring_inset,
+};
 use crate::icons::IconId;
 use crate::layout::TextFlow;
 use crate::tokens::scroll_bar_style;
@@ -480,6 +483,7 @@ pub struct VirtualList {
     pad_x: f32,
     pad_y: f32,
     show_scrollbar: bool,
+    roving_focus: Option<bool>,
 }
 
 impl VirtualList {
@@ -505,7 +509,15 @@ impl VirtualList {
             pad_x: 0.0,
             pad_y: 0.0,
             show_scrollbar: true,
+            roving_focus: None,
         }
+    }
+
+    /// Enables a native Rune roving vertical focus group (single Tab stop, Up/Down/Home/End,
+    /// `wrap` controls end wraparound vs clamping).
+    pub fn roving_focus(mut self, wrap: bool) -> Self {
+        self.roving_focus = Some(wrap);
+        self
     }
 
     /// Overrides the ARIA role (default `"list"`; pass `"listbox"` for pickers/menus).
@@ -605,6 +617,9 @@ impl VirtualList {
         }
         if self.pad_y > 0.0 {
             inner = inner.py(t.space.sy(self.pad_y));
+        }
+        if let Some(wrap) = self.roving_focus {
+            inner = apply_focus_group(inner, FocusGroupConfig::list(wrap));
         }
 
         let mut viewport = col()

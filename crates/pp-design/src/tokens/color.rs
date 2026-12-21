@@ -193,16 +193,17 @@ pub fn contrast_over(fg: Color, surface: Color) -> f32 {
 /// Chooses a high-contrast foreground ink (`>= 4.5:1`) for any filled `surface`.
 ///
 /// Prefers the palette's own dark (`dark_candidate`) or light (`light_candidate`) ink when it
-/// reaches `4.5:1`, falling back to crisp near-black (`#0c0e12`) or `Color::WHITE`
-/// (mathematically guaranteed `>= 4.58:1` on every sRGB color).
+/// reaches `4.5:1`, falling back to `Color::BLACK` or `Color::WHITE` (mathematically guaranteed
+/// `>= 4.58:1` on every opaque sRGB color, including mid-greys such as `#777777`).
 pub fn contrasting_ink(surface: Color, dark_candidate: Color, light_candidate: Color) -> Color {
-    let pure_dark = color_u32(0x0c0e12);
+    let surface_opaque = Color { a: 1.0, ..surface };
+    let pure_dark = Color::BLACK;
     let pure_light = Color::WHITE;
 
-    let dark_cr = contrast_ratio(surface, dark_candidate);
-    let light_cr = contrast_ratio(surface, light_candidate);
-    let pure_dark_cr = contrast_ratio(surface, pure_dark);
-    let pure_light_cr = contrast_ratio(surface, pure_light);
+    let dark_cr = contrast_over(dark_candidate, surface_opaque);
+    let light_cr = contrast_over(light_candidate, surface_opaque);
+    let pure_dark_cr = contrast_ratio(surface_opaque, pure_dark);
+    let pure_light_cr = contrast_ratio(surface_opaque, pure_light);
 
     if pure_light_cr >= pure_dark_cr {
         if light_cr >= WCAG_AA_TEXT {

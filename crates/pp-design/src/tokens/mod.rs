@@ -22,8 +22,8 @@ pub use color::{
     to_srgb_u32,
 };
 pub use contract::{
-    THEME_API, TokenSupport, WEB_TOKENS, WebTokenMapping, token_contract_table,
-    validate_css_overrides,
+    CssOverrideReport, OverrideAccess, THEME_API, TokenSupport, WEB_TOKENS, WebTokenMapping,
+    classify_css_override, token_contract_table, validate_css_overrides,
 };
 pub use palette::{AccentHue, PaletteSpec, ThemeLook, ThemeMode};
 pub use resolve::{

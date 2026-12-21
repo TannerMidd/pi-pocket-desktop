@@ -312,6 +312,15 @@ pub struct DockLayout {
     pub peek_editor_limit: Option<f32>,
 }
 
+/// Matches `web/dock.js:46`: `const clamp = (value, low, high) => Math.max(low, Math.min(high, value))`.
+///
+/// Crucially, when `low > high` (e.g. a row minimum exceeds a percentage ceiling on a very short
+/// pane), `low` wins instead of panicking or cutting a whole row short.
+#[inline]
+fn web_clamp(value: f32, low: f32, high: f32) -> f32 {
+    value.min(high).max(low)
+}
+
 /// Pure port of `web/dock.js::fitDock`: allocates vertical space between the conversation,
 /// fixed bars, message queue, and subagents/team list without DOM measurement loops.
 pub fn fit_dock(input: &DockInput) -> DockLayout {
@@ -325,18 +334,14 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
     } else {
         0.0
     };
+    // Exact `web/dock.js:118-133`: measured row height as-is (a small button's tap area reaches
+    // past its row and does not count).
     let list_least = if has_list {
-        input
-            .list_total
-            .min(input.list_min_row.max(MIN_HIT_TARGET) + 1.0)
+        input.list_total.min(input.list_min_row + 1.0)
     } else {
         0.0
     };
-    let queue_row = if has_queue {
-        input.queue_row.max(MIN_HIT_TARGET)
-    } else {
-        0.0
-    };
+    let queue_row = if has_queue { input.queue_row } else { 0.0 };
 
     let least = if has_list {
         list_least + count_h
@@ -362,7 +367,8 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
     let minimum_room = (if answer > 0.0 { answer } else { 6.0 * rem }) + least.min(4.0 * rem);
     let short_dock = together < minimum_room + fixed;
 
-    let room = (together * DOCK_SHARE - fixed).max(0.0);
+    // Exact `web/dock.js:178`: `room` remains signed so heavy fixed bars drive step-down & folding.
+    let room = together * DOCK_SHARE - fixed;
     let mut queue_height = if has_queue {
         input.queue_total.min(queue_row)
     } else {
@@ -397,22 +403,24 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
             let two_rows = input
                 .queue_total
                 .min(2.0 * queue_row + input.queue_gap.max(0.0));
-            let target_q =
-                (room - list_most - queue_margin).clamp(two_rows.min(queue_most), queue_most);
-            queue_height = target_q;
-            list_height = list_most.min((room - taken(queue_height)).max(0.0));
+            // Exact `web/dock.js:190-207`: two-row minimum wins over `queue_most` via `web_clamp`
+            // before stepping down to 1 row (`queue_row`) and finally folding away.
+            queue_height = web_clamp(room - list_most - queue_margin, two_rows, queue_most);
+            list_height = list_most.min(room - taken(queue_height));
 
             if list_height < list_least {
                 queue_height = input.queue_total.min(queue_row);
-                list_height = list_most.min((room - taken(queue_height)).max(0.0));
+                list_height = list_most.min(room - taken(queue_height));
             }
             if list_height < list_least {
                 queue_folded = true;
                 queue_height = 0.0;
-                list_height = list_most.min((room - count_h).max(0.0));
+                list_height = list_most.min(room - count_h);
             }
         }
 
+        // Exact `web/dock.js:210-220`: under `short_dock`, keep at least `min(list_least, 4*rem)`
+        // AND any waiting approval's Allow/Deny controls (`waiting_approval_reach`) whole.
         let minimum = if short_dock {
             list_least.min(4.0 * rem)
         } else {
@@ -423,10 +431,7 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
         } else {
             0.0
         };
-        list_height = list_height
-            .max(minimum)
-            .max(answering)
-            .min(input.list_total);
+        list_height = list_height.max(minimum).max(answering);
     } else if has_queue {
         let conv_h = input.conversation_content_height.max(6.0 * rem);
         let spare = if conv_h.is_finite() {
@@ -439,13 +444,13 @@ pub fn fit_dock(input: &DockInput) -> DockLayout {
             .min(input.pane_height * 0.28)
             .min(12.0 * rem)
             .max(input.queue_total.min(spare));
-        let floor_q = queue_row.min(most);
-        queue_height = (room.max(spare) - queue_margin).clamp(floor_q, most);
+        // Exact `web/dock.js:237-255`: single-row `queue_row` floor wins over `most` via `web_clamp`.
+        queue_height = web_clamp(room.max(spare) - queue_margin, queue_row, most);
         if queue_height < input.queue_total - 1.0 {
-            queue_height = (room.max(spare) - queue_margin - count_h).clamp(floor_q, most);
+            queue_height = web_clamp(room.max(spare) - queue_margin - count_h, queue_row, most);
         }
         if input.opened_queue_reach > 0.0 {
-            let limit = (together - fixed - queue_margin - count_h - 3.0 * rem).max(0.0);
+            let limit = together - fixed - queue_margin - count_h - 3.0 * rem;
             queue_height =
                 queue_height.max(input.opened_queue_reach.min(input.queue_total).min(limit));
         }

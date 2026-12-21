@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use rune::{El, Key, KeyEvent, LiveRegion, Mods, Tx};
+use rune::{El, FocusGroupAxis, Key, KeyEvent, LiveRegion, Mods, Tx};
 
 use crate::motion::MotionPolicy;
 use crate::tokens::DesignTokens;
@@ -57,6 +57,40 @@ pub fn focus_ring(el: El, t: &DesignTokens) -> El {
 #[inline]
 pub fn focus_ring_inset(el: El, t: &DesignTokens) -> El {
     el.focus_ring(FOCUS_RING_WIDTH, -FOCUS_RING_WIDTH, t.accent.focus_ring)
+}
+
+/// Attaches a keyboard focus-visible outline on a visual wrapper that tracks keyboard focus on
+/// the descendant element keyed `target_key` (e.g. a field frame wrapping a `TextField` editor).
+///
+/// Pair with [`El::no_focus_ring`] on `target_key` so only the wrapper draws the single
+/// design-system ring, and sibling actions inside the wrapper (such as a clear button) keep
+/// their own independent rings.
+#[inline]
+pub fn focus_ring_for(el: El, target_key: impl Into<String>, t: &DesignTokens) -> El {
+    el.focus_ring_for(
+        target_key,
+        FOCUS_RING_WIDTH,
+        FOCUS_RING_OFFSET,
+        t.accent.focus_ring,
+    )
+}
+
+/// Inset variant of [`focus_ring_for`] (`-2px` flush on the wrapper border, matching web CSS
+/// `input:focus-visible { outline-offset: -2px }`).
+#[inline]
+pub fn focus_ring_for_inset(el: El, target_key: impl Into<String>, t: &DesignTokens) -> El {
+    el.focus_ring_for(
+        target_key,
+        FOCUS_RING_WIDTH,
+        -FOCUS_RING_WIDTH,
+        t.accent.focus_ring,
+    )
+}
+
+/// Attaches a keyboard-only `:focus-visible` within ring to a composite container.
+#[inline]
+pub fn focus_visible_within_ring(el: El, t: &DesignTokens) -> El {
+    el.focus_visible_within_ring(FOCUS_RING_WIDTH, -FOCUS_RING_WIDTH, t.accent.focus_ring)
 }
 
 /// Marks `el` as an ARIA live region with `politeness`.
@@ -123,6 +157,84 @@ pub enum RovingAxis {
     Horizontal,
     Vertical,
     Both,
+}
+
+impl RovingAxis {
+    #[inline]
+    pub const fn to_rune(self) -> FocusGroupAxis {
+        match self {
+            Self::Horizontal => FocusGroupAxis::Horizontal,
+            Self::Vertical => FocusGroupAxis::Vertical,
+            Self::Both => FocusGroupAxis::Both,
+        }
+    }
+}
+
+/// Configuration for a WAI-ARIA roving focus group backed by Rune's native [`El::focus_group`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FocusGroupConfig {
+    pub axis: RovingAxis,
+    pub wrap: bool,
+    /// When `true`, arrow/Home/End roving also activates (`on_press`) the focused item (radios/tabs).
+    /// When `false`, roving moves focus only; Enter/Space activates (menus/listboxes).
+    pub follows_selection: bool,
+}
+
+impl FocusGroupConfig {
+    /// Horizontal wrapping radio/segmented group where selection follows focus.
+    #[inline]
+    pub const fn radio_group() -> Self {
+        Self {
+            axis: RovingAxis::Horizontal,
+            wrap: true,
+            follows_selection: true,
+        }
+    }
+
+    /// Vertical wrapping menu group with manual Enter/Space activation.
+    #[inline]
+    pub const fn menu() -> Self {
+        Self {
+            axis: RovingAxis::Vertical,
+            wrap: true,
+            follows_selection: false,
+        }
+    }
+
+    /// Vertical list/listbox group with configurable wraparound and manual activation.
+    #[inline]
+    pub const fn list(wrap: bool) -> Self {
+        Self {
+            axis: RovingAxis::Vertical,
+            wrap,
+            follows_selection: false,
+        }
+    }
+
+    /// Horizontal toolbar/button group with manual Enter/Space activation.
+    #[inline]
+    pub const fn toolbar(wrap: bool) -> Self {
+        Self {
+            axis: RovingAxis::Horizontal,
+            wrap,
+            follows_selection: false,
+        }
+    }
+}
+
+/// Configures `el` as a native Rune roving focus group (single Tab stop, arrow/Home/End
+/// navigation, disabled-item skipping, explicit axis/wraparound, and auto vs manual activation).
+#[inline]
+pub fn apply_focus_group(el: El, config: FocusGroupConfig) -> El {
+    let grouped = el
+        .focus_group()
+        .focus_group_axis(config.axis.to_rune())
+        .focus_group_wrap(config.wrap);
+    if config.follows_selection {
+        grouped.focus_follows()
+    } else {
+        grouped.no_focus_follows()
+    }
 }
 
 /// Outcome of processing one keyboard event in a roving-focus composite control.

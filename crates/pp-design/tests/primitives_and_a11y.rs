@@ -21,7 +21,10 @@ use pp_design::primitives::{
     sheet_header,
 };
 use pp_design::tokens::{Density, ThemeSpec, resolve_theme};
-use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, col, row, text};
+use rune::{
+    Color, Cx, El, Env, Key, KeyEvent, Mods, PaintCommand, Runtime, SystemAccent, TextEdit, col,
+    row, text,
+};
 
 #[test]
 fn icon_registry_lookup_names_and_sizes_are_complete_and_unique() {
@@ -943,4 +946,480 @@ fn data_and_virtual_primitives_pass_a11y_virtualization_and_interaction_contract
         rt.frame(0.0);
         assert!(!rt.state.group_open);
     }
+}
+
+fn color_eq(a: Color, b: Color) -> bool {
+    (a.r - b.r).abs() < 1e-3
+        && (a.g - b.g).abs() < 1e-3
+        && (a.b - b.b).abs() < 1e-3
+        && (a.a - b.a).abs() < 1e-3
+}
+
+fn rect_approx_eq(a: [f32; 4], b: [f32; 4]) -> bool {
+    (a[0] - b[0]).abs() < 2.0
+        && (a[1] - b[1]).abs() < 2.0
+        && (a[2] - b[2]).abs() < 2.0
+        && (a[3] - b[3]).abs() < 2.0
+}
+
+fn send_key<S: 'static>(rt: &mut Runtime<S>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::NONE,
+    });
+    rt.frame(0.0);
+}
+
+fn focused_key<S: 'static>(rt: &Runtime<S>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.focused && !e.exiting)
+        .and_then(|e| e.key)
+}
+
+#[test]
+fn editors_paint_visible_keyboard_focus_ring_without_default_ring_suppression() {
+    struct EditorScene {
+        spec: ThemeSpec,
+        field: TextEdit,
+        area: TextEdit,
+        search: TextEdit,
+    }
+
+    fn view(s: &EditorScene, cx: &mut Cx<EditorScene>) -> El {
+        let resolved = resolve_theme(&s.spec);
+        let ds = Ds::from_resolved(&resolved);
+        cx.reduced_motion(true);
+        col()
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .gap(10.0)
+            .fill(ds.tokens.surface.pane)
+            .child(Button::new("ed-before", "Before").build(ds, |_: &mut EditorScene| {}))
+            .child(
+                TextField::new("tf-name", &s.field)
+                    .label("Project")
+                    .placeholder("pi-pocket")
+                    .build(ds, |st: &mut EditorScene| &mut st.field),
+            )
+            .child(
+                TextArea::new("ta-notes", &s.area)
+                    .label("Notes")
+                    .placeholder("Add details")
+                    .min_height(64.0)
+                    .build(ds, |st: &mut EditorScene| &mut st.area),
+            )
+            .child(
+                SearchField::new("sf-query", &s.search)
+                    .placeholder("Search")
+                    .build(
+                        ds,
+                        |st: &mut EditorScene| &mut st.search,
+                        Some(Box::new(|st: &mut EditorScene| {
+                            st.search = TextEdit::new("");
+                        })),
+                    ),
+            )
+            .child(Button::new("ed-after", "After").build(ds, |_: &mut EditorScene| {}))
+    }
+
+    let pink = Color {
+        r: 1.0,
+        g: 0.0,
+        b: 0.5,
+        a: 1.0,
+    };
+    let default_ring = pink.alpha(0.5).premul(1.0);
+
+    for spec in [
+        ThemeSpec::pocket_dark(),
+        ThemeSpec::pocket_light(),
+        ThemeSpec::lantern(),
+    ] {
+        let expected_ring = resolve_theme(&spec).tokens.accent.focus_ring;
+        let mut rt = Runtime::new(
+            EditorScene {
+                spec: spec.clone().with_motion(MotionPref::Reduced, true),
+                field: TextEdit::new("alpha"),
+                area: TextEdit::new("beta"),
+                search: TextEdit::new("rust"),
+            },
+            view,
+            (640.0, 540.0),
+            Env::new(true, 1.0),
+        );
+        rt.set_tab_visits_controls(true);
+        rt.set_system_reduced_motion(true);
+        rt.set_system_accent(SystemAccent::new(pink, pink));
+        rt.frame(0.0);
+
+        // Expected keyboard Tab order and the element whose rect must carry the visible focus ring.
+        let expected_stops = [
+            ("ed-before", "ed-before"),
+            ("tf-name-input", "tf-name-box"),
+            ("ta-notes-input", "ta-notes-box"),
+            ("sf-query-input", "sf-query"),
+            ("sf-query-clear", "sf-query-clear"),
+            ("ed-after", "ed-after"),
+        ];
+
+        for (expected_focus, expected_ring_owner) in expected_stops {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            let snap = rt.frame_snapshot(0.0);
+            let focused = focused_key(&rt);
+            assert_eq!(
+                focused.as_deref(),
+                Some(expected_focus),
+                "{:?}: expected Tab focus on `{expected_focus}`, got `{focused:?}`",
+                spec.look
+            );
+
+            // Never draw Rune's default system pink ring (no double ring / fallback ring).
+            assert!(
+                !rt.instances.iter().any(|i| i.border == default_ring),
+                "{:?}: `{expected_focus}` unexpectedly painted Rune default ring",
+                spec.look
+            );
+
+            let els = rt.elements();
+            let owner_rect = els
+                .iter()
+                .find(|e| e.key.as_deref() == Some(expected_ring_owner) && !e.exiting)
+                .unwrap_or_else(|| panic!("missing ring owner `{expected_ring_owner}`"))
+                .rect;
+
+            let matching_outlines: Vec<_> = snap
+                .snapshot
+                .commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    PaintCommand::Outline {
+                        element_index,
+                        shape,
+                        width,
+                        offset,
+                        color,
+                        ..
+                    } if color_eq(*color, expected_ring) => {
+                        let owner_key = element_index
+                            .and_then(|idx| els.get(idx))
+                            .and_then(|e| e.key.as_deref())
+                            .map(str::to_owned);
+                        Some((owner_key, shape.rect, *width, *offset))
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            assert_eq!(
+                matching_outlines.len(),
+                1,
+                "{:?}: expected exactly 1 visible focus ring for `{expected_focus}` on `{expected_ring_owner}`, got {matching_outlines:?}",
+                spec.look
+            );
+            let (ring_owner_key, ring_rect, width, _offset) = &matching_outlines[0];
+            assert_eq!(
+                ring_owner_key.as_deref(),
+                Some(expected_ring_owner),
+                "{:?}: expected focus ring on `{expected_ring_owner}`, got `{ring_owner_key:?}`",
+                spec.look
+            );
+            assert!(
+                *width >= 1.9,
+                "{:?}: expected >= 2pt focus ring width on `{expected_focus}`, got {width}",
+                spec.look
+            );
+            assert!(
+                rect_approx_eq(*ring_rect, owner_rect),
+                "{:?}: ring rect {ring_rect:?} did not match owner `{expected_ring_owner}` rect {owner_rect:?}",
+                spec.look
+            );
+        }
+    }
+}
+
+#[test]
+fn roving_focus_groups_and_overlays_handle_keyboard_navigation_disabled_and_focus_return() {
+    struct RovingState {
+        auto_seg: usize,
+        manual_seg: usize,
+        popover_open: bool,
+        modal_open: bool,
+        menu_picked: Vec<usize>,
+        blocked_hits: usize,
+        busy_hits: usize,
+        disabled_hits: usize,
+    }
+
+    fn view(s: &RovingState, cx: &mut Cx<RovingState>) -> El {
+        let resolved =
+            resolve_theme(&ThemeSpec::pocket_dark().with_motion(MotionPref::Reduced, true));
+        let ds = Ds::from_resolved(&resolved);
+        cx.reduced_motion(true);
+
+        let mut layers = Vec::new();
+
+        let auto_seg = SegmentedControl::new(
+            "auto-seg",
+            "Auto mode",
+            vec![
+                SegmentItem::new("a", "Alpha"),
+                SegmentItem::new("b", "Beta").disabled(true),
+                SegmentItem::new("c", "Gamma"),
+                SegmentItem::new("d", "Delta"),
+            ],
+            s.auto_seg,
+        )
+        .build(ds, |st: &mut RovingState, idx| st.auto_seg = idx);
+
+        let manual_seg = SegmentedControl::new(
+            "manual-seg",
+            "Manual mode",
+            vec![
+                SegmentItem::new("x", "X"),
+                SegmentItem::new("y", "Y").disabled(true),
+                SegmentItem::new("z", "Z"),
+            ],
+            s.manual_seg,
+        )
+        .wrap(false)
+        .manual_activation(true)
+        .build(ds, |st: &mut RovingState, idx| st.manual_seg = idx);
+
+        let menu_trigger = Button::new("menu-trigger", "Actions")
+            .build(ds, |st: &mut RovingState| {
+                st.popover_open = !st.popover_open
+            });
+        let menu = ContextMenu::new(
+            "ctx-menu",
+            "Row actions",
+            vec![
+                MenuItem::new("copy", "Copy"),
+                MenuItem::new("locked", "Locked").disabled(true),
+                MenuItem::new("delete", "Delete").danger(true),
+            ],
+        )
+        .build_anchored(
+            ds,
+            menu_trigger,
+            s.popover_open,
+            &mut layers,
+            |st: &mut RovingState, idx| {
+                st.menu_picked.push(idx);
+                st.popover_open = false;
+            },
+            |st: &mut RovingState| st.popover_open = false,
+        );
+
+        let modal_trigger = Button::new("modal-trigger", "Open modal")
+            .build(ds, |st: &mut RovingState| st.modal_open = true);
+
+        let avail_row = row()
+            .gap(8.0)
+            .child(
+                Button::new("btn-dis", "Disabled")
+                    .availability(Availability::Disabled)
+                    .build(ds, |st: &mut RovingState| st.disabled_hits += 1),
+            )
+            .child(
+                Button::new("btn-blk", "Blocked")
+                    .availability(Availability::Blocked("Missing permission"))
+                    .build(ds, |st: &mut RovingState| st.blocked_hits += 1),
+            )
+            .child(
+                Button::new("btn-bsy", "Busy")
+                    .availability(Availability::Busy)
+                    .build(ds, |st: &mut RovingState| st.busy_hits += 1),
+            );
+
+        let mut page = col()
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .gap(10.0)
+            .fill(ds.tokens.surface.pane)
+            .child(Button::new("sentinel-start", "Start").build(ds, |_: &mut RovingState| {}))
+            .child(auto_seg)
+            .child(manual_seg)
+            .child(menu)
+            .child(modal_trigger)
+            .child(avail_row);
+
+        if s.modal_open {
+            let body = col()
+                .w_full()
+                .padding(16.0)
+                .gap(8.0)
+                .child(sheet_header(
+                    "dlg",
+                    Some(IconId::Settings),
+                    "Dialog",
+                    None,
+                    ds,
+                    |st: &mut RovingState| st.modal_open = false,
+                ))
+                .child(
+                    Button::new("dlg-ok", "Done").build(ds, |st: &mut RovingState| {
+                        st.modal_open = false;
+                    }),
+                );
+            layers.push(ModalShell::new("dlg", "Dialog").build(
+                ds,
+                body,
+                |st: &mut RovingState| {
+                    st.modal_open = false;
+                },
+            ));
+        }
+
+        for layer in layers {
+            page = page.child(layer);
+        }
+        page
+    }
+
+    let mut rt = Runtime::new(
+        RovingState {
+            auto_seg: 0,
+            manual_seg: 0,
+            popover_open: false,
+            modal_open: false,
+            menu_picked: Vec::new(),
+            blocked_hits: 0,
+            busy_hits: 0,
+            disabled_hits: 0,
+        },
+        view,
+        (960.0, 640.0),
+        Env::new(true, 1.0),
+    );
+    rt.set_tab_visits_controls(true);
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.0);
+
+    // 1. Tab enters sentinel-start, then enters auto-seg at its selected item `a` (single Tab stop).
+    send_key(&mut rt, Key::Tab);
+    assert_eq!(focused_key(&rt).as_deref(), Some("sentinel-start"));
+
+    send_key(&mut rt, Key::Tab);
+    assert_eq!(focused_key(&rt).as_deref(), Some("auto-seg-seg-a"));
+    assert_eq!(rt.state.auto_seg, 0);
+
+    // Right skips disabled `b`, lands on `c`, and follows selection.
+    send_key(&mut rt, Key::Right);
+    assert_eq!(focused_key(&rt).as_deref(), Some("auto-seg-seg-c"));
+    assert_eq!(rt.state.auto_seg, 2);
+
+    // End jumps to last enabled item `d` and selects it.
+    send_key(&mut rt, Key::End);
+    assert_eq!(focused_key(&rt).as_deref(), Some("auto-seg-seg-d"));
+    assert_eq!(rt.state.auto_seg, 3);
+
+    // Right at end wraps to `a`.
+    send_key(&mut rt, Key::Right);
+    assert_eq!(focused_key(&rt).as_deref(), Some("auto-seg-seg-a"));
+    assert_eq!(rt.state.auto_seg, 0);
+
+    // Left at start wraps to `d`.
+    send_key(&mut rt, Key::Left);
+    assert_eq!(focused_key(&rt).as_deref(), Some("auto-seg-seg-d"));
+    assert_eq!(rt.state.auto_seg, 3);
+
+    // Home jumps to `a`.
+    send_key(&mut rt, Key::Home);
+    assert_eq!(focused_key(&rt).as_deref(), Some("auto-seg-seg-a"));
+    assert_eq!(rt.state.auto_seg, 0);
+
+    // 2. Single Tab exits auto-seg directly into manual-seg's selected item `x`.
+    send_key(&mut rt, Key::Tab);
+    assert_eq!(focused_key(&rt).as_deref(), Some("manual-seg-seg-x"));
+
+    // wrap(false): Left at start stays on `x`.
+    send_key(&mut rt, Key::Left);
+    assert_eq!(focused_key(&rt).as_deref(), Some("manual-seg-seg-x"));
+    assert_eq!(rt.state.manual_seg, 0);
+
+    // manual_activation(true): Right skips disabled `y` and focuses `z` WITHOUT changing selection.
+    send_key(&mut rt, Key::Right);
+    assert_eq!(focused_key(&rt).as_deref(), Some("manual-seg-seg-z"));
+    assert_eq!(rt.state.manual_seg, 0);
+
+    // Enter activates focused item `z`.
+    send_key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.manual_seg, 2);
+
+    // 3. Single Tab exits manual-seg to menu-trigger; Enter opens ContextMenu popover.
+    send_key(&mut rt, Key::Tab);
+    assert_eq!(focused_key(&rt).as_deref(), Some("menu-trigger"));
+    send_key(&mut rt, Key::Enter);
+    assert!(rt.state.popover_open);
+
+    // Move focus into the menu's first item, then rove vertically skipping disabled `locked`.
+    if focused_key(&rt).as_deref() != Some("ctx-menu-item-copy") {
+        send_key(&mut rt, Key::Tab);
+    }
+    assert_eq!(focused_key(&rt).as_deref(), Some("ctx-menu-item-copy"));
+    assert!(rt.state.menu_picked.is_empty());
+
+    // Down skips disabled `locked` -> focuses `delete` WITHOUT triggering selection (manual menu).
+    send_key(&mut rt, Key::Down);
+    assert_eq!(focused_key(&rt).as_deref(), Some("ctx-menu-item-delete"));
+    assert!(rt.state.menu_picked.is_empty());
+
+    // Down at end wraps to `copy`; Up wraps back to `delete`.
+    send_key(&mut rt, Key::Down);
+    assert_eq!(focused_key(&rt).as_deref(), Some("ctx-menu-item-copy"));
+    send_key(&mut rt, Key::Up);
+    assert_eq!(focused_key(&rt).as_deref(), Some("ctx-menu-item-delete"));
+
+    // Home / End move to first / last enabled menu item without activating.
+    send_key(&mut rt, Key::Home);
+    assert_eq!(focused_key(&rt).as_deref(), Some("ctx-menu-item-copy"));
+    send_key(&mut rt, Key::End);
+    assert_eq!(focused_key(&rt).as_deref(), Some("ctx-menu-item-delete"));
+    assert!(rt.state.menu_picked.is_empty());
+
+    // Space activates focused menu item (`delete`, index 2) and closes popover.
+    send_key(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.state.menu_picked, vec![2]);
+    assert!(!rt.state.popover_open);
+
+    // Re-open popover via menu-trigger, then Escape closes and restores focus to menu-trigger.
+    assert_eq!(focused_key(&rt).as_deref(), Some("menu-trigger"));
+    send_key(&mut rt, Key::Enter);
+    assert!(rt.state.popover_open);
+    send_key(&mut rt, Key::Escape);
+    assert!(!rt.state.popover_open);
+    assert_eq!(focused_key(&rt).as_deref(), Some("menu-trigger"));
+
+    // 4. Tab to modal-trigger, open ModalShell via Enter, Escape closes and returns focus to opener.
+    send_key(&mut rt, Key::Tab);
+    assert_eq!(focused_key(&rt).as_deref(), Some("modal-trigger"));
+    send_key(&mut rt, Key::Enter);
+    assert!(rt.state.modal_open);
+    send_key(&mut rt, Key::Escape);
+    assert!(!rt.state.modal_open);
+    assert_eq!(focused_key(&rt).as_deref(), Some("modal-trigger"));
+
+    // 5. Availability keyboard rules: Disabled is skipped; Blocked & Busy are focusable no-ops.
+    send_key(&mut rt, Key::Tab);
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some("btn-blk"),
+        "Disabled button must be skipped by Tab; Blocked button must remain keyboard-focusable"
+    );
+    send_key(&mut rt, Key::Enter);
+    send_key(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.state.blocked_hits, 0);
+
+    send_key(&mut rt, Key::Tab);
+    assert_eq!(focused_key(&rt).as_deref(), Some("btn-bsy"));
+    send_key(&mut rt, Key::Enter);
+    send_key(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.state.busy_hits, 0);
+    assert_eq!(rt.state.disabled_hits, 0);
 }
