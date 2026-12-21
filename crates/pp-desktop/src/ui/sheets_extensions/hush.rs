@@ -12,7 +12,9 @@
 //! Only the owner changes model files; other people see Hush read-only and Pulse Nano as
 //! owner-only.
 
-use pp_protocol::types::{HushStatus, HushTier, LocalClassifierStatus, LocalModelStatus};
+use pp_protocol::types::{
+    GuardStatus, HushStatus, HushTier, LocalClassifierStatus, LocalModelStatus,
+};
 use pp_state::{ActiveModal, AppAction};
 use rune::{Color, El, Icon, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
@@ -47,6 +49,13 @@ const NO_PIP: &str = "Assistant mode also needs PiP, which is off here: turn it 
 const NOT_YOURS: &str = "The mic in the message box uses Hush. Assistant mode talks to PiP, which is the owner's alone here.";
 const PULSE_ABOUT: &str = "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening. English only for now. Images and custom schemas still need a cloud classifier.";
 const PULSE_OWNER_ONLY: &str = "Managed by the owner.";
+const LANCET_ABOUT: &str = "Checks risky tool calls before they run.";
+const LANCET_MODULE_OFF_NOTE: &str = "Off in Pi Pocket: tool calls run unchecked here.";
+const LANCET_PI_OFF: &str =
+    "Off in Pi's own settings (~/.pi/lancet-guard.json), so it does not run here either.";
+const LANCET_OFF_TEXT: &str = "bash, background, write, and edit calls run without its check in every session here until it is on again.";
+const LANCET_SIZE: &str = "≈113 MB";
+const ASK_OWNER_GUARD: &str = "Ask the owner to set this up.";
 const PULSE_REMOVE_TEXT: &str = "Its files are deleted from this server, and the features that use it stop until another classifier is chosen.";
 const CAN_CLOSE: &str = "You can close this sheet; setup goes on.";
 const OWNER_SETTING_UP: &str = "The owner is setting it up.";
@@ -162,6 +171,8 @@ pub struct HushSheetState {
     pub pulse_busy: bool,
     pub pulse_error: Option<String>,
     pub pulse_confirm_remove: bool,
+    /// Lancet Guard card: the owner asked to turn the module off and must confirm.
+    pub guard_confirm_off: bool,
 }
 
 impl Default for HushSheetState {
@@ -185,6 +196,7 @@ impl Default for HushSheetState {
             pulse_busy: false,
             pulse_error: None,
             pulse_confirm_remove: false,
+            guard_confirm_off: false,
         }
     }
 }
@@ -409,6 +421,7 @@ pub fn open_pocket_models_sheet(st: &mut DesktopState) {
     st.hush_ui.pippen_confirm_remove = false;
     st.hush_ui.pulse_error = None;
     st.hush_ui.pulse_confirm_remove = false;
+    st.hush_ui.guard_confirm_off = false;
     st.app.active_modal = Some(ActiveModal::Hush);
     if can_view_status(st) {
         st.hush_ui.loading = st.hush_ui.status.is_none();
@@ -430,6 +443,7 @@ pub fn open_pocket_models_sheet(st: &mut DesktopState) {
         st.hush_ui.pippen_loading = false;
     }
     if is_owner(st) {
+        st.dispatch(AppAction::LoadExtensions);
         if st.hush_ui.pulse_status.is_none()
             && let Some(local) = st.app.server_meta.local_classifier.clone()
         {
@@ -1559,6 +1573,407 @@ fn render_pulse_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardKind {
+    Loading,
+    Off,
+    PiOff,
+    Missing,
+    Installing,
+    Ready,
+    Failed,
+    Unavailable,
+}
+
+fn guard_model_state(guard: &GuardStatus) -> Option<&str> {
+    guard.model.as_ref().and_then(|v| {
+        v.get("state")
+            .and_then(|x| x.as_str())
+            .or_else(|| v.as_str())
+    })
+}
+
+fn guard_model_detail(guard: &GuardStatus) -> Option<&str> {
+    guard
+        .model
+        .as_ref()
+        .and_then(|v| v.get("detail").and_then(|x| x.as_str()))
+}
+
+fn guard_module_enabled(s: &DesktopState) -> bool {
+    s.app
+        .extensions
+        .as_ref()
+        .and_then(|ext| {
+            ext.modules
+                .iter()
+                .find(|m| m.file == "guard.ts")
+                .map(|m| m.enabled)
+        })
+        .unwrap_or(s.app.guard.enabled)
+}
+
+fn guard_has_signal(s: &DesktopState) -> bool {
+    let g = &s.app.guard;
+    s.app.extensions.is_some()
+        || g.available
+        || g.enabled
+        || g.ready
+        || g.detail.is_some()
+        || g.model.is_some()
+        || g.mode.is_some()
+}
+
+fn guard_base(guard: &GuardStatus) -> &str {
+    match guard_model_state(guard) {
+        Some(ms) if ms.eq_ignore_ascii_case("downloading") => "downloading",
+        Some(ms) if ms.eq_ignore_ascii_case("ready") || ms.eq_ignore_ascii_case("installed") => {
+            "ready"
+        }
+        Some(ms) if ms.eq_ignore_ascii_case("missing") => "missing",
+        Some(ms) if ms.eq_ignore_ascii_case("failed") || ms.eq_ignore_ascii_case("error") => {
+            "failed"
+        }
+        Some(_) => "unavailable",
+        None if guard.available => "ready",
+        None => "unavailable",
+    }
+}
+
+fn guard_kind(s: &DesktopState) -> GuardKind {
+    if !guard_has_signal(s) {
+        return GuardKind::Loading;
+    }
+    let guard = &s.app.guard;
+    match guard_base(guard) {
+        "downloading" => GuardKind::Installing,
+        "missing" => GuardKind::Missing,
+        "failed" => GuardKind::Failed,
+        "unavailable" => GuardKind::Unavailable,
+        "ready" => {
+            if !guard_module_enabled(s) {
+                GuardKind::Off
+            } else if !guard.enabled {
+                GuardKind::PiOff
+            } else if !guard.available {
+                GuardKind::Failed
+            } else {
+                GuardKind::Ready
+            }
+        }
+        _ => GuardKind::Unavailable,
+    }
+}
+
+fn guard_is_set_up(s: &DesktopState) -> bool {
+    match guard_model_state(&s.app.guard) {
+        Some(ms) => ms.eq_ignore_ascii_case("ready"),
+        None => s.app.guard.available,
+    }
+}
+
+fn guard_state_chip(
+    kind: GuardKind,
+    t: &PocketTokens,
+) -> (&'static str, Color, Color, &'static Icon) {
+    match kind {
+        GuardKind::Loading => ("Checking", t.muted, t.well, &icons::CHECK),
+        GuardKind::Off => ("Off", t.muted, t.well, &icons::CHECK),
+        GuardKind::PiOff => ("Off in Pi", t.warn, t.warn_soft, &icons::ALERT),
+        GuardKind::Missing => ("Not set up", t.muted, t.well, &icons::CHECK),
+        GuardKind::Installing => ("Setting up", t.brand, t.brand_soft, &icons::CHECK),
+        GuardKind::Ready => ("Ready", t.ok, t.ok_soft, &icons::CHECK),
+        GuardKind::Failed => ("Failed", t.err, t.err_soft, &icons::ALERT),
+        GuardKind::Unavailable => ("Unavailable", t.muted, t.well, &icons::ALERT),
+    }
+}
+
+fn render_lancet_status_body(
+    s: &DesktopState,
+    kind: GuardKind,
+    base: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Vec<El> {
+    let guard = &s.app.guard;
+    let ready_base = base == "ready";
+    let model_detail = guard_model_detail(guard).unwrap_or("").trim().to_string();
+    let guard_detail = guard.detail.as_deref().unwrap_or("").trim().to_string();
+    let module_on = guard_module_enabled(s);
+    let owner = is_owner(s);
+    let mut out = Vec::new();
+
+    let facts = [
+        ("Version", "—".to_string()),
+        (
+            if ready_base { "On disk" } else { "Size" },
+            LANCET_SIZE.to_string(),
+        ),
+        ("Model", "LANCET Nano".to_string()),
+    ];
+    out.push(facts_row("guard-facts", &facts, k, t));
+
+    match kind {
+        GuardKind::Loading => {
+            out.push(
+                text("Checking Lancet Guard…")
+                    .key("guard-checking")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            );
+        }
+        GuardKind::Installing => {
+            out.push(render_progress_box(
+                "guard",
+                "Lancet Guard",
+                "downloading",
+                &model_detail,
+                CAN_CLOSE,
+                k,
+                t,
+            ));
+        }
+        GuardKind::Failed => {
+            let detail = if ready_base {
+                guard_detail.as_str()
+            } else {
+                model_detail.as_str()
+            };
+            if !detail.is_empty() {
+                out.push(error_box("guard-failure", &failure_text(detail), k, t));
+            }
+        }
+        GuardKind::Off => {
+            out.push(
+                col().key("guard-off-note").w_full().min_w(0.0).child(
+                    text(LANCET_MODULE_OFF_NOTE)
+                        .font(k.ty.small)
+                        .color(t.warn)
+                        .flow(),
+                ),
+            );
+        }
+        GuardKind::PiOff => {
+            out.push(
+                col()
+                    .key("guard-pi-off-note")
+                    .w_full()
+                    .min_w(0.0)
+                    .child(text(LANCET_PI_OFF).font(k.ty.small).color(t.warn).flow()),
+            );
+        }
+        GuardKind::Missing | GuardKind::Unavailable => {
+            let detail = if model_detail.is_empty() {
+                guard_detail.as_str()
+            } else {
+                model_detail.as_str()
+            };
+            if !detail.is_empty() {
+                out.push(
+                    col().key("guard-note").w_full().min_w(0.0).child(
+                        text(failure_text(detail))
+                            .font(k.ty.small)
+                            .color(t.muted)
+                            .flow(),
+                    ),
+                );
+            }
+        }
+        GuardKind::Ready => {}
+    }
+
+    if owner {
+        let show_setup = kind == GuardKind::Missing || base == "failed";
+        if show_setup || ready_base {
+            let mut actions = row()
+                .key("guard-actions")
+                .w_full()
+                .min_w(0.0)
+                .pt(2.0)
+                .gap(10.0)
+                .items_center()
+                .flex_wrap();
+            if show_setup {
+                let (vis, acc) = if base == "failed" {
+                    ("Retry", "Retry Lancet Guard")
+                } else {
+                    ("Set up", "Set up Lancet Guard")
+                };
+                actions = actions.child(action_button_named(
+                    "guard-setup",
+                    vis,
+                    acc,
+                    ButtonTone::Primary,
+                    false,
+                    k,
+                    t,
+                    |st| {
+                        st.hush_ui.guard_confirm_off = false;
+                        st.dispatch(AppAction::InstallGuardModel);
+                    },
+                ));
+            }
+            if ready_base {
+                actions = actions.child(action_button_named(
+                    "guard-manage",
+                    "Manage in Extensions →",
+                    "Manage in Extensions →",
+                    ButtonTone::Secondary,
+                    false,
+                    k,
+                    t,
+                    |st| {
+                        st.hush_ui.guard_confirm_off = false;
+                        st.app.active_modal = Some(ActiveModal::Extensions);
+                        st.ext_tab = 0;
+                        st.app.selected_extension_file = Some("guard.ts".to_string());
+                        st.dispatch(AppAction::LoadExtensions);
+                    },
+                ));
+                let toggle_text = if module_on { "Guard on" } else { "Guard off" };
+                let toggle_body = row()
+                    .key("guard-toggle")
+                    .min_h(38.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .gap(8.0)
+                    .items_center()
+                    .radius(t.r_control)
+                    .fill(if module_on {
+                        t.brand_soft
+                    } else {
+                        t.card_raised
+                    })
+                    .border(
+                        1.0,
+                        if module_on {
+                            t.brand.alpha(0.5)
+                        } else {
+                            t.hair_strong
+                        },
+                    )
+                    .hover_fill(if module_on { t.brand_soft } else { k.c.hover })
+                    .press_fill(k.c.pressed)
+                    .child(text(toggle_text).font(k.ty.ui_medium).color(if module_on {
+                        t.brand
+                    } else {
+                        t.text
+                    }));
+                actions = actions.child(sheet_toggle(
+                    toggle_body,
+                    format!("{toggle_text} · Lancet Guard"),
+                    None,
+                    module_on,
+                    k,
+                    move |st| {
+                        if module_on {
+                            st.hush_ui.guard_confirm_off = true;
+                        } else {
+                            st.hush_ui.guard_confirm_off = false;
+                            st.dispatch(AppAction::SetExtensionEnabled {
+                                file: "guard.ts".to_string(),
+                                enabled: true,
+                            });
+                        }
+                    },
+                ));
+            }
+            out.push(actions);
+        }
+
+        if s.hush_ui.guard_confirm_off && module_on && ready_base {
+            out.push(
+                col()
+                    .key("guard-off-confirm")
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(16.0)
+                    .gap(12.0)
+                    .radius(t.r_card)
+                    .fill(t.warn_soft)
+                    .border(1.0, t.warn.alpha(0.55))
+                    .child(
+                        text("Turn off Lancet Guard?")
+                            .font(k.ty.ui_medium)
+                            .color(t.warn),
+                    )
+                    .child(text(LANCET_OFF_TEXT).font(k.ty.ui).color(t.text).flow())
+                    .child(
+                        row()
+                            .w_full()
+                            .min_w(0.0)
+                            .gap(10.0)
+                            .items_center()
+                            .justify_end()
+                            .flex_wrap()
+                            .child(action_button_named(
+                                "guard-off-cancel",
+                                "Keep it",
+                                "Keep it on · Lancet Guard",
+                                ButtonTone::Secondary,
+                                false,
+                                k,
+                                t,
+                                |st| {
+                                    st.hush_ui.guard_confirm_off = false;
+                                },
+                            ))
+                            .child(action_button_named(
+                                "guard-off-confirm-yes",
+                                "Turn off",
+                                "Turn off Lancet Guard",
+                                ButtonTone::Danger,
+                                false,
+                                k,
+                                t,
+                                |st| {
+                                    if !is_owner(st)
+                                        || !std::mem::take(&mut st.hush_ui.guard_confirm_off)
+                                        || !guard_module_enabled(st)
+                                    {
+                                        return;
+                                    }
+                                    st.dispatch(AppAction::SetExtensionEnabled {
+                                        file: "guard.ts".to_string(),
+                                        enabled: false,
+                                    });
+                                },
+                            )),
+                    ),
+            );
+        }
+    } else if matches!(kind, GuardKind::Missing | GuardKind::Failed) {
+        out.push(
+            text(ASK_OWNER_GUARD)
+                .key("guard-ask")
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        );
+    }
+
+    out
+}
+
+fn render_lancet_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let kind = guard_kind(s);
+    let base = guard_base(&s.app.guard);
+    let chip = guard_state_chip(kind, t);
+    let children = render_lancet_status_body(s, kind, base, k, t);
+    model_card(
+        "lancet-card",
+        &icons::SHIELD,
+        "Lancet Guard",
+        None,
+        chip,
+        LANCET_ABOUT,
+        children,
+        k,
+        t,
+    )
+}
+
 fn pippen_state_chip(status: &LocalModelStatus, t: &PocketTokens) -> (&'static str, Color, Color) {
     let ready = status.state == "ready";
     if ready && status.update_available {
@@ -2403,11 +2818,16 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
         .as_ref());
 
     let subtitle = if is_owner(s) {
-        if hush_status.is_some() || pippen_status.is_some() || pulse_status.is_some() {
+        if hush_status.is_some()
+            || pippen_status.is_some()
+            || pulse_status.is_some()
+            || guard_has_signal(s)
+        {
             let ready_count = usize::from(hush_status.is_some_and(|h| h.model.state == "ready"))
                 + usize::from(pippen_status.is_some_and(|p| p.state == "ready"))
-                + usize::from(pulse_status.is_some_and(|p| p.state == "ready"));
-            format!("{ready_count} of 3 set up · on this server")
+                + usize::from(pulse_status.is_some_and(|p| p.state == "ready"))
+                + usize::from(guard_is_set_up(s));
+            format!("{ready_count} of 4 set up · on this server")
         } else {
             SHEET_SUBTITLE.to_string()
         }
@@ -2435,8 +2855,10 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
                     }
                 }
                 if is_owner(st) {
+                    st.hush_ui.guard_confirm_off = false;
                     st.hush_ui.pulse_loading = true;
                     st.hush_ui.pulse_error = None;
+                    st.dispatch(AppAction::LoadExtensions);
                     st.send_command(BackendCommand::LoadLocalClassifier);
                 }
             },
@@ -2465,7 +2887,9 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
     if server_feature_available(s, ServerFeature::VoiceReadAloud) {
         body = body.child(render_pippen_card(s, k, &t));
     }
-    body = body.child(render_pulse_card(s, k, &t));
+    body = body
+        .child(render_pulse_card(s, k, &t))
+        .child(render_lancet_card(s, k, &t));
 
     let footer = row()
         .key("hush-footer")
@@ -3815,5 +4239,478 @@ mod tests {
         assert!(!has_key(&rt, "pippen-setup"));
         assert!(!has_key(&rt, "pippen-remove"));
         assert!(!has_key(&rt, "hush-refresh"));
+    }
+    fn guard_status(
+        enabled: bool,
+        available: bool,
+        model: Option<serde_json::Value>,
+        detail: &str,
+    ) -> GuardStatus {
+        GuardStatus {
+            enabled,
+            available,
+            ready: available,
+            detail: (!detail.is_empty()).then(|| detail.to_string()),
+            mode: None,
+            model,
+            ..GuardStatus::default()
+        }
+    }
+
+    fn extensions_with_guard(enabled: bool) -> ExtensionsResponse {
+        ExtensionsResponse {
+            modules: vec![ExtensionModuleRow {
+                file: "guard.ts".into(),
+                title: "Lancet Guard".into(),
+                source: "built-in".into(),
+                path: None,
+                summary: String::new(),
+                enabled,
+                required: false,
+                pip: None,
+                extensions: Vec::new(),
+                web: None,
+                error: None,
+            }],
+            guard: Default::default(),
+            drop_ins: None,
+        }
+    }
+
+    fn set_guard(
+        rt: &mut Runtime<DesktopState>,
+        clock: &mut f64,
+        guard: GuardStatus,
+        module_on: bool,
+    ) {
+        rt.update(|s, _| {
+            s.app.guard = guard;
+            s.app.extensions = Some(extensions_with_guard(module_on));
+        });
+        settle(rt, clock);
+    }
+
+    #[test]
+    fn p166_guard_card_states_setup_manage_and_off_confirmation() {
+        let (mut st, mut rx) = hush_state("owner", Some(ready_status()));
+        st.app.guard = guard_status(
+            true,
+            true,
+            Some(serde_json::json!({ "state": "ready" })),
+            "",
+        );
+        st.app.extensions = Some(extensions_with_guard(true));
+        let mut rt = run(st);
+        let mut clock = 1.0;
+
+        assert!(has_text(&rt, "Lancet Guard"));
+        assert!(has_text(&rt, "LANCET Nano"));
+        assert!(has_text(&rt, "≈113 MB"));
+        assert!(has_text(&rt, "Checks risky tool calls before they run."));
+        assert!(has_text(&rt, "2 of 4 set up · on this server"));
+        assert!(has_text(&rt, "Guard on"));
+        assert_button_props(&rt, "guard-manage", "Manage in Extensions");
+        assert_button_props(&rt, "guard-toggle", "Guard on · Lancet Guard");
+
+        // Manage opens the Extensions modal on guard.ts and reloads the module list.
+        click_key(&mut rt, "guard-manage", &mut clock);
+        assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Extensions));
+        assert_eq!(rt.state.ext_tab, 0);
+        assert_eq!(
+            rt.state.app.selected_extension_file.as_deref(),
+            Some("guard.ts")
+        );
+        let cmds = drain(&mut rx);
+        assert!(has_command(&cmds, |c| matches!(
+            c,
+            BackendCommand::App(AppAction::LoadExtensions)
+        )));
+        rt.update(|s, _| s.app.active_modal = Some(ActiveModal::Hush));
+        settle(&mut rt, &mut clock);
+
+        // Turning off asks first; Keep it cancels without a command.
+        click_key(&mut rt, "guard-toggle", &mut clock);
+        assert!(has_text(&rt, "Turn off Lancet Guard?"));
+        assert!(has_text(&rt, LANCET_OFF_TEXT));
+        assert_button_props(&rt, "guard-off-cancel", "Keep it on · Lancet Guard");
+        assert_button_props(&rt, "guard-off-confirm-yes", "Turn off");
+        assert!(drain(&mut rx).is_empty());
+
+        click_key(&mut rt, "guard-off-cancel", &mut clock);
+        assert!(!has_text(&rt, "Turn off Lancet Guard?"));
+        assert!(drain(&mut rx).is_empty());
+
+        click_key(&mut rt, "guard-toggle", &mut clock);
+        click_key(&mut rt, "guard-off-confirm-yes", &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(
+            has_command(&cmds, |c| matches!(
+                c,
+                BackendCommand::App(AppAction::SetExtensionEnabled { file, enabled })
+                    if file == "guard.ts" && !*enabled
+            )),
+            "confirming off must disable guard.ts, got {cmds:?}"
+        );
+        assert!(!has_text(&rt, "Turn off Lancet Guard?"));
+
+        // Module off while the model is ready: Off note and switch back on without confirm.
+        set_guard(
+            &mut rt,
+            &mut clock,
+            guard_status(
+                true,
+                true,
+                Some(serde_json::json!({ "state": "ready" })),
+                "",
+            ),
+            false,
+        );
+        assert!(has_text(&rt, "Off"));
+        assert!(has_text(&rt, LANCET_MODULE_OFF_NOTE));
+        assert!(has_text(&rt, "Guard off"));
+        assert_button_props(&rt, "guard-manage", "Manage in Extensions");
+        click_key(&mut rt, "guard-toggle", &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(
+            has_command(&cmds, |c| matches!(
+                c,
+                BackendCommand::App(AppAction::SetExtensionEnabled { file, enabled })
+                    if file == "guard.ts" && *enabled
+            )),
+            "turning back on must enable guard.ts, got {cmds:?}"
+        );
+        assert!(!has_text(&rt, "Turn off Lancet Guard?"));
+
+        // Missing model: Not set up with detail, Set up dispatches InstallGuardModel.
+        set_guard(
+            &mut rt,
+            &mut clock,
+            guard_status(
+                false,
+                true,
+                Some(serde_json::json!({
+                    "state": "missing",
+                    "detail": "Installs specpi-lancet-guard and downloads the LANCET Nano model (~113 MB)."
+                })),
+                "",
+            ),
+            false,
+        );
+        assert!(has_text(&rt, "Not set up"));
+        assert!(has_text(&rt, "Installs specpi-lancet-guard"));
+        assert_button_props(&rt, "guard-setup", "Set up Lancet Guard");
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("guard-toggle"))
+        );
+        click_key(&mut rt, "guard-setup", &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(
+            has_command(&cmds, |c| matches!(
+                c,
+                BackendCommand::App(AppAction::InstallGuardModel)
+            )),
+            "Set up must post /api/guard/model, got {cmds:?}"
+        );
+
+        // Failed model download: error text and Retry.
+        set_guard(
+            &mut rt,
+            &mut clock,
+            guard_status(
+                false,
+                true,
+                Some(serde_json::json!({
+                    "state": "failed",
+                    "detail": "Lancet Guard setup failed: network down"
+                })),
+                "",
+            ),
+            false,
+        );
+        assert!(has_text(&rt, "Lancet Guard setup failed: network down"));
+        assert_button_props(&rt, "guard-setup", "Retry Lancet Guard");
+
+        // Downloading model: progress bar with MB and percent.
+        set_guard(
+            &mut rt,
+            &mut clock,
+            guard_status(
+                false,
+                true,
+                Some(serde_json::json!({
+                    "state": "downloading",
+                    "detail": "Downloading the model: 31 of 113 MB…"
+                })),
+                "",
+            ),
+            false,
+        );
+        assert!(has_text(&rt, "Setting up"));
+        assert!(has_text(&rt, "31 of 113 MB"));
+        assert!(has_text(&rt, "27%"));
+        assert!(find_live(&rt, "guard-progress-bar").rect[3] >= 10.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("guard-setup"))
+        );
+
+        // Ready model, guard.ts on, but Pi's own setting off: Off in Pi note, switch still shown.
+        set_guard(
+            &mut rt,
+            &mut clock,
+            guard_status(
+                false,
+                true,
+                Some(serde_json::json!({ "state": "ready" })),
+                "",
+            ),
+            true,
+        );
+        assert!(has_text(&rt, "Off in Pi"));
+        assert!(has_text(&rt, LANCET_PI_OFF));
+        assert_button_props(&rt, "guard-toggle", "Guard on · Lancet Guard");
+
+        // Ready model and module on, but guard unavailable: Failed with detail, controls stay.
+        set_guard(
+            &mut rt,
+            &mut clock,
+            guard_status(
+                true,
+                false,
+                Some(serde_json::json!({ "state": "ready" })),
+                "Lancet Guard could not load its classifier.",
+            ),
+            true,
+        );
+        assert!(has_text(&rt, "Failed"));
+        assert!(has_text(&rt, "Lancet Guard could not load its classifier."));
+        assert_button_props(&rt, "guard-manage", "Manage in Extensions");
+        assert_button_props(&rt, "guard-toggle", "Guard on · Lancet Guard");
+
+        // Unavailable: explicit state with detail.
+        set_guard(
+            &mut rt,
+            &mut clock,
+            guard_status(
+                false,
+                false,
+                Some(serde_json::json!({
+                    "state": "unavailable",
+                    "detail": "Lancet Guard is not supported on this platform."
+                })),
+                "",
+            ),
+            false,
+        );
+        assert!(has_text(&rt, "Unavailable"));
+        assert!(has_text(&rt, "not supported on this platform"));
+    }
+
+    #[test]
+    fn p166_guard_card_permissions_and_refresh() {
+        // Non-owner with missing guard sees read-only facts and the ask line, no actions.
+        let (mut st, mut rx) = hush_state("editor", Some(ready_status()));
+        st.app.guard = guard_status(
+            false,
+            true,
+            Some(serde_json::json!({ "state": "missing", "detail": "Not installed." })),
+            "",
+        );
+        st.app.extensions = Some(extensions_with_guard(false));
+        st.app.active_modal = None;
+        open_pocket_models_sheet(&mut st);
+        let cmds = drain(&mut rx);
+        assert!(
+            !has_command(&cmds, |c| matches!(
+                c,
+                BackendCommand::App(AppAction::LoadExtensions)
+            )),
+            "non-owner must not reload extensions"
+        );
+        let rt = run(st);
+        assert!(has_text(&rt, "Lancet Guard"));
+        assert!(has_text(&rt, ASK_OWNER_GUARD));
+        for key in ["guard-setup", "guard-manage", "guard-toggle"] {
+            assert!(
+                rt.elements().iter().all(|e| e.key.as_deref() != Some(key)),
+                "non-owner must not see {key}"
+            );
+        }
+
+        // Non-owner with a ready guard gets no controls and no off confirmation.
+        let (mut st, mut rx) = hush_state("viewer", Some(ready_status()));
+        st.app.guard = guard_status(
+            true,
+            true,
+            Some(serde_json::json!({ "state": "ready" })),
+            "",
+        );
+        st.app.extensions = Some(extensions_with_guard(true));
+        let mut rt = run(st);
+        assert!(has_text(&rt, "Ready"));
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("guard-toggle"))
+        );
+        rt.update(|s, _| s.hush_ui.guard_confirm_off = true);
+        rt.frame(1.0);
+        assert!(
+            !has_text(&rt, "Turn off Lancet Guard?"),
+            "non-owner must never see the off confirmation"
+        );
+        assert!(drain(&mut rx).is_empty());
+
+        // Owner open and Refresh dispatch LoadExtensions.
+        let (mut st, mut rx) = hush_state("owner", Some(ready_status()));
+        st.app.guard = guard_status(
+            true,
+            true,
+            Some(serde_json::json!({ "state": "ready" })),
+            "",
+        );
+        st.app.extensions = Some(extensions_with_guard(true));
+        st.app.active_modal = None;
+        open_pocket_models_sheet(&mut st);
+        let cmds = drain(&mut rx);
+        assert!(
+            has_command(&cmds, |c| matches!(
+                c,
+                BackendCommand::App(AppAction::LoadExtensions)
+            )),
+            "owner opening Pocket Models must reload extensions for the guard card"
+        );
+        let mut rt = run(st);
+        let mut clock = 1.0;
+        rt.update(|s, _| s.hush_ui.guard_confirm_off = true);
+        settle(&mut rt, &mut clock);
+        click_key(&mut rt, "hush-refresh", &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(has_command(&cmds, |c| matches!(
+            c,
+            BackendCommand::App(AppAction::LoadExtensions)
+        )));
+        assert!(!rt.state.hush_ui.guard_confirm_off);
+    }
+
+    #[test]
+    fn p166_guard_card_no_overflow_800x600_and_a11y() {
+        let cases: Vec<(&str, GuardStatus, bool)> = vec![
+            (
+                "missing",
+                guard_status(
+                    false,
+                    true,
+                    Some(serde_json::json!({
+                        "state": "missing",
+                        "detail": "Installs specpi-lancet-guard and downloads the LANCET Nano model (~113 MB)."
+                    })),
+                    "",
+                ),
+                false,
+            ),
+            (
+                "ready",
+                guard_status(
+                    true,
+                    true,
+                    Some(serde_json::json!({ "state": "ready" })),
+                    "",
+                ),
+                true,
+            ),
+            (
+                "installing",
+                guard_status(
+                    false,
+                    true,
+                    Some(serde_json::json!({
+                        "state": "downloading",
+                        "detail": "Downloading the model: 31 of 113 MB…"
+                    })),
+                    "",
+                ),
+                false,
+            ),
+            (
+                "failed",
+                guard_status(
+                    false,
+                    true,
+                    Some(serde_json::json!({
+                        "state": "failed",
+                        "detail": "Lancet Guard setup failed: network down"
+                    })),
+                    "",
+                ),
+                false,
+            ),
+            (
+                "off",
+                guard_status(
+                    true,
+                    true,
+                    Some(serde_json::json!({ "state": "ready" })),
+                    "",
+                ),
+                false,
+            ),
+            (
+                "pi-off",
+                guard_status(
+                    false,
+                    true,
+                    Some(serde_json::json!({ "state": "ready" })),
+                    "",
+                ),
+                true,
+            ),
+        ];
+
+        for (label, guard, module_on) in cases {
+            let (mut st, _rx) = hush_state("owner", Some(ready_status()));
+            st.app.guard = guard;
+            st.app.extensions = Some(extensions_with_guard(module_on));
+            if label == "ready" || label == "pi-off" {
+                st.hush_ui.guard_confirm_off = label == "pi-off";
+            }
+            let mut rt = Runtime::new(
+                st,
+                crate::ui::render_root,
+                (800.0, 600.0),
+                Env::new(true, 1.0),
+            );
+            let mut clock = 0.0;
+            settle(&mut rt, &mut clock);
+
+            assert_no_horizontal_overflow(
+                &rt,
+                "hush-modal-card",
+                &format!("Pocket Models guard card 800x600 ({label})"),
+            );
+            let bad: Vec<String> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| {
+                    i.key.as_deref().is_some_and(|k| k.starts_with("guard-"))
+                        && matches!(
+                            i.rule,
+                            A11yAuditRule::UnnamedControl
+                                | A11yAuditRule::LabelInNameMismatch
+                                | A11yAuditRule::SmallTarget
+                                | A11yAuditRule::FocusRoleMismatch
+                                | A11yAuditRule::DuplicateSiblingName
+                        )
+                })
+                .map(|i| format!("{i:?}"))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "guard card a11y issues at 800x600 ({label}): {bad:#?}"
+            );
+        }
     }
 }
