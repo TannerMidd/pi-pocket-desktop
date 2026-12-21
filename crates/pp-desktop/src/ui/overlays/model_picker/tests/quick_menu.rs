@@ -88,6 +88,55 @@ fn assert_filter_target(rt: &Runtime<DesktopState>, key: &str) {
 }
 
 #[test]
+fn catalog_refresh_during_press_never_applies_the_replacement() {
+    for button in [
+        "model-picker-make-default",
+        "model-picker-use",
+        "think-lvl-high",
+        "model-row-faux-m1",
+    ] {
+        let (mut rt, mut rx) = popup(false, (1920.0, 1080.0));
+        if button.starts_with("model-picker-") {
+            rt.click("quick-model-compare");
+            settle(&mut rt, 2.0);
+        }
+        if button != "model-row-faux-m1" {
+            rt.update(|s, _| {
+                inspect_candidate(
+                    s,
+                    ModelKey {
+                        provider: "faux".into(),
+                        id: "m1".into(),
+                    },
+                )
+            });
+            settle(&mut rt, 3.0);
+        }
+        let [x, y, w, h] = rect_of(&rt, button);
+        let (x, y) = (x + w * 0.5, y + h * 0.5);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.update(|s, _| s.app.models.retain(|m| m.id != "m1"));
+        settle(&mut rt, 4.0);
+        assert_eq!(derive_view(&rt.state).candidate.unwrap().id, "m2");
+        rt.pointer_up(x, y);
+        settle(&mut rt, 5.0);
+        assert!(drain(&mut rx).is_empty(), "{button} applied a replacement");
+        assert!(
+            rt.state.model_picker.is_some(),
+            "{button} closed the picker"
+        );
+        if button == "model-picker-make-default" {
+            rt.click(button);
+            settle(&mut rt, 6.0);
+            assert!(
+                matches!(drain(&mut rx).as_slice(), [BackendCommand::App(AppAction::UpdateServerSetting { key, .. })] if key == "defaultModel")
+            );
+        }
+    }
+}
+
+#[test]
 fn large_catalog_windows_rows_but_keeps_the_filter_target_mounted() {
     let (mut rt, mut rx) = large_popup(false);
     let current = "model-row-catalog-m200";

@@ -13,6 +13,7 @@ use crate::app_state::DesktopState;
 pub(crate) struct WindowUi {
     pub(crate) theme: crate::theme_kit::WindowTheme,
     pub(super) catalog: super::overlays::CatalogCache,
+    pub(super) picker_epoch: u64,
     pub(super) selection: super::sidebar::SelectionTrack,
     pub(super) groups: super::sidebar::GroupState,
     pub(super) mode_menu: MenuState,

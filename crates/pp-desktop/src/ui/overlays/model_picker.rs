@@ -94,6 +94,7 @@ impl ModelPickerState {
 }
 
 pub(crate) fn init_model_picker_state(st: &mut DesktopState) {
+    st.window_ui.picker_epoch = st.window_ui.picker_epoch.wrapping_add(1);
     st.model_picker = Some(Box::new(ModelPickerState::initial(st)));
 }
 
@@ -538,6 +539,35 @@ fn handle_picker_container_key(st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx
         }
     }
     false
+}
+
+// Rune keys a held press by its path. Keep the public button key stable, but
+// replace its parent when the action changes. Check the captured intent too:
+// a worker event can arrive before the replacement tree commits.
+#[derive(Clone, PartialEq, Eq)]
+struct ApplyIntent {
+    epoch: u64,
+    model: Option<ModelKey>,
+    level: Option<String>,
+}
+
+impl ApplyIntent {
+    fn new(s: &DesktopState, view: &PickerView) -> Self {
+        Self {
+            epoch: s.window_ui.picker_epoch,
+            model: view.candidate.clone(),
+            level: view.level.clone(),
+        }
+    }
+
+    fn path(&self, action: &str) -> String {
+        let model = self.model.as_ref().map(row_key).unwrap_or_default();
+        format!("{action}-{}-{model}-{:?}", self.epoch, self.level)
+    }
+
+    fn matches(&self, s: &DesktopState) -> bool {
+        self == &Self::new(s, &derive_view(s))
+    }
 }
 
 fn prepare_picker_apply(st: &mut DesktopState) -> bool {
@@ -1764,15 +1794,18 @@ fn render_owner_default(
                     .font(k.ty.small_medium)
                     .color(t.brand),
             );
-        sheet_button(
+        let intent = ApplyIntent::new(s, view);
+        el().key(intent.path("default")).child(sheet_button(
             content,
             "Make default for new sessions",
             false,
             k,
-            |st: &mut DesktopState| {
-                apply_default_from_candidate(st);
+            move |st: &mut DesktopState| {
+                if is_owner(st) && intent.matches(st) {
+                    apply_default_from_candidate(st);
+                }
             },
-        )
+        ))
     };
     Some(
         row()
@@ -1846,12 +1879,18 @@ fn render_actions(
                 .color(t.brand_fill_ink)
                 .truncate(),
         );
+    let intent = ApplyIntent::new(s, view);
+    let use_path = intent.path("use");
     let use_btn = sheet_button(
         use_content,
         use_label.clone(),
         use_disabled,
         k,
-        |st: &mut DesktopState| use_candidate(st),
+        move |st: &mut DesktopState| {
+            if intent.matches(st) {
+                use_candidate(st);
+            }
+        },
     );
     let keep_help = if has_session {
         "Close without changing this session"
@@ -1891,7 +1930,7 @@ fn render_actions(
                 .min_w(0.0)
                 .gap(8.0)
                 .items_center()
-                .child(el().grow(1.0).min_w(0.0).child(use_btn))
+                .child(el().key(use_path).grow(1.0).min_w(0.0).child(use_btn))
                 .child(keep_btn),
         );
     if include_default && let Some(default) = render_owner_default(s, view, k, t) {

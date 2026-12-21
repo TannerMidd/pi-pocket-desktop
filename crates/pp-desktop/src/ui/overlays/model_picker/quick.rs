@@ -167,12 +167,13 @@ pub(super) fn menu(
     }
     let kit = k.clone();
     let tokens = *design;
+    let selected_level = view.level.clone();
     list = catalog.mount(
         list,
         s,
         view.candidate.as_ref(),
         OPTION_HEIGHT,
-        move |s, key, selected| option(s, key, selected, Ds::new(&kit, &tokens)),
+        move |s, key, selected| option(s, key, selected, &selected_level, Ds::new(&kit, &tokens)),
     );
     // Keep the search box in place while filtering a long list above the composer.
     let count = if view.scope == PickerScope::Scoped {
@@ -197,7 +198,7 @@ pub(super) fn menu(
     {
         panel = panel
             .child(el().w_full().h(1.0).fill(t.hair))
-            .child(thinking(view, model, &levels, ds, t));
+            .child(thinking(s, view, model, &levels, ds, t));
     }
     design.elevation.pop.apply(panel)
 }
@@ -210,7 +211,13 @@ fn model_name(model: &ModelSummary) -> &str {
     }
 }
 
-fn option(s: &DesktopState, key: &ModelKey, selected: bool, ds: Ds<'_>) -> El {
+fn option(
+    s: &DesktopState,
+    key: &ModelKey,
+    selected: bool,
+    selected_level: &Option<String>,
+    ds: Ds<'_>,
+) -> El {
     let Some(model) = find_model(s, key) else {
         return el().h(OPTION_HEIGHT);
     };
@@ -239,47 +246,77 @@ fn option(s: &DesktopState, key: &ModelKey, selected: bool, ds: Ds<'_>) -> El {
         }
         item = item.trailing(marks);
     }
+    let epoch = s.window_ui.picker_epoch;
+    let level = if selected {
+        selected_level.clone()
+    } else {
+        initial_level_for(s, key)
+    };
+    let path = format!("option-{epoch}-{}-{level:?}", row_key(key));
     let key = key.clone();
     let help = format!("{}/{}", key.provider, key.id);
     // ListRow::selected adds aria-checked; listbox options use aria-selected instead.
-    item.build(ds, move |st: &mut DesktopState| {
-        inspect_candidate(st, key.clone());
-        use_candidate(st);
-    })
-    .h(OPTION_HEIGHT)
-    .py(3.0)
-    .fill(if selected {
-        ds.tokens.surface.row_on
-    } else {
-        Color::TRANSPARENT
-    })
-    .help(help)
-    .label(format!(
-        "{name} {detail}{}",
-        if current { ", current model" } else { "" }
-    ))
-    .role("option")
-    .a11y_selected(selected)
-    .tab_index(if selected { 0 } else { -1 })
+    let item = item
+        .build(ds, move |st: &mut DesktopState| {
+            if epoch != st.window_ui.picker_epoch || !model_exists(st, &key) {
+                return;
+            }
+            inspect_candidate(st, key.clone());
+            let current = derive_view(st);
+            if current.candidate.as_ref() == Some(&key) && current.level == level {
+                use_candidate(st);
+            }
+        })
+        .h(OPTION_HEIGHT)
+        .py(3.0)
+        .fill(if selected {
+            ds.tokens.surface.row_on
+        } else {
+            Color::TRANSPARENT
+        })
+        .help(help)
+        .label(format!(
+            "{name} {detail}{}",
+            if current { ", current model" } else { "" }
+        ))
+        .role("option")
+        .a11y_selected(selected)
+        .tab_index(if selected { 0 } else { -1 });
+    el().key(path)
+        .w_full()
+        .min_w(0.0)
+        .child(item)
 }
 
 fn thinking(
+    s: &DesktopState,
     view: &PickerView,
     model: &ModelSummary,
     levels: &[String],
     ds: Ds<'_>,
     t: &PocketTokens,
 ) -> El {
-    let mut pills = row().w_full().flex_wrap().gap(4.0);
+    let intent = ApplyIntent::new(s, view);
+    let mut pills = row()
+        .key(intent.path("thinking"))
+        .w_full()
+        .flex_wrap()
+        .gap(4.0);
     for level in levels {
         let active = view.level.as_ref() == Some(level);
         let choice = level.clone();
+        let target = intent.clone();
         pills = pills.child(
             Toggle::new(format!("think-lvl-{level}"), level, active)
                 .size(ControlSize::Sm)
                 .build(ds, move |st: &mut DesktopState| {
-                    stage_level(st, &choice);
-                    use_candidate(st);
+                    if target.matches(st) {
+                        stage_level(st, &choice);
+                        if st.model_picker.as_ref().and_then(|p| p.level.as_ref()) == Some(&choice)
+                        {
+                            use_candidate(st);
+                        }
+                    }
                 })
                 .min_h(28.0)
                 .min_w(28.0)
