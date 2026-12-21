@@ -1,5 +1,5 @@
 use pp_protocol::types::WorktreePreview;
-use rune::{Cursor, El, col, el, row, text};
+use rune::{Cursor, El, col, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -256,7 +256,7 @@ pub(super) fn append_worktree_section(
                 .radius(t.r_row)
                 .fill(bg_col)
                 .border(1.0, dot_col.alpha(0.38))
-                .child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot_col))
+                .child(t.status_dot(7.0, dot_col))
                 .child(text_col)
                 .child(
                     secondary_button("Preview", k, t, |st| {

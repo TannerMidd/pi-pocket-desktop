@@ -243,6 +243,10 @@ const POCKET_RADII: Radius = Radius {
 const ROUND: f32 = 999.0;
 
 impl PocketTokens {
+    pub(crate) fn status_dot(&self, size: f32, color: Color) -> El {
+        rune::el().size(size, size).radius(self.r_round).fill(color)
+    }
+
     pub(crate) fn overlay_shadow(&self, y: f32) -> rune::Shadow {
         rune::Shadow {
             x: 0.0,
@@ -1258,6 +1262,30 @@ mod tests {
             let shadow = t.overlay_shadow(3.0);
             assert_eq!(shadow.blur, 12.0);
             assert_eq!(shadow.color.a, if t.is_light { 0.08 } else { 0.22 });
+        }
+    }
+
+    #[test]
+    fn status_dots_stay_circular_at_every_size() {
+        use rune::{Env, Runtime};
+
+        fn view(t: &PocketTokens, _: &mut Cx<PocketTokens>) -> El {
+            let mut row = rune::row().w(100.0).h(20.0);
+            for size in [6.0, 6.5, 7.0, 8.0] {
+                row = row.child(t.status_dot(size, t.ok).key(format!("dot-{size}")));
+            }
+            row
+        }
+        let k = build_kit(&PocketPaletteSpec::pocket_dark(), 14.0);
+        let tokens = k.ext::<PocketTokens>().into_owned();
+        let mut rt = Runtime::new(tokens, view, (100.0, 20.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let all = rt.elements();
+        for size in [6.0, 6.5, 7.0, 8.0] {
+            let key = format!("dot-{size}");
+            let dot = all.iter().find(|e| e.key.as_ref() == Some(&key)).unwrap();
+            assert_eq!(dot.target[2..], [size, size]);
+            assert!(dot.radius >= size / 2.0);
         }
     }
 

@@ -1261,7 +1261,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .items_center()
                 .hover_fill(t.card)
                 .help("Configure server connection")
-                .child(el().size(6.5, 6.5).radius(t.r_pill).fill(conn_color))
+                .child(t.status_dot(6.5, conn_color))
                 .child(
                     text(format!("Pi Pocket {version_str}"))
                         .font(k.text(TextStyle::new(11.5, 460.0).mono().lh(15.0)))

@@ -593,9 +593,11 @@ fn render_field_reset_btn(
         .press_fill(k.c.pressed)
         .child(content);
     let edit_key = format!("{slug}:{name}");
+    let secret = field.secret.unwrap_or(false);
     let slug = slug.to_string();
     Some(sheet_button(body, help, false, k, move |st| {
         if is_cleared {
+            st.restore_extension_setting_edit(&slug, &name, secret);
             if let Some(drafts) = st.ext_setting_drafts.get_mut(&slug) {
                 drafts.remove(&name);
                 if drafts.is_empty() {
@@ -1213,6 +1215,40 @@ mod tests {
                     if slug == "demo-ext" && patch == json!({ "auto_retry": null })
             ))
         );
+    }
+
+    #[test]
+    fn undo_scalar_reset_restores_only_the_saved_field() {
+        for (kind, value, expected) in [("text", json!("saved"), "saved"), ("number", json!(17), "17")] {
+            let (mut st, _rx) = settings_form_state();
+            let schema = st.app.extension_settings.get_mut("demo-ext").unwrap();
+            schema.fields[0].name = "limit".into();
+            schema.fields[0].field_type = kind.into();
+            schema.fields[0].default = None;
+            schema.set.push("limit".into());
+            schema.values.insert("limit".into(), value);
+            st.sync_extension_setting_edits("demo-ext");
+            st.ext_setting_drafts.insert(
+                "demo-ext".into(),
+                HashMap::from([("log_level".into(), json!("quiet"))]),
+            );
+            let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+            let mut clock = 0.0;
+            settle(&mut rt, &mut clock);
+            let key = "demo-ext:limit";
+            assert_eq!(rt.state.ext_setting_edits[key].text, expected);
+            rt.click("ext-set-clear-demo-ext-limit");
+            settle(&mut rt, &mut clock);
+            assert!(rt.state.ext_setting_edits[key].text.is_empty());
+            assert_eq!(rt.state.ext_setting_drafts["demo-ext"]["limit"], json!(null));
+            rt.click("ext-set-undo-demo-ext-limit");
+            settle(&mut rt, &mut clock);
+            assert_eq!(rt.state.ext_setting_edits[key].text, expected);
+            assert_eq!(
+                rt.state.ext_setting_drafts["demo-ext"],
+                HashMap::from([("log_level".into(), json!("quiet"))])
+            );
+        }
     }
 
     #[test]

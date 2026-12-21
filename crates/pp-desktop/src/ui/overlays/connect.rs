@@ -307,7 +307,7 @@ fn status_row(dot: rune::Color, bg: rune::Color, detail: String, k: &Kit, t: &Po
         .radius(t.r_card)
         .fill(bg)
         .border(1.0, dot.alpha(0.35))
-        .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot))
+        .child(t.status_dot(8.0, dot))
         .child(
             text(detail)
                 .font(k.ty.body_medium)

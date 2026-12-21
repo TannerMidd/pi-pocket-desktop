@@ -136,7 +136,7 @@ pub(crate) fn render_access_mode_panel(
                 .radius(t.r_row)
                 .fill(t.well)
                 .border(1.0, t.hair)
-                .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.ok))
+                .child(t.status_dot(6.0, t.ok))
                 .child(
                     col()
                         .grow(1.0)

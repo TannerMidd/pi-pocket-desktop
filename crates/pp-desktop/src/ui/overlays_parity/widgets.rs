@@ -80,7 +80,7 @@ pub(super) fn worktree_preview_banner(preview: &WorktreePreview, k: &Kit, t: &Po
         .radius(t.r_row)
         .fill(bg)
         .border(1.0, accent.alpha(0.38))
-        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(accent))
+        .child(t.status_dot(7.0, accent))
         .child(
             col()
                 .grow(1.0)
