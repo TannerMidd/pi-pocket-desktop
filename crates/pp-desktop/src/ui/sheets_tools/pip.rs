@@ -294,6 +294,7 @@ fn render_pip_model_bar(
         let was_open = pip_flag(st, KEY_MODEL_OPEN);
         set_pip_flag(st, KEY_MODEL_OPEN, !was_open);
         if !was_open {
+            model_filter::clear_search(st);
             set_pip_flag(st, KEY_CONFIRM_FRESH, false);
         }
     });
@@ -318,6 +319,8 @@ fn render_pip_model_bar(
 
     bar
 }
+
+mod model_filter;
 
 fn render_pip_model_picker(
     s: &DesktopState,
@@ -385,27 +388,20 @@ fn render_pip_model_picker(
     }
     let has_scoped = unique.iter().any(|m| m.scoped == Some(true));
     let show_all = !has_scoped || pip_flag(s, KEY_MODEL_SHOW_ALL);
-    let visible: Vec<&ModelSummary> = unique
-        .into_iter()
-        .filter(|m| show_all || m.scoped == Some(true))
-        .collect();
+    let query = model_filter::query(s);
+    let visible = model_filter::filter_models(unique, show_all, query, &s.app.favorite_models);
 
-    let mut header = row()
-        .w_full()
-        .min_w(0.0)
-        .gap(6.0)
-        .items_center()
-        .child(
-            text("Model")
-                .font(k.ty.small_medium)
-                .color(t.muted)
-                .grow(1.0)
-                .min_w(0.0),
-        );
+    let mut header = row().w_full().min_w(0.0).gap(6.0).items_center().child(
+        el().grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .child(model_filter::search(s, k)),
+    );
     if has_scoped {
         let scope_label = if show_all { "All" } else { "Scoped" };
         let scope_body = row()
             .key("pip-model-scope-toggle")
+            .min_h(pp_design::MIN_HIT_TARGET)
             .px(7.0)
             .py(2.0)
             .radius(t.r_pill)
@@ -427,9 +423,9 @@ fn render_pip_model_picker(
         header = header.child(sheet_toggle(
             scope_body,
             if show_all {
-                "Show scoped models only"
+                "All models · Show scoped models only"
             } else {
-                "Show all models"
+                "Scoped models · Show all models"
             },
             None,
             show_all,
@@ -457,14 +453,16 @@ fn render_pip_model_picker(
 
     let mut list_col = col().w_full().min_w(0.0).gap(3.0);
     if visible.is_empty() {
-        list_col = list_col.child(
-            text("No models available. Refresh models or configure a provider.")
-                .font(k.ty.small)
-                .color(t.muted)
-                .flow(),
-        );
+        let message = if s.app.models.is_empty() {
+            "No models available. Refresh models or configure a provider."
+        } else if !show_all {
+            "No scoped models match. Switch to All or change your search."
+        } else {
+            "No matching models. Try another name or provider."
+        };
+        list_col = list_col.child(text(message).font(k.ty.small).color(t.muted).flow());
     } else {
-        for m in visible {
+        for (m, favorite) in visible {
             let is_current = current_model
                 .is_some_and(|cm| cm.provider == m.provider && cm.model_id == m.id);
             let display_name = if m.name.trim().is_empty() {
@@ -481,7 +479,8 @@ fn render_pip_model_picker(
             let model_id_owned = m.id.clone();
             let mut row_body = row()
                 .key(format!("pip-model-row-{}-{}", m.provider, m.id))
-                .w_full()
+                .grow(1.0)
+                .shrink()
                 .min_w(0.0)
                 .px(8.0)
                 .py(5.0)
@@ -521,7 +520,17 @@ fn render_pip_model_picker(
                     row_body.child(icons::svg(&icons::CHECK, 12.5, t.brand).a11y_hidden());
             }
             let a11y = format!("{display_name} ({})", m.provider);
-            list_col = list_col.child(sheet_button(row_body, a11y, false, k, move |st| {
+            let star = model_filter::star(m, &a11y, favorite, k);
+            let select = sheet_button(row_body, a11y, false, k, move |st| {
+                if st.pip_conversation_id() != Some(pip_id)
+                    || !st
+                        .app
+                        .models
+                        .iter()
+                        .any(|m| m.provider == provider_owned && m.id == model_id_owned)
+                {
+                    return;
+                }
                 set_pip_flag(st, KEY_MODEL_OPEN, false);
                 st.dispatch(AppAction::ConfigurePip {
                     id: pip_id,
@@ -531,7 +540,17 @@ fn render_pip_model_picker(
                     }),
                     thinking_level: None,
                 });
-            }));
+            });
+            list_col = list_col.child(
+                row()
+                    .key(format!("pip-model-item-{}-{}", m.provider, m.id))
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(4.0)
+                    .child(select)
+                    .child(star),
+            );
         }
     }
 
