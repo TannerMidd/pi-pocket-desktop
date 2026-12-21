@@ -127,12 +127,12 @@ fn choice_card(
 ) -> El {
     let radio = if current {
         el().size(18.0, 18.0)
-            .radius(9.0)
+            .radius(t.r_pill)
             .fill(Color::TRANSPARENT)
             .border(5.0, t.brand)
     } else {
         el().size(18.0, 18.0)
-            .radius(9.0)
+            .radius(t.r_pill)
             .fill(Color::TRANSPARENT)
             .border(1.5, t.hair_strong)
     };

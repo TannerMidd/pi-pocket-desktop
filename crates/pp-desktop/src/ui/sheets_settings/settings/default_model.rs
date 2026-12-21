@@ -326,7 +326,7 @@ fn render_default_model_drawer(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         .leading_icon(k.glyph.search)
         .width(None)
         .height(38.0)
-        .text_style(rune::TextStyle::new(13.5, 480.0).lh(24.0))
+        .text_style(crate::ui::controls::editor_style(k.ty.ui))
         .autofocus()
         .on_edit(|st: &mut DesktopState| &mut st.settings_ws.default_model_filter)
         .on_change(|_: &mut DesktopState, tx: &mut rune::Tx| {

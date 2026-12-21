@@ -26,8 +26,8 @@ use super::widgets::{
     segmented_container, sheet_button, sheet_button_tx, sheet_toggle_tx,
 };
 
-const TITLE: TextStyle = TextStyle::new(20.0, 650.0).lh(26.0);
-const SECTION: TextStyle = TextStyle::new(17.0, 620.0).lh(23.0);
+const TITLE: TextStyle = pp_design::TypeScale::chrome().title;
+const SECTION: TextStyle = pp_design::TypeScale::chrome().section;
 const DETAIL: &str = "providers-detail-scroll";
 
 #[derive(Default)]
@@ -727,24 +727,12 @@ fn append_subagent_models_section(
         for c in filtered.iter().take(limit) {
             let spec_toggle = c.spec.clone();
             let next_allowed = !c.allowed;
-            let checkbox = el()
-                .size(16.0, 16.0)
-                .center()
-                .radius(4.0)
-                .fill(if c.allowed { t.brand_fill } else { t.card })
-                .border(
-                    1.0,
-                    if c.allowed {
-                        t.brand_fill
-                    } else {
-                        t.hair_strong
-                    },
-                )
-                .child(if c.allowed {
-                    icons::svg(&icons::CHECK, 11.0, t.brand_fill_ink).a11y_hidden()
-                } else {
-                    el()
-                });
+            let checkbox = pp_design::Checkbox::indicator_visual(
+                &k.ext::<pp_design::DesignTokens>(),
+                c.allowed,
+                false,
+            )
+            .size(16.0, 16.0);
 
             let mut title_row = row()
                 .key(format!("prov-subagent-title-{}", c.spec))

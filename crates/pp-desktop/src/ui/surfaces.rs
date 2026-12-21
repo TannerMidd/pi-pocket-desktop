@@ -5,7 +5,7 @@ use pp_state::AppAction;
 use pp_state::surfaces_expr::{
     SurfaceScope, compute_scope, eval_expr, format_bytes, read_path, text_of,
 };
-use rune::{Color, Cursor, El, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use serde_json::Value;
 
@@ -126,9 +126,9 @@ pub fn render_surface_card(
         .min_w(0.0)
         .items_stretch()
         .fill(t.card)
-        .radius(12.0)
+        .radius(t.r_card)
         .border(1.0, border_color)
-        .clip_rounded(12.0)
+        .clip_rounded(t.r_card)
         .child(
             el().key(format!("{pane_key}-surf-{}-accent", surface.id))
                 .w(3.0)
@@ -290,7 +290,7 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
             }
             pill.child(
                 text("Open")
-                    .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                    .font(pp_design::TypeScale::chrome().status)
                     .color(t.brand),
             )
         }
@@ -305,7 +305,7 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
             .child(icons::svg(&icons::CHECK, 11.0, t.ok))
             .child(
                 text("Done")
-                    .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                    .font(pp_design::TypeScale::chrome().status)
                     .color(t.ok),
             ),
         "expired" => row()
@@ -318,7 +318,7 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
             .border(1.0, t.warn.alpha(0.35))
             .child(
                 text("Expired")
-                    .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                    .font(pp_design::TypeScale::chrome().status)
                     .color(t.warn),
             ),
         "closed" => status_pill("Closed", t.muted, t.well, k, t),
@@ -333,7 +333,7 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
             .border(1.0, t.brand.alpha(0.35))
             .child(
                 text("Open")
-                    .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                    .font(pp_design::TypeScale::chrome().status)
                     .color(t.brand),
             ),
     };
@@ -355,7 +355,7 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
     header = header.child(
         col().grow(1.0).min_w(0.0).child(
             text(title)
-                .font(TextStyle::new(14.0, 640.0).lh(19.0).tracking(-0.1))
+                .font(pp_design::TypeScale::chrome().section)
                 .color(t.text)
                 .truncate(),
         ),
@@ -735,7 +735,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .disabled(true)
             .px(12.0)
             .py(9.0)
-            .radius(8.0)
+            .radius(ctx.t.r_control)
             .fill(ctx.t.well.alpha(0.5))
             .border(1.0, ctx.t.hair.alpha(0.6))
             .child(
@@ -796,13 +796,17 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
         .py(9.0)
         .gap(9.0)
         .items_center()
-        .radius(8.0)
+        .radius(ctx.t.r_control)
         .fill(fill)
         .border(1.0, border)
         .child(indicator)
         .child(
             text(&label)
-                .font(TextStyle::new(13.0, if enabled { 520.0 } else { 440.0 }).lh(17.5))
+                .font(if enabled {
+                    ctx.k.ty.ui_medium
+                } else {
+                    ctx.k.ty.ui
+                })
                 .color(fg),
         );
 
@@ -1298,13 +1302,17 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                 .py(8.0)
                 .gap(8.0)
                 .items_center()
-                .radius(8.0)
+                .radius(ctx.t.r_control)
                 .fill(fill)
                 .border(1.0, border)
                 .child(radio)
                 .child(
                     text(&opt.label)
-                        .font(TextStyle::new(12.5, if enabled { 520.0 } else { 440.0 }).lh(16.5))
+                        .font(if enabled {
+                            ctx.k.ty.small_medium
+                        } else {
+                            ctx.k.ty.small
+                        })
                         .color(fg)
                         .flow(),
                 );
@@ -1987,7 +1995,7 @@ fn extract_https_host(raw: &str) -> Option<(String, String)> {
     Some((url.into(), host))
 }
 
-fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> El {
+fn checkbox_glyph(checked: bool, enabled: bool, k: &Kit, t: &PocketTokens) -> El {
     let fill = if checked {
         if enabled {
             t.brand_fill
@@ -2005,16 +2013,10 @@ fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> E
         t.hair
     };
 
-    el().size(16.0, 16.0)
-        .center()
-        .radius(4.0)
+    pp_design::Checkbox::indicator_visual(&k.ext::<pp_design::DesignTokens>(), checked, false)
+        .size(16.0, 16.0)
         .fill(fill)
         .border(1.0, border)
-        .child(if checked {
-            icons::svg(&icons::CHECK, 10.5, t.brand_fill_ink)
-        } else {
-            el()
-        })
 }
 
 fn status_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> El {

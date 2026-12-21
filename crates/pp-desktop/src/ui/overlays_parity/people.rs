@@ -486,7 +486,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                 col()
                     .key("invite-qr-card")
                     .padding(10.0)
-                    .radius(10.0)
+                    .radius(t.r_card)
                     .fill(Color::srgb_u8(255, 255, 255))
                     .border(1.0, t.hair_strong)
                     .center()

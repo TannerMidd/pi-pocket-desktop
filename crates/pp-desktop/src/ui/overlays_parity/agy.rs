@@ -1,11 +1,5 @@
-
-use pp_protocol::types::{
-    AgyRunSummary, ConversationId,
-};
-use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col,
-    el, row, text,
-};
+use pp_protocol::types::{AgyRunSummary, ConversationId};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{AnsiLog, AnsiLogView, Kit, TextInput};
 use serde_json::Value;
 
@@ -517,7 +511,11 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         .min_w(0.0)
         .gap(8.0)
         .items_center()
-        .child(text("◆").font(TextStyle::new(13.0, 700.0).lh(16.0)).color(t.brand))
+        .child(
+            text("◆")
+                .font(pp_design::TypeScale::chrome().ui_medium)
+                .color(t.brand),
+        )
         .child(
             text(title_str)
                 .font(k.ty.body_medium.mono())
@@ -951,7 +949,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
             .border_sides([1.0, 0.0, 0.0, 0.0], t.hair_strong)
             .child(
                 text(">")
-                    .font(TextStyle::new(14.0, 700.0).lh(18.0).mono())
+                    .font(pp_design::TypeScale::chrome().section.mono())
                     .color(t.brand),
             )
             .child(el().grow(1.0).min_w(0.0).child(steer_input))
@@ -1059,7 +1057,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         .items_center()
         .child(
             text(format!("{status_dot} {status_text}"))
-                .font(TextStyle::new(12.0, 600.0).lh(16.0).mono())
+                .font(pp_design::TypeScale::chrome().small_medium.mono())
                 .color(status_fg)
                 .truncate(),
         )
@@ -1565,7 +1563,7 @@ fn render_agy_tool_step(
         .child(icons::svg(icon, 13.0, if is_active { t.warn } else { t.link }))
         .child(
             text(display_name)
-                .font(TextStyle::new(12.0, 620.0).lh(16.0).mono())
+                .font(pp_design::TypeScale::chrome().small_medium.mono())
                 .color(t.text)
                 .truncate(),
         )
@@ -1896,7 +1894,7 @@ fn render_agy_plan_step(
         .child(icons::svg(&icons::PLAN, 13.0, t.spark))
         .child(
             text("Plan")
-                .font(TextStyle::new(12.0, 620.0).lh(16.0).mono())
+                .font(pp_design::TypeScale::chrome().small_medium.mono())
                 .color(t.text),
         )
         .child(
@@ -2009,7 +2007,7 @@ fn render_agy_subagent_step(
         .child(icons::svg(&icons::CPU, 13.0, t.brand))
         .child(
             text("Subagent")
-                .font(TextStyle::new(12.0, 620.0).lh(16.0).mono())
+                .font(pp_design::TypeScale::chrome().small_medium.mono())
                 .color(t.text),
         )
         .child(
@@ -2119,15 +2117,11 @@ fn render_agy_report_card(
         .fill(t.well)
         .border(1.0, border)
         .child(
-            row()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .child(
-                    text(format!("agy-report · {report_status}"))
-                        .font(TextStyle::new(12.5, 680.0).lh(16.0).mono())
-                        .color(accent),
-                ),
+            row().w_full().justify_between().items_center().child(
+                text(format!("agy-report · {report_status}"))
+                    .font(pp_design::TypeScale::chrome().small_medium.mono())
+                    .color(accent),
+            ),
         );
 
     if let Some(summary) = report
@@ -2143,7 +2137,7 @@ fn render_agy_report_card(
     {
         let mut sec = col().w_full().min_w(0.0).gap(3.0).child(
             text("files_changed")
-                .font(TextStyle::new(11.0, 620.0).lh(15.0).mono())
+                .font(pp_design::TypeScale::chrome().keycap)
                 .color(t.muted),
         );
         for f in files {
@@ -2169,7 +2163,7 @@ fn render_agy_report_card(
     {
         let mut sec = col().w_full().min_w(0.0).gap(3.0).child(
             text("verification")
-                .font(TextStyle::new(11.0, 620.0).lh(15.0).mono())
+                .font(pp_design::TypeScale::chrome().keycap)
                 .color(t.muted),
         );
         for chk in checks {
@@ -2213,7 +2207,7 @@ fn render_agy_report_card(
     {
         let mut sec = col().w_full().min_w(0.0).gap(3.0).child(
             text("decisions_needed")
-                .font(TextStyle::new(11.0, 620.0).lh(15.0).mono())
+                .font(pp_design::TypeScale::chrome().keycap)
                 .color(t.muted),
         );
         for d in decisions {
@@ -2314,7 +2308,7 @@ fn render_agy_ended_box(
         .border(1.0, accent.alpha(0.45))
         .child(
             text(legend)
-                .font(TextStyle::new(12.5, 660.0).lh(16.0).mono())
+                .font(pp_design::TypeScale::chrome().small_medium.mono())
                 .color(accent),
         );
     if let Some(msg) = err_msg {

@@ -287,7 +287,7 @@ fn render_update_diff_panel(
                     .min_w(0.0)
                     .px(6.0)
                     .py(1.0)
-                    .radius(3.0)
+                    .radius(k.ext::<pp_design::DesignTokens>().radius.mark)
                     .fill(bg)
                     .child(text(line).font(k.ty.mono).color(fg).wrap()),
             );

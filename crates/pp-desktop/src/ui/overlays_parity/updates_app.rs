@@ -169,9 +169,9 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
                 .key("app-update-progress")
                 .w_full()
                 .h(6.0)
-                .radius(3.0)
+                .radius(t.r_pill)
                 .fill(t.well)
-                .child(el().w_frac(frac).h_full().radius(3.0).fill(t.brand)),
+                .child(el().w_frac(frac).h_full().radius(t.r_pill).fill(t.brand)),
         );
     }
 

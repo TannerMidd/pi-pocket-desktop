@@ -841,17 +841,9 @@ fn render_model_checkbox_row(
     t: &PocketTokens,
 ) -> El {
     let toggle_id = id.clone();
-    let checkbox = el()
-        .size(16.0, 16.0)
-        .center()
-        .radius(4.0)
-        .fill(if checked { t.brand_fill } else { t.card })
-        .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
-        .child(if checked {
-            icons::svg(&icons::CHECK, 11.0, t.brand_fill_ink).a11y_hidden()
-        } else {
-            el()
-        });
+    let checkbox =
+        pp_design::Checkbox::indicator_visual(&k.ext::<pp_design::DesignTokens>(), checked, false)
+            .size(16.0, 16.0);
 
     let mut body = row()
         .key(format!("custom-prov-model-{id}"))
@@ -904,17 +896,9 @@ fn checkbox_toggle(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let box_el = el()
-        .size(15.0, 15.0)
-        .center()
-        .radius(4.0)
-        .fill(if checked { t.brand_fill } else { t.card })
-        .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
-        .child(if checked {
-            icons::svg(&icons::CHECK, 10.5, t.brand_fill_ink).a11y_hidden()
-        } else {
-            el()
-        });
+    let box_el =
+        pp_design::Checkbox::indicator_visual(&k.ext::<pp_design::DesignTokens>(), checked, false)
+            .size(15.0, 15.0);
 
     let body = row()
         .key(key.into())
