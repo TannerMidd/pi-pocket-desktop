@@ -24,8 +24,6 @@ type SvgPixels = (u32, u32, Vec<u8>);
 #[derive(Default)]
 pub struct SvgRasters {
     waker: Option<Waker>,
-    /// Also counts workers finishing after eviction or a server switch.
-    workers: Arc<()>,
 }
 
 /// Parses an SVG length attribute (`"240"`, `"240px"`, `"180pt"`, etc.) into CSS pixels.
@@ -190,24 +188,17 @@ impl DesktopState {
             return;
         }
         images.queue_svg(key, source);
-        self.start_svg_rasters();
+        // Trim while sources are still cancellable, before transferring them to workers.
         self.trim_images();
+        self.start_svg_rasters();
     }
 
     fn start_svg_rasters(&mut self) {
-        const MAX_JOBS: usize = 2;
-        let rasters = &self.svg_rasters;
+        let waker = &self.svg_rasters.waker;
         let images = &mut self.decoded_images;
-        while images.jobs.len() < MAX_JOBS && Arc::strong_count(&rasters.workers) <= MAX_JOBS {
-            let Some((key, source)) = images.pop_svg() else {
-                break;
-            };
-            let worker = Arc::clone(&rasters.workers);
-            match rune::task::spawn_reply("svg-preview", rasters.waker.clone(), move || {
-                let _worker = worker;
-                let pixels = rasterize_svg_with_app_fonts(source.as_bytes())?;
-                Ok((pixels, svg_intrinsic_size_from_source(&source)))
-            }) {
+        while let Some((key, worker)) = images.pop_svg(waker.as_ref()) {
+            match rune::task::spawn_reply("svg-preview", waker.clone(), move || worker.rasterize())
+            {
                 Ok(reply) => images.jobs.push((key, reply)),
                 Err(err) => tracing::warn!("SVG preview job did not start: {err}"),
             }
@@ -397,17 +388,20 @@ impl DesktopState {
         }
     }
 
-    /// Ensures an entry attachment image is fetched and decoded off-thread (deduplicated).
+    /// Explicit user retry. Automatic requests must not clear failure or eviction markers.
     pub fn ensure_entry_image(&mut self, conv_id: ConversationId, entry_id: u64, index: usize) {
         let key = format!("entry:{conv_id}:{entry_id}:{index}");
-        self.image_fetch_failed.remove(&key);
-        self.image_auto_requested
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
-        if self.decoded_images.contains_key(&key) || !self.image_requests_inflight.insert(key) {
+        if self.decoded_images.contains_key(&key)
+            || self
+                .image_auto_requested
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&key)
+            || !self.image_requests_inflight.insert(key.clone())
+        {
             return;
         }
+        self.image_fetch_failed.remove(&key);
         self.send_command(BackendCommand::FetchEntryImage {
             conv_id,
             entry_id,
@@ -418,7 +412,7 @@ impl DesktopState {
     /// Starts fetching an entry attachment image when a transcript row is built (deduplicated).
     ///
     /// Safe to call from `&DesktopState` view code: skips demo mode, failed keys, decoded keys,
-    /// and keys already in flight or auto-requested.
+    /// evicted keys, and keys already in flight or auto-requested.
     pub fn request_entry_image(&self, conv_id: ConversationId, entry_id: u64, index: usize) {
         if self.app.demo_mode {
             return;
@@ -428,6 +422,7 @@ impl DesktopState {
         };
         let key = format!("entry:{conv_id}:{entry_id}:{index}");
         if self.decoded_images.contains_key(&key)
+            || self.decoded_images.was_evicted(&key)
             || self.image_requests_inflight.contains(&key)
             || self.image_fetch_failed.contains(&key)
         {
@@ -491,7 +486,7 @@ impl DesktopState {
 
         for (entry_id, count) in to_fetch {
             for idx in 0..count {
-                self.ensure_entry_image(conv_id, entry_id, idx);
+                self.request_entry_image(conv_id, entry_id, idx);
             }
         }
     }

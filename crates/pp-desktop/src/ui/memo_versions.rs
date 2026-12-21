@@ -271,6 +271,7 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
     for q in &r.ask_someone_questions {
         (&q.status, q.answer.is_some(), q.used, q.link.is_some()).hash(&mut h);
     }
+    (s.app.active_modal == Some(pp_state::ActiveModal::Background)).hash(&mut h);
     for job in &r.background {
         (&job.status, job.queued).hash(&mut h);
     }

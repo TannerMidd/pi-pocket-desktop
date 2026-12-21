@@ -2,7 +2,10 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use rune::Waker;
 use rune::task::Reply;
 
 use super::{Image, SvgPixels};
@@ -10,6 +13,37 @@ use super::{Image, SvgPixels};
 const IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 // Also bound tiny images, failed decodes and their keys.
 const MAX_IMAGES: usize = 512;
+const MAX_JOBS: usize = 2;
+
+/// Each worker holds one strong reference beyond the cache's own reference.
+/// A dropped Rune reply suppresses its wake, but must not strand the next preview.
+pub(super) struct SvgWorker {
+    active: Option<Arc<AtomicU64>>,
+    source: String,
+    wake: Option<Waker>,
+}
+
+impl SvgWorker {
+    pub(super) fn rasterize(self) -> SvgResult {
+        let pixels = super::rasterize_svg_with_app_fonts(self.source.as_bytes())?;
+        Ok((pixels, super::svg_intrinsic_size_from_source(&self.source)))
+    }
+}
+
+impl Drop for SvgWorker {
+    fn drop(&mut self) {
+        let bytes = self.source.len() as u64;
+        drop(std::mem::take(&mut self.source));
+        if let Some(active) = self.active.take() {
+            active.fetch_sub(bytes, Ordering::Relaxed);
+            drop(active);
+        }
+        // Release the slot before signalling. Rune separately wakes after publishing a live reply.
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
 
 pub(super) type SvgResult = Result<(SvgPixels, Option<[f32; 2]>), String>;
 
@@ -27,11 +61,12 @@ pub struct DecodedImages {
     bytes: u64,
     budget: u64,
     pending: Vec<String>,
-    // Keep replies and source bytes in the same scope as the handles. Removing a key
-    // also drops its work, even if the next server uses exactly the same key.
+    // Eviction drops replies and queued work. Running workers retain their source
+    // charge across eviction and server changes until their slot is released.
     pub(super) queued: VecDeque<(String, String)>,
     pub(super) jobs: Vec<(String, Reply<SvgResult>)>,
     source_bytes: u64,
+    active_sources: Arc<AtomicU64>,
     drawn: usize,
     evicted: VecDeque<String>,
 }
@@ -47,6 +82,7 @@ impl Default for DecodedImages {
             queued: VecDeque::new(),
             jobs: Vec::new(),
             source_bytes: 0,
+            active_sources: Arc::default(),
             drawn: 0,
             evicted: VecDeque::new(),
         }
@@ -59,11 +95,30 @@ fn rgba_bytes([w, h]: [u32; 2]) -> u64 {
         .min(IMAGE_BYTES + 1)
 }
 
-// Rune can retain extra animation frames and mip levels. Charge each handle conservatively,
-// even for content-deduplicated images, and never less than its displayed RGBA raster.
+// Rune reports only materialized mips. Reserve through 1x1, including thin images
+// whose mip tail can approach the size of the base. Match Rune's floor-halving.
+fn mip_tail_bytes([mut w, mut h]: [u32; 2]) -> u64 {
+    let mut bytes = 0u64;
+    while w > 1 || h > 1 {
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        bytes = bytes.saturating_add(rgba_bytes([w, h]));
+    }
+    bytes
+}
+
 fn decoded_cost(image: &Image, size: [u32; 2]) -> u64 {
     let retained = image.decoded_bytes() as u64;
-    retained.max(rgba_bytes(size))
+    let base = rgba_bytes(size);
+    let tail = mip_tail_bytes(size);
+    if image.is_animated() {
+        // Some frames may already have mips. Prefer overcharging to missing lazy frames.
+        retained
+            .max(base)
+            .saturating_add(tail.saturating_mul(image.frame_count() as u64))
+    } else {
+        retained.max(base.saturating_add(tail))
+    }
 }
 
 impl DecodedImages {
@@ -90,6 +145,7 @@ impl DecodedImages {
     pub fn clear(&mut self) {
         *self = Self {
             budget: self.budget,
+            active_sources: Arc::clone(&self.active_sources),
             ..Self::default()
         };
     }
@@ -111,10 +167,22 @@ impl DecodedImages {
         self.queued.push_back((key, source.to_owned()));
     }
 
-    pub(super) fn pop_svg(&mut self) -> Option<(String, String)> {
+    pub(super) fn pop_svg(&mut self, wake: Option<&Waker>) -> Option<(String, SvgWorker)> {
+        if self.jobs.len() >= MAX_JOBS || Arc::strong_count(&self.active_sources) > MAX_JOBS {
+            return None;
+        }
         let (key, source) = self.queued.pop_front()?;
-        self.source_bytes -= source.len() as u64;
-        Some((key, source))
+        let bytes = source.len() as u64;
+        self.source_bytes -= bytes;
+        self.active_sources.fetch_add(bytes, Ordering::Relaxed);
+        Some((
+            key,
+            SvgWorker {
+                active: Some(Arc::clone(&self.active_sources)),
+                source,
+                wake: wake.cloned(),
+            },
+        ))
     }
 
     pub fn remove(&mut self, key: &str) -> Option<Image> {
@@ -203,7 +271,11 @@ impl DecodedImages {
     }
 
     pub(super) fn evict_one(&mut self) -> Option<String> {
-        if self.bytes.saturating_add(self.source_bytes) <= self.budget && self.len() <= MAX_IMAGES {
+        let total = self
+            .bytes
+            .saturating_add(self.source_bytes)
+            .saturating_add(self.active_sources.load(Ordering::Relaxed));
+        if total <= self.budget && self.len() <= MAX_IMAGES {
             return None;
         }
         let key = self
@@ -257,7 +329,7 @@ mod tests {
     fn byte_lru_touches_reads_not_memo_probes_and_replaces_in_place() {
         let cache = ImageCache::new(Arc::new(|| {}));
         let mut images = DecodedImages {
-            budget: 16,
+            budget: 20,
             ..Default::default()
         };
         images.insert("a".into(), rgba(&cache, 1));
@@ -268,9 +340,9 @@ mod tests {
         assert!(images.was_evicted("entry:1:1:0"));
         assert_eq!(images.bytes, 8);
         images.insert("a".into(), rgba(&cache, 3));
-        assert_eq!(images.bytes, 16);
+        assert_eq!(images.bytes, 20);
         assert_eq!(images.len(), 2);
-        images.insert("entry:1:1:0".into(), rgba(&cache, 4));
+        images.insert("entry:1:1:0".into(), rgba(&cache, 3));
         assert_eq!(images.len(), 1);
         assert!(!images.was_evicted("entry:1:1:0"));
     }
@@ -281,7 +353,7 @@ mod tests {
         st.app.rooms.insert(7, RoomState::default());
         let cache = ImageCache::new(Arc::new(|| {}));
         let key = "entry:7:9:0";
-        st.decoded_images.budget = 8;
+        st.decoded_images.budget = 12;
         st.decoded_images
             .store(key.into(), rgba(&cache, 2), 0, true, Some([1.0, 1.0]));
         assert_eq!(st.image_display_size(key), Some([1, 1]));
@@ -297,6 +369,114 @@ mod tests {
         st.image_changed("big");
         assert!(st.image_fetch_failed.contains("big"));
         assert_eq!(st.decoded_images.bytes, 4);
+    }
+
+    #[test]
+    fn lazy_mips_reserve_through_the_last_pixel() {
+        assert_eq!(mip_tail_bytes([1, 1]), 0);
+        assert_eq!(mip_tail_bytes([8, 1]), (4 + 2 + 1) * 4);
+        assert_eq!(mip_tail_bytes([5, 7]), (2 * 3 + 1) * 4);
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let image = rgba(&cache, 8);
+        assert!(decoded_cost(&image, [8, 1]) >= 15 * 4);
+    }
+
+    #[test]
+    fn abandoned_worker_releases_source_and_wakes_a_full_queue_after_server_switch() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let mut st = DesktopState::new(None, None);
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let slots = Arc::downgrade(&st.decoded_images.active_sources);
+        let wake: Waker = Arc::new(move || {
+            let _ = wake_tx.send(slots.strong_count());
+        });
+        let (release, wait) = mpsc::channel();
+        let images = &mut st.decoded_images;
+        images.queue_svg("old".into(), "abcd");
+        images.queue_svg("other".into(), "efgh");
+        let (key, worker) = images.pop_svg(Some(&wake)).unwrap();
+        let (_, other) = images.pop_svg(None).unwrap();
+        let reply = rune::task::spawn_reply("abandoned-svg", Some(wake), move || {
+            let _ = wait.recv();
+            drop(worker);
+            Err("discarded".into())
+        })
+        .unwrap();
+        images.jobs.push((key, reply));
+        st.forget_server_scope();
+        let images = &mut st.decoded_images;
+        assert_eq!(images.active_sources.load(Ordering::Relaxed), 8);
+        let cache = ImageCache::new(Arc::new(|| {}));
+        images.budget = 8;
+        images.insert("victim".into(), rgba(&cache, 1));
+        assert!(!images.contains_key("victim"));
+        images.budget = IMAGE_BYTES;
+        images.insert("new".into(), rgba(&cache, 1));
+        images.queue_svg("new".into(), "<svg/>");
+        st.start_svg_rasters();
+        assert_eq!(st.decoded_images.queued.len(), 1);
+        release.send(()).unwrap();
+        assert_eq!(wake_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+        assert_eq!(st.decoded_images.active_sources.load(Ordering::Relaxed), 4);
+        st.finish_svg_rasters();
+        assert!(st.decoded_images.queued.is_empty());
+        assert_eq!(st.decoded_images.jobs[0].0, "new");
+        drop(other);
+    }
+
+    #[test]
+    fn prefetch_skips_failures_and_evictions_until_explicit_retry() {
+        use super::super::{BackendCommand, ClientEntry};
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        let mut room = RoomState::default();
+        room.entries.insert(
+            9,
+            ClientEntry::User {
+                id: 9,
+                text: String::new(),
+                images: 4,
+                from: None,
+                files: None,
+                at: None,
+                presentation: None,
+            },
+        );
+        st.app.rooms.insert(7, room);
+        let cache = ImageCache::new(Arc::new(|| {}));
+        st.decoded_images.budget = 4;
+        st.cache_image_bytes("entry:7:9:0".into(), vec![0; 5]);
+        st.mark_image_fetch_failed("entry:7:9:1");
+        st.decoded_images
+            .insert("entry:7:9:2".into(), rgba(&cache, 1));
+        st.decoded_images
+            .insert("replacement".into(), rgba(&cache, 1));
+        assert!(st.decoded_images.was_evicted("entry:7:9:2"));
+        for _ in 0..2 {
+            st.prefetch_visible_entry_images(7);
+            for index in 0..4 {
+                st.request_entry_image(7, 9, index);
+            }
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(BackendCommand::FetchEntryImage { index: 3, .. })
+        ));
+        assert!(rx.try_recv().is_err());
+        assert!(st.image_fetch_failed.contains("entry:7:9:0"));
+        for index in 0..4 {
+            st.ensure_entry_image(7, 9, index);
+        }
+        st.prefetch_visible_entry_images(7);
+        for expected in 0..3 {
+            assert!(
+                matches!(rx.try_recv(), Ok(BackendCommand::FetchEntryImage { index, .. }) if index == expected)
+            );
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

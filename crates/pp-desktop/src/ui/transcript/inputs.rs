@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use pp_protocol::types::{ClientBlock, ClientEntry, ConversationId, SurfaceView};
+use pp_protocol::types::{
+    ClientBlock, ClientEntry, ConversationId, SubagentSummary, SurfaceView, ToolDecision,
+};
 use pp_state::{ActivityItem, RoomState};
 use rune::LiveText;
 
@@ -217,7 +219,98 @@ pub(super) fn surfaces_key(
     )
 }
 
-pub(super) fn tool_slots_key(room: &RoomState) -> u64 {
+fn decision_key(d: &ToolDecision) -> impl Hash + '_ {
+    (d.allow, d.ask, &d.by)
+}
+
+fn agent_key(a: &SubagentSummary) -> impl Hash + '_ {
+    (
+        &a.name,
+        a.conversation_id,
+        a.waiting,
+        a.busy,
+        a.stopped,
+        a.failed,
+        a.asked_at,
+        a.answered_at,
+    )
+}
+
+// These inputs change independently of entries_rev. Scan the room once for the column,
+// then only look up the calls in each group when the column actually rebuilds.
+#[derive(Clone, Copy, Hash)]
+pub(super) struct ToolKeys {
+    slots: u64,
+    decisions: u64,
+    outcomes: u64,
+}
+
+impl ToolKeys {
+    pub(super) fn new(room: &RoomState) -> Self {
+        let mut h = DefaultHasher::new();
+        for approval in &room.approvals {
+            if let Some(id) = approval.call_id.as_deref().filter(|id| !id.is_empty()) {
+                (id, approval.form.is_some()).hash(&mut h);
+            }
+        }
+        room.subagents.len().hash(&mut h);
+        for agent in &room.subagents {
+            agent_key(agent).hash(&mut h);
+        }
+        Self {
+            slots: tool_slots_key(room),
+            decisions: unordered(room.decisions.iter().map(|(id, d)| (id, decision_key(d)))),
+            outcomes: h.finish(),
+        }
+    }
+
+    pub(super) fn group(self, room: &RoomState, items: &[ActivityItem<'_>]) -> u64 {
+        let mut h = DefaultHasher::new();
+        let mut has_slot = false;
+        for item in items {
+            let (id, name) = match item {
+                ActivityItem::Tool {
+                    call_id,
+                    name,
+                    args,
+                    live_slot,
+                    ..
+                } => {
+                    has_slot |= live_slot.is_some();
+                    if !call_id.is_empty() {
+                        room.approvals
+                            .iter()
+                            .find(|a| a.call_id.as_deref() == Some(*call_id))
+                            .map(|a| a.form.is_some())
+                            .hash(&mut h);
+                    }
+                    if name.eq_ignore_ascii_case("subagent") {
+                        args.get("name")
+                            .and_then(|v| v.as_str())
+                            .and_then(|name| room.subagents.iter().find(|a| a.name == name))
+                            .map(agent_key)
+                            .hash(&mut h);
+                    }
+                    (*call_id, *name)
+                }
+                ActivityItem::OrphanToolResult {
+                    entry: ClientEntry::ToolResult { call_id, name, .. },
+                } => (call_id.as_str(), name.as_str()),
+                _ => continue,
+            };
+            let decision = room.decision(id);
+            decision.map(decision_key).hash(&mut h);
+            // Codemode can inherit a nested call's decision. Avoid rescanning the map per script.
+            if decision.is_none() && name.eq_ignore_ascii_case("codemode") {
+                self.decisions.hash(&mut h);
+            }
+        }
+        has_slot.then_some(self.slots).hash(&mut h);
+        h.finish()
+    }
+}
+
+fn tool_slots_key(room: &RoomState) -> u64 {
     let mut h = DefaultHasher::new();
     for slot in &room.live.tools {
         if room.entries.has_paired_call(&slot.call_id) {

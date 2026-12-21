@@ -132,6 +132,7 @@ impl BackgroundSheetState {
 pub(crate) fn is_live_task(task: &BackgroundTaskItem) -> bool {
     task.status.eq_ignore_ascii_case("running")
         || task.status.eq_ignore_ascii_case("starting")
+        || task.status.eq_ignore_ascii_case("queued")
         || task.queued
 }
 
@@ -454,7 +455,7 @@ impl DesktopState {
         }
 
         // Auto-select the first task if none is selected (or the selected one disappeared).
-        let (selected_tid, selected_attempt, selected_live, has_output, any_live) = {
+        let (selected_tid, selected_attempt, selected_live, queued, has_output, any_live) = {
             let room = self.app.rooms.get_mut(&cid).expect("active room exists");
             let valid = room
                 .selected_bg_task
@@ -467,13 +468,23 @@ impl DesktopState {
             let selected = room
                 .selected_bg_task
                 .and_then(|tid| room.background.iter().find(|t| t.task_id == tid));
-            let tid = room.selected_bg_task;
+            let tid = selected.map(|t| t.task_id);
             let attempt = selected
                 .map(|t| t.id.clone())
                 .filter(|s| !s.is_empty());
+            // Queued commands can report "running", but have no output to follow yet.
+            let queued =
+                selected.is_some_and(|t| t.queued || t.status.eq_ignore_ascii_case("queued"));
             let live = selected.is_some_and(is_live_task);
             let has_out = room.selected_bg_output.is_some();
-            (tid, attempt, live, has_out, room.background.iter().any(is_live_task))
+            (
+                tid,
+                attempt,
+                live,
+                queued,
+                has_out,
+                room.background.iter().any(is_live_task),
+            )
         };
 
         if let Some(tid) = selected_tid {
@@ -500,8 +511,11 @@ impl DesktopState {
 
         // 1. Live output tail (every 1 s while the job runs, or initial load if not yet fetched).
         if let Some(tid) = selected_tid {
-            let needs_initial = self.background_ui.tail_from.is_none() && !has_output;
-            let should_tail = needs_initial || (!self.background_ui.tail_ended && selected_live);
+            let needs_initial = self.background_ui.tail_from.is_none()
+                && !has_output
+                && self.background_ui.tail_error.is_none();
+            let should_tail =
+                !queued && (needs_initial || (!self.background_ui.tail_ended && selected_live));
             if should_tail {
                 if self.background_ui.tail_inflight {
                     schedule(now + OUTPUT_POLL_INTERVAL_SECS);
@@ -537,8 +551,11 @@ impl DesktopState {
         }
 
         // Session updates announce new tasks. An idle list needs no timer of its own.
-        let reported_live = self.app.session_by_id(cid).and_then(|s| s.background).unwrap_or(0);
-        if any_live || reported_live > 0 {
+        let reported_live = self
+            .app
+            .session_by_id(cid)
+            .is_some_and(|s| s.background.unwrap_or(0) > 0 || s.background_queued.unwrap_or(0) > 0);
+        if any_live || reported_live {
             let last = self.background_ui.last_list_poll_secs.get_or_insert(now);
             if now - *last + POLL_CLOCK_EPS >= LIST_POLL_INTERVAL_SECS {
                 *last = now;
@@ -551,8 +568,21 @@ impl DesktopState {
             self.background_ui.last_list_poll_secs = None;
         }
 
-        // 3. Job status refresh (every 3 s while the Job status disclosure is open).
+        // Supervision also includes linked workers. Once the page is idle, session
+        // updates can restart polling without a permanent three-second timer.
         if self.background_ui.jobs_open
+            && (any_live
+                || reported_live
+                || self.background_ui.last_jobs_poll_secs.is_none()
+                || self
+                    .background_ui
+                    .jobs_page
+                    .as_ref()
+                    .is_some_and(|p| !p.current.is_empty())
+                || self.app.sessions.iter().any(|s| {
+                    s.linked_from.as_ref().is_some_and(|lead| lead.id == cid)
+                        && s.background.unwrap_or(0) > 0
+                }))
             && crate::ui::server_compat::server_feature_available(
                 self,
                 crate::ui::server_compat::ServerFeature::BackgroundJobs,
@@ -1672,24 +1702,114 @@ mod tests {
         let (mut st, mut rx) = make_bg_state();
         let cid = st.app.active_session.unwrap();
         let room = st.app.rooms.get_mut(&cid).unwrap();
+        room.live = Default::default(); // The demo turn has its own one-second timer.
         room.background.remove(0);
         room.selected_bg_task = Some(2);
         st.app.sessions.iter_mut().find(|s| s.id == cid).unwrap().background = None;
         let mut rt = Runtime::new(st, |_, _| rune::el(), (240.0, 160.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        rt.update(|st, tx| { st.tick_background_poll(1.0, tx); });
+        rt.update(|st, tx| {
+            crate::poll(st, 1.0, tx);
+        });
         rt.frame(0.0);
         assert!(rx.try_recv().is_err());
         assert_eq!(rt.next_wake(), None);
 
         rt.update(|st, tx| {
             st.app.sessions.iter_mut().find(|s| s.id == cid).unwrap().background = Some(1);
-            st.tick_background_poll(2.0, tx);
+            crate::poll(st, 2.0, tx);
         });
         rt.frame(0.0);
         assert!(rt.next_wake().is_some());
-        rt.update(|st, tx| { st.tick_background_poll(5.0, tx); });
+        rt.update(|st, tx| {
+            crate::poll(st, 5.0, tx);
+        });
         assert!(matches!(rx.try_recv(), Ok(BackendCommand::App(AppAction::LoadBackground(id))) if id == cid));
+        rt.update(|st, tx| {
+            st.app
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == cid)
+                .unwrap()
+                .background = None;
+            crate::poll(st, 5.1, tx);
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.next_wake(),
+            None,
+            "the pending list timer must be cancelled"
+        );
+        assert!(rx.try_recv().is_err());
+
+        rt.update(|st, tx| {
+            st.app
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == cid)
+                .unwrap()
+                .background = Some(1);
+            crate::poll(st, 6.0, tx);
+        });
+        rt.frame(0.0);
+        assert!(rt.next_wake().is_some());
+        rt.update(|st, tx| {
+            st.app.active_modal = None;
+            crate::poll(st, 6.1, tx);
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.next_wake(),
+            None,
+            "closing the sheet cancels live polling"
+        );
+    }
+
+    #[test]
+    fn queued_task_skips_output_and_idle_supervision_stops_waking() {
+        let (mut st, mut rx) = make_bg_state();
+        let cid = st.app.active_session.unwrap();
+        let room = st.app.rooms.get_mut(&cid).unwrap();
+        room.live = Default::default();
+        room.background[0].queued = true;
+        room.selected_bg_output = None;
+        st.background_ui.tail_from = None;
+        let item = st.app.sessions.iter_mut().find(|s| s.id == cid).unwrap();
+        item.background = None;
+        item.background_queued = None;
+        st.background_ui.jobs_open = true;
+        st.background_ui.jobs_conv_id = Some(cid);
+        st.background_ui.jobs_page = Some(JobSupervision::default());
+        st.background_ui.last_jobs_poll_secs = Some(1.0);
+        let mut rt = Runtime::new(st, |_, _| rune::el(), (240.0, 160.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|st, tx| {
+            crate::poll(st, 1.0, tx);
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.next_wake().is_some(),
+            "watch for the queued task to start"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "queued tasks have no output to tail"
+        );
+        rt.update(|st, tx| {
+            st.app.rooms.get_mut(&cid).unwrap().background[0].queued = false;
+            crate::poll(st, 2.0, tx);
+        });
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(BackendCommand::PollBackgroundOutput { task_id: 1, .. })
+        ));
+        rt.update(|st, tx| {
+            st.app.rooms.get_mut(&cid).unwrap().background.clear();
+            crate::poll(st, 2.1, tx);
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.next_wake(), None);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

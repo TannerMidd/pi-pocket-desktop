@@ -61,7 +61,7 @@ fn delta(rt: &mut Runtime<DesktopState>, i: usize) {
             text.push_str(" one");
         }
     });
-    rt.frame(time);
+    rt.frame(1.0 / 60.0);
 }
 
 #[test]
@@ -171,31 +171,128 @@ fn thinking_and_diff_layout_rebuild_only_their_readers() {
     assert_eq!(rt.state.window_ui.builds.chrome.get(), chrome);
 }
 
+use crate::worker::BackendEvent;
+use pp_protocol::types::{
+    LiveBlockItem, LiveGeneration, LiveMessagePayload, ServerEvent, ViewPayload,
+};
+use std::sync::mpsc;
+
+const FRAME_SECS: f64 = 1.0 / 60.0;
+
+fn stream_runtime(
+    history: u64,
+) -> (
+    Runtime<DesktopState>,
+    mpsc::Sender<BackendEvent>,
+    ViewPayload,
+) {
+    let (tx, rx) = mpsc::channel();
+    let size = (1440.0, 900.0);
+    let app = rune::App::new(rune::AppSpec {
+        poll: Some(crate::poll),
+        ..rune::AppSpec::without_init("stream benchmark", size, crate::ui::render_root)
+    })
+    .init(move || {
+        let mut st = streaming(history);
+        st.app.demo_mode = false;
+        st.event_rx = Some(rx);
+        st
+    });
+    let mut rt = app.headless_runtime(size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    let room = &rt.state.app.rooms[&101];
+    let payload = ViewPayload {
+        conversation: room.header.clone(),
+        live: room.live.clone(),
+        agent: room.agent.clone(),
+        stats: room.stats.clone(),
+        ..Default::default()
+    };
+    (rt, tx, payload)
+}
+
+fn view_delta(base: &ViewPayload, i: usize) -> BackendEvent {
+    let mut payload = base.clone();
+    payload.live.generation = Some(LiveGeneration {
+        attempt: 1,
+        retry: None,
+        message: Some(LiveMessagePayload {
+            keep: Some(0),
+            blocks: vec![LiveBlockItem::Text {
+                from: Some("Streaming".len() + " one".len() * i),
+                text: " one".to_string(),
+            }],
+        }),
+    });
+    BackendEvent::Server(ServerEvent::View(Box::new(payload)))
+}
+
+#[test]
+fn worker_stream_updates_live_text_without_rebuilding_committed_rows() {
+    let (mut rt, tx, base) = stream_runtime(100);
+    for i in 0..4 {
+        tx.send(view_delta(&base, i)).unwrap();
+        rt.frame(FRAME_SECS);
+    }
+    let rows = rt.state.transcript_inputs.rows.get();
+    let columns = rt.state.transcript_inputs.columns.get();
+    for i in 4..84 {
+        tx.send(view_delta(&base, i)).unwrap();
+    }
+    rt.frame(FRAME_SECS);
+    assert!(rt.state.event_drain.has_pending());
+    for _ in 0..80 {
+        if !rt.state.event_drain.has_pending() {
+            break;
+        }
+        rt.frame(FRAME_SECS);
+    }
+    let room = &rt.state.app.rooms[&101];
+    assert!(!rt.state.app.resync_needed);
+    assert_eq!(
+        room.live_blocks,
+        vec![words(&format!("Streaming{}", " one".repeat(84)))]
+    );
+    assert!(has_key(&rt, "primary-surf-test"));
+    assert_eq!(rt.state.transcript_inputs.rows.get(), rows);
+    assert_eq!(rt.state.transcript_inputs.columns.get(), columns);
+}
+
 /// Run with cargo test -p pp-desktop perf_baseline -- --ignored --nocapture.
 /// Measures headless update + Rune frame work, not GPU completion or display latency.
 #[test]
 #[ignore = "local benchmark; timings depend on the machine and build profile"]
 fn perf_baseline() {
     for history in [10, 1000] {
-        let mut rt = run(streaming(history), (1440.0, 900.0));
-        for i in 1..=20 {
-            delta(&mut rt, i);
+        let (mut rt, tx, base) = stream_runtime(history);
+        for i in 0..20 {
+            tx.send(view_delta(&base, i)).unwrap();
+            rt.frame(FRAME_SECS);
         }
         let columns = rt.state.transcript_inputs.columns.get();
         let rows = rt.state.transcript_inputs.rows.get();
         let views = rt.state.window_ui.builds.root.get();
         let mut samples = Vec::with_capacity(300);
-        for i in 21..=320 {
+        let start_clock = rt.clock();
+        for i in 20..320 {
+            let event = view_delta(&base, i);
             let start = std::time::Instant::now();
-            delta(&mut rt, i);
+            tx.send(event).unwrap();
+            rt.frame(FRAME_SECS);
             samples.push(start.elapsed().as_micros() as u64);
         }
+        assert!((rt.clock() - start_clock - 5.0).abs() < 1e-6);
+        assert!(!rt.state.app.resync_needed);
+        assert_eq!(
+            rt.state.app.rooms[&101].live_blocks,
+            vec![words(&format!("Streaming{}", " one".repeat(320)))]
+        );
         samples.sort_unstable();
         let percentile = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
         eprintln!(
             "{}",
             json!({
-                "scenario":"stream_inline_card", "turns":history, "frames":samples.len(),
+                "scenario":"worker_stream_inline_card", "turns":history, "frames":samples.len(),
                 "p50_us":percentile(50), "p95_us":percentile(95), "p99_us":percentile(99),
                 "max_us":samples.last(), "views":rt.state.window_ui.builds.root.get()-views,
                 "column_builds":rt.state.transcript_inputs.columns.get()-columns,

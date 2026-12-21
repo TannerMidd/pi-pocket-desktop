@@ -406,6 +406,7 @@ pub fn render_transcript_pane(
             let artifacts_sig = artifacts_state_sig(room);
             let extras_sig = step_extras_sig(s, room);
             let pres_sig = presentation_mode_sig(s);
+            let tool_keys = inputs::ToolKeys::new(room);
             let outside_sig = (
                 linked_sessions_sig(s, room),
                 pres_sig,
@@ -415,7 +416,7 @@ pub fn render_transcript_pane(
                 room.files.len(),
                 room.prompts.len(),
                 inputs::surfaces_key(s, room, |_| true),
-                inputs::tool_slots_key(room),
+                tool_keys,
                 (
                     s.transcript_inputs.settings_key(s),
                     s.app.fold_activity,
@@ -447,7 +448,6 @@ pub fn render_transcript_pane(
                 (
                     pins_sig,
                     reactions_sig,
-                    room.subagents.len(),
                     room.is_busy(),
                     s.transcript_limit,
                     s.highlighted_entry_id,
@@ -477,6 +477,7 @@ pub fn render_transcript_pane(
                     pane_key,
                     metrics,
                     theme_key,
+                    tool_keys,
                     has_ask_someone,
                     k,
                     &t,
@@ -756,6 +757,7 @@ fn render_transcript_segments_col(
     pane_key: &str,
     metrics: TranscriptMetrics,
     theme_key: (u64, u32, u8),
+    tool_keys: inputs::ToolKeys,
     has_ask_someone: bool,
     k: &Kit,
     t: &PocketTokens,
@@ -1000,7 +1002,6 @@ fn render_transcript_segments_col(
             _ => None,
         });
     let room_busy = room.is_busy();
-    let slot_key = inputs::tool_slots_key(room);
     let artifacts_sig = artifacts_state_sig(room);
     let extras_sig = step_extras_sig(s, room);
 
@@ -1267,18 +1268,6 @@ fn render_transcript_segments_col(
                         .iter()
                         .any(|i| matches!(i, ActivityItem::Thinking { .. })),
                 );
-                let slots = items
-                    .iter()
-                    .any(|i| {
-                        matches!(
-                            i,
-                            ActivityItem::Tool {
-                                live_slot: Some(_),
-                                ..
-                            }
-                        )
-                    })
-                    .then_some(slot_key);
                 let stay_open_group = s.app.tool_calls == pp_state::ToolCallsPref::StayOpen
                     && items.iter().enumerate().any(|(idx, item)| match item {
                         ActivityItem::Tool {
@@ -1306,7 +1295,7 @@ fn render_transcript_segments_col(
                         *has_running,
                     ),
                     (
-                        room.subagents.len(),
+                        tool_keys.group(room, items),
                         img_sig,
                         artifacts_sig,
                         extras_sig,
@@ -1314,7 +1303,6 @@ fn render_transcript_segments_col(
                         (
                             room.full_view_rev,
                             seg_idx,
-                            slots,
                             surface_key,
                             thinking,
                             s.app.fold_activity,

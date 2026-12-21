@@ -1470,28 +1470,31 @@ fn background_jobs_pill(
     t: &PocketTokens,
     form: Form,
 ) -> Option<Pill> {
-    let running_in_room = room
-        .background
-        .iter()
-        .filter(|b| b.status.eq_ignore_ascii_case("running") || b.queued)
-        .count();
-
-    let header_jobs = s
-        .app
-        .active_session_item()
-        .map(|item| {
-            item.background.unwrap_or(0) as usize + item.background_queued.unwrap_or(0) as usize
-        })
-        .unwrap_or(0);
-
-    let running_count = if room.background.is_empty() {
-        header_jobs
+    // Only the open sheet refreshes the task list. A cached running row can outlive its job.
+    let session = s.app.active_session_item();
+    let (active, running) = if let Some(item) = session
+        && (s.app.active_modal != Some(ActiveModal::Background) || room.background.is_empty())
+    {
+        // The session total already includes queued commands.
+        let total = item.background.unwrap_or(0);
+        let queued = item.background_queued.unwrap_or(0);
+        (total.max(queued) as usize, total > queued)
     } else {
-        running_in_room
+        let mut active = 0;
+        let mut running = false;
+        for job in &room.background {
+            let queued = job.queued || job.status.eq_ignore_ascii_case("queued");
+            let started = job.status.eq_ignore_ascii_case("running");
+            if queued || started || job.status.eq_ignore_ascii_case("starting") {
+                active += 1;
+            }
+            running |= started && !queued;
+        }
+        (active, running)
     };
 
-    let display_count = if running_count > 0 {
-        running_count
+    let display_count = if active > 0 {
+        active
     } else {
         room.background.len()
     };
@@ -1525,9 +1528,7 @@ fn background_jobs_pill(
             .fill(t.card)
             .hover(k.c.hover)
             .border(Some(t.hair_strong))
-            // OWN-1c: while commands run, the pill's dot pulses, 1.4 s (web `.background-now .dot`,
-            // `web/style.css:6524-6531`); finished jobs keep the still terminal icon.
-            .part(if running_count > 0 {
+            .part(if running {
                 Part::Pulse("status-jobs-pulse", 6.0, t.brand)
             } else {
                 Part::Icon(&icons::TERMINAL, 11.5, t.muted)
@@ -1535,7 +1536,7 @@ fn background_jobs_pill(
             .part(Part::Text(
                 shown,
                 k.ty.small_medium.mono(),
-                if running_count > 0 { t.body } else { t.muted },
+                if running { t.body } else { t.muted },
             )),
     )
 }
@@ -1801,6 +1802,67 @@ mod tests {
             .into_iter()
             .find(|e| e.key.as_deref() == Some(key))
             .map(|e| e.rect)
+    }
+
+    #[test]
+    fn queued_jobs_count_once_and_only_running_jobs_pulse() {
+        let mut st = busy_state();
+        let cid = st.app.active_session.unwrap();
+        let room = st.app.rooms.get_mut(&cid).unwrap();
+        room.live = Default::default();
+        room.background.truncate(2);
+        room.background[0].queued = true;
+        room.background[1].queued = true;
+        let session = st.app.sessions.iter_mut().find(|s| s.id == cid).unwrap();
+        session.background = Some(2);
+        session.background_queued = Some(2);
+        let mut rt = run(st, line_only, (1600.0, 120.0));
+        let check = |rt: &Runtime<DesktopState>, running| {
+            assert!(live(rt).iter().any(|e| {
+                e.key.as_deref() == Some("status-jobs-pill")
+                    && e.label.as_deref() == Some("2 jobs in the background")
+            }));
+            assert_eq!(rect(rt, "status-jobs-pulse").is_some(), running);
+        };
+        check(&rt, false);
+        rt.update(|s, _| {
+            s.app
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == cid)
+                .unwrap()
+                .background_queued = Some(1);
+        });
+        rt.frame(0.1);
+        check(&rt, true);
+
+        // The sheet sees queued rows even when the wire status says running.
+        let before =
+            crate::ui::memo_versions::status_version(&rt.state, rt.state.app.active_room());
+        rt.update(|s, _| s.app.active_modal = Some(ActiveModal::Background));
+        rt.frame(0.1);
+        assert_ne!(
+            before,
+            crate::ui::memo_versions::status_version(&rt.state, rt.state.app.active_room())
+        );
+        check(&rt, false);
+        rt.update(|s, _| s.app.rooms.get_mut(&cid).unwrap().background[1].queued = false);
+        rt.frame(0.1);
+        check(&rt, true);
+
+        // The server omits both counts at zero. The closed sheet still has a stale running row.
+        rt.update(|s, tx| {
+            s.app.active_modal = None;
+            let item = s.app.sessions.iter_mut().find(|s| s.id == cid).unwrap();
+            item.background = None;
+            item.background_queued = None;
+            crate::poll(s, 2.5, tx);
+        });
+        for _ in 0..12 {
+            rt.frame(0.1);
+        }
+        check(&rt, false);
+        assert!(rt.next_wake().is_none_or(|w| w.as_secs_f64() > 0.25));
     }
 
     /// The slots the line shows, and checks that each item is whole and inside the bar.

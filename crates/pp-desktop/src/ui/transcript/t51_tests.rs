@@ -1,6 +1,8 @@
 // T-51: transcript leftovers after T-43 and B2-17b (X-118, X-120, X-99, X-127, X-128, X-129, X-53).
 
-use pp_protocol::types::{ApprovalRequest, ClientBlock, ClientEntry, ClientToolSlot};
+use pp_protocol::types::{
+    ApprovalRequest, ClientBlock, ClientEntry, ClientToolSlot, SubagentSummary, ToolDecision,
+};
 use pp_state::ThinkingMode;
 use rune::{Env, Runtime};
 use serde_json::json;
@@ -399,6 +401,108 @@ fn t51_x127_live_group_time_ticks_when_only_the_clock_moves() {
         "X-127: the live group time must tick each second"
     );
     assert_eq!(builds, rt.state.transcript_inputs.columns.get());
+}
+
+#[test]
+fn tool_decision_updates_without_entries_rev() {
+    let mut st = room_state(vec![
+        assistant(1, vec![call("first", "bash")], "toolUse"),
+        result(2, "first", "bash"),
+        assistant(
+            3,
+            vec![words("Next step"), call("second", "bash")],
+            "toolUse",
+        ),
+        result(4, "second", "bash"),
+    ]);
+    let room = st.app.rooms.get_mut(&101).unwrap();
+    room.decisions.insert(
+        "first".into(),
+        ToolDecision {
+            allow: true,
+            by: "Alex".into(),
+            ..Default::default()
+        },
+    );
+    let rev = room.entries_rev;
+    let mut rt = run(st, (1280.0, 1000.0));
+    assert!(has_text(&rt, "Allowed by Alex"));
+    let rows = rt.state.transcript_inputs.rows.get();
+    rt.update(|st, _| {
+        let room = st.app.rooms.get_mut(&101).unwrap();
+        room.decisions.get_mut("first").unwrap().by = "Sam".into();
+    });
+    rt.frame(2.0);
+    assert!(has_text(&rt, "Allowed by Sam"));
+    assert_eq!(rt.state.transcript_inputs.rows.get(), rows + 1);
+    rt.update(|st, _| {
+        let room = st.app.rooms.get_mut(&101).unwrap();
+        room.decisions.get_mut("first").unwrap().allow = false;
+    });
+    rt.frame(2.5);
+    assert!(has_text(&rt, "Denied by Sam"));
+    assert_eq!(rt.state.app.rooms[&101].entries_rev, rev);
+}
+
+#[test]
+fn tool_approval_updates_without_entries_rev() {
+    let mut rt = run(live_group_state(), (1280.0, 1000.0));
+    let rev = rt.state.app.rooms[&101].entries_rev;
+    rt.update(|st, _| {
+        let room = st.app.rooms.get_mut(&101).unwrap();
+        room.approvals.push(ApprovalRequest {
+            id: "pending".into(),
+            call_id: Some("c-1".into()),
+            tool: "bash".into(),
+            ..Default::default()
+        });
+    });
+    rt.frame(2.0);
+    assert!(has_text(&rt, "needs approval"));
+    rt.update(|st, _| {
+        st.app.rooms.get_mut(&101).unwrap().approvals[0].form = Some(json!({"fields": []}));
+    });
+    rt.frame(2.5);
+    assert!(has_text(&rt, "needs an answer"));
+    assert_eq!(rt.state.app.rooms[&101].entries_rev, rev);
+}
+
+#[test]
+fn subagent_completion_updates_without_entries_rev_or_count_change() {
+    let spawn = ClientBlock::ToolCall {
+        id: "spawn".into(),
+        name: "subagent".into(),
+        args: json!({"action": "spawn", "name": "builder"}),
+        clipped: None,
+        partial: None,
+    };
+    let mut st = room_state(vec![
+        assistant(1, vec![spawn], "toolUse"),
+        result(2, "spawn", "subagent"),
+    ]);
+    let room = st.app.rooms.get_mut(&101).unwrap();
+    room.subagents = vec![SubagentSummary {
+        conversation_id: 202,
+        name: "builder".into(),
+        busy: true,
+        asked_at: Some(START_MS),
+        answered_at: Some(START_MS + 14_000),
+        ..Default::default()
+    }];
+    let rev = room.entries_rev;
+    let mut rt = run(st, (1280.0, 800.0));
+    assert!(has_text(&rt, "working"));
+    rt.update(|st, _| {
+        st.app.rooms.get_mut(&101).unwrap().subagents[0].busy = false;
+    });
+    rt.frame(2.0);
+    assert!(has_text(&rt, "done 14s"));
+    rt.update(|st, _| {
+        st.app.rooms.get_mut(&101).unwrap().subagents[0].answered_at = Some(START_MS + 18_000);
+    });
+    rt.frame(2.5);
+    assert!(has_text(&rt, "done 18s"));
+    assert_eq!(rt.state.app.rooms[&101].entries_rev, rev);
 }
 
 // ── X-128: a Thought in a history entry toggles ─────────────────────────────────────────────
