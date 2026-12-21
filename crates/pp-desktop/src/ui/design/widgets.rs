@@ -70,12 +70,16 @@ pub(super) fn pill_badge(
     bg: Color,
     border: Color,
     k: &Kit,
-    _t: &PocketTokens,
+    t: &PocketTokens,
 ) -> El {
-    crate::ui::controls::badge(label, None, fg, bg, k)
+    let pill = crate::ui::controls::badge(label, None, fg, bg, k)
         .px(6.0)
-        .py(1.5)
-        .border(1.0, border)
+        .py(1.5);
+    if fg == t.link {
+        pill
+    } else {
+        pill.border(1.0, border)
+    }
 }
 
 pub(super) fn small_action_btn(

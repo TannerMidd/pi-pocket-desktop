@@ -459,6 +459,63 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn desktop_link_badges_keep_calibrated_colors_across_blend_changes() {
+        use pp_design::tokens::{WCAG_AA_TEXT, composite_over_for_blend, contrast_over_for_blend};
+        use pp_state::ThemeLook;
+        use rune::{Env, Runtime};
+
+        for (palette, look) in [
+            ("pocket-dark", ThemeLook::Pocket),
+            ("pocket-light", ThemeLook::Pocket),
+            ("lantern", ThemeLook::Lantern),
+        ] {
+            let mut st = DesktopState::default();
+            st.app.look = look;
+            st.select_theme_id(palette);
+            let kit = build_kit_cached_for_state(&st);
+            let d = kit.ext::<pp_design::DesignTokens>();
+            let mut rt = Runtime::new(
+                st,
+                |s, _| {
+                    let k = build_kit_cached_for_state(s);
+                    let t = k.ext::<PocketTokens>();
+                    col().fill(t.card).items_start().child(
+                        widgets::pill_badge("Group", t.link, t.well, t.link.alpha(0.35), &k, &t)
+                            .key("design-link"),
+                    )
+                },
+                (320.0, 100.0),
+                Env::new(true, 1.0),
+            );
+            // Inspect the resolved colors, not a frame in a theme transition.
+            rt.set_system_reduced_motion(true);
+            for srgb in [true, false, true] {
+                rt.set_srgb_blend(srgb);
+                rt.frame(0.0);
+                let snapshot = rt.frame_snapshot(1.0);
+                assert_eq!(snapshot.snapshot.srgb_blend, srgb);
+                let elements = rt.elements();
+                let pill = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some("design-link"))
+                    .unwrap();
+                let label = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some("Group"))
+                    .unwrap();
+                let (fill, ink, line) =
+                    pp_design::BadgeTone::Link.badge_colors_for_blend(&d, false, srgb);
+                assert_eq!(pill.fill, fill, "{palette} srgb={srgb}");
+                assert_eq!(pill.border_color, Some(line), "{palette} srgb={srgb}");
+                assert_eq!(label.text_color, Some(ink), "{palette} srgb={srgb}");
+                let bg = composite_over_for_blend(pill.fill, d.surface.card, srgb);
+                let ratio = contrast_over_for_blend(ink, bg, srgb);
+                assert!(ratio >= WCAG_AA_TEXT, "{palette} srgb={srgb}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
     fn parse_hex_color_supports_rgb_rrggbb_rrggbbaa_and_rejects_invalid() {
         assert!(parse_hex_color("#fff").is_some());
         assert!(parse_hex_color("#e85d3c").is_some());
