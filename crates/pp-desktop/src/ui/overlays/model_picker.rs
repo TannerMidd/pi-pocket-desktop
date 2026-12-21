@@ -4,6 +4,7 @@ use rune::{
     Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, TextInput, headless};
+use std::rc::Rc;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
@@ -23,14 +24,17 @@ use crate::ui::usage_view::{
 use super::widgets::{format_context_window, push_modal};
 use super::{THINKING_LEVELS, is_owner};
 
+mod catalog;
 mod quick;
+pub(crate) use catalog::CatalogCache;
+use catalog::{CatalogList, build_catalog};
 pub(crate) use quick::QuickAnchor;
 
 // ---------------------------------------------------------------------------
 // Model picker session shared by the quick menu and comparison workbench
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ModelKey {
     pub(crate) provider: String,
     pub(crate) id: String,
@@ -137,27 +141,11 @@ fn is_favorite(s: &DesktopState, m: &ModelSummary) -> bool {
         .contains(&format!("{}/{}", m.provider, m.id))
 }
 
-fn dedup_models(s: &DesktopState) -> Vec<&ModelSummary> {
-    let mut seen: std::collections::HashSet<(&str, &str)> =
-        std::collections::HashSet::with_capacity(s.app.models.len());
-    let mut out = Vec::with_capacity(s.app.models.len());
-    for m in &s.app.models {
-        if seen.insert((m.provider.as_str(), m.id.as_str())) {
-            out.push(m);
-        }
-    }
-    out
-}
-
-fn matches_model_query(m: &ModelSummary, query: &str) -> bool {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let haystack = format!("{}/{} {}", m.provider, m.id, m.name).to_ascii_lowercase();
-    trimmed
-        .split_whitespace()
-        .all(|word| haystack.contains(&word.to_ascii_lowercase()))
+fn is_current(s: &DesktopState, key: &ModelKey) -> bool {
+    s.app
+        .active_room()
+        .and_then(|room| room.agent.model.as_ref())
+        .is_some_and(|model| model.provider == key.provider && model.model_id == key.id)
 }
 
 fn current_model_key(s: &DesktopState) -> Option<ModelKey> {
@@ -170,17 +158,17 @@ fn current_model_key(s: &DesktopState) -> Option<ModelKey> {
 }
 
 fn model_exists(s: &DesktopState, key: &ModelKey) -> bool {
-    s.app
-        .models
-        .iter()
-        .any(|m| m.provider == key.provider && m.id == key.id)
+    find_model(s, key).is_some()
 }
 
 fn find_model<'a>(s: &'a DesktopState, key: &ModelKey) -> Option<&'a ModelSummary> {
-    s.app
-        .models
-        .iter()
-        .find(|m| m.provider == key.provider && m.id == key.id)
+    let matches = |m: &&ModelSummary| m.provider == key.provider && m.id == key.id;
+    s.window_ui
+        .catalog
+        .lookup(key)
+        .and_then(|i| s.app.models.get(i))
+        .filter(matches)
+        .or_else(|| s.app.models.iter().find(matches))
 }
 
 /// Escapes the key separator so provider/id pairs cannot collide in element keys
@@ -215,22 +203,15 @@ fn star_key(provider: &str, id: &str) -> String {
 
 fn resolved_candidate(
     s: &DesktopState,
-    scope: PickerScope,
+    menu: Option<&CatalogList>,
     stored: Option<&ModelKey>,
 ) -> Option<ModelKey> {
-    // Enter in the menu must never apply a hidden or removed search result.
-    if let Some(p) = quick::session(s) {
-        if let Some(key) = stored
-            && let Some(m) = find_model(s, key)
-            && scope_includes(s, scope, m)
-            && matches_model_query(m, &p.filter.text)
-        {
-            return Some(key.clone());
-        }
-        return build_catalog(s, scope, &p.filter.text)
-            .entries
-            .into_iter()
-            .next();
+    // A menu candidate must still be visible when the filter or models change.
+    if let Some(catalog) = menu {
+        return stored
+            .filter(|key| catalog.position(key).is_some())
+            .or(catalog.entries.first())
+            .cloned();
     }
     if let Some(k) = stored
         && model_exists(s, k)
@@ -338,7 +319,8 @@ fn sync_picker_state(st: &mut DesktopState) {
     } else {
         stored_scope
     };
-    let candidate = resolved_candidate(st, scope, stored_cand.as_ref());
+    let menu = quick::session(st).map(|p| build_catalog(st, scope, &p.filter.text));
+    let candidate = resolved_candidate(st, menu.as_deref(), stored_cand.as_ref());
     let level = effective_level(
         st,
         candidate.as_ref(),
@@ -353,6 +335,7 @@ fn sync_picker_state(st: &mut DesktopState) {
 }
 
 struct PickerView {
+    quick_menu: Option<(QuickAnchor, Rc<CatalogList>)>,
     scope: PickerScope,
     candidate: Option<ModelKey>,
     level: Option<String>,
@@ -369,7 +352,14 @@ fn derive_view(s: &DesktopState) -> PickerView {
         } else {
             p.scope
         };
-        let candidate = resolved_candidate(s, scope, p.candidate.as_ref());
+        let quick_menu = p
+            .quick
+            .map(|a| (a, build_catalog(s, scope, &p.filter.text)));
+        let candidate = resolved_candidate(
+            s,
+            quick_menu.as_ref().map(|(_, list)| list.as_ref()),
+            p.candidate.as_ref(),
+        );
         let level = effective_level(
             s,
             candidate.as_ref(),
@@ -377,6 +367,7 @@ fn derive_view(s: &DesktopState) -> PickerView {
             p.candidate.as_ref(),
         );
         PickerView {
+            quick_menu,
             scope,
             candidate,
             level,
@@ -387,6 +378,7 @@ fn derive_view(s: &DesktopState) -> PickerView {
     } else {
         let initial = ModelPickerState::initial(s);
         PickerView {
+            quick_menu: None,
             scope: initial.scope,
             candidate: initial.candidate,
             level: initial.level,
@@ -394,82 +386,6 @@ fn derive_view(s: &DesktopState) -> PickerView {
             pane: PickerPane::Catalog,
             details_open: false,
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Catalog
-// ---------------------------------------------------------------------------
-
-struct CatalogList {
-    scoped_count: usize,
-    all_count: usize,
-    starred_count: usize,
-    has_scoped: bool,
-    favorites: Vec<ModelKey>,
-    groups: Vec<(String, Vec<ModelKey>)>,
-    entries: Vec<ModelKey>,
-    all_has_matches: bool,
-}
-
-fn scope_includes(s: &DesktopState, scope: PickerScope, m: &ModelSummary) -> bool {
-    match scope {
-        PickerScope::Scoped => m.scoped == Some(true),
-        PickerScope::All => true,
-        PickerScope::Starred => is_favorite(s, m),
-    }
-}
-
-fn build_catalog(s: &DesktopState, scope: PickerScope, query: &str) -> CatalogList {
-    let models = dedup_models(s);
-    let has_scoped = models.iter().any(|m| m.scoped == Some(true));
-    let scoped_count = models.iter().filter(|m| m.scoped == Some(true)).count();
-    let all_count = models.len();
-    let starred_count = models.iter().filter(|m| is_favorite(s, m)).count();
-
-    let mut favorites: Vec<ModelKey> = Vec::new();
-    let mut groups: Vec<(String, Vec<ModelKey>)> = Vec::new();
-    for m in &models {
-        if !scope_includes(s, scope, m) || !matches_model_query(m, query) {
-            continue;
-        }
-        let key = ModelKey {
-            provider: m.provider.clone(),
-            id: m.id.clone(),
-        };
-        if is_favorite(s, m) {
-            favorites.push(key);
-        } else if scope != PickerScope::Starred {
-            if let Some((_, list)) = groups.iter_mut().find(|(p, _)| p == &m.provider) {
-                list.push(key);
-            } else {
-                groups.push((m.provider.clone(), vec![key]));
-            }
-        }
-    }
-    let mut entries = favorites.clone();
-    for (_, list) in &groups {
-        entries.extend(list.iter().cloned());
-    }
-    if quick::session(s).is_some()
-        && let Some(current) = current_model_key(s)
-        && let Some(index) = entries.iter().position(|key| key == &current)
-    {
-        entries[..=index].rotate_right(1);
-    }
-    let all_has_matches = scope == PickerScope::Scoped
-        && entries.is_empty()
-        && models.iter().any(|m| matches_model_query(m, query));
-
-    CatalogList {
-        scoped_count,
-        all_count,
-        starred_count,
-        has_scoped,
-        favorites,
-        groups,
-        entries,
-        all_has_matches,
     }
 }
 
@@ -577,9 +493,7 @@ fn move_candidate(st: &mut DesktopState, delta: isize, tx: &mut Tx, focus_row: b
         return false;
     }
     let current = st.model_picker.as_ref().and_then(|p| p.candidate.clone());
-    let idx = current
-        .as_ref()
-        .and_then(|c| list.entries.iter().position(|k| k == c));
+    let idx = current.as_ref().and_then(|c| list.position(c));
     let len = list.entries.len();
     let next_idx = match idx {
         Some(i) => {
@@ -713,7 +627,7 @@ fn set_scope(st: &mut DesktopState, scope: PickerScope, tx: &mut Tx) {
         .unwrap_or_default();
     let list = build_catalog(st, scope, &query);
     if let Some(cand) = candidate
-        && list.entries.iter().any(|k| k == &cand)
+        && list.position(&cand).is_some()
     {
         tx.scroll_into_view(row_key(&cand));
     } else {
@@ -1079,7 +993,7 @@ fn catalog_filter_input(s: &DesktopState, view: &PickerView, list: &CatalogList,
     let active_descendant = {
         view.candidate
             .as_ref()
-            .filter(|c| list.entries.iter().any(|k| k == *c))
+            .filter(|c| list.position(c).is_some())
             .map(row_key)
     };
     let input = if has_state {
@@ -1989,14 +1903,14 @@ fn render_actions(
 fn render_row(
     s: &DesktopState,
     key: &ModelKey,
-    view: &PickerView,
+    candidate: Option<&ModelKey>,
     roving_stop: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
     let m = find_model(s, key)?;
-    let active = current_model_key(s).as_ref() == Some(key);
-    let focused = view.candidate.as_ref() == Some(key);
+    let active = is_current(s, key);
+    let focused = candidate == Some(key);
     let default = s
         .app
         .server_meta
@@ -2303,17 +2217,42 @@ fn render_empty_state(
     empty
 }
 
+fn group_header(provider: Option<&str>, k: &Kit, t: &PocketTokens) -> El {
+    let (key, head, label) = match provider {
+        Some(p) => (
+            format!("model-group-{p}"),
+            format!("model-group-head-{p}"),
+            p.to_uppercase(),
+        ),
+        None => (
+            "model-group-favorites".into(),
+            "model-group-favorites-head".into(),
+            "STARRED".into(),
+        ),
+    };
+    col().key(key).w_full().min_w(0.0).gap(2.0).child(
+        row()
+            .key(head)
+            .w_full()
+            .min_w(0.0)
+            .px(10.0)
+            .pt(10.0)
+            .pb(4.0)
+            .child(section_label(&label, k, t)),
+    )
+}
+
 fn catalog_listbox(
     s: &DesktopState,
     view: &PickerView,
-    catalog: &CatalogList,
+    catalog: &Rc<CatalogList>,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
     let roving_key = view
         .candidate
         .as_ref()
-        .filter(|c| catalog.entries.iter().any(|k| k == *c))
+        .filter(|c| catalog.position(c).is_some())
         .cloned()
         .or_else(|| catalog.entries.first().cloned());
     let mut list = col()
@@ -2329,53 +2268,31 @@ fn catalog_listbox(
         list = list.child(render_empty_state(s, view, catalog, k, t));
         return list;
     }
+    let candidate = view.candidate.clone();
+    if catalog.windowed() {
+        let kit = k.clone();
+        let tokens = *t;
+        return catalog.mount(list, s, roving_key.as_ref(), 54.0, move |s, key, stop| {
+            render_row(s, key, candidate.as_ref(), stop, &kit, &tokens).unwrap_or_else(el)
+        });
+    }
+    let group = |provider: Option<&str>, keys: &[ModelKey]| {
+        group_header(provider, k, t).children(keys.iter().filter_map(|key| {
+            render_row(
+                s,
+                key,
+                candidate.as_ref(),
+                roving_key.as_ref() == Some(key),
+                k,
+                t,
+            )
+        }))
+    };
     if !catalog.favorites.is_empty() {
-        let mut group = col()
-            .key("model-group-favorites")
-            .w_full()
-            .min_w(0.0)
-            .gap(2.0);
-        group = group.child(
-            row()
-                .key("model-group-favorites-head")
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .pt(10.0)
-                .pb(4.0)
-                .child(section_label("STARRED", k, t)),
-        );
-        for key in &catalog.favorites {
-            let stop = roving_key.as_ref() == Some(key);
-            if let Some(row_el) = render_row(s, key, view, stop, k, t) {
-                group = group.child(row_el);
-            }
-        }
-        list = list.child(group);
+        list = list.child(group(None, &catalog.favorites));
     }
     for (provider, keys) in &catalog.groups {
-        let mut group = col()
-            .key(format!("model-group-{provider}"))
-            .w_full()
-            .min_w(0.0)
-            .gap(2.0);
-        group = group.child(
-            row()
-                .key(format!("model-group-head-{provider}"))
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .pt(10.0)
-                .pb(4.0)
-                .child(section_label(&provider.to_uppercase(), k, t)),
-        );
-        for key in keys {
-            let stop = roving_key.as_ref() == Some(key);
-            if let Some(row_el) = render_row(s, key, view, stop, k, t) {
-                group = group.child(row_el);
-            }
-        }
-        list = list.child(group);
+        list = list.child(group(Some(provider), keys));
     }
     list
 }
@@ -2383,7 +2300,7 @@ fn catalog_listbox(
 fn catalog_scroll_content(
     s: &DesktopState,
     view: &PickerView,
-    catalog: &CatalogList,
+    catalog: &Rc<CatalogList>,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -2789,8 +2706,8 @@ pub(crate) fn push_model_picker(
     geometry: super::OverlayGeometry,
 ) {
     let view = derive_view(s);
-    if let Some(anchor) = quick::session(s).and_then(|p| p.quick) {
-        overlays.push(quick::menu(s, anchor, &view, k, t));
+    if let Some((anchor, catalog)) = &view.quick_menu {
+        overlays.push(quick::menu(s, *anchor, catalog, &view, k, t));
         return;
     }
     let narrow = geometry.window.0 < 960.0 || geometry.window.1 < 700.0;

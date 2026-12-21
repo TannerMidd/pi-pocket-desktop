@@ -115,6 +115,54 @@ fn large_catalog_windows_rows_but_keeps_the_filter_target_mounted() {
 }
 
 #[test]
+fn large_catalog_reuses_streamed_rows_and_invalidates_actual_search_inputs() {
+    let (mut rt, _) = large_popup(false);
+    let catalog = |s: &DesktopState| build_catalog(s, PickerScope::Scoped, "");
+    let initial = catalog(&rt.state);
+    rt.update(|s, _| s.now_secs += 1.0);
+    settle(&mut rt, 2.0);
+    assert!(Rc::ptr_eq(&initial, &catalog(&rt.state)));
+    rt.update(|s, _| {
+        s.app.models[399].name = "Renamed".into();
+        s.app.models[397].scoped = Some(false);
+        s.app.favorite_models.insert("catalog/m398".into());
+    });
+    let refreshed = catalog(&rt.state);
+    assert!(!Rc::ptr_eq(&initial, &refreshed));
+    assert_eq!(refreshed.entries.len(), 399);
+    assert_eq!(refreshed.entries[2].id, "m398");
+    let filtered = build_catalog(&rt.state, PickerScope::All, "rENamed cATalog");
+    assert_eq!(filtered.entries.len(), 1);
+    assert_eq!(filtered.entries[0].id, "m399");
+}
+
+#[test]
+fn large_catalog_compare_windows_groups_and_reveals_the_roving_choice() {
+    let (mut rt, mut rx) = large_popup(false);
+    rt.click("quick-model-compare");
+    settle(&mut rt, 2.0);
+    let mounted = rt
+        .elements()
+        .iter()
+        .filter(|el| !el.exiting && el.role == "option")
+        .count();
+    assert!((2..50).contains(&mounted), "mounted {mounted} options");
+    assert!(find_by_key(&rt, "model-row-catalog-m399").is_none());
+    assert!(find_by_key(&rt, "model-row-catalog-m200").is_some());
+    rt.update(|s, tx| show_active(s, tx));
+    settle(&mut rt, 3.0);
+    assert_eq!(rt.presented_focus_key(), Some("model-row-catalog-m200"));
+    let mut clock = 4.0;
+    press(&mut rt, Key::Down, Mods::NONE, &mut clock);
+    settle(&mut rt, clock);
+    assert_eq!(rt.presented_focus_key(), Some("model-row-catalog-m201"));
+    let [_, y, _, h] = rect_of(&rt, "model-row-catalog-m201");
+    let [_, top, _, height] = rect_of(&rt, "model-picker-scroll");
+    assert!(y >= top - 1.0 && y + h <= top + height + 1.0);
+    assert!(drain(&mut rx).is_empty());
+}
+
+#[test]
 fn large_catalog_keyboard_wrap_reveals_the_last_option_on_both_anchors() {
     for subagent in [false, true] {
         let (mut rt, mut rx) = large_popup(subagent);

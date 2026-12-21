@@ -3,11 +3,9 @@ use crate::app_state::Overlay;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
 use pp_design::{Button, ControlSize, Ds, ListRow, Toggle};
 use pp_protocol::types::ConversationId;
-use rune::{Align, GrowthSpec, HasPopup, Side};
-use std::rc::Rc;
+use rune::{Align, HasPopup, Side};
 
 const OPTION_HEIGHT: f32 = 44.0;
-const EAGER_LIMIT: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(crate) enum QuickAnchor {
@@ -55,6 +53,7 @@ pub(super) fn session(s: &DesktopState) -> Option<&ModelPickerState> {
 pub(super) fn menu(
     s: &DesktopState,
     anchor: QuickAnchor,
+    catalog: &Rc<CatalogList>,
     view: &PickerView,
     k: &Kit,
     t: &PocketTokens,
@@ -63,7 +62,6 @@ pub(super) fn menu(
         QuickAnchor::Composer => ("Model", Side::Top),
         QuickAnchor::Subagent(_) => ("Subagent model", Side::Bottom),
     };
-    let catalog = build_catalog(s, view.scope, &view.filter_text);
     let design = k.ext::<pp_design::DesignTokens>();
     let ds = pp_design::Ds::new(k, &design);
     let shortcut = icons::mod_chord("M");
@@ -93,7 +91,7 @@ pub(super) fn menu(
         .w_full()
         .items_center()
         .gap(6.0)
-        .child(catalog_filter_input(s, view, &catalog, k))
+        .child(catalog_filter_input(s, view, catalog, k))
         .child(refresh_button(k, t));
     let mut panel = col()
         .key("quick-model-picker")
@@ -167,7 +165,15 @@ pub(super) fn menu(
                 .padding(8.0),
         );
     }
-    list = options(list, s, catalog.entries, view.candidate.as_ref(), ds);
+    let kit = k.clone();
+    let tokens = *design;
+    list = catalog.mount(
+        list,
+        s,
+        view.candidate.as_ref(),
+        OPTION_HEIGHT,
+        move |s, key, selected| option(s, key, selected, Ds::new(&kit, &tokens)),
+    );
     // Keep the search box in place while filtering a long list above the composer.
     let count = if view.scope == PickerScope::Scoped {
         catalog.scoped_count
@@ -196,58 +202,6 @@ pub(super) fn menu(
     design.elevation.pop.apply(panel)
 }
 
-fn options(
-    mut list: El,
-    s: &DesktopState,
-    entries: Vec<ModelKey>,
-    candidate: Option<&ModelKey>,
-    ds: Ds<'_>,
-) -> El {
-    let count = entries.len();
-    if count <= EAGER_LIMIT {
-        for key in &entries {
-            list = list.child(option(s, key, Some(key) == candidate, ds));
-        }
-        return list;
-    }
-
-    // The input names a live option even when the user wheels it out of view.
-    // Keep that single Tab stop in flow, windowing the two sides in the same scroll.
-    let selected = candidate.and_then(|key| entries.iter().position(|k| k == key));
-    let entries = Rc::new(entries);
-    let window = |id: &'static str, start: usize, end: usize| {
-        let keys = entries.clone();
-        let rows = entries.clone();
-        let k = ds.kit.clone();
-        let tokens = *ds.tokens;
-        col()
-            .key(id)
-            .w_full()
-            .min_w(0.0)
-            .growth(GrowthSpec::default())
-            .virtual_rows(
-                end - start,
-                OPTION_HEIGHT,
-                move |_: &DesktopState, i| row_key(&keys[start + i]).into(),
-                move |s: &DesktopState, i| {
-                    option(s, &rows[start + i], false, Ds::new(&k, &tokens))
-                        .position_in_set(start + i + 1, count)
-                },
-            )
-    };
-    let Some(index) = selected else {
-        return list.child(window("quick-model-before", 0, count));
-    };
-    if index > 0 {
-        list = list.child(window("quick-model-before", 0, index));
-    }
-    list = list.child(option(s, &entries[index], true, ds).position_in_set(index + 1, count));
-    if index + 1 < count {
-        list = list.child(window("quick-model-after", index + 1, count));
-    }
-    list
-}
-
 fn model_name(model: &ModelSummary) -> &str {
     if model.name.trim().is_empty() {
         &model.id
@@ -260,7 +214,7 @@ fn option(s: &DesktopState, key: &ModelKey, selected: bool, ds: Ds<'_>) -> El {
     let Some(model) = find_model(s, key) else {
         return el().h(OPTION_HEIGHT);
     };
-    let current = current_model_key(s).as_ref() == Some(key);
+    let current = is_current(s, key);
     let name = model_name(model);
     let mut detail = model.provider.clone();
     if model.sign_in == Some(true) {

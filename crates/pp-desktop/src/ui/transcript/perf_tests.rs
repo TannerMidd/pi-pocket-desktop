@@ -269,11 +269,14 @@ fn worker_stream_updates_live_text_without_rebuilding_committed_rows() {
 #[test]
 #[ignore = "local benchmark; timings depend on the machine and build profile"]
 fn perf_baseline() {
-    for (history, picker) in [(10, false), (1000, false), (1000, true)] {
-        let (mut rt, tx, base) = if picker {
+    for (history, picker) in [(10, ""), (1000, ""), (1000, "quick"), (1000, "compare")] {
+        let (mut rt, tx, base) = if !picker.is_empty() {
             let (mut rt, tx, base) =
                 picker_stream_tests::catalog(history, false, pp_state::MotionPref::Full);
             rt.click("composer-model-chip");
+            if picker == "compare" {
+                rt.click("quick-model-compare");
+            }
             (rt, tx, base)
         } else {
             stream_runtime(history)
@@ -286,7 +289,8 @@ fn perf_baseline() {
         let rows = rt.state.transcript_inputs.rows.get();
         let views = rt.state.window_ui.builds.root.get();
         let mut samples = Vec::with_capacity(300);
-        assert_eq!(has_key(&rt, "quick-model-picker"), picker);
+        assert_eq!(has_key(&rt, "quick-model-picker"), picker == "quick");
+        assert_eq!(has_key(&rt, "model-picker-use"), picker == "compare");
         let start_clock = rt.clock();
         for i in 20..320 {
             let event = view_delta(&base, i);
@@ -306,7 +310,11 @@ fn perf_baseline() {
         eprintln!(
             "{}",
             json!({
-                "scenario":if picker { "worker_stream_picker_200" } else { "worker_stream_inline_card" },
+                "scenario":match picker {
+                    "quick" => "worker_stream_picker_200",
+                    "compare" => "worker_stream_compare_200",
+                    _ => "worker_stream_inline_card",
+                },
                 "turns":history, "frames":samples.len(),
                 "p50_us":percentile(50), "p95_us":percentile(95), "p99_us":percentile(99),
                 "max_us":samples.last(), "views":rt.state.window_ui.builds.root.get()-views,

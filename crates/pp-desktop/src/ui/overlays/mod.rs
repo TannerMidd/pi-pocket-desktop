@@ -24,8 +24,8 @@ use self::connect::push_connect;
 use self::launcher::push_launcher;
 pub(crate) use self::launcher::handle_launcher_key;
 pub(crate) use self::model_picker::{
-    ModelPickerState, QuickAnchor, clear_model_picker_state, handle_model_picker_escape,
-    init_model_picker_state, push_model_picker,
+    CatalogCache, ModelPickerState, QuickAnchor, clear_model_picker_state,
+    handle_model_picker_escape, init_model_picker_state, push_model_picker,
 };
 use self::new_session::push_new_session;
 use self::session_menu::push_session_menu;
@@ -230,10 +230,11 @@ pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> 
     let mut overlays = Vec::new();
     let picker_active = s.app.active_modal == Some(ActiveModal::ModelPicker)
         || s.overlay == Some(Overlay::ModelPicker);
-    if !picker_active
-        && let Some(p) = s.model_picker.as_deref()
-    {
-        p.stale.set(true);
+    if !picker_active {
+        s.window_ui.catalog.clear();
+        if let Some(p) = s.model_picker.as_deref() {
+            p.stale.set(true);
+        }
     }
 
     if let Some(modal) = s.app.active_modal {
