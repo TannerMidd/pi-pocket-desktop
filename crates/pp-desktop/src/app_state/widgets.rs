@@ -1,0 +1,426 @@
+use super::{ActiveModal, BackendCommand, DesktopState};
+use crate::worker::WidgetError;
+use pp_protocol::client::widgets::{Detail, Grant, Person, Reply, Request, Share, State, Thing};
+use rune::{TextEdit, Tx, WakeKey};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Page {
+    #[default]
+    Library,
+    Create,
+    View,
+    History,
+    Edit,
+    Share,
+    Send,
+    Delete,
+}
+
+#[derive(Default)]
+pub(crate) struct WidgetLibrary {
+    pub page: Page,
+    pub items: Vec<Thing>,
+    pub query: TextEdit,
+    pub detail: Option<Box<Detail>>,
+    pub pinned: Option<u64>,
+    pub version: u64,
+    pub title: TextEdit,
+    pub html: TextEdit,
+    pub state: Option<State>,
+    pub people: Vec<Person>,
+    pub grants: Vec<Grant>,
+    pub scope: String,
+    pub scope_session: Option<u64>,
+    pub share_revision: Option<u64>,
+    pub access_ready: bool,
+    pub shares: Vec<Share>,
+    pub session: Option<u64>,
+    pub message: TextEdit,
+    pub error: Option<String>,
+    pub pending: Option<Uuid>,
+    retry: Option<(String, Uuid)>,
+    poll: Option<Uuid>,
+    due: f64,
+    active: bool,
+    reconnect: bool,
+}
+
+impl WidgetLibrary {
+    fn has_share_edits(&self) -> bool {
+        self.share_revision.is_some()
+            && self.detail.as_ref().is_some_and(|d| {
+                self.share_revision != Some(d.thing.revision)
+                    || self.title.text != d.thing.name
+                    || self.scope != d.thing.scope
+                    || self.scope_session != d.thing.conversation_id
+            })
+    }
+
+    pub fn reset_share_edits(&mut self) {
+        self.error = None;
+        self.load_share_settings();
+    }
+
+    fn load_share_settings(&mut self) {
+        if let Some(d) = &self.detail {
+            self.title = TextEdit::new(&d.thing.name);
+            self.scope = d.thing.scope.clone();
+            self.scope_session = d.thing.conversation_id;
+            self.share_revision = Some(d.thing.revision);
+        }
+    }
+}
+
+impl DesktopState {
+    pub(crate) fn widgets_online(&self) -> bool {
+        self.app.connection.is_connected()
+            && !self.app.demo_mode
+            && self.cmd_tx.as_ref().is_some_and(|tx| !tx.is_closed())
+    }
+
+    pub(crate) fn open_widgets(&mut self) {
+        let query = std::mem::take(&mut self.widgets.query);
+        *self.widgets = WidgetLibrary {
+            query,
+            active: true,
+            ..Default::default()
+        };
+        self.app.active_modal = Some(ActiveModal::Widgets);
+        self.request_widget(Request::List);
+    }
+
+    pub(crate) fn open_widget(&mut self, id: String, version: Option<u64>) {
+        let query = std::mem::take(&mut self.widgets.query);
+        *self.widgets = WidgetLibrary {
+            active: true,
+            query,
+            pinned: version,
+            page: Page::View,
+            ..Default::default()
+        };
+        self.app.active_modal = Some(ActiveModal::Widgets);
+        self.request_widget(Request::Open { id, version });
+    }
+
+    pub(crate) fn request_widget(&mut self, request: Request) {
+        if !self.widgets_online()
+            || self.app.active_modal != Some(ActiveModal::Widgets)
+            || self.widgets.pending.is_some()
+        {
+            return;
+        }
+        let w = &mut self.widgets;
+        let ticket = Uuid::new_v4();
+        if matches!(request, Request::Poll { .. }) {
+            w.poll = Some(ticket);
+        } else {
+            w.poll = None;
+            w.pending = Some(ticket);
+            w.error = None;
+        }
+        self.send_command(BackendCommand::Widget {
+            ticket,
+            request: Box::new(request),
+        });
+    }
+
+    pub(crate) fn widget_page(&mut self, page: Page) {
+        let w = &mut self.widgets;
+        w.poll = None;
+        w.error = None;
+        w.page = page;
+        if page == Page::Create {
+            w.title = TextEdit::default();
+            w.html = TextEdit::default();
+        } else if page == Page::Send {
+            w.session = self.app.active_session;
+            w.message = TextEdit::default();
+            w.retry = None;
+        } else if page == Page::Share
+            && let Some(d) = &w.detail
+        {
+            let id = d.thing.id.clone();
+            w.access_ready = false;
+            w.grants.clear();
+            w.shares.clear();
+            self.request_widget(Request::Access { id });
+        }
+    }
+
+    pub(crate) fn cancel_widget(&mut self) {
+        if let Some(d) = &self.widgets.detail {
+            self.open_widget(d.thing.id.clone(), self.widgets.pinned);
+        } else {
+            self.open_widgets();
+        }
+    }
+
+    pub(crate) fn save_widget(&mut self) {
+        let w = &mut self.widgets;
+        let name = w.title.text.trim();
+        if w.html.text.trim().is_empty() || w.html.text.len() > 2 * 1024 * 1024 {
+            w.error = Some("Enter HTML up to 2 MiB.".into());
+            return;
+        }
+        let request = match (&w.page, &w.detail) {
+            (Page::Create, _) if !name.is_empty() && name.encode_utf16().count() <= 80 => {
+                Request::Create {
+                    name: name.into(),
+                    html: w.html.text.clone(),
+                }
+            }
+            (Page::Create, _) => {
+                w.error = Some("Enter a name of 1 to 80 characters.".into());
+                return;
+            }
+            (Page::Edit, Some(d)) if d.access.capabilities.write => Request::Write {
+                id: d.thing.id.clone(),
+                html: w.html.text.clone(),
+                expected: d.thing.newest_version,
+            },
+            _ => return,
+        };
+        self.request_widget(request);
+    }
+
+    pub(crate) fn send_widget(&mut self) {
+        let w = &mut self.widgets;
+        let (Some(d), Some(session)) = (&w.detail, w.session) else {
+            return;
+        };
+        if self.app.active_session != Some(session) {
+            w.error = Some("Session changed. Reopen the widget to choose a session.".into());
+            return;
+        }
+        let json = w.message.text.trim();
+        if serde_json::from_str::<serde_json::Value>(json).is_err() {
+            w.error = Some("Enter a JSON value, for example {\"answer\":42}.".into());
+            return;
+        }
+        let key = w
+            .retry
+            .as_ref()
+            .filter(|(old, _)| old == json)
+            .map(|(_, id)| *id)
+            .unwrap_or_else(Uuid::new_v4);
+        w.retry = Some((json.into(), key));
+        let request = Request::Send {
+            id: d.thing.id.clone(),
+            version: w.version,
+            session,
+            key: key.to_string(),
+            json: json.into(),
+        };
+        self.request_widget(request);
+    }
+
+    pub(super) fn widget_result(&mut self, ticket: Uuid, result: Result<Box<Reply>, WidgetError>) {
+        if self.app.active_modal != Some(ActiveModal::Widgets) {
+            return;
+        }
+        let w = &mut self.widgets;
+        let poll = w.poll == Some(ticket);
+        if poll {
+            w.poll = None;
+            w.due = self.now_secs + 6.;
+        } else if w.pending == Some(ticket) {
+            w.pending = None;
+        } else {
+            return;
+        }
+        let result = match result {
+            Ok(r) => *r,
+            Err(error) => {
+                if w.page == Page::Share
+                    && w.access_ready
+                    && matches!(error.status, Some(404 | 409))
+                {
+                    // A mutation can miss a link, person or session. Check widget access first.
+                    self.widget_page(Page::Share);
+                } else if poll
+                    || (w.page == Page::Share && matches!(error.status, Some(401 | 403 | 404)))
+                {
+                    **w = WidgetLibrary {
+                        active: true,
+                        ..Default::default()
+                    };
+                }
+                self.widgets.error = Some(error.message);
+                return;
+            }
+        };
+        match result {
+            Reply::List(items) => w.items = items,
+            Reply::Open {
+                detail,
+                version,
+                html,
+            } => {
+                let id = detail.thing.id.clone();
+                w.detail = Some(detail);
+                w.version = version;
+                w.html = TextEdit::new(html);
+                self.request_widget(Request::Poll { id });
+            }
+            Reply::Poll {
+                detail,
+                state,
+                people,
+            } => {
+                if w.pinned.is_none() && detail.thing.newest_version != w.version {
+                    self.open_widget(detail.thing.id.clone(), None);
+                } else {
+                    w.detail = Some(detail);
+                    w.state = Some(state);
+                    w.people = people;
+                }
+            }
+            Reply::Access {
+                grants,
+                shares,
+                detail,
+            } => {
+                // Compare against the previous detail. Never rebase a draft onto a newer revision.
+                let keep_edits = w.has_share_edits();
+                w.grants = grants;
+                w.shares = shares;
+                w.detail = Some(detail);
+                w.access_ready = true;
+                if !keep_edits {
+                    w.load_share_settings();
+                }
+            }
+            Reply::Saved(id) => self.open_widget(id, None),
+            Reply::SettingsUpdated => {
+                w.share_revision = None;
+                self.widget_page(Page::Share);
+            }
+            Reply::AccessUpdated => self.widget_page(Page::Share),
+            Reply::Sent => {
+                self.app.active_modal = None;
+                self.app.push_notice("info", "Widget sent to this session.");
+            }
+            Reply::Deleted => self.open_widgets(),
+        }
+    }
+
+    pub(crate) fn tick_widgets(&mut self, now: f64, tx: &mut Tx) -> bool {
+        const WAKE: WakeKey = WakeKey::new(0x5749_4447_4554);
+        tx.cancel_wake(WAKE);
+        if self.app.active_modal != Some(ActiveModal::Widgets) {
+            if self.widgets.active {
+                *self.widgets = WidgetLibrary::default();
+            }
+            return false;
+        }
+        if !self.widgets_online() {
+            let w = &mut self.widgets;
+            w.poll = None;
+            w.people.clear();
+            w.reconnect = true;
+            if w.pending.take().is_some() {
+                w.error = Some("Connection lost. Check saved changes before retrying.".into());
+                return true;
+            }
+            return false;
+        }
+        if std::mem::take(&mut self.widgets.reconnect) {
+            // Never replay a mutation. Retain unsent drafts for explicit review.
+            match self.widgets.page {
+                Page::Create | Page::Edit | Page::Send => return true,
+                Page::Share => self.widget_page(Page::Share),
+                _ => self.cancel_widget(),
+            }
+            return true;
+        }
+        let w = &self.widgets;
+        if w.page == Page::View
+            && w.pending.is_none()
+            && w.poll.is_none()
+            && let Some(d) = &w.detail
+        {
+            if now >= w.due {
+                self.request_widget(Request::Poll {
+                    id: d.thing.id.clone(),
+                });
+            } else {
+                tx.wake_at_key(WAKE, w.due);
+            }
+        }
+        false
+    }
+}
+
+fn widget_origin(server: &str) -> Option<url::Url> {
+    let mut url = crate::links::safe_web_url(server).filter(|u| u.scheme() == "https")?;
+    url.set_path("/");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
+}
+
+pub(crate) fn share_url(server: &str, token: &str) -> Option<String> {
+    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut url = widget_origin(server)?;
+    url.set_path(&format!("/widget/share/{token}"));
+    Some(url.into())
+}
+
+/// The system browser signs in independently. No Desktop token, user info or base URL query.
+pub(crate) fn browser_url(
+    server: &str,
+    id: &str,
+    version: Option<u64>,
+    session: Option<u64>,
+) -> Option<String> {
+    let mut url = widget_origin(server)?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("widget", id);
+        if let Some(v) = version {
+            pairs.append_pair("version", &v.to_string());
+        }
+        if let Some(s) = session {
+            pairs.append_pair("session", &s.to_string());
+        }
+    }
+    Some(url.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_opens_only_the_server_origin_and_widget_route() {
+        let server = "https://pocket.example:123/path?token=never#private";
+        assert_eq!(
+            browser_url(server, "a&b", Some(2), Some(3)).as_deref(),
+            Some("https://pocket.example:123/?widget=a%26b&version=2&session=3")
+        );
+        assert_eq!(
+            browser_url(server, "a", None, None).as_deref(),
+            Some("https://pocket.example:123/?widget=a")
+        );
+        let token = "deadbeefdeadbeefdeadbeefdeadbeef";
+        assert_eq!(
+            share_url(server, token),
+            Some(format!("https://pocket.example:123/widget/share/{token}"))
+        );
+        assert!(share_url(server, "abc").is_none());
+        assert!(share_url(server, &"/".repeat(32)).is_none());
+        for bad in [
+            "http://pocket.example",
+            "http://127.0.0.1:8787",
+            "https://name:key@pocket.example",
+            "file:///tmp/page",
+            "javascript:alert(1)",
+        ] {
+            assert!(browser_url(bad, "a", None, None).is_none());
+            assert!(share_url(bad, token).is_none());
+        }
+    }
+}

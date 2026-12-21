@@ -709,6 +709,7 @@ impl DesktopState {
                     self.dispatch(AppAction::LoadBackground(id));
                 }
             }
+            "widgets" => self.open_widgets(),
             "artifacts" | "session-artifacts" => {
                 self.app.active_modal = Some(ActiveModal::Artifacts);
                 self.dispatch(AppAction::LoadArtifacts);

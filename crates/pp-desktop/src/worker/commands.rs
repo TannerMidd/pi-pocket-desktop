@@ -305,6 +305,10 @@ pub enum BackendCommand {
         version: Option<u32>,
         dest_dir: Option<PathBuf>,
     },
+    Widget {
+        ticket: uuid::Uuid,
+        request: Box<pp_protocol::client::widgets::Request>,
+    },
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.
     // ── end of transcript.live lane header ──
@@ -1143,6 +1147,7 @@ impl BackendCommand {
             | Self::DeleteAskSomeone { .. }
             | Self::MarkAskSomeoneUsed { .. }
             | Self::DownloadArtifact { .. } => false,
+            Self::Widget { request, .. } => request.is_read(),
             // ── lane: transcript.live ─────────────────────────────────────────
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──
@@ -1326,6 +1331,21 @@ impl BackendCommand {
             // ── end of protocol lane header ──
             Self::TryConnect { .. } | Self::CancelConnect | Self::ForgetSavedServer => true,
             Self::StopServersForQuit { .. } => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct WidgetError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl From<&str> for WidgetError {
+    fn from(message: &str) -> Self {
+        Self {
+            status: None,
+            message: message.into(),
         }
     }
 }
@@ -1552,6 +1572,10 @@ pub enum BackendEvent {
     AskSomeoneFailed {
         conv_id: ConversationId,
         error: String,
+    },
+    Widget {
+        ticket: uuid::Uuid,
+        result: Result<Box<pp_protocol::client::widgets::Reply>, WidgetError>,
     },
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.

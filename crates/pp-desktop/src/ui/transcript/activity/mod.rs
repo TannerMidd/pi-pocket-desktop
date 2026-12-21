@@ -298,10 +298,32 @@ pub(crate) fn render_activity_group(
     enum InlineCard<'a> {
         Surface(&'a pp_protocol::types::SurfaceView),
         Artifact(InlineArtifactRef),
+        Widget(El),
     }
 
     let mut inline_cards: Vec<InlineCard<'_>> = Vec::new();
     for item in items {
+        if let ActivityItem::Tool {
+            name: "widget",
+            args,
+            result: Some(ClientEntry::ToolResult { id, is_error: false, details, .. }),
+            is_error: false,
+            is_running: false,
+            ..
+        } = item {
+            let data = details.as_ref().unwrap_or(&Value::Null);
+            if let Some(thing) = data["thing"]
+                .as_str()
+                .or_else(|| args["thing"].as_str())
+                .filter(|v| v.starts_with("thg_"))
+            {
+                let name = data["name"].as_str().or_else(|| args["name"].as_str()).unwrap_or(thing);
+                let version = data["version"].as_u64().or_else(|| args["version"].as_u64());
+                inline_cards.push(InlineCard::Widget(super::entry::widget_button(
+                    format!("{pane_key}-widget-open-{id}"), thing, name, version, k, t,
+                )));
+            }
+        }
         if let Some(art) = published_inline_artifact(item) {
             inline_cards.push(InlineCard::Artifact(art));
             continue;
@@ -333,8 +355,9 @@ pub(crate) fn render_activity_group(
         group_col = group_col.growth(motion::tool_card_growth_for(s));
     }
 
-    for card in &inline_cards {
+    for card in inline_cards {
         match card {
+            InlineCard::Widget(button) => group_col = group_col.child(button.mt(metrics.block_gap)),
             InlineCard::Surface(surface) => {
                 let surf_card = crate::ui::surfaces::render_surface_card(
                     s,
@@ -355,7 +378,7 @@ pub(crate) fn render_activity_group(
                 let art_card = render_inline_artifact_card(
                     s,
                     room.header.id,
-                    art,
+                    &art,
                     pane_key,
                     k,
                     t,

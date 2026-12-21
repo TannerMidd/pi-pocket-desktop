@@ -671,6 +671,7 @@ pub(super) fn action_icon(id: &str) -> &'static rune::Icon {
         "providers" | "pocket-models" => &icons::KEY,
         "usage-spend" => &icons::DOLLAR,
         "shortcuts" => &icons::KEYBOARD,
+        "widgets" => &icons::GRID,
         "design" | "session-artifacts" | "artifacts" => &icons::ARTIFACT,
         "extensions" | "find-extensions" | "memory" => &icons::BOOK,
         "trust" => &icons::SHIELD,

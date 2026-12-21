@@ -324,6 +324,19 @@ pub fn render_overlays(s: &DesktopState, k: &Kit, geometry: OverlayGeometry) -> 
                     close_active_modal,
                 );
             }
+            ActiveModal::Widgets => {
+                let card = crate::ui::sheets_tools::render_widgets_modal(s, k);
+                push_modal(
+                    &mut overlays,
+                    "widgets",
+                    880.0,
+                    780.0,
+                    false,
+                    &t,
+                    card,
+                    close_active_modal,
+                );
+            }
             ActiveModal::Hooks => {
                 let card = crate::ui::sheets_tools::render_hooks_modal(s, k);
                 push_modal(

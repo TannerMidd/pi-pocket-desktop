@@ -1,4 +1,6 @@
 mod artifacts;
+mod widget_library;
+pub use self::widget_library::render_widgets_modal;
 mod background;
 mod browser;
 mod hooks;
