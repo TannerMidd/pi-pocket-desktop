@@ -1,6 +1,6 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::format_bytes;
-use rune::{Align, El, ScrollSpec, TextStyle, col, row, text};
+use rune::{Align, El, ScrollSpec, col, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesignTab, DesktopState};
@@ -121,7 +121,7 @@ pub(super) fn render_versions_tab(
             .flex_wrap();
         meta_row = meta_row.child(
             text(format!("v{ver_num}"))
-                .font(TextStyle::new(12.5, 680.0).mono().lh(16.0))
+                .font(pp_design::TypeScale::chrome().small_medium.mono())
                 .color(if is_active { t.brand } else { t.text }),
         );
         if is_latest {

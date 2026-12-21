@@ -1,6 +1,6 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::format_bytes;
-use rune::{Align, Cursor, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
+use rune::{Align, Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::{
@@ -153,7 +153,7 @@ pub(super) fn render_canvas_tab(
                 .help("Toggle fit and 100% zoom")
                 .child(
                     text(&zoom_label)
-                        .font(TextStyle::new(10.5, 600.0).mono().lh(13.0))
+                        .font(pp_design::TypeScale::chrome().keycap)
                         .color(t.text),
                 ),
             format!("{zoom_label}, toggle fit and 100% zoom"),
@@ -476,7 +476,7 @@ pub(super) fn render_canvas_tab(
                         )
                         .child(
                             text(&exp.path)
-                                .font(TextStyle::new(10.0, 480.0).mono().lh(13.0))
+                                .font(pp_design::TypeScale::chrome().badge.mono())
                                 .color(t.muted)
                                 .truncate()
                                 .fluid(),
@@ -598,7 +598,7 @@ pub(super) fn render_canvas_tab(
                         dims_label,
                         s.design.zoom.label(),
                     ))
-                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                    .font(pp_design::TypeScale::chrome().keycap)
                     .color(t.muted)
                     .truncate()
                     .grow(1.0)
@@ -878,7 +878,7 @@ pub(super) fn render_canvas_tab(
             .child(icons::svg(&icons::SPARKLE, 28.0, t.brand))
             .child(
                 text("No HTML designs in this session yet")
-                    .font(TextStyle::new(14.0, 620.0).lh(18.0))
+                    .font(pp_design::TypeScale::chrome().section)
                     .color(t.text)
                     .w_full()
                     .align(Align::Center)

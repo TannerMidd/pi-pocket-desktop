@@ -4,7 +4,7 @@ use pp_protocol::types::{
     ConversationId, DesignResolvedToken, DesignSystemData, DesignSystemResponse,
 };
 use pp_state::format_bytes;
-use rune::{Align, Color, Cursor, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Align, Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -26,7 +26,13 @@ pub(super) fn render_system_tab(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let mut inner = col().w_full().min_w(0.0).padding(12.0).gap(12.0);
+    let space = k.ext::<pp_design::DesignTokens>().space;
+    let mut inner = col()
+        .w_full()
+        .min_w(0.0)
+        .px(space.sx(12.0))
+        .py(space.sy(12.0))
+        .gap(space.sy(12.0));
 
     if s.design.system_loading && system_resp.is_none() {
         inner = inner.child(
@@ -152,7 +158,7 @@ pub(super) fn render_system_tab(
                 .child(icons::svg(&icons::PALETTE, 28.0, t.brand))
                 .child(
                     text("No Design System yet")
-                        .font(TextStyle::new(14.0, 620.0).lh(18.0))
+                        .font(pp_design::TypeScale::chrome().section)
                         .color(t.text)
                         .w_full()
                         .align(Align::Center)
@@ -242,7 +248,7 @@ fn render_populated_design_system(
                     } else {
                         &sys.name
                     })
-                    .font(TextStyle::new(14.0, 650.0).lh(18.0))
+                    .font(pp_design::TypeScale::chrome().section)
                     .color(t.text)
                     .truncate()
                     .fluid(),
@@ -405,7 +411,7 @@ fn render_populated_design_system(
                         )
                         .child(
                             text(&exp.path)
-                                .font(TextStyle::new(10.0, 480.0).mono().lh(13.0))
+                                .font(pp_design::TypeScale::chrome().badge.mono())
                                 .color(t.muted)
                                 .truncate()
                                 .fluid(),
@@ -495,7 +501,15 @@ fn render_populated_design_system(
                             .w_full()
                             .flow(),
                     )
-                    .child(states_row),
+                    .children((!comp.states.is_empty()).then_some(states_row))
+                    .children((!comp.tokens.is_empty()).then(|| {
+                        text(format!("Tokens: {}", comp.tokens.join(", ")))
+                            .key(format!("design-comp-tokens-{}", comp.slug))
+                            .font(pp_design::TypeScale::chrome().metadata)
+                            .color(t.body)
+                            .w_full()
+                            .flow()
+                    })),
             );
         }
         inner = inner.child(
@@ -512,11 +526,9 @@ fn render_populated_design_system(
         );
     }
 
-    // 4. Guidelines: the editor, or a preview for a viewer
     if can_edit {
         inner = inner.child(system_edit::guidelines_editor(s, conv_id, sys, k, t));
     } else if !sys.guidelines.trim().is_empty() {
-        let excerpt: String = sys.guidelines.trim().chars().take(1200).collect();
         inner = inner.child(
             col()
                 .key("design-sys-guidelines")
@@ -536,24 +548,66 @@ fn render_populated_design_system(
                         .radius(t.r_card)
                         .fill(t.well)
                         .border(1.0, t.hair)
-                        .child(text(excerpt).font(k.ty.small).color(t.body).w_full().flow()),
+                        .child(
+                            text(sys.guidelines.trim())
+                                .key("design-sys-guidelines-readonly")
+                                .font(k.ty.small)
+                                .color(t.body)
+                                .w_full()
+                                .flow(),
+                        ),
                 ),
         );
     }
 
-    // 5. Problems / Notes
-    if !sys.problems.is_empty() {
+    for (items, key, title) in [
+        (&sys.problems, "prob", "System Diagnostics"),
+        (&sys.notes, "note", "Notes"),
+    ] {
+        if items.is_empty() {
+            continue;
+        }
         let mut prob_col = col().w_full().min_w(0.0).gap(5.0);
-        for (idx, p) in sys.problems.iter().enumerate() {
-            let is_err = p.level.eq_ignore_ascii_case("error");
-            let (fg, bg) = if is_err {
-                (t.err, t.err_soft)
+        for (idx, p) in items.iter().enumerate() {
+            let (label, fg, bg) = if p.level.eq_ignore_ascii_case("error") {
+                ("error", t.err, t.err_soft)
+            } else if p.level.eq_ignore_ascii_case("warning") || key == "prob" {
+                ("warning", t.warn, t.warn_soft)
             } else {
-                (t.warn, t.warn_soft)
+                ("note", t.body, t.well)
             };
+            let mut detail = col().grow(1.0).fluid().gap(4.0);
+            for value in [p.file.as_deref(), p.token.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                detail = detail.child(
+                    text(value)
+                        .font(pp_design::TypeScale::chrome().metadata)
+                        .color(t.muted)
+                        .w_full()
+                        .flow(),
+                );
+            }
+            detail = detail.child(
+                text(&p.message)
+                    .font(k.ty.small)
+                    .color(t.text)
+                    .w_full()
+                    .flow(),
+            );
+            if let Some(fix) = p.fix.as_deref().filter(|v| !v.is_empty()) {
+                detail = detail.child(
+                    text(format!("Fix: {fix}"))
+                        .font(k.ty.small)
+                        .color(t.body)
+                        .w_full()
+                        .flow(),
+                );
+            }
             prob_col = prob_col.child(
                 row()
-                    .key(format!("design-sys-prob-{idx}"))
+                    .key(format!("design-sys-{key}-{idx}"))
                     .w_full()
                     .min_w(0.0)
                     .padding(8.0)
@@ -562,23 +616,8 @@ fn render_populated_design_system(
                     .radius(t.r_row)
                     .fill(bg)
                     .border(1.0, fg.alpha(0.35))
-                    .child(pill_badge(
-                        if is_err { "error" } else { "warning" },
-                        fg,
-                        t.card,
-                        fg.alpha(0.35),
-                        k,
-                        t,
-                    ))
-                    .child(
-                        col().grow(1.0).fluid().child(
-                            text(&p.message)
-                                .font(k.ty.small)
-                                .color(t.text)
-                                .w_full()
-                                .flow(),
-                        ),
-                    ),
+                    .child(pill_badge(label, fg, t.card, fg.alpha(0.35), k, t))
+                    .child(detail),
             );
         }
         inner = inner.child(
@@ -587,7 +626,7 @@ fn render_populated_design_system(
                 .min_w(0.0)
                 .gap(6.0)
                 .child(
-                    text(format!("System Diagnostics ({})", sys.problems.len()))
+                    text(format!("{title} ({})", items.len()))
                         .font(k.ty.small_medium)
                         .color(t.muted),
                 )
@@ -802,7 +841,7 @@ impl TokenView<'_> {
                             .gap(1.5)
                             .child(
                                 text(&tok.name)
-                                    .font(TextStyle::new(10.5, 600.0).lh(13.0))
+                                    .font(pp_design::TypeScale::chrome().badge)
                                     .color(t.text)
                                     .truncate()
                                     .fluid(),
@@ -811,7 +850,7 @@ impl TokenView<'_> {
                                 swatch_editor(s, conv_id, sys, tok, edit_mode, k, t)
                             } else {
                                 text(disp_val)
-                                    .font(TextStyle::new(9.5, 500.0).mono().lh(12.0))
+                                    .font(pp_design::TypeScale::chrome().badge.mono())
                                     .color(t.muted)
                                     .truncate()
                                     .fluid()
@@ -842,7 +881,7 @@ impl TokenView<'_> {
                         scale_editor(s, conv_id, sys, tok, edit_mode, k, t)
                     } else {
                         text(val)
-                            .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                            .font(pp_design::TypeScale::chrome().keycap)
                             .color(t.muted)
                             .truncate()
                             .fluid()
@@ -1045,6 +1084,74 @@ mod t139_dump {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn viewer_reads_full_guidelines_component_tokens_and_notes_without_editors() {
+        use pp_protocol::types::{DesignComponentSpec, DesignSystemProblem};
+        let mut rt = token_runtime("viewer", 2);
+        let guidelines = format!("{}End of the guidelines", "Rules. ".repeat(210));
+        rt.update(|s, _| {
+            let id = s.app.active_session.unwrap();
+            let sys = s
+                .design
+                .system_by_room
+                .get_mut(&id)
+                .unwrap()
+                .system
+                .as_mut()
+                .unwrap();
+            sys.guidelines.clone_from(&guidelines);
+            sys.components.push(DesignComponentSpec {
+                slug: "action".into(),
+                name: "Action".into(),
+                states: vec!["Hover".into()],
+                tokens: vec!["color.1".into(), "space.1".into()],
+                ..Default::default()
+            });
+            sys.notes.push(DesignSystemProblem {
+                file: Some("tokens.json".into()),
+                token: Some("color.1".into()),
+                message: "Use on the main surface".into(),
+                fix: Some("Check contrast".into()),
+                ..Default::default()
+            });
+            sys.problems.push(DesignSystemProblem {
+                level: "error".into(),
+                message: "Missing token".into(),
+                ..Default::default()
+            });
+        });
+        rt.frame(0.25);
+        assert!(mounted(&rt, "design-sys-prob-0"));
+        assert!(mounted(&rt, "design-sys-note-0"));
+        let elements = rt.elements();
+        for expected in [
+            guidelines.as_str(),
+            "Hover",
+            "Tokens: color.1, space.1",
+            "tokens.json",
+            "Use on the main surface",
+            "Fix: Check contrast",
+            "Missing token",
+        ] {
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| !el.exiting && el.text.as_deref() == Some(expected)),
+                "missing: {expected}"
+            );
+        }
+        assert!(mounted(&rt, "design-sys-guidelines-readonly"));
+        assert!(!mounted(
+            &token_runtime("owner", 2),
+            "design-sys-guidelines-readonly"
+        ));
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "design-system-scroll",
+            "viewer notes",
+        );
     }
 
     #[test]

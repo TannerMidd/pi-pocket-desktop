@@ -4,10 +4,8 @@ use pp_protocol::types::{
     Attachment, ClientBlock, ClientEntry, ConversationId, InboxItem, ModelRef, ModelSummary,
 };
 use pp_state::{AppAction, InspectorTab, RoomState, SendMode};
-use rune::{
-    Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, Tx, col, el, row, text,
-};
-use rune_kit::{Kit, TextInput, headless};
+use rune::{Cursor, El, FileDialogOptions, Icon, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::{DesktopState, DictationTarget};
 use crate::text_flow::TextFlow;
@@ -16,8 +14,8 @@ use crate::ui::icons;
 use crate::ui::markdown::reply_md;
 use crate::ui::overlays::THINKING_LEVELS;
 use crate::ui::sheets_settings::widgets::{
-    badge_pill, choice_pill, compact_btn, danger_compact_icon_btn, format_tokens, kit_focus_ring,
-    primary_icon_btn, secondary_btn, secondary_icon_btn, sheet_button, sheet_toggle,
+    badge_pill, choice_pill, compact_btn, danger_compact_icon_btn, format_tokens, primary_icon_btn,
+    secondary_btn, secondary_icon_btn, sheet_button, sheet_toggle,
 };
 use crate::worker::BackendCommand;
 
@@ -853,7 +851,8 @@ pub fn render_floating_pip_overlay(
         Some(layout),
     );
 
-    let mut panel = col()
+    let design = k.ext::<pp_design::DesignTokens>();
+    let panel = col()
         .key("pip-floating-panel")
         .role("dialog")
         .label("PiP, your assistant")
@@ -863,16 +862,11 @@ pub fn render_floating_pip_overlay(
         .min_w(0.0)
         .min_h(0.0)
         .fill(t.panel)
-        .radius(t.r_window)
-        .border(1.0, t.hair_strong)
-        .shadow(
-            14.0,
-            36.0,
-            Color::BLACK.alpha(if t.is_light { 0.18 } else { 0.48 }),
-        )
-        .clip_rounded(t.r_window)
+        .radius(design.radius.float)
+        .clip_rounded(design.radius.float)
         .transition(crate::ui::transcript::motion::floating_pip_transition(s))
         .child(body);
+    let mut panel = design.elevation.float.apply(panel);
 
     if layout.narrow {
         panel = panel.modal(true, |st: &mut DesktopState| st.close_pip());
@@ -1353,7 +1347,7 @@ fn render_pip_panel(
         submit_pip_prompt(st);
     });
 
-    let attach_btn = pip_attach_button(pip_id, k, &t);
+    let attach_btn = pip_attach_button(pip_id, k);
 
     let mut composer = row()
         .key("pip-composer")
@@ -1508,72 +1502,63 @@ fn parse_pip_compact(prompt: &str) -> Option<Option<&str>> {
     Some((!focus.is_empty()).then_some(focus))
 }
 
-fn pip_attach_button(pip_id: Option<ConversationId>, k: &Kit, t: &PocketTokens) -> El {
-    let body = kit_focus_ring(
-        row()
-            .key("pip-attach-btn")
-            .help("Attach files. Images need an image-capable model to be read inline.")
-            .cursor(Cursor::Pointer)
-            .hit()
-            .center()
-            .size(28.0, 28.0)
-            .radius(8.0)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(t.card_raised)
-            .child(icons::svg(&icons::CLIP, 15.0, t.muted).a11y_hidden()),
-        k,
-    );
-    let Some(id) = pip_id else {
-        return headless::Button::new(k.disabled_dim(body, true))
-            .label("Attach files to PiP")
-            .disabled(true)
-            .build();
-    };
-    headless::Button::new(body)
-        .label("Attach files to PiP")
-        .press_on_return(true)
-        .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
-            if crate::file_dialogs::chooser_available() == Some(false) {
-                s.app.push_notice(
-                    "error",
-                    format!(
-                        "{} Drag files into PiP's box instead.",
-                        crate::file_dialogs::NO_CHOOSER_NOTICE
-                    ),
-                );
-                return;
-            }
-            tx.open_files(
-                FileDialogOptions {
-                    title: "Attach files to PiP".into(),
-                    ..Default::default()
-                },
-                move |s: &mut DesktopState, res, _| match res {
-                    Ok(Some(paths)) => {
-                        for p in paths {
-                            s.enqueue_attachment_upload(id, p);
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        let raw = err.to_string();
-                        let first = if crate::file_dialogs::is_no_chooser_error(&raw) {
-                            crate::file_dialogs::NO_CHOOSER_NOTICE.to_string()
-                        } else {
-                            crate::file_dialogs::refusal_notice(
-                                "Cannot open the file dialog",
-                                &raw,
-                            )
-                        };
-                        s.app.push_notice(
-                            "error",
-                            format!("{first} Drag files into PiP's box instead."),
-                        );
-                    }
-                },
+fn pip_attach_button(pip_id: Option<ConversationId>, k: &Kit) -> El {
+    let design = k.ext::<pp_design::DesignTokens>();
+    let ds = pp_design::Ds::new(k, &design);
+    pp_design::IconButton::new(
+        "pip-attach-btn",
+        pp_design::IconId::Clip,
+        "Attach files to PiP",
+    )
+    .size(pp_design::ControlSize::Sm)
+    .variant(pp_design::ButtonVariant::Ghost)
+    .tooltip("Attach files. Images need an image-capable model to be read inline.")
+    .availability(if pip_id.is_some() {
+        pp_design::Availability::Enabled
+    } else {
+        pp_design::Availability::Disabled
+    })
+    .build_tx(ds, move |s: &mut DesktopState, tx: &mut Tx| {
+        let Some(id) = pip_id else {
+            return;
+        };
+        if crate::file_dialogs::chooser_available() == Some(false) {
+            s.app.push_notice(
+                "error",
+                format!(
+                    "{} Drag files into PiP's box instead.",
+                    crate::file_dialogs::NO_CHOOSER_NOTICE
+                ),
             );
-        })
-        .build()
+            return;
+        }
+        tx.open_files(
+            FileDialogOptions {
+                title: "Attach files to PiP".into(),
+                ..Default::default()
+            },
+            move |s: &mut DesktopState, res, _| match res {
+                Ok(Some(paths)) => {
+                    for p in paths {
+                        s.enqueue_attachment_upload(id, p);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let raw = err.to_string();
+                    let first = if crate::file_dialogs::is_no_chooser_error(&raw) {
+                        crate::file_dialogs::NO_CHOOSER_NOTICE.to_string()
+                    } else {
+                        crate::file_dialogs::refusal_notice("Cannot open the file dialog", &raw)
+                    };
+                    s.app.push_notice(
+                        "error",
+                        format!("{first} Drag files into PiP's box instead."),
+                    );
+                }
+            },
+        );
+    })
 }
 
 fn submit_pip_prompt(st: &mut DesktopState) {

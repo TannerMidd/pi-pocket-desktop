@@ -1,5 +1,5 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary, DesignCheckFinding};
-use rune::{Align, El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Align, El, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
@@ -476,7 +476,7 @@ fn render_finding_card(
     if !finding.selector.trim().is_empty() {
         head = head.child(
             text(finding.selector.trim())
-                .font(TextStyle::new(10.0, 500.0).mono().lh(13.0))
+                .font(pp_design::TypeScale::chrome().badge.mono())
                 .color(t.faint)
                 .truncate()
                 .fluid()

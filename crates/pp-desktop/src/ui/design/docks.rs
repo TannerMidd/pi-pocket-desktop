@@ -5,7 +5,7 @@
 //! - Native Tweaks dock with manifest controls & server persistence (P-225)
 
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
-use rune::{Align, Color, Cursor, El, SurfaceFit, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Align, Color, Cursor, El, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput, headless};
 use serde_json::{Map, Value};
 
@@ -193,7 +193,7 @@ fn render_compare_pane(
             .border(1.0, if is_sel { t.brand.alpha(0.5) } else { t.hair })
             .child(
                 text(format!("v{v}"))
-                    .font(TextStyle::new(10.5, 600.0).mono().lh(13.0))
+                    .font(pp_design::TypeScale::chrome().keycap)
                     .color(if is_sel {
                         t.brand
                     } else if is_other {
@@ -254,7 +254,7 @@ fn render_compare_pane(
                 ))
                 .child(
                     text(format!("v{version}"))
-                        .font(TextStyle::new(11.0, 620.0).mono().lh(14.0))
+                        .font(pp_design::TypeScale::chrome().keycap)
                         .color(t.text),
                 ),
         )
@@ -384,7 +384,7 @@ pub(super) fn render_deck_bar(
         .child(
             text(slide_text)
                 .key("design-deck-counter")
-                .font(TextStyle::new(11.0, 600.0).mono().lh(14.0))
+                .font(pp_design::TypeScale::chrome().keycap)
                 .color(t.text),
         );
 
@@ -404,7 +404,7 @@ pub(super) fn render_deck_bar(
                 .border(1.0, if is_cur { t.brand.alpha(0.5) } else { t.hair })
                 .child(
                     text(idx.to_string())
-                        .font(TextStyle::new(10.5, 600.0).mono().lh(13.0))
+                        .font(pp_design::TypeScale::chrome().keycap)
                         .color(if is_cur { t.brand } else { t.muted }),
                 );
             nav = nav.child(sheet_toggle(
@@ -707,7 +707,7 @@ pub(super) fn render_text_edits_dock(
                             .gap(2.0)
                             .child(
                                 text(&edit.selector)
-                                    .font(TextStyle::new(10.0, 560.0).mono().lh(13.0))
+                                    .font(pp_design::TypeScale::chrome().badge.mono())
                                     .color(t.link)
                                     .truncate()
                                     .fluid(),
@@ -993,14 +993,14 @@ pub(super) fn render_tweaks_dock(
                 .border(1.0, t.hair)
                 .child(
                     text(name)
-                        .font(TextStyle::new(10.5, 600.0).mono().lh(13.0))
+                        .font(pp_design::TypeScale::chrome().keycap)
                         .color(t.text)
                         .truncate()
                         .fluid(),
                 )
                 .child(
                     text(shown)
-                        .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                        .font(pp_design::TypeScale::chrome().keycap)
                         .color(t.muted)
                         .truncate()
                         .fluid(),
@@ -1215,7 +1215,7 @@ fn render_tweak_knob(
         )
         .child(
             text(disp)
-                .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                .font(pp_design::TypeScale::chrome().keycap)
                 .color(t.muted),
         );
 
@@ -1314,7 +1314,7 @@ fn render_tweak_knob(
                 ))
                 .child(
                     text(format!("{min_v} … {max_v}"))
-                        .font(TextStyle::new(10.0, 480.0).mono().lh(13.0))
+                        .font(pp_design::TypeScale::chrome().badge.mono())
                         .color(t.faint)
                         .grow(1.0)
                         .align(Align::Center)

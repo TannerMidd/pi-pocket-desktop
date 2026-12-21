@@ -14,7 +14,7 @@ use pp_protocol::types::{
     DesignCheckFinding, DesignCheckResponse, DesignComment, DesignDetailResponse,
     DesignSystemResponse,
 };
-use rune::{Align, Color, El, TextStyle, col, text};
+use rune::{Align, Color, El, col, text};
 use rune_kit::Kit;
 
 use crate::app_state::{
@@ -281,7 +281,7 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
             .child(icons::svg(&icons::SPARKLE, 28.0, t.brand))
             .child(
                 text("Design Studio")
-                    .font(TextStyle::new(15.0, 640.0).lh(20.0))
+                    .font(pp_design::TypeScale::chrome().section)
                     .color(t.text)
                     .w_full()
                     .align(Align::Center)

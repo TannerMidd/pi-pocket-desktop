@@ -1,6 +1,6 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::InspectorTab;
-use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{FocusRingMetrics, Kit, headless};
 
 use crate::app_state::{DesignTab, DesktopState};
@@ -155,7 +155,7 @@ pub(super) fn render_studio_header(
         .child(icons::svg(&icons::SPARKLE, 15.0, t.brand))
         .child(
             text("Design Studio")
-                .font(k.text(TextStyle::new(13.0, 640.0).lh(16.0)))
+                .font(k.text(pp_design::TypeScale::chrome().ui_medium))
                 .color(t.text)
                 .truncate()
                 .fluid(),
