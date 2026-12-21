@@ -36,50 +36,191 @@ struct ButtonColors {
     hover: Color,
     press: Color,
     ink: Color,
+    shortcut_ink: Color,
     border: Color,
     top_lip: Option<Color>,
+}
+
+/// Target secondary mix weight for optional button shortcut hints (matching `0.75` alpha
+/// over the button's resting fill whenever that preserves WCAG 2.1 AA >= 4.5:1).
+const BUTTON_SHORTCUT_MIX: f32 = 0.75;
+
+/// Resolves an opaque secondary shortcut ink that softens `ink` toward `ref_surface`
+/// (preserving visual hierarchy below the primary label) while guaranteeing WCAG 2.1 AA
+/// (`>= 4.5:1`) against every effective state surface in `surfaces`.
+fn resolve_shortcut_ink(
+    ink: Color,
+    ref_surface: Color,
+    surfaces: &[Color],
+    darken_fg: bool,
+) -> Color {
+    let min_cr = |c: Color| -> f32 {
+        surfaces
+            .iter()
+            .map(|&s| contrast_over(c, s))
+            .fold(f32::INFINITY, f32::min)
+    };
+
+    let soft = composite_over(ink.alpha(BUTTON_SHORTCUT_MIX), ref_surface);
+    if min_cr(soft) >= WCAG_AA_TEXT {
+        return soft;
+    }
+
+    let full = Color { a: 1.0, ..ink };
+    if min_cr(full) >= WCAG_AA_TEXT {
+        let mut lo = BUTTON_SHORTCUT_MIX;
+        let mut hi = 1.0_f32;
+        let mut best = full;
+        for _ in 0..18 {
+            let mid = 0.5 * (lo + hi);
+            let cand = composite_over(ink.alpha(mid), ref_surface);
+            if min_cr(cand) >= WCAG_AA_TEXT {
+                best = cand;
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return best;
+    }
+
+    ensure_contrast_on_all(soft, surfaces, WCAG_AA_TEXT, darken_fg)
 }
 
 fn button_colors(variant: ButtonVariant, ds: Ds<'_>) -> ButtonColors {
     let t = ds.tokens;
     let pane = t.surface.pane;
     match variant {
-        ButtonVariant::Primary => ButtonColors {
-            fill: t.accent.fill,
-            hover: t.accent.fill_hover,
-            press: t.accent.fill_pressed,
-            ink: t.accent.ink,
-            border: Color::TRANSPARENT,
-            top_lip: if t.surface.lip.a > 0.0 {
-                Some(t.surface.lip)
+        ButtonVariant::Primary => {
+            let fill = t.accent.fill;
+            let hover = t.accent.fill_hover;
+            let press = t.accent.fill_pressed;
+            let ink = t.accent.ink;
+            let darken_fg = relative_luminance(ink) < relative_luminance(fill);
+            let shortcut_ink = resolve_shortcut_ink(ink, fill, &[fill, hover, press], darken_fg);
+            ButtonColors {
+                fill,
+                hover,
+                press,
+                ink,
+                shortcut_ink,
+                border: Color::TRANSPARENT,
+                top_lip: if t.surface.lip.a > 0.0 {
+                    Some(t.surface.lip)
+                } else {
+                    None
+                },
+            }
+        }
+        ButtonVariant::Secondary => {
+            let fill = t.surface.card_2;
+            let raw_hover = composite_over(t.surface.hover, fill);
+            let raw_press = composite_over(t.surface.pressed, fill);
+            let ink = if contrast_over(t.ink.text, fill) >= WCAG_AA_TEXT {
+                t.ink.text
             } else {
-                None
-            },
-        },
-        ButtonVariant::Secondary => ButtonColors {
-            fill: t.surface.card_2,
-            hover: composite_over(t.surface.hover, t.surface.card_2),
-            press: composite_over(t.surface.pressed, t.surface.card_2),
-            ink: t.ink.text,
-            border: composite_over(t.border.hair_2, pane),
-            top_lip: None,
-        },
-        ButtonVariant::Ghost => ButtonColors {
-            fill: Color::TRANSPARENT,
-            hover: t.surface.hover,
-            press: t.surface.pressed,
-            ink: t.ink.body,
-            border: Color::TRANSPARENT,
-            top_lip: None,
-        },
-        ButtonVariant::Danger => ButtonColors {
-            fill: t.status.err,
-            hover: composite_over(Color::WHITE.alpha(0.10), t.status.err),
-            press: composite_over(Color::BLACK.alpha(0.14), t.status.err),
-            ink: t.status.err_ink,
-            border: Color::TRANSPARENT,
-            top_lip: None,
-        },
+                ensure_contrast(t.ink.text, fill, WCAG_AA_TEXT, t.is_light)
+            };
+            let fill_is_darker = relative_luminance(fill) < relative_luminance(ink);
+            let hover = if contrast_over(ink, raw_hover) >= WCAG_AA_TEXT {
+                raw_hover
+            } else {
+                ensure_contrast(raw_hover, ink, WCAG_AA_TEXT, fill_is_darker)
+            };
+            let press = if contrast_over(ink, raw_press) >= WCAG_AA_TEXT {
+                raw_press
+            } else {
+                ensure_contrast(raw_press, ink, WCAG_AA_TEXT, fill_is_darker)
+            };
+            let shortcut_ink =
+                resolve_shortcut_ink(ink, fill, &[fill, hover, press], !fill_is_darker);
+            ButtonColors {
+                fill,
+                hover,
+                press,
+                ink,
+                shortcut_ink,
+                border: composite_over(t.border.hair_2, pane),
+                top_lip: None,
+            }
+        }
+        ButtonVariant::Ghost => {
+            let ink = t.ink.body;
+            let content_surfaces = [pane, t.surface.card, t.surface.sheet];
+            let mut hover = t.surface.hover;
+            let mut press = t.surface.pressed;
+            let fill_is_darker = relative_luminance(pane) < relative_luminance(ink);
+            let passes_content = |state_fill: Color| {
+                content_surfaces
+                    .iter()
+                    .all(|&s| contrast_over(ink, composite_over(state_fill, s)) >= WCAG_AA_TEXT)
+            };
+            if !passes_content(hover) {
+                hover = ensure_contrast(
+                    composite_over(hover, pane),
+                    ink,
+                    WCAG_AA_TEXT,
+                    fill_is_darker,
+                );
+            }
+            if !passes_content(press) {
+                press = ensure_contrast(
+                    composite_over(press, pane),
+                    ink,
+                    WCAG_AA_TEXT,
+                    fill_is_darker,
+                );
+            }
+            let ghost_surfaces = [
+                pane,
+                composite_over(hover, pane),
+                composite_over(press, pane),
+                t.surface.card,
+                composite_over(hover, t.surface.card),
+                composite_over(press, t.surface.card),
+                t.surface.sheet,
+                composite_over(hover, t.surface.sheet),
+                composite_over(press, t.surface.sheet),
+            ];
+            let shortcut_ink = resolve_shortcut_ink(ink, pane, &ghost_surfaces, !fill_is_darker);
+            ButtonColors {
+                fill: Color::TRANSPARENT,
+                hover,
+                press,
+                ink,
+                shortcut_ink,
+                border: Color::TRANSPARENT,
+                top_lip: None,
+            }
+        }
+        ButtonVariant::Danger => {
+            let fill = t.status.err;
+            let ink = t.status.err_ink;
+            let fill_is_darker = relative_luminance(fill) < relative_luminance(ink);
+            let raw_hover = composite_over(Color::WHITE.alpha(0.10), fill);
+            let raw_press = composite_over(Color::BLACK.alpha(0.14), fill);
+            let hover = if contrast_over(ink, raw_hover) >= WCAG_AA_TEXT {
+                raw_hover
+            } else {
+                ensure_contrast(raw_hover, ink, WCAG_AA_TEXT, fill_is_darker)
+            };
+            let press = if contrast_over(ink, raw_press) >= WCAG_AA_TEXT {
+                raw_press
+            } else {
+                ensure_contrast(raw_press, ink, WCAG_AA_TEXT, fill_is_darker)
+            };
+            let shortcut_ink =
+                resolve_shortcut_ink(ink, fill, &[fill, hover, press], !fill_is_darker);
+            ButtonColors {
+                fill,
+                hover,
+                press,
+                ink,
+                shortcut_ink,
+                border: Color::TRANSPARENT,
+                top_lip: None,
+            }
+        }
         ButtonVariant::DangerSoft => {
             let fill = composite_over(t.status.err_soft, pane);
             let mut hover = composite_over(t.status.err.alpha(0.22), pane);
@@ -105,11 +246,14 @@ fn button_colors(variant: ButtonVariant, ds: Ds<'_>) -> ButtonColors {
                     press = ensure_contrast(press, ink, WCAG_AA_TEXT, fill_is_darker);
                 }
             }
+            let darken_fg = relative_luminance(ink) < relative_luminance(fill);
+            let shortcut_ink = resolve_shortcut_ink(ink, fill, &[fill, hover, press], darken_fg);
             ButtonColors {
                 fill,
                 hover,
                 press,
                 ink,
+                shortcut_ink,
                 border: composite_over(t.status.err_line, pane),
                 top_lip: None,
             }
@@ -277,7 +421,7 @@ impl<'a> Button<'a> {
             inner = inner.child(
                 text(sc.clone())
                     .font(ds.ty.keycap)
-                    .color(colors.ink.alpha(0.75))
+                    .color(colors.shortcut_ink)
                     .a11y_hidden(),
             );
         }
@@ -1047,6 +1191,13 @@ mod tests {
                 colors.ink,
                 fill
             );
+            let sc_cr = contrast_over(colors.shortcut_ink, fill);
+            assert!(
+                sc_cr >= WCAG_AA_TEXT,
+                "{name}: DangerSoft {state} shortcut contrast {sc_cr:.3} < {WCAG_AA_TEXT} (shortcut_ink={:?}, fill={:?})",
+                colors.shortcut_ink,
+                fill
+            );
             // Also verify after compositing over every content surface (pane, card, sheet).
             for (surface_name, surface) in [
                 ("pane", t.surface.pane),
@@ -1058,6 +1209,11 @@ mod tests {
                 assert!(
                     eff_cr >= WCAG_AA_TEXT,
                     "{name}: DangerSoft {state} over {surface_name} contrast {eff_cr:.3} < {WCAG_AA_TEXT}"
+                );
+                let eff_sc_cr = contrast_over(colors.shortcut_ink, eff_fill);
+                assert!(
+                    eff_sc_cr >= WCAG_AA_TEXT,
+                    "{name}: DangerSoft {state} shortcut over {surface_name} contrast {eff_sc_cr:.3} < {WCAG_AA_TEXT}"
                 );
             }
         }
@@ -1189,6 +1345,216 @@ mod tests {
                     stamp: label.to_string(),
                 };
                 assert_danger_soft_aa(&format!("{label}/{look:?}"), spec);
+            }
+        }
+    }
+
+    fn assert_variant_shortcut_aa(name: &str, variant: ButtonVariant, spec: &ThemeSpec) {
+        let resolved = resolve_theme(spec);
+        let ds = Ds::from_resolved(&resolved);
+        let t = ds.tokens;
+        let colors = button_colors(variant, ds);
+
+        assert!(
+            (colors.shortcut_ink.a - 1.0).abs() < 1e-4,
+            "{name}/{variant:?}: shortcut_ink must be opaque to avoid blend-space contrast drift (a={})",
+            colors.shortcut_ink.a
+        );
+
+        let content_surfaces = [
+            ("pane", t.surface.pane),
+            ("card", t.surface.card),
+            ("sheet", t.surface.sheet),
+        ];
+
+        for (state, fill) in [
+            ("rest", colors.fill),
+            ("hover", colors.hover),
+            ("press", colors.press),
+        ] {
+            if matches!(variant, ButtonVariant::Ghost | ButtonVariant::DangerSoft) {
+                for (surface_name, surface) in content_surfaces {
+                    let eff_fill = composite_over(fill, surface);
+                    let sc_cr = contrast_over(colors.shortcut_ink, eff_fill);
+                    assert!(
+                        sc_cr >= WCAG_AA_TEXT,
+                        "{name}/{variant:?} {state} over {surface_name}: shortcut contrast {sc_cr:.3} < {WCAG_AA_TEXT} (shortcut={:?}, eff_fill={:?})",
+                        colors.shortcut_ink,
+                        eff_fill
+                    );
+                }
+            } else {
+                let eff_fill = composite_over(fill, t.surface.pane);
+                let sc_cr = contrast_over(colors.shortcut_ink, eff_fill);
+                assert!(
+                    sc_cr >= WCAG_AA_TEXT,
+                    "{name}/{variant:?} {state}: shortcut contrast {sc_cr:.3} < {WCAG_AA_TEXT} (shortcut={:?}, eff_fill={:?})",
+                    colors.shortcut_ink,
+                    eff_fill
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn button_shortcut_ink_meets_wcag_aa_and_preserves_hierarchy_across_variants_and_palettes() {
+        let all_variants = [
+            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
+            ButtonVariant::Ghost,
+            ButtonVariant::Danger,
+            ButtonVariant::DangerSoft,
+        ];
+
+        // Regression check: naive `colors.ink.alpha(0.75)` fails AA on DangerSoft with `--o-red #d2766b`.
+        let mut custom_dark = ThemeSpec::pocket_dark();
+        custom_dark
+            .palette
+            .apply_css_tokens([("--o-red", "#d2766b")]);
+        let custom_dark_resolved = resolve_theme(&custom_dark);
+        let custom_dark_ds = Ds::from_resolved(&custom_dark_resolved);
+        let custom_dark_colors = button_colors(ButtonVariant::DangerSoft, custom_dark_ds);
+        let naive_press_cr =
+            contrast_over(custom_dark_colors.ink.alpha(0.75), custom_dark_colors.press);
+        assert!(
+            naive_press_cr < WCAG_AA_TEXT,
+            "regression sanity: naive alpha(0.75) on DangerSoft --o-red #d2766b press should fall below AA (got {naive_press_cr:.3})"
+        );
+        assert!(
+            contrast_over(custom_dark_colors.shortcut_ink, custom_dark_colors.press)
+                >= WCAG_AA_TEXT,
+            "calibrated shortcut_ink must meet WCAG AA on DangerSoft --o-red #d2766b press"
+        );
+
+        // Secondary visual hierarchy is preserved whenever contrast headroom exists.
+        for (name, spec) in [
+            ("pocket-dark", ThemeSpec::pocket_dark()),
+            ("pocket-light", ThemeSpec::pocket_light()),
+            ("lantern", ThemeSpec::lantern()),
+        ] {
+            let resolved = resolve_theme(&spec);
+            let ds = Ds::from_resolved(&resolved);
+            let sec = button_colors(ButtonVariant::Secondary, ds);
+            let label_cr = contrast_over(sec.ink, sec.fill);
+            let sc_cr = contrast_over(sec.shortcut_ink, sec.fill);
+            assert!(
+                sc_cr >= WCAG_AA_TEXT && sc_cr < label_cr,
+                "{name}: Secondary shortcut should stay visually softer than label while meeting AA (shortcut={sc_cr:.2}, label={label_cr:.2})"
+            );
+        }
+
+        // Core looks + custom `--o-red #d2766b` across all 4 look/mode combinations.
+        let mut custom_light = ThemeSpec::pocket_light();
+        custom_light
+            .palette
+            .apply_css_tokens([("--o-red", "#d2766b")]);
+        let mut custom_lantern = ThemeSpec::lantern();
+        custom_lantern
+            .palette
+            .apply_css_tokens([("--o-red", "#d2766b")]);
+        let mut custom_lantern_light = ThemeSpec {
+            palette: PaletteSpec::pocket_neutral_light(),
+            look: ThemeLook::Lantern,
+            mode: ThemeMode::Light,
+            system_is_light: true,
+            ..ThemeSpec::lantern()
+        };
+        custom_lantern_light
+            .palette
+            .apply_css_tokens([("--o-red", "#d2766b")]);
+
+        for (name, spec) in [
+            ("pocket-dark", ThemeSpec::pocket_dark()),
+            ("pocket-light", ThemeSpec::pocket_light()),
+            ("lantern", ThemeSpec::lantern()),
+            ("pocket-dark--o-red-d2766b", custom_dark),
+            ("pocket-light--o-red-d2766b", custom_light),
+            ("lantern-dark--o-red-d2766b", custom_lantern),
+            ("lantern-light--o-red-d2766b", custom_lantern_light),
+        ] {
+            for variant in all_variants {
+                assert_variant_shortcut_aa(name, variant, &spec);
+            }
+        }
+
+        // All 12 built-in palettes across both looks.
+        let builtins = [
+            ("pocket-neutral", PaletteSpec::pocket_neutral()),
+            ("pocket-neutral-light", PaletteSpec::pocket_neutral_light()),
+            ("tokyo-night", PaletteSpec::tokyo_night()),
+            ("lantern", PaletteSpec::lantern()),
+            ("catppuccin", PaletteSpec::catppuccin()),
+            ("catppuccin-latte", PaletteSpec::catppuccin_latte()),
+            ("gruvbox", PaletteSpec::gruvbox()),
+            ("nord", PaletteSpec::nord()),
+            ("flexoki-light", PaletteSpec::flexoki_light()),
+            ("rose-pine", PaletteSpec::rose_pine()),
+            ("vantablack", PaletteSpec::vantablack()),
+            ("white", PaletteSpec::white()),
+        ];
+        for (name, palette) in builtins {
+            for &look in ThemeLook::ALL {
+                let spec = ThemeSpec {
+                    palette,
+                    look,
+                    mode: if palette.is_light {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    },
+                    system_is_light: palette.is_light,
+                    density: Density::Comfortable,
+                    motion_pref: MotionPref::Auto,
+                    system_reduced_motion: false,
+                    tiled: true,
+                    stamp: name.to_string(),
+                };
+                let label = format!("{name}/{look:?}");
+                for variant in all_variants {
+                    assert_variant_shortcut_aa(&label, variant, &spec);
+                }
+            }
+        }
+
+        // Adversarial mid-grey panes and mid-grey accent `#777777` across all variants.
+        for (label, bg, accent, is_light) in [
+            ("midgrey-555555", 0x555555, 0x777777, false),
+            ("midgrey-777777", 0x777777, 0x777777, false),
+            ("midgrey-808080-light", 0x808080, 0x777777, true),
+        ] {
+            let mut palette = if is_light {
+                PaletteSpec::pocket_neutral_light()
+            } else {
+                PaletteSpec::lantern()
+            };
+            palette.bg = bg;
+            palette.bg_dark = bg;
+            palette.bg_darker = bg;
+            palette.bg_light = bg;
+            palette.accent = accent;
+            palette.brand = accent;
+            palette.red = 0xd2766b;
+            palette.accent_hue = AccentHue::Palette;
+            for &look in ThemeLook::ALL {
+                let spec = ThemeSpec {
+                    palette,
+                    look,
+                    mode: if is_light {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    },
+                    system_is_light: is_light,
+                    density: Density::Comfortable,
+                    motion_pref: MotionPref::Auto,
+                    system_reduced_motion: false,
+                    tiled: true,
+                    stamp: label.to_string(),
+                };
+                let ctx = format!("{label}/{look:?}");
+                for variant in all_variants {
+                    assert_variant_shortcut_aa(&ctx, variant, &spec);
+                }
             }
         }
     }

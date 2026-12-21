@@ -1753,6 +1753,10 @@ fn danger_soft_rendered_rest_hover_press_contrast_meets_wcag_aa() {
         system_is_light: true,
         ..ThemeSpec::lantern()
     };
+    let mut custom_lantern_light = lantern_light.clone();
+    custom_lantern_light
+        .palette
+        .apply_css_tokens([("--o-red", "#d2766b")]);
 
     let cases: Vec<(&str, ThemeSpec)> = vec![
         ("pocket-dark", ThemeSpec::pocket_dark()),
@@ -1762,10 +1766,12 @@ fn danger_soft_rendered_rest_hover_press_contrast_meets_wcag_aa() {
         ("pocket-dark--o-red-d2766b", custom_dark),
         ("pocket-light--o-red-d2766b", custom_light),
         ("lantern-dark--o-red-d2766b", custom_lantern),
+        ("lantern-light--o-red-d2766b", custom_lantern_light),
     ];
 
     struct ProbeState {
         spec: ThemeSpec,
+        variant: ButtonVariant,
     }
     fn probe_view(s: &ProbeState, cx: &mut Cx<ProbeState>) -> El {
         cx.reduced_motion(true);
@@ -1779,87 +1785,135 @@ fn danger_soft_rendered_rest_hover_press_contrast_meets_wcag_aa() {
             .fill(ds.tokens.surface.pane)
             .child(
                 Button::new("ds-probe", "Delete")
-                    .danger_soft()
+                    .variant(s.variant)
                     .icon(IconId::Trash)
+                    .shortcut("Ctrl D")
                     .build(ds, |_: &mut ProbeState| {}),
             )
     }
+
+    let variants = [
+        ButtonVariant::DangerSoft,
+        ButtonVariant::Primary,
+        ButtonVariant::Secondary,
+        ButtonVariant::Ghost,
+        ButtonVariant::Danger,
+    ];
 
     for (label, raw_spec) in cases {
         let spec = raw_spec.with_motion(MotionPref::Reduced, true);
         let pane = resolve_theme(&spec).tokens.surface.pane;
 
-        let mut rt = Runtime::new(
-            ProbeState { spec },
-            probe_view,
-            (320.0, 120.0),
-            Env::new(true, 1.0),
-        );
-        rt.set_system_reduced_motion(true);
-
-        let sample_state = |rt: &mut Runtime<ProbeState>, state_name: &str| -> f32 {
-            let snap = rt.frame_snapshot(0.0);
-            let fill = snap
-                .snapshot
-                .commands
-                .iter()
-                .find_map(|cmd| match cmd {
-                    PaintCommand::Fill {
-                        key: Some(k),
-                        role: "surface",
-                        color,
-                        ..
-                    } if k.as_ref() == "ds-probe" => Some(*color),
-                    _ => None,
-                })
-                .unwrap_or_else(|| {
-                    panic!("{label}/{state_name}: missing surface Fill for ds-probe")
-                });
-            let text_ink = snap
-                .snapshot
-                .commands
-                .iter()
-                .find_map(|cmd| match cmd {
-                    PaintCommand::Text(run) if run.display.as_ref() == "Delete" => Some(run.color),
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("{label}/{state_name}: missing Text run for Delete"));
-
-            let eff_fill = composite_over(fill, pane);
-            let cr = contrast_over(text_ink, eff_fill);
-            assert!(
-                cr >= WCAG_AA_TEXT,
-                "{label}/{state_name}: DangerSoft rendered contrast {cr:.3} < {WCAG_AA_TEXT} (ink={text_ink:?}, fill={fill:?}, eff_fill={eff_fill:?})"
+        for variant in variants {
+            let mut rt = Runtime::new(
+                ProbeState {
+                    spec: spec.clone(),
+                    variant,
+                },
+                probe_view,
+                (360.0, 120.0),
+                Env::new(true, 1.0),
             );
-            cr
-        };
+            rt.set_system_reduced_motion(true);
 
-        // Rest state (pointer outside button)
-        rt.pointer_move(2.0, 2.0);
-        let rest_cr = sample_state(&mut rt, "rest");
+            let sample_state = |rt: &mut Runtime<ProbeState>, state_name: &str| -> (f32, f32) {
+                let snap = rt.frame_snapshot(0.0);
+                // Ghost has transparent rest fill so it may omit a Fill command at rest; fall back to transparent over pane.
+                let fill = snap
+                    .snapshot
+                    .commands
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        PaintCommand::Fill {
+                            key: Some(k),
+                            role: "surface",
+                            color,
+                            ..
+                        } if k.as_ref() == "ds-probe" => Some(*color),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        if variant == ButtonVariant::Ghost && state_name == "rest" {
+                            Color::TRANSPARENT
+                        } else {
+                            panic!(
+                                "{label}/{variant:?}/{state_name}: missing surface Fill for ds-probe"
+                            )
+                        }
+                    });
+                let text_ink = snap
+                    .snapshot
+                    .commands
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        PaintCommand::Text(run) if run.display.as_ref() == "Delete" => {
+                            Some(run.color)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("{label}/{variant:?}/{state_name}: missing Text run for Delete")
+                    });
+                let shortcut_ink = snap
+                    .snapshot
+                    .commands
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        PaintCommand::Text(run) if run.display.as_ref() == "Ctrl D" => {
+                            Some(run.color)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("{label}/{variant:?}/{state_name}: missing Text run for Ctrl D")
+                    });
 
-        let btn_rect = rt
-            .elements()
-            .into_iter()
-            .find(|e| !e.exiting && e.key.as_deref() == Some("ds-probe"))
-            .expect("ds-probe element")
-            .rect;
-        let cx = btn_rect[0] + btn_rect[2] * 0.5;
-        let cy = btn_rect[1] + btn_rect[3] * 0.5;
+                let eff_fill = composite_over(fill, pane);
+                let label_cr = contrast_over(text_ink, eff_fill);
+                let shortcut_cr = contrast_over(shortcut_ink, eff_fill);
+                assert!(
+                    label_cr >= WCAG_AA_TEXT,
+                    "{label}/{variant:?}/{state_name}: rendered label contrast {label_cr:.3} < {WCAG_AA_TEXT} (ink={text_ink:?}, fill={fill:?}, eff_fill={eff_fill:?})"
+                );
+                assert!(
+                    shortcut_cr >= WCAG_AA_TEXT,
+                    "{label}/{variant:?}/{state_name}: rendered shortcut contrast {shortcut_cr:.3} < {WCAG_AA_TEXT} (shortcut_ink={shortcut_ink:?}, fill={fill:?}, eff_fill={eff_fill:?})"
+                );
+                (label_cr, shortcut_cr)
+            };
 
-        // Hover state
-        rt.pointer_move(cx, cy);
-        let hover_cr = sample_state(&mut rt, "hover");
+            // Rest state (pointer outside button)
+            rt.pointer_move(2.0, 2.0);
+            let (rest_label, rest_sc) = sample_state(&mut rt, "rest");
 
-        // Press state
-        rt.pointer_down(cx, cy);
-        let press_cr = sample_state(&mut rt, "press");
-        rt.pointer_up(cx, cy);
+            let btn_rect = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("ds-probe"))
+                .expect("ds-probe element")
+                .rect;
+            let cx = btn_rect[0] + btn_rect[2] * 0.5;
+            let cy = btn_rect[1] + btn_rect[3] * 0.5;
 
-        assert!(
-            rest_cr >= WCAG_AA_TEXT && hover_cr >= WCAG_AA_TEXT && press_cr >= WCAG_AA_TEXT,
-            "{label}: contrast ratios rest={rest_cr:.2}, hover={hover_cr:.2}, press={press_cr:.2}"
-        );
+            // Hover state
+            rt.pointer_move(cx, cy);
+            let (hover_label, hover_sc) = sample_state(&mut rt, "hover");
+
+            // Press state
+            rt.pointer_down(cx, cy);
+            let (press_label, press_sc) = sample_state(&mut rt, "press");
+            rt.pointer_up(cx, cy);
+
+            assert!(
+                rest_label >= WCAG_AA_TEXT
+                    && hover_label >= WCAG_AA_TEXT
+                    && press_label >= WCAG_AA_TEXT
+                    && rest_sc >= WCAG_AA_TEXT
+                    && hover_sc >= WCAG_AA_TEXT
+                    && press_sc >= WCAG_AA_TEXT,
+                "{label}/{variant:?}: contrast ratios label=({rest_label:.2}, {hover_label:.2}, {press_label:.2}), shortcut=({rest_sc:.2}, {hover_sc:.2}, {press_sc:.2})"
+            );
+        }
     }
 }
 

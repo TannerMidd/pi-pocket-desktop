@@ -113,7 +113,7 @@ Target Astra Stage 1 vertical slice + `†681` (PiP floating quick picker with s
 The following gaps observed during Astra's Stage 1 adoption (`ui/controls.rs`, `ui/composer/**`, `ui/overlays/model_picker/**`, `ui/modal.rs`, `ui/motion.rs`, `ui/transcript/wells.rs`) are now resolved natively in `pp-design`:
 
 - **`ui/controls.rs` (`Action`, `choice`, `switch_track`, `check_mark`, `badge`, `editor_style`):**
-  - `Button`: added `ButtonVariant::DangerSoft` (`.danger_soft()`), `.trailing_icon(IconId)`, and `.tooltip(...)`.
+  - `Button`: added `ButtonVariant::DangerSoft` (`.danger_soft()`), `.trailing_icon(IconId)`, and `.tooltip(...)`; optional `.shortcut(...)` hints resolve an opaque secondary ink calibrated to `>= 4.5:1` WCAG AA across rest/hover/press fills on every variant (preserving softer hierarchy when contrast headroom permits).
   - `Toggle`: fixed `ControlSize::Sm` to use `ds.ty.small_medium` (removing `ds.ty.ui_medium` mutation workaround), and added `.aria_label`, `.description`, `.tooltip`, `.inset_ring`, and `.build_tx`.
   - `Switch::track_visual` & `Checkbox::indicator_visual`: decorative `a11y_hidden` affordances for full-row toggles/checklists that own a single Tab stop.
   - `Badge`: added `.key(...)` and `.icon(IconId)`.
