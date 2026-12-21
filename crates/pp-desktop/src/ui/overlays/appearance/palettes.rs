@@ -121,27 +121,26 @@ fn dot_row(dots: [u32; 6]) -> El {
 /// long titles like `Pocket neutral light` show in full next to or above the `light` badge
 /// (X-276).
 fn card_name(name: &str, light: bool, c: CardColors, k: &Kit) -> El {
-    let mut r = row()
+    let title = text(name)
+        .font(k.ty.ui_medium)
+        .color(color_u32(c.fg_bright))
+        .flow();
+    if !light {
+        return title.w_full();
+    }
+    row()
         .w_full()
         .min_w(0.0)
         .flex_wrap()
         .gap(4.0)
         .items_center()
+        .child(title)
         .child(
-            text(name.to_string())
-                .font(k.ty.ui_medium)
-                .color(color_u32(c.fg_bright))
-                .flow(),
-        );
-    if light {
-        r = r.child(
             text("light")
                 .font(k.ty.small)
                 .color(over(c.bg, c.fg_bright, 0.6))
                 .a11y_hidden(),
-        );
-    }
-    r
+        )
 }
 
 /// Accessible name for a palette card: starts with the visible title and notes light palettes

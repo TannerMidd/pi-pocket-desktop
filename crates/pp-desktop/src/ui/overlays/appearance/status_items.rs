@@ -11,7 +11,7 @@ use crate::ui::status_line::{
     reset_status_slots, set_status_slot_shown,
 };
 
-use super::layout_items::{move_arrow_button, slot_switch};
+use super::layout_items::{move_arrow_button, slot_row, slot_switch};
 
 /// Renders the "Status line items" section in Appearance (`web/sheets/appearance.js:566`, P-116).
 ///
@@ -143,27 +143,13 @@ fn render_slot_row(
     let slug = slot.key_slug();
     let label = slot.label();
 
-    let mut text_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(4.0)
-        .child(text(label).font(k.ty.body_medium).color(t.text).flow());
-    if let Some(note) = slot.note() {
-        text_col = text_col.child(text(note).font(k.ty.ui).color(t.muted).flow());
-    }
-
-    let mut line = row()
-        .key(format!("appearance-status-row-{slug}"))
-        .w_full()
-        .min_w(0.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(12.0)
-        .items_center()
-        .radius(t.r_card)
-        .fill(t.card)
-        .border(1.0, t.hair)
-        .child(text_col);
+    let mut line = slot_row(
+        format!("appearance-status-row-{slug}"),
+        label,
+        slot.note(),
+        k,
+        t,
+    );
 
     if let Some(pos) = movable_pos {
         let up_disabled = pos == 0;
@@ -206,14 +192,7 @@ fn render_slot_row(
             },
         );
 
-        line = line.child(
-            row()
-                .items_center()
-                .gap(4.0)
-                .child(up_btn)
-                .child(down_btn)
-                .child(switch),
-        );
+        line = line.child(up_btn).child(down_btn).child(switch);
     }
 
     line

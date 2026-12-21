@@ -187,6 +187,37 @@ fn render_section(
         .child(list)
 }
 
+pub(super) fn slot_row(
+    key: String,
+    label: &str,
+    note: Option<&str>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let title = text(label).font(k.ty.body_medium).color(t.text).flow();
+    let copy = match note {
+        Some(detail) => col()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(title)
+            .child(text(detail).font(k.ty.ui).color(t.muted).flow()),
+        None => title,
+    };
+    // A single flex row keeps the 12 pt break before the 4 pt action gaps.
+    row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(4.0)
+        .items_center()
+        .radius(t.r_card)
+        .fill(t.card)
+        .border(1.0, t.hair)
+        .child(copy.grow(1.0).mr(8.0))
+}
+
 fn render_row(
     section: Section,
     entry: &Entry,
@@ -198,35 +229,14 @@ fn render_row(
     let (key, _, location) = section.labels();
     let id = entry.id.clone();
     let slug = slot_key_slug(&id);
-    let label = entry.label.clone();
+    let label = entry.label.as_str();
     let note = if entry.fixed {
-        Some("Always shown".into())
+        Some("Always shown")
     } else {
-        entry.note.clone()
+        entry.note.as_deref()
     };
 
-    let mut text_col = col().grow(1.0).min_w(0.0).gap(4.0).child(
-        text(label.clone())
-            .font(k.ty.body_medium)
-            .color(t.text)
-            .flow(),
-    );
-    if let Some(note) = note {
-        text_col = text_col.child(text(note).font(k.ty.ui).color(t.muted).flow());
-    }
-
-    let mut line = row()
-        .key(format!("appearance-{key}-row-{slug}"))
-        .w_full()
-        .min_w(0.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(12.0)
-        .items_center()
-        .radius(t.r_card)
-        .fill(t.card)
-        .border(1.0, t.hair)
-        .child(text_col);
+    let mut line = slot_row(format!("appearance-{key}-row-{slug}"), label, note, k, t);
 
     if let Some(pos) = movable_pos {
         let up_disabled = pos == 0;
@@ -271,14 +281,7 @@ fn render_row(
             },
         );
 
-        line = line.child(
-            row()
-                .items_center()
-                .gap(4.0)
-                .child(up_btn)
-                .child(down_btn)
-                .child(switch),
-        );
+        line = line.child(up_btn).child(down_btn).child(switch);
     }
 
     line
