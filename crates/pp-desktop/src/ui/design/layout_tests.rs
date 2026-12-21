@@ -21,6 +21,7 @@ use crate::theme_kit::build_kit_cached_for_state;
 use super::render_design_studio;
 
 mod preview_tests;
+mod real_server;
 
 const INSPECTOR_W: f32 = 420.0;
 const PANE_KEY: &str = "design-test-pane";

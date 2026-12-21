@@ -1,6 +1,6 @@
 # Desktop Design tool
 
-The [published parity table](parity.md) describes alpha.9 against server 0.36.7. It does not include the new Design render routes. This page describes the new desktop client with the matching server contract: stateless snapshots and hits (server commit `442a166a`), and interactive sessions (`0473eae4`). The server must have the Design extension and its Chromium renderer available.
+The [published parity table](parity.md) describes alpha.9 against server 0.36.7. It does not include the new Design render routes. This page describes the new desktop client with [the matching server contract](https://github.com/TannerMidd/pi-pocket/blob/afbc876fe91e91556c4c85914375c45258b3eac6/docs/design/desktop-parity-contract.md) for snapshots, hit tests and interactive sessions. The server must have the Design extension and its Chromium renderer available.
 
 ## What runs where
 
@@ -19,8 +19,18 @@ The [published parity table](parity.md) describes alpha.9 against server 0.36.7.
 
 Opening a preview does not create a session file. **Export** writes a file in the session folder; **Save locally** downloads the result. Comment submission, saving tweaks and saving System edits are separate actions. Live text overrides do not change the saved design or its exports.
 
-An interactive page can save personal page state through the server bridge. A follow-up from the page appears in the Design tool. **Copy to composer** inserts it for review and never sends it. Stop, leaving the live stage, or switching the design closes its command channel. The server also enforces idle and lifetime limits.
+In Run, a page can save personal state while it loads, navigates or handles input. Present cannot save state. A failed destination lookup leaves the current page open. Navigation clears the previous page’s permission to ask a follow-up, even if the lookup fails. A follow-up after a fresh gesture appears in the Design tool. **Copy to composer** inserts it for review and never sends it. Stop, leaving the live stage, or switching the design closes its command channel. The server also enforces idle and lifetime limits.
 
 Older servers do not have the snapshot or session routes. An existing exported PNG and **Open in Browser** remain available when applicable. A person who can steer can run the older preset-based check when the snapshot request fails. It uses the nearest preset for custom and rotated sizes. Viewers cannot start an interactive session or use the preset write-permission routes.
 
-The native stage shows frames returned by the server after commands, not a continuously streaming browser. Page animations between commands and clipboard paste into the live page are not covered by this input path.
+The native stage shows frames returned by the server after commands, not a continuously streaming browser. Page animations between commands and clipboard paste into the live page are not covered by this input path. When comparing multiple token modes, component previews use the default mode.
+
+## Check against a server checkout
+
+Use a matching Pi Pocket source checkout with its dependencies installed, the Node version it requires, and Chromium. From the desktop repository root:
+
+```sh
+node scripts/contract/design-live.mjs /path/to/pi-pocket
+```
+
+This builds the desktop test binary. It starts the server in a temporary home with a scripted model, disposable credentials and 2 ephemeral loopback ports. The second listener returns a 404 on render routes to exercise the legacy Check fallback. The test drives the native Design panel in Rune's headless runtime, dispatches its commands through the desktop worker and reads back Chromium frames. It does not start the installed app or test the OS window manager.
