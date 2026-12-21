@@ -1335,6 +1335,21 @@ impl BackendCommand {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct WidgetError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl From<&str> for WidgetError {
+    fn from(message: &str) -> Self {
+        Self {
+            status: None,
+            message: message.into(),
+        }
+    }
+}
+
 /// Unified event channel from the background Tokio worker to the UI thread.
 ///
 /// Variants are grouped in lanes (`// lane: …`). Add a new variant at the end of its own lane,
@@ -1560,7 +1575,7 @@ pub enum BackendEvent {
     },
     Widget {
         ticket: uuid::Uuid,
-        result: Result<Box<pp_protocol::client::widgets::Reply>, String>,
+        result: Result<Box<pp_protocol::client::widgets::Reply>, WidgetError>,
     },
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.

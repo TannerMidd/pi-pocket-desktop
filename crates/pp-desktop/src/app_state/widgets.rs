@@ -1,4 +1,5 @@
 use super::{ActiveModal, BackendCommand, DesktopState};
+use crate::worker::WidgetError;
 use pp_protocol::client::widgets::{Detail, Grant, Person, Reply, Request, Share, State, Thing};
 use rune::{TextEdit, Tx, WakeKey};
 use uuid::Uuid;
@@ -31,6 +32,8 @@ pub(crate) struct WidgetLibrary {
     pub grants: Vec<Grant>,
     pub scope: String,
     pub scope_session: Option<u64>,
+    pub share_revision: Option<u64>,
+    pub access_ready: bool,
     pub shares: Vec<Share>,
     pub session: Option<u64>,
     pub message: TextEdit,
@@ -41,6 +44,28 @@ pub(crate) struct WidgetLibrary {
     due: f64,
     active: bool,
     reconnect: bool,
+}
+
+impl WidgetLibrary {
+    fn has_share_edits(&self) -> bool {
+        self.share_revision.is_some()
+            && self.detail.as_ref().is_some_and(|d| {
+                self.share_revision != Some(d.thing.revision)
+                    || self.title.text != d.thing.name
+                    || self.scope != d.thing.scope
+                    || self.scope_session != d.thing.conversation_id
+            })
+    }
+
+    pub fn reset_share_edits(&mut self) {
+        if let Some(d) = &self.detail {
+            self.title = TextEdit::new(&d.thing.name);
+            self.scope = d.thing.scope.clone();
+            self.scope_session = d.thing.conversation_id;
+            self.share_revision = Some(d.thing.revision);
+            self.error = None;
+        }
+    }
 }
 
 impl DesktopState {
@@ -112,6 +137,7 @@ impl DesktopState {
             && let Some(d) = &w.detail
         {
             let id = d.thing.id.clone();
+            w.access_ready = false;
             w.grants.clear();
             w.shares.clear();
             self.request_widget(Request::Access { id });
@@ -185,7 +211,7 @@ impl DesktopState {
         self.request_widget(request);
     }
 
-    pub(super) fn widget_result(&mut self, ticket: Uuid, result: Result<Box<Reply>, String>) {
+    pub(super) fn widget_result(&mut self, ticket: Uuid, result: Result<Box<Reply>, WidgetError>) {
         if self.app.active_modal != Some(ActiveModal::Widgets) {
             return;
         }
@@ -202,13 +228,16 @@ impl DesktopState {
         let result = match result {
             Ok(r) => *r,
             Err(error) => {
-                if poll || w.page == Page::Share {
+                if poll || (w.page == Page::Share && matches!(error.status, Some(401 | 403 | 404)))
+                {
                     **w = WidgetLibrary {
                         active: true,
                         ..Default::default()
                     };
+                } else if w.page == Page::Share && w.access_ready && error.status == Some(409) {
+                    self.widget_page(Page::Share);
                 }
-                w.error = Some(error);
+                self.widgets.error = Some(error.message);
                 return;
             }
         };
@@ -243,14 +272,21 @@ impl DesktopState {
                 shares,
                 detail,
             } => {
+                // Compare against the previous detail. Never rebase a draft onto a newer revision.
+                let keep_edits = w.has_share_edits();
                 w.grants = grants;
                 w.shares = shares;
-                w.title = TextEdit::new(&detail.thing.name);
-                w.scope = detail.thing.scope.clone();
-                w.scope_session = detail.thing.conversation_id;
                 w.detail = Some(detail);
+                w.access_ready = true;
+                if !keep_edits {
+                    w.reset_share_edits();
+                }
             }
             Reply::Saved(id) => self.open_widget(id, None),
+            Reply::SettingsUpdated => {
+                w.share_revision = None;
+                self.widget_page(Page::Share);
+            }
             Reply::AccessUpdated => self.widget_page(Page::Share),
             Reply::Sent => {
                 self.app.active_modal = None;
@@ -284,6 +320,7 @@ impl DesktopState {
             // Never replay a mutation. Retain unsent drafts for explicit review.
             match self.widgets.page {
                 Page::Create | Page::Edit | Page::Send => return true,
+                Page::Share => self.widget_page(Page::Share),
                 _ => self.cancel_widget(),
             }
             return true;
@@ -306,6 +343,23 @@ impl DesktopState {
     }
 }
 
+fn widget_origin(server: &str) -> Option<url::Url> {
+    let mut url = crate::links::safe_web_url(server).filter(|u| u.scheme() == "https")?;
+    url.set_path("/");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
+}
+
+pub(crate) fn share_url(server: &str, token: &str) -> Option<String> {
+    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut url = widget_origin(server)?;
+    url.set_path(&format!("/widget/share/{token}"));
+    Some(url.into())
+}
+
 /// The system browser signs in independently. No Desktop token, user info or base URL query.
 pub(crate) fn browser_url(
     server: &str,
@@ -313,10 +367,7 @@ pub(crate) fn browser_url(
     version: Option<u64>,
     session: Option<u64>,
 ) -> Option<String> {
-    let mut url = crate::links::safe_web_url(server)?;
-    url.set_path("/");
-    url.set_query(None);
-    url.set_fragment(None);
+    let mut url = widget_origin(server)?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("widget", id);
@@ -345,12 +396,22 @@ mod tests {
             browser_url(server, "a", None, None).as_deref(),
             Some("https://pocket.example:123/?widget=a")
         );
+        let token = "deadbeefdeadbeefdeadbeefdeadbeef";
+        assert_eq!(
+            share_url(server, token),
+            Some(format!("https://pocket.example:123/widget/share/{token}"))
+        );
+        assert!(share_url(server, "abc").is_none());
+        assert!(share_url(server, &"/".repeat(32)).is_none());
         for bad in [
+            "http://pocket.example",
+            "http://127.0.0.1:8787",
             "https://name:key@pocket.example",
             "file:///tmp/page",
             "javascript:alert(1)",
         ] {
             assert!(browser_url(bad, "a", None, None).is_none());
+            assert!(share_url(bad, token).is_none());
         }
     }
 }

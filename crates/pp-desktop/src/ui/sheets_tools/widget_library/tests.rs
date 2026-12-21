@@ -1,5 +1,5 @@
 use super::*;
-use crate::worker::{BackendCommand, BackendEvent};
+use crate::worker::{BackendCommand, BackendEvent, WidgetError};
 use pp_protocol::{
     ClientEntry,
     client::widgets::{Detail, Reply},
@@ -15,7 +15,7 @@ mod live;
 struct Native {
     rt: Runtime<DesktopState>,
     commands: UnboundedReceiver<BackendCommand>,
-    clock: f64,
+    events: std::sync::mpsc::Sender<BackendEvent>,
 }
 
 const ID: &str = "thg_1";
@@ -30,7 +30,8 @@ fn detail_for(admin: bool) -> Box<Detail> {
 impl Native {
     fn new() -> Self {
         let (tx, commands) = mpsc::unbounded_channel();
-        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        let (events, rx) = std::sync::mpsc::channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), Some(rx), true);
         st.apply_scene("chat");
         st.app.demo_mode = false;
         st.app.user.role = "owner".into();
@@ -43,13 +44,12 @@ impl Native {
         Self {
             rt,
             commands,
-            clock: 0.,
+            events,
         }
     }
     fn settle(&mut self) {
         for _ in 0..4 {
-            self.clock += 0.25;
-            self.rt.frame(self.clock);
+            self.rt.frame(0.25);
         }
     }
     fn has(&self, key: &str) -> bool {
@@ -84,15 +84,22 @@ impl Native {
             self.rt.state.widgets.error
         )
     }
-    fn reply(&mut self, result: Result<Reply, String>) -> Request {
-        let (ticket, req) = self.take();
-        self.rt.update(move |s, _| {
-            s.take_backend_event(BackendEvent::Widget {
-                ticket,
-                result: result.map(Box::new),
-            })
+    fn tick(&mut self, now: f64) {
+        self.rt.update(move |s, tx| {
+            crate::poll(s, now, tx);
         });
         self.settle();
+    }
+    fn deliver(&mut self, event: BackendEvent) {
+        self.events.send(event).unwrap();
+        self.tick(self.rt.state.now_secs);
+    }
+    fn reply(&mut self, result: Result<Reply, WidgetError>) -> Request {
+        let (ticket, req) = self.take();
+        self.deliver(BackendEvent::Widget {
+            ticket,
+            result: result.map(Box::new),
+        });
         req
     }
     fn opened(&mut self, version: u64, admin: bool) {
@@ -119,6 +126,228 @@ impl Native {
                 .is_some_and(|v| v.contains("Live viewers: Ada"))
         }));
     }
+}
+
+fn access(revision: u64) -> Reply {
+    let mut detail = detail_for(true);
+    detail.thing.revision = revision;
+    Reply::Access {
+        detail,
+        grants: serde_json::from_value(json!([
+            {"personId":"p1","name":"Ada","role":"viewer","owner":false},
+            {"personId":"p2","name":"Ada","role":"viewer","owner":false}
+        ]))
+        .unwrap(),
+        shares: serde_json::from_value(json!([
+            {"token":"a".repeat(32),"version":2,"expiresAt":1700000000000u64},
+            {"token":"b".repeat(32)}
+        ]))
+        .unwrap(),
+    }
+}
+
+fn sharing_widget() -> Native {
+    let mut n = Native::new();
+    n.rt.update(|s, _| s.open_widget(ID.into(), None));
+    n.opened(2, true);
+    n.click("widget-share");
+    assert!(matches!(n.reply(Ok(access(5))), Request::Access { .. }));
+    n
+}
+
+#[test]
+fn widget_share_access_labels_expiry_and_https_only_actions() {
+    let mut n = sharing_widget();
+    let elements = n.rt.elements();
+    for expected in [
+        "Link 1 · v2 · Expires 2023-11-14 22:13 UTC",
+        "Link 2 · Latest · Until revoked",
+    ] {
+        assert!(
+            elements.iter().any(|e| e.text.as_deref() == Some(expected)),
+            "{expected}"
+        );
+    }
+    for (key, expected) in [
+        ("widget-copy-link-0", "Copy link 1"),
+        ("widget-copy-link-1", "Copy link 2"),
+        ("widget-revoke-0", "Revoke link 1"),
+        ("widget-revoke-1", "Revoke link 2"),
+        ("widget-grant-p1-none", "Remove grant for Ada (p1)"),
+        ("widget-grant-p2-none", "Remove grant for Ada (p2)"),
+        ("widget-grant-p1-admin", "Set admin access for Ada (p1)"),
+    ] {
+        let e = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap();
+        assert_eq!(e.accessible_name.as_deref(), Some(expected), "{key}");
+    }
+    n.rt.update(|s, _| s.app.server_url = "http://pocket.example".into());
+    n.settle();
+    assert!(!n.has("widget-copy-link-0") && n.has("widget-revoke-0"));
+    n.click("widget-back");
+    n.reply(Ok(Reply::Open {
+        detail: detail_for(true),
+        version: 2,
+        html: "HTML".into(),
+    }));
+    assert!(n.has("widget-history") && !n.has("widget-run"));
+}
+
+#[test]
+fn widget_share_preserves_edits_and_revision_until_explicit_discard() {
+    let mut n = sharing_widget();
+    let session = n.rt.state.app.active_session.unwrap();
+    n.rt.update(|s, _| s.widgets.title.replace_text("Draft"));
+    n.click("widget-scope-session");
+    let check_draft = |n: &Native| {
+        let w = &n.rt.state.widgets;
+        assert_eq!(w.page, Page::Share);
+        assert_eq!(w.title.text, "Draft");
+        assert_eq!(w.scope, "session");
+        assert_eq!(w.scope_session, Some(session));
+        assert_eq!(w.share_revision, Some(5));
+    };
+    n.click("widget-apply");
+    assert!(matches!(
+        n.reply(Err("Timed out".into())),
+        Request::Update { revision: 5, .. }
+    ));
+    check_draft(&n);
+    assert_eq!(n.rt.state.widgets.error.as_deref(), Some("Timed out"));
+    n.click("widget-link");
+    assert!(matches!(
+        n.reply(Ok(Reply::AccessUpdated)),
+        Request::Share { .. }
+    ));
+    n.reply(Err("Lost refresh".into()));
+    check_draft(&n);
+    n.click("widget-access-retry");
+    n.reply(Ok(access(5)));
+    check_draft(&n);
+    n.click("widget-apply");
+    assert!(matches!(
+        n.reply(Err(WidgetError {
+            status: Some(409),
+            message: "Conflict".into()
+        })),
+        Request::Update { revision: 5, .. }
+    ));
+    assert!(matches!(n.reply(Ok(access(6))), Request::Access { .. }));
+    check_draft(&n);
+    assert!(!n.has("widget-apply"));
+    n.click("widget-grant-p1-editor");
+    assert!(matches!(
+        n.reply(Ok(Reply::AccessUpdated)),
+        Request::Grant { .. }
+    ));
+    n.reply(Ok(access(7)));
+    check_draft(&n);
+    n.click("widget-discard");
+    assert_eq!(n.rt.state.widgets.title.text, "Checklist");
+    assert_eq!(n.rt.state.widgets.scope, "private");
+    assert!(n.has("widget-apply"));
+    n.click("widget-link");
+    n.reply(Err(WidgetError {
+        status: Some(403),
+        message: "Revoked".into(),
+    }));
+    assert!(n.rt.state.widgets.detail.is_none() && n.rt.state.widgets.shares.is_empty());
+}
+
+#[test]
+fn widget_poll_timer_is_relative_to_reply_and_stops_on_revocation() {
+    let mut n = Native::new();
+    n.rt.update(|s, _| s.open_widget(ID.into(), None));
+    n.tick(10.);
+    n.opened(2, true);
+    let quiet = |n: &mut Native| {
+        while let Ok(cmd) = n.commands.try_recv() {
+            assert!(!matches!(cmd, BackendCommand::Widget { .. }));
+        }
+    };
+    n.tick(15.99);
+    quiet(&mut n);
+    n.tick(16.);
+    let (ticket, request) = n.take();
+    assert!(matches!(request, Request::Poll { id } if id == ID));
+    n.tick(27.);
+    quiet(&mut n);
+    n.deliver(BackendEvent::Widget {
+        ticket,
+        result: Ok(Box::new(Reply::Poll {
+            detail: detail_for(false),
+            state: serde_json::from_value(json!({"value":{"count":4},"revision":9})).unwrap(),
+            people: vec![],
+        })),
+    });
+    assert!(!n.has("widget-share") && n.rt.state.widgets.people.is_empty());
+    assert_eq!(n.rt.state.widgets.state.as_ref().unwrap().revision, 9);
+    n.tick(32.99);
+    quiet(&mut n);
+    n.tick(33.);
+    assert!(matches!(
+        n.reply(Err(WidgetError {
+            status: Some(404),
+            message: "Revoked".into()
+        })),
+        Request::Poll { .. }
+    ));
+    let w = &n.rt.state.widgets;
+    assert!(w.detail.is_none() && w.html.text.is_empty() && w.state.is_none());
+    assert!(!n.has("widget-run"));
+    n.tick(50.);
+    quiet(&mut n);
+}
+
+#[test]
+fn widget_reconnect_reopens_pinned_view_and_does_not_replay_changes() {
+    let mut n = Native::new();
+    n.rt.update(|s, _| s.open_widget(ID.into(), Some(1)));
+    n.opened(1, true);
+    n.tick(6.);
+    let (ticket, poll) = n.take();
+    assert!(matches!(poll, Request::Poll { .. }));
+    n.rt.state.app.connection = ConnectionStatus::Disconnected;
+    n.tick(7.);
+    assert!(n.rt.state.widgets.people.is_empty());
+    n.deliver(BackendEvent::Widget {
+        ticket,
+        result: Err("late".into()),
+    });
+    assert!(n.rt.state.widgets.error.is_none());
+    n.rt.state.app.connection = ConnectionStatus::Connected {
+        url: n.rt.state.app.server_url.clone(),
+    };
+    n.tick(8.);
+    assert!(matches!(
+        n.reply(Ok(Reply::Open {
+            detail: detail_for(true),
+            version: 1,
+            html: "first".into()
+        })),
+        Request::Open {
+            version: Some(1),
+            ..
+        }
+    ));
+    assert!(matches!(n.take().1, Request::Poll { .. }));
+    n.click("widget-share");
+    n.reply(Ok(access(5)));
+    n.rt.update(|s, _| s.widgets.title.replace_text("Unsent"));
+    n.tick(25.);
+    n.click("widget-apply");
+    assert!(matches!(n.take().1, Request::Update { .. }));
+    n.rt.state.app.connection = ConnectionStatus::Disconnected;
+    n.tick(26.);
+    n.rt.state.app.connection = ConnectionStatus::Connected {
+        url: n.rt.state.app.server_url.clone(),
+    };
+    n.tick(27.);
+    assert!(matches!(n.reply(Ok(access(5))), Request::Access { .. }));
+    assert_eq!(n.rt.state.widgets.title.text, "Unsent");
+    assert!(n.has("widget-apply"));
 }
 
 #[test]
@@ -162,7 +391,7 @@ fn widget_library_native_navigation_and_permissions() {
     n.click("widget-scope-shared");
     n.click("widget-apply");
     assert!(
-        matches!(n.reply(Ok(Reply::AccessUpdated)), Request::Update{scope,revision:5,..} if scope=="shared")
+        matches!(n.reply(Ok(Reply::SettingsUpdated)), Request::Update{scope,revision:5,..} if scope=="shared")
     );
     n.reply(Ok(Reply::Access {
         detail: detail_for(true),

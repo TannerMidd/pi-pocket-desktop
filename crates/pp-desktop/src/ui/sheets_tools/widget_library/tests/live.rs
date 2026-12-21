@@ -1,10 +1,10 @@
 //! Opt-in, Linux: PPD_WIDGET_CHECKOUT must point at a matching Pi Pocket source checkout.
 use super::*;
-use crate::worker::dispatch::execute_command;
+use crate::worker::{LaunchConfig, spawn_backend_worker};
 use pp_protocol::{PocketClient, ProtocolError, ServerEvent};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 struct TemporaryServer(Child);
 impl Drop for TemporaryServer {
@@ -55,35 +55,69 @@ fn start() -> (TemporaryServer, PocketClient, PocketClient) {
     (server, owner, guest)
 }
 
-impl Native {
-    async fn dispatch(&mut self, client: &PocketClient) {
-        let (ticket, request) = self.take();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> =
-            Arc::new(move |ev| tx.send(ev).unwrap());
-        let fail: Arc<dyn Fn(ServerEvent) + Send + Sync> =
-            Arc::new(|_| panic!("unexpected server event"));
-        execute_command(
-            client.clone(),
-            None,
-            0,
-            Default::default(),
-            BackendCommand::Widget {
-                ticket,
-                request: Box::new(request),
+struct Worker(std::sync::mpsc::Receiver<BackendEvent>);
+
+impl Worker {
+    async fn connect(n: &mut Native, client: &PocketClient) -> Self {
+        let user = client.me().await.unwrap().user;
+        let (events, rx) = std::sync::mpsc::channel();
+        let (tx, commands) = mpsc::unbounded_channel();
+        let app = rune::App::new(rune::AppSpec::without_init(
+            "Widgets",
+            (900., 700.),
+            crate::ui::render_root,
+        ));
+        spawn_backend_worker(
+            LaunchConfig {
+                url: Some(client.base_url().into()),
+                token: Some(client.token().into()),
+                data_dir: None,
+                repo_dir: None,
+                auto_spawn: false,
+                access_mode: None,
+                demo_scene: None,
             },
-            &emit,
-            &fail,
-        )
-        .await;
-        let ev = rx.try_recv().unwrap();
-        self.rt.update(move |st, _| st.take_backend_event(ev));
-        self.settle();
-        assert!(
-            self.rt.state.widgets.error.is_none(),
-            "{:?}",
-            self.rt.state.widgets.error
+            uuid::Uuid::new_v4().to_string(),
+            app.handle(),
+            events,
+            commands,
         );
+        let worker = Self(rx);
+        worker.next(|ev| matches!(ev, BackendEvent::Server(ServerEvent::Connected { .. })));
+        n.rt.update(|s, _| {
+            s.cmd_tx = Some(tx);
+            s.app.user = user;
+            s.app.server_url = client.base_url().into();
+            s.app.connection = ConnectionStatus::Connected {
+                url: s.app.server_url.clone(),
+            };
+        });
+        worker
+    }
+
+    // Keep unrelated SSE updates out of the test scene. Widget replies go through Desktop's poll.
+    fn next(&self, matches: impl Fn(&BackendEvent) -> bool) -> BackendEvent {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let ev = self
+                .0
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if matches(&ev) {
+                return ev;
+            }
+        }
+    }
+
+    fn deliver(&self, n: &mut Native, count: usize) {
+        for _ in 0..count {
+            n.deliver(self.next(|ev| matches!(ev, BackendEvent::Widget { .. })));
+            assert!(
+                n.rt.state.widgets.error.is_none(),
+                "{:?}",
+                n.rt.state.widgets.error
+            );
+        }
     }
 }
 
@@ -100,12 +134,13 @@ async fn widget_disposable_server() {
         .id
         .clone();
     let mut n = Native::new();
+    let worker = Worker::connect(&mut n, &owner).await;
+    let sender = n.rt.state.app.user.clone();
     n.rt.update(|s, _| {
         s.app.users = people;
-        s.app.server_url = owner.base_url().into();
         s.open_widgets();
     });
-    n.dispatch(&owner).await;
+    worker.deliver(&mut n, 1);
     n.click("widget-new");
     n.rt.update(|s, _| {
         s.widgets.title.replace_text("Native timer");
@@ -114,9 +149,7 @@ async fn widget_disposable_server() {
     n.settle();
     n.click("widget-save");
     // Create, open, then read shared state and presence.
-    for _ in 0..3 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 3);
     let id = n.rt.state.widgets.detail.as_ref().unwrap().thing.id.clone();
     assert_eq!(n.rt.state.widgets.state.as_ref().unwrap().revision, 0);
     assert!(matches!(
@@ -132,45 +165,60 @@ async fn widget_disposable_server() {
     n.rt.update(|s, _| s.widgets.html.replace_text("<h1>Second</h1>"));
     n.settle();
     n.click("widget-save");
-    for _ in 0..3 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 3);
     assert_eq!(n.rt.state.widgets.version, 2);
     n.click("widget-all");
-    n.dispatch(&owner).await;
+    worker.deliver(&mut n, 1);
     n.click(&format!("widget-row-{id}"));
-    for _ in 0..2 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 2);
     n.click("widget-history");
     n.click("widget-version-1");
-    for _ in 0..2 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 2);
     assert_eq!(n.rt.state.widgets.html.text, "<h1>First</h1>");
     n.click("widget-share");
-    n.dispatch(&owner).await;
+    worker.deliver(&mut n, 1);
     n.click("widget-link");
-    for _ in 0..2 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 2);
     assert_eq!(n.rt.state.widgets.shares[0].version, Some(1));
     n.click("widget-revoke-0");
-    for _ in 0..2 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 2);
     assert!(n.rt.state.widgets.shares.is_empty());
     n.click(&format!("widget-grant-{visitor}-viewer"));
-    for _ in 0..2 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 2);
+    let mut reader = Native::new();
+    let guest_worker = Worker::connect(&mut reader, &guest).await;
+    reader.rt.update(|s, _| s.open_widget(id.clone(), None));
+    guest_worker.deliver(&mut reader, 2);
+    assert_eq!(reader.rt.state.widgets.version, 2);
+    assert!(!reader.has("widget-edit") && !reader.has("widget-run"));
+    reader.rt.state.app.connection = ConnectionStatus::Disconnected;
+    reader.tick(1.);
+    reader.rt.state.app.connection = ConnectionStatus::Connected {
+        url: guest.base_url().into(),
+    };
+    reader.tick(2.);
+    guest_worker.deliver(&mut reader, 2);
+    assert!(reader.rt.state.widgets.state.is_some());
+    n.click(&format!("widget-grant-{visitor}-none"));
+    worker.deliver(&mut n, 2);
+    reader.tick(8.);
+    reader.deliver(guest_worker.next(|ev| {
+        matches!(
+            ev,
+            BackendEvent::Widget {
+                result: Err(WidgetError {
+                    status: Some(404),
+                    ..
+                }),
+                ..
+            }
+        )
+    }));
     assert!(
-        matches!(guest.widget(Request::Open{id:id.clone(),version:None}).await.unwrap(),Reply::Open{version:2,detail,..} if !detail.access.capabilities.write)
+        reader.rt.state.widgets.detail.is_none() && reader.rt.state.widgets.html.text.is_empty()
     );
     n.click("widget-back");
-    for _ in 0..2 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 2);
     n.rt.update(|s, _| {
         s.app.active_session = Some(room);
         s.app.rooms.entry(room).or_default().header.id = room;
@@ -180,17 +228,16 @@ async fn widget_disposable_server() {
     n.rt.paste("{\"count\":9}");
     n.settle();
     n.click("widget-send-confirm");
-    n.dispatch(&owner).await;
+    worker.deliver(&mut n, 1);
     let history = owner.load_history(room, None, None, None).await.unwrap();
-    assert!(history.entries.iter().any(|e|matches!(e,ClientEntry::WidgetSend{thing,version:1,json,..} if thing==&id && json=="{\"count\":9}")));
+    assert!(history.entries.iter().any(|e| matches!(e,
+        ClientEntry::WidgetSend{thing,version:1,json,by,by_name,..}
+        if thing==&id && json=="{\"count\":9}" && by == &sender.id && by_name == &sender.name
+    )));
     n.rt.update(|s, _| s.open_widget(id.clone(), None));
-    for _ in 0..2 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 2);
     n.click("widget-delete");
     n.click("widget-delete-confirm");
-    for _ in 0..2 {
-        n.dispatch(&owner).await;
-    }
+    worker.deliver(&mut n, 2);
     assert!(n.rt.state.widgets.items.is_empty());
 }

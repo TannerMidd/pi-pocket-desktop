@@ -156,6 +156,7 @@ pub enum Reply {
         detail: Box<Detail>,
     },
     Saved(String),
+    SettingsUpdated,
     AccessUpdated,
     Sent,
     Deleted,
@@ -336,7 +337,7 @@ impl PocketClient {
                     body,
                 )
                 .await?;
-                Reply::AccessUpdated
+                Reply::SettingsUpdated
             }
             Request::Grant { id, person, role } => {
                 let _: Value = self

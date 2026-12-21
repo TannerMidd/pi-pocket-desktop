@@ -5,7 +5,7 @@ use rune_kit::{Kit, TextArea, TextInput};
 use super::widgets::modal_header;
 use crate::app_state::{
     DesktopState,
-    widgets::{Page, browser_url},
+    widgets::{Page, browser_url, share_url},
 };
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -13,6 +13,7 @@ use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{
     compact_btn, danger_icon_btn, primary_btn, secondary_btn, sheet_button, sheet_button_tx,
 };
+use crate::worker::cmd_schedules::{TzData, format_date_ymd, format_time_hm, local_datetime};
 
 pub fn render_widgets_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
@@ -450,6 +451,11 @@ fn sharing(
     t: &PocketTokens,
 ) -> El {
     let w = &s.widgets;
+    if !w.access_ready {
+        return secondary_btn("widget-access-retry", "Retry loading access", k, t, |st| {
+            st.widget_page(Page::Share)
+        });
+    }
     let item = &d.thing;
     let version = w.version;
     let id = item.id.clone();
@@ -492,22 +498,38 @@ fn sharing(
         body = body.child(note(&format!("Session #{session}"), k, t));
     }
     let revision = item.revision;
-    body = body.child(actions().child(primary_btn(
-        "widget-apply",
-        "Save name & visibility",
-        k,
-        t,
-        move |st| {
-            let w = &st.widgets;
-            st.request_widget(Request::Update {
-                id: id.clone(),
-                name: w.title.text.trim().into(),
-                scope: w.scope.clone(),
-                session: w.scope_session,
-                revision,
-            });
-        },
-    )));
+    if w.share_revision != Some(revision) {
+        body = body
+            .child(note(
+                "Settings changed. Copy your edits before loading the current settings.",
+                k,
+                t,
+            ))
+            .child(actions().child(secondary_btn(
+                "widget-discard",
+                "Discard edits and reload",
+                k,
+                t,
+                |st| st.widgets.reset_share_edits(),
+            )));
+    } else {
+        body = body.child(actions().child(primary_btn(
+            "widget-apply",
+            "Save name & visibility",
+            k,
+            t,
+            move |st| {
+                let w = &st.widgets;
+                st.request_widget(Request::Update {
+                    id: id.clone(),
+                    name: w.title.text.trim().into(),
+                    scope: w.scope.clone(),
+                    session: w.scope_session,
+                    revision,
+                });
+            },
+        )));
+    }
     let id = item.id.clone();
     body = body
         .child(note(
@@ -527,6 +549,7 @@ fn sharing(
                 })
             },
         )));
+    let utc = TzData::from_fixed_offset(0);
     for (idx, share) in w.shares.iter().enumerate() {
         let id = item.id.clone();
         let token = share.token.clone();
@@ -534,44 +557,41 @@ fn sharing(
             "Link {} · {} · {}",
             idx + 1,
             share.version.map_or("Latest".into(), |v| format!("v{v}")),
-            if share.expires_at.is_none() {
-                "Until revoked"
-            } else {
-                "Temporary"
-            }
+            share.expires_at.map_or_else(
+                || "Until revoked".into(),
+                |ms| {
+                    let dt = local_datetime(ms, &utc);
+                    format!("Expires {} {} UTC", format_date_ymd(dt), format_time_hm(dt))
+                }
+            )
         );
         let mut line = actions().child(note(&label, k, t));
-        if token.len() == 32
-            && token.bytes().all(|b| b.is_ascii_hexdigit())
-            && let Some(base) = crate::links::safe_web_url(&s.app.server_url)
-        {
-            let url = format!(
-                "{}/widget/share/{token}",
-                base.origin().ascii_serialization()
+        if let Some(url) = share_url(&s.app.server_url, &token) {
+            line = line.child(
+                action_tx(
+                    &format!("widget-copy-link-{idx}"),
+                    "Copy link",
+                    k,
+                    t,
+                    move |st, tx| {
+                        tx.copy(url.clone());
+                        st.app.push_notice("info", "Widget link copied.");
+                    },
+                )
+                .label(format!("Copy link {}", idx + 1)),
             );
-            line = line.child(action_tx(
-                &format!("widget-copy-link-{idx}"),
-                "Copy link",
-                k,
-                t,
-                move |st, tx| {
-                    tx.copy(url.clone());
-                    st.app.push_notice("info", "Widget link copied.");
-                },
-            ));
         }
-        body = body.child(line.child(compact_btn(
-            format!("widget-revoke-{idx}"),
-            "Revoke",
-            k,
-            t,
-            move |st| {
-                st.request_widget(Request::Revoke {
-                    id: id.clone(),
-                    token: token.clone(),
+        body = body.child(
+            line.child(
+                compact_btn(format!("widget-revoke-{idx}"), "Revoke", k, t, move |st| {
+                    st.request_widget(Request::Revoke {
+                        id: id.clone(),
+                        token: token.clone(),
+                    })
                 })
-            },
-        )));
+                .label(format!("Revoke link {}", idx + 1)),
+            ),
+        );
     }
     body = body.child(note("Individual grants · participants and editors can publish HTML. Admins can share or delete. Choose a role to apply it now.",k,t));
     let mut people = std::collections::BTreeMap::new();
@@ -592,20 +612,28 @@ fn sharing(
                 continue;
             }
             let id = item.id.clone();
+            let label = if role == "none" {
+                format!("Remove grant for {name} ({person})")
+            } else {
+                format!("Set {role} access for {name} ({person})")
+            };
             let person = person.clone();
-            line = line.child(compact_btn(
-                format!("widget-grant-{person}-{role}"),
-                if role == "none" { "Remove" } else { role },
-                k,
-                t,
-                move |st| {
-                    st.request_widget(Request::Grant {
-                        id: id.clone(),
-                        person: person.clone(),
-                        role: role.into(),
-                    })
-                },
-            ));
+            line = line.child(
+                compact_btn(
+                    format!("widget-grant-{person}-{role}"),
+                    if role == "none" { "Remove" } else { role },
+                    k,
+                    t,
+                    move |st| {
+                        st.request_widget(Request::Grant {
+                            id: id.clone(),
+                            person: person.clone(),
+                            role: role.into(),
+                        })
+                    },
+                )
+                .label(label),
+            );
         }
         body = body.child(line);
     }

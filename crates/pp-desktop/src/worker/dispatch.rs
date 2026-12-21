@@ -187,13 +187,16 @@ async fn handle_command(
         }
         BackendCommand::Widget { ticket, request } => {
             let result = client.widget(*request).await.map(Box::new).map_err(|err| {
-                match err {
-                    pp_protocol::ProtocolError::Api { status: 404, .. } =>
-                        "Widget not found or this server does not support Widgets.".into(),
-                    pp_protocol::ProtocolError::Api { status: 401 | 403, .. } =>
-                        "You do not have permission for this widget action.".into(),
+                let status = match &err {
+                    pp_protocol::ProtocolError::Api { status, .. } => Some(*status),
+                    _ => None,
+                };
+                let message = match status {
+                    Some(404) => "Widget not found or this server does not support Widgets.".into(),
+                    Some(401 | 403) => "You do not have permission for this widget action.".into(),
                     _ => user_facing_error(&err),
-                }
+                };
+                super::WidgetError { status, message }
             });
             emit(BackendEvent::Widget { ticket, result });
         }
