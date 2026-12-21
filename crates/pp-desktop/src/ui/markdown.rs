@@ -346,6 +346,15 @@ impl MdCtx {
             .cloned()
             .unwrap_or_else(|| MarkdownStyle::from_kit(k));
         if let Some(w) = diagram_w {
+            // Leave the labels at their reading size. Reduce only empty space
+            // before Rune would turn a horizontal flowchart into a vertical one.
+            if w < 780.0 {
+                let compact = style
+                    .diagram_flowchart()
+                    .rect_padding([6.0, 8.0])
+                    .rank_spacing(24.0);
+                style = style.diagram_flowchart_geometry(compact);
+            }
             style = style.diagram_max_width(w);
         }
         if has_table {

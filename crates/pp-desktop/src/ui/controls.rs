@@ -15,6 +15,25 @@ pub(super) fn editor_style(style: TextStyle) -> TextStyle {
     style.lh(style.line_px().max(pp_design::MIN_HIT_TARGET))
 }
 
+/// Read the pane width, not the constrained column. The latter feeds the
+/// computed measure back into the next frame and can shrink on every resize.
+pub(super) fn conversation_columns(
+    s: &DesktopState,
+    k: &Kit,
+    pane: &str,
+) -> Option<pp_design::ColumnMetrics> {
+    let pref = match s.app.column_width {
+        pp_state::ColumnWidth::Comfortable => pp_design::ColumnWidth::Comfortable,
+        pp_state::ColumnWidth::Wide => pp_design::ColumnWidth::Wide,
+        pp_state::ColumnWidth::Full => return None,
+    };
+    let look = k.ext::<DesignTokens>().look;
+    let size = s.app.font_size;
+    rune::memo::layout_with(pane, move |r| {
+        pp_design::ColumnMetrics::compute(look, pref, r[2], size)
+    })
+}
+
 /// Legacy inspectors and overlays assign the key *after* building a button.
 /// Do not invent a label-derived key for those controls: labels can repeat.
 pub(super) struct Action<'a> {

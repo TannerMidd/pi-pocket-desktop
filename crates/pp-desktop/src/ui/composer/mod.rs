@@ -10,7 +10,7 @@ mod trust_bar;
 
 use std::path::PathBuf;
 
-use pp_state::{ColumnWidth, RoomState, SendMode};
+use pp_state::{RoomState, SendMode};
 use rune::{
     AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, RichStyle, Tx, auto_grow, col, el,
     row, text, text_input,
@@ -54,10 +54,8 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     let sending = s.is_sending(room_id);
 
     let mut column = col().key("composer-column").w_full().gap(6.0);
-    match s.app.column_width {
-        ColumnWidth::Comfortable => column = column.max_w(860.0),
-        ColumnWidth::Wide => column = column.max_w(1200.0),
-        ColumnWidth::Full => {}
+    if let Some(metrics) = super::controls::conversation_columns(s, k, "composer-wrap") {
+        column = column.max_w(metrics.composer);
     }
 
     // 1. Stacked context bars above the composer card

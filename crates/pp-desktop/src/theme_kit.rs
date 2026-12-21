@@ -722,7 +722,7 @@ pub(crate) fn conversation_font(s: &DesktopState, k: &Kit) -> TextStyle {
     let size = pp_state::conversation_text_size(s.app.font_size);
     TextStyle {
         size,
-        line_height: size * 1.6,
+        line_height: size * k.ext::<pp_design::DesignTokens>().space.leading,
         ..k.ty.body
     }
 }

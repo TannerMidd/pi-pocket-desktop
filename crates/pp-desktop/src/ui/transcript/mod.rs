@@ -27,8 +27,8 @@ use std::rc::Rc;
 
 use pp_protocol::types::{ApprovalRequest, ClientEntry, ConversationId};
 use pp_state::{
-    ActivityItem, ColumnWidth, Density, EARLIER_CONTEXT_ROWS, RoomState, TranscriptPart,
-    TranscriptSegment, build_transcript_parts, earlier_anchor, folder_color_hex, loaded_from,
+    ActivityItem, Density, EARLIER_CONTEXT_ROWS, RoomState, TranscriptPart, TranscriptSegment,
+    build_transcript_parts, earlier_anchor, folder_color_hex, loaded_from,
 };
 use rune::{Cursor, El, IntersectionSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::Kit;
@@ -336,11 +336,10 @@ pub fn render_transcript_pane(
         .pb(metrics.pad_y)
         .transition(rune::Transition::none());
 
-    outer_content = match s.app.column_width {
-        ColumnWidth::Comfortable => outer_content.max_w(860.0),
-        ColumnWidth::Wide => outer_content.max_w(1200.0),
-        ColumnWidth::Full => outer_content,
-    };
+    if let Some(column) = super::controls::conversation_columns(s, k, &format!("{pane_key}-scroll"))
+    {
+        outer_content = outer_content.max_w(column.transcript);
+    }
 
     // Scope session rows under a `conv_id`-keyed container so switching sessions unmounts the
     // outgoing transcript cleanly with zero colliding layout reflow springs and mounts the
