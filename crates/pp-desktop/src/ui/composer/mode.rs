@@ -144,11 +144,7 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
             .radius(t.r_card)
             .fill(t.panel)
             .border(1.0, t.hair_strong)
-            .shadow(
-                8.0,
-                24.0,
-                Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
-            );
+            .box_shadow(t.overlay_shadow(3.0));
         // X-202: match the T-74 overlay rule on the send-mode menu's own modal root.
         if MODE_MENU_FALLBACK.get() {
             menu = menu.focus_return(crate::ui::COMPOSER_FOCUS);

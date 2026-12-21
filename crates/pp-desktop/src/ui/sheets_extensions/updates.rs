@@ -287,7 +287,7 @@ fn render_update_diff_panel(
                     .min_w(0.0)
                     .px(6.0)
                     .py(1.0)
-                    .radius(3.0)
+                    .radius(t.r_row)
                     .fill(bg)
                     .child(text(line).font(k.ty.mono).color(fg).wrap()),
             );
@@ -326,7 +326,7 @@ fn render_update_diff_panel(
         .min_w(0.0)
         .gap(8.0)
         .padding(11.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.well)
         .border(1.0, t.hair_strong)
         .child(

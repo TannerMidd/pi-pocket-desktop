@@ -337,7 +337,7 @@ fn render_unsupported_ui_notice(
         .min_w(0.0)
         .padding(10.0)
         .gap(6.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.warn_soft)
         .border(1.0, t.warn.alpha(0.45))
         .child(
@@ -480,7 +480,12 @@ fn render_module_row(
             },
         )
         .hover_fill(if selected { t.brand_soft } else { k.c.hover })
-        .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot_color).a11y_hidden())
+        .child(
+            el().size(8.0, 8.0)
+                .radius(t.r_round)
+                .fill(dot_color)
+                .a11y_hidden(),
+        )
         .child(labels)
         .child(trailing.a11y_hidden());
 

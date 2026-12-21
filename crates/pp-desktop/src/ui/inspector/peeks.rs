@@ -269,7 +269,7 @@ fn render_peek_agents(
                     .w_full()
                     .gap(5.0)
                     .items_center()
-                    .child(el().size(6.0, 6.0).radius(t.r_pill).fill(dot))
+                    .child(el().size(6.0, 6.0).radius(t.r_round).fill(dot))
                     .child(
                         text(agent.name.clone())
                             .font(k.ty.small_medium)
@@ -595,7 +595,7 @@ fn render_peek_card(s: &DesktopState, sess: &SessionListItem, k: &Kit, t: &Pocke
                 .w_full()
                 .gap(6.0)
                 .items_center()
-                .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot_color))
+                .child(el().size(8.0, 8.0).radius(t.r_round).fill(dot_color))
                 .child(
                     text(sess.display_title())
                         .font(k.ty.ui_medium)

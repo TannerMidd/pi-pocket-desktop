@@ -307,7 +307,7 @@ fn status_row(dot: rune::Color, bg: rune::Color, detail: String, k: &Kit, t: &Po
         .radius(t.r_card)
         .fill(bg)
         .border(1.0, dot.alpha(0.35))
-        .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot))
+        .child(t.status_dot(8.0, dot))
         .child(
             text(detail)
                 .font(k.ty.body_medium)
@@ -368,7 +368,7 @@ fn local_start_error_banner(reason: &str, k: &Kit, t: &PocketTokens) -> El {
                 .min_w(0.0)
                 .gap(8.0)
                 .items_center()
-                .child(el().size(8.0, 8.0).radius(t.r_pill).fill(t.err))
+                .child(el().size(8.0, 8.0).radius(t.r_round).fill(t.err))
                 .child(
                     text("The local Pi Pocket server did not start")
                         .key("connect-error-title")
@@ -411,7 +411,7 @@ fn connect_error_banner(url: &str, reason: &str, k: &Kit, t: &PocketTokens) -> E
                 .min_w(0.0)
                 .gap(8.0)
                 .items_center()
-                .child(el().size(8.0, 8.0).radius(t.r_pill).fill(t.err))
+                .child(el().size(8.0, 8.0).radius(t.r_round).fill(t.err))
                 .child(
                     text(failure.title)
                         .key("connect-error-title")

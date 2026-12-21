@@ -304,7 +304,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
         .child(
             el().size(30.0, 30.0)
                 .center()
-                .radius(8.0)
+                .radius(t.r_control)
                 .fill(t.card)
                 .border(1.0, t.hair)
                 .child(icons::svg(&icons::LAYERS, 15.0, t.brand)),

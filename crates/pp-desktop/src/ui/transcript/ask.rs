@@ -379,7 +379,7 @@ fn render_ask_field(
                     .mt(2.0)
                     .size(16.0, 16.0)
                     .center()
-                    .radius(4.0)
+                    .radius(t.r_row)
                     .fill(if is_selected { t.brand_fill } else { t.card })
                     .border(
                         1.2,

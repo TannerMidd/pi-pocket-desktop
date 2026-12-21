@@ -81,7 +81,7 @@ pub(super) fn render_share_view(s: &DesktopState, k: &Kit, t: &PocketTokens) -> 
                 .min_w(0.0)
                 .padding(11.0)
                 .gap(8.0)
-                .radius(10.0)
+                .radius(t.r_card)
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.45))
                 .child(
@@ -180,7 +180,7 @@ fn render_share_form(
             .min_w(0.0)
             .padding(11.0)
             .gap(5.0)
-            .radius(10.0)
+            .radius(t.r_card)
             .fill(t.warn_soft)
             .border(1.0, t.warn.alpha(0.5))
             .child(
@@ -229,7 +229,7 @@ fn render_share_form(
         .min_w(0.0)
         .padding(12.0)
         .gap(8.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -282,7 +282,7 @@ fn render_share_form(
         .min_w(0.0)
         .padding(12.0)
         .gap(10.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -393,7 +393,7 @@ fn render_share_form(
         .min_w(0.0)
         .padding(12.0)
         .gap(8.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(

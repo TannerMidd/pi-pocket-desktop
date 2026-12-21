@@ -1228,7 +1228,7 @@ fn render_session_selector(
             .min_w(0.0)
             .padding(6.0)
             .gap(4.0)
-            .radius(8.0)
+            .radius(t.r_card)
             .fill(t.well)
             .border(1.0, t.hair_strong);
 
@@ -1341,7 +1341,7 @@ fn render_form_remove_confirm(connector: &RelayConnectorView, k: &Kit, t: &Pocke
         .min_w(0.0)
         .padding(10.0)
         .gap(8.0)
-        .radius(8.0)
+        .radius(t.r_card)
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.42))
         .child(text(msg).font(k.ty.small).color(t.text).flow())

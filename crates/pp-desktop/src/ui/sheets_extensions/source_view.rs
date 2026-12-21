@@ -93,7 +93,7 @@ pub(super) fn render_source_view(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
                 .min_w(0.0)
                 .padding(11.0)
                 .gap(8.0)
-                .radius(10.0)
+                .radius(t.r_card)
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.45))
                 .child(
@@ -254,7 +254,7 @@ fn render_source_file_section(
         .min_w(0.0)
         .padding(12.0)
         .gap(8.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(header);

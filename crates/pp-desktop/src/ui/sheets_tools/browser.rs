@@ -45,7 +45,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                 .key(key)
                 .size(28.0, 28.0)
                 .center()
-                .radius(7.0)
+                .radius(t.r_control)
                 .fill(t.card)
                 .border(1.0, if enabled { t.hair_strong } else { t.hair })
                 .help(tooltip)
@@ -153,7 +153,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         .py(4.0)
         .gap(6.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair)
         .child(icons::svg(&icons::GLOBE, 14.0, t.muted))
@@ -746,7 +746,7 @@ fn render_browser_live_stage(
             .fill(t.ok_soft)
             .border(1.0, t.ok.alpha(0.32))
             .fluid()
-            .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.ok))
+            .child(el().size(6.0, 6.0).radius(t.r_round).fill(t.ok))
             .child(text(format!("{w}×{h}")).font(k.ty.mono).color(t.ok).truncate())
     } else if pending {
         badge_pill("Waiting…", t.warn, t.warn_soft, k, t)
@@ -763,7 +763,7 @@ fn render_browser_live_stage(
                 .key(key)
                 .size(28.0, 28.0)
                 .center()
-                .radius(7.0)
+                .radius(t.r_control)
                 .fill(t.card)
                 .border(1.0, t.hair_strong)
                 .hover_fill(k.c.hover)
@@ -844,10 +844,10 @@ fn render_browser_live_stage(
         .key("browser-stage-scroll")
         .w_full()
         .min_h(0.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.desk)
         .border(1.0, t.hair_strong)
-        .clip_rounded(10.0);
+        .clip_rounded(t.r_card);
     let container = if s.browser_fit {
         container.max_h(440.0).scroll(ScrollSpec::default())
     } else {
@@ -1299,7 +1299,7 @@ fn render_browser_status_banner(
         .items_center()
         .child(
             el().size(7.0, 7.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if b.open { t.ok } else { t.faint }),
         )
         .child(

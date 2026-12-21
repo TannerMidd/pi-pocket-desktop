@@ -33,10 +33,10 @@ fn disabled_toggle_row(
         .px(2.0)
         .items_center()
         .justify_start()
-        .radius(t.r_pill)
+        .radius(t.r_round)
         .fill(t.well)
         .border(1.0, t.hair_strong)
-        .child(el().size(14.0, 14.0).radius(t.r_pill).fill(t.muted));
+        .child(el().size(14.0, 14.0).radius(t.r_round).fill(t.muted));
     let mut body = row()
         .key(key)
         .w_full()

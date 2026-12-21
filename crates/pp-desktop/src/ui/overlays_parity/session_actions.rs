@@ -355,7 +355,7 @@ pub(super) fn push_session_actions(
                         .py(8.0)
                         .gap(10.0)
                         .items_center()
-                        .radius(8.0)
+                        .radius(t.r_row)
                         .hover_fill(t.card_raised)
                         .cursor(Cursor::Pointer)
                         .hit()
@@ -569,7 +569,7 @@ fn action_row_visual(
         .py(11.0)
         .gap(10.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_row)
         .hover_fill(hover)
         .child(icons::svg(icon, 15.0, icon_fg).a11y_hidden())
         .child(

@@ -578,13 +578,17 @@ pub(super) fn render_canvas_tab(
                     row()
                         .gap(4.0)
                         .items_center()
-                        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.err.alpha(0.65)))
                         .child(
                             el().size(7.0, 7.0)
-                                .radius(t.r_pill)
+                                .radius(t.r_round)
+                                .fill(t.err.alpha(0.65)),
+                        )
+                        .child(
+                            el().size(7.0, 7.0)
+                                .radius(t.r_round)
                                 .fill(t.warn.alpha(0.65)),
                         )
-                        .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok.alpha(0.65))),
+                        .child(el().size(7.0, 7.0).radius(t.r_round).fill(t.ok.alpha(0.65))),
                 )
                 .child(
                     text(format!(

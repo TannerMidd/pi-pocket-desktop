@@ -229,9 +229,35 @@ pub struct PocketTokens {
     pub r_control: f32,
     pub r_row: f32,
     pub r_pill: f32,
+    pub r_round: f32,
 }
 
+const POCKET_RADII: Radius = Radius {
+    xs: 1.5,
+    sm: 2.0,
+    md: 3.0,
+    lg: 4.0,
+    xl: 5.0,
+};
+// Full rounding is for dots, avatars, radio indicators and switch tracks, not chips.
+const ROUND: f32 = 999.0;
+
 impl PocketTokens {
+    pub(crate) fn status_dot(&self, size: f32, color: Color) -> El {
+        rune::el().size(size, size).radius(self.r_round).fill(color)
+    }
+
+    pub(crate) fn overlay_shadow(&self, y: f32) -> rune::Shadow {
+        rune::Shadow {
+            x: 0.0,
+            y,
+            blur: 12.0,
+            spread: 0.0,
+            color: Color::BLACK.alpha(if self.is_light { 0.08 } else { 0.22 }),
+            inset: false,
+        }
+    }
+
     /// Returns a high-contrast foreground ink (`>= 4.5:1` WCAG AA) for any filled surface `bg`
     /// such as `t.brand`, `t.ok`, `t.warn`, `t.err`, or `t.text`.
     #[inline]
@@ -297,7 +323,8 @@ impl KitExt for PocketTokens {
             r_card: kit.radius.lg,
             r_control: kit.radius.md,
             r_row: kit.radius.sm,
-            r_pill: 999.0,
+            r_pill: kit.radius.sm,
+            r_round: ROUND,
         }
     }
 }
@@ -1035,12 +1062,6 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
         blend(focus_ring.alpha(if is_light { 0.45 } else { 0.50 }))
     };
 
-    let r_window = 10.0;
-    let r_card = 8.0;
-    let r_control = if is_lantern { 8.0 } else { 7.0 };
-    let r_row = 6.0;
-    let r_pill = 999.0;
-
     let tokens = PocketTokens {
         desk,
         rail,
@@ -1082,11 +1103,12 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
         spark,
         is_light,
         is_lantern,
-        r_window,
-        r_card,
-        r_control,
-        r_row,
-        r_pill,
+        r_window: POCKET_RADII.xl,
+        r_card: POCKET_RADII.lg,
+        r_control: POCKET_RADII.md,
+        r_row: POCKET_RADII.sm,
+        r_pill: POCKET_RADII.sm,
+        r_round: ROUND,
     };
 
     let seed = PaletteSeed { bg, fg: body, accent: brand_fill };
@@ -1170,13 +1192,7 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
         error: Some(err),
     };
 
-    k.radius = Radius {
-        xs: 3.0,
-        sm: 5.0,
-        md: r_control,
-        lg: r_card,
-        xl: r_window,
-    };
+    k.radius = POCKET_RADII;
 
     // Match OpenCode's crisp Inter / IBM Plex Mono baseline weights before scaling.
     k.ty.ui = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
@@ -1224,11 +1240,92 @@ mod tests {
         assert_eq!(ext.desk, color_u32(spec.bg_darker));
         assert_eq!(ext.pane, color_u32(spec.bg));
         assert_eq!(ext.brand, web_accent(&spec).accent);
-        assert_eq!(ext.r_window, 10.0);
-        assert_eq!(ext.r_card, 8.0);
-        assert_eq!(ext.r_control, 7.0);
-        assert_eq!(ext.r_row, 6.0);
-        assert_eq!(ext.r_pill, 999.0);
+    }
+
+    #[test]
+    fn corner_scale_matches_kit_across_looks_and_keeps_round_indicators() {
+        for spec in [
+            PocketPaletteSpec::pocket_dark(),
+            PocketPaletteSpec::pocket_light(),
+            PocketPaletteSpec::lantern(),
+        ] {
+            let kit = build_kit(&spec, 14.0);
+            let t = kit.ext::<PocketTokens>();
+            let r = &kit.radius;
+            assert_eq!([r.xs, r.sm, r.md, r.lg, r.xl], [1.5, 2.0, 3.0, 4.0, 5.0]);
+            assert_eq!(
+                [t.r_row, t.r_control, t.r_card, t.r_window],
+                [r.sm, r.md, r.lg, r.xl]
+            );
+            assert_eq!(t.r_pill, r.sm);
+            assert_eq!(t.r_round, 999.0);
+            let shadow = t.overlay_shadow(3.0);
+            assert_eq!(shadow.blur, 12.0);
+            assert_eq!(shadow.color.a, if t.is_light { 0.08 } else { 0.22 });
+        }
+    }
+
+    #[test]
+    fn status_dots_stay_circular_at_every_size() {
+        use rune::{Env, Runtime};
+
+        fn view(t: &PocketTokens, _: &mut Cx<PocketTokens>) -> El {
+            let mut row = rune::row().w(100.0).h(20.0);
+            for size in [6.0, 6.5, 7.0, 8.0] {
+                row = row.child(t.status_dot(size, t.ok).key(format!("dot-{size}")));
+            }
+            row
+        }
+        let k = build_kit(&PocketPaletteSpec::pocket_dark(), 14.0);
+        let tokens = k.ext::<PocketTokens>().into_owned();
+        let mut rt = Runtime::new(tokens, view, (100.0, 20.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let all = rt.elements();
+        for size in [6.0, 6.5, 7.0, 8.0] {
+            let key = format!("dot-{size}");
+            let dot = all.iter().find(|e| e.key.as_ref() == Some(&key)).unwrap();
+            assert_eq!(dot.target[2..], [size, size]);
+            assert!(dot.radius >= size / 2.0);
+        }
+    }
+
+    #[test]
+    fn tiled_chat_uses_shared_corners_and_keeps_the_account_avatar_round() {
+        use rune::{Env, Runtime};
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.tiling = true;
+        let kit = build_kit_cached_for_state(&st);
+        let t = kit.ext::<PocketTokens>();
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        let all = rt.elements();
+        for (key, radius) in [
+            ("nav-window", t.r_window),
+            ("main-pane", t.r_window),
+            ("composer-card", t.r_card),
+            ("composer-send-btn", t.r_control),
+        ] {
+            let el = all
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(el.radius, radius, "{key}");
+        }
+        assert!(all.iter().any(|e| {
+            !e.exiting
+                && e.path.contains("rail-dest-Account")
+                && e.target[2..] == [25.0, 25.0]
+                && e.radius >= 12.5
+        }));
     }
 
     #[test]
@@ -1244,7 +1341,6 @@ mod tests {
         let lantern_tok = lantern.ext::<PocketTokens>();
         assert!(lantern_tok.is_lantern);
         assert_eq!(lantern_tok.panel, color_u32(PocketPaletteSpec::lantern().bg_dark));
-        assert_eq!(lantern_tok.r_control, 8.0);
     }
 
     fn scroll_probe(pocket: bool) -> (Vec<rune::ElementInfo>, PocketTokens) {

@@ -167,7 +167,7 @@ pub(crate) fn section_card(
         .px(13.0)
         .py(18.0)
         .gap(16.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(
@@ -183,7 +183,7 @@ pub(crate) fn section_card(
                         .child(
                             el().size(28.0, 28.0)
                                 .center()
-                                .radius(6.0)
+                                .radius(t.r_control)
                                 .fill(t.brand_soft)
                                 .child(icons::svg(icon, 13.5, t.brand)),
                         )
@@ -213,7 +213,7 @@ pub(crate) fn metric_tile(
         .min_w(0.0)
         .padding(16.0)
         .gap(6.0)
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .child(text(label).font(k.ty.small).color(t.muted).truncate())
@@ -329,12 +329,12 @@ pub(crate) fn toggle_row(
         .px(3.0)
         .items_center()
         .justify_start()
-        .radius(t.r_pill)
+        .radius(t.r_round)
         .fill(if on { t.brand_fill } else { t.card })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
         .child(
             motion::switch_thumb(el(), on)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
 
@@ -346,7 +346,7 @@ pub(crate) fn toggle_row(
         .press_fill(k.c.pressed)
         .gap(12.0)
         .items_center()
-        .radius(8.0)
+        .radius(t.r_row)
         .fill(if on { t.brand_soft } else { t.well })
         .border(1.0, if on { t.brand.alpha(0.35) } else { t.hair })
         .hover_fill(k.c.hover)
@@ -446,12 +446,12 @@ pub(crate) fn settings_toggle_row(
         .px(2.0)
         .items_center()
         .justify_start()
-        .radius(t.r_pill)
+        .radius(t.r_round)
         .fill(if on { t.brand_fill } else { t.well })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
         .child(
             motion::switch_thumb(el(), on)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
     let state_label = text(if on { "On" } else { "Off" })

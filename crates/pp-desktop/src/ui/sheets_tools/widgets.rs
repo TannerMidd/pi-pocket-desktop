@@ -57,7 +57,7 @@ pub(super) fn empty_modal_body(title: &str, body: &str, k: &Kit, t: &PocketToken
 pub(super) fn checkbox_box(checked: bool, t: &PocketTokens) -> El {
     el().size(18.0, 18.0)
         .center()
-        .radius(4.0)
+        .radius(t.r_row)
         .fill(if checked { t.brand_fill } else { t.well })
         .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
         .child(if checked {

@@ -917,7 +917,7 @@ fn key_hint(key_label: &str, desc: &str, k: &Kit, t: &PocketTokens) -> El {
                 .px(5.0)
                 .py(1.5)
                 .center()
-                .radius(4.0)
+                .radius(t.r_pill)
                 .fill(t.well)
                 .border(1.0, t.hair)
                 .a11y_hidden()

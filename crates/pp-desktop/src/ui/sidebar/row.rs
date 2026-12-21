@@ -581,18 +581,18 @@ fn row_state_mark(mark: SessionMark, folder_color: Color, key: &str, t: &PocketT
     match mark {
         SessionMark::Waiting => el()
             .size(16.0, 16.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(t.warn_soft)
             .border(1.0, t.warn.alpha(0.65))
             .center()
             .child(icons::svg(&icons::ALERT, 11.5, t.warn)),
         SessionMark::Limited => el().size(16.0, 16.0).center().child(
             el().size(9.0, 9.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(Color::TRANSPARENT)
                 .border(1.5, t.warn)
                 .center()
-                .child(el().size(3.0, 3.0).radius(t.r_pill).fill(t.warn)),
+                .child(el().size(3.0, 3.0).radius(t.r_round).fill(t.warn)),
         ),
         // OWN-1c: the web's working square, 1 lit quadrant stepping clockwise
         // (`web/style.css:8823-8859`), so a working row never reads as "not read".
@@ -607,14 +607,14 @@ fn row_state_mark(mark: SessionMark, folder_color: Color, key: &str, t: &PocketT
         ),
         SessionMark::Failed => el()
             .size(16.0, 16.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(t.err_soft)
             .border(1.0, t.err.alpha(0.65))
             .center()
             .child(icons::svg(&icons::CLOSE, 9.5, t.err)),
         SessionMark::FailedSeen => el().size(16.0, 16.0).center().child(
             el().size(9.0, 9.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(Color::TRANSPARENT)
                 .border(1.4, t.err.alpha(0.65))
                 .center()
@@ -623,10 +623,10 @@ fn row_state_mark(mark: SessionMark, folder_color: Color, key: &str, t: &PocketT
         SessionMark::Fresh => el()
             .size(16.0, 16.0)
             .center()
-            .child(el().size(7.5, 7.5).radius(t.r_pill).fill(folder_color)),
+            .child(el().size(7.5, 7.5).radius(t.r_round).fill(folder_color)),
         SessionMark::Seen => el().size(16.0, 16.0).center().child(
             el().size(7.5, 7.5)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(Color::TRANSPARENT)
                 .border(1.5, folder_color.alpha(0.70)),
         ),
@@ -698,7 +698,7 @@ fn render_family_pill(
         fam_pill = fam_pill.child(
             el().key(format!("sess-fam-att-{section_tag}-{sess_id}"))
                 .size(5.5, 5.5)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if failed { t.err } else { t.warn }),
         );
     }
@@ -813,7 +813,7 @@ pub(super) fn render_lead_row(
         .min_h(MIN_HIT)
         .gap(7.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r_row)
         .child(
             row_state_mark(
                 priority.session_mark(lead),
@@ -1226,7 +1226,7 @@ pub(super) fn render_session_row(
         title_row = title_row.child(
             el().key(unread_dot_key(section_tag, sess_id))
                 .size(7.0, 7.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(t.brand)
                 .outline(2.0, 0.0, t.brand_soft),
         );
@@ -1554,7 +1554,7 @@ pub(super) fn render_session_row(
                 .min_h(16.0)
                 .px(4.0)
                 .center()
-                .radius(4.0)
+                .radius(t.r_pill)
                 .fill(t.well)
                 .border(1.0, t.hair_strong)
                 .child(
@@ -1636,7 +1636,7 @@ pub(super) fn render_session_row(
         .w_full()
         .gap(7.0)
         .items_center()
-        .radius(6.0)
+        .radius(t.r_row)
         .cursor(Cursor::Pointer)
         .focusable(true)
         .role("button");
@@ -1699,7 +1699,7 @@ pub(super) fn render_session_row(
         let check_box = el()
             .size(15.0, 15.0)
             .center()
-            .radius(4.0)
+            .radius(t.r_row)
             .fill(if is_selected { t.brand_fill } else { t.well })
             .border(1.0, if is_selected { t.brand_fill } else { t.hair_strong })
             .child(if is_selected {
@@ -1766,7 +1766,7 @@ pub(super) fn render_session_row(
         .pt(6.5)
         .pb(pad_bottom)
         .gap(5.0)
-        .radius(8.0)
+        .radius(t.r_row)
         .fill(base_fill)
         .motion(crate::ui::motion::control())
         .border(1.0, border_col)

@@ -161,7 +161,7 @@ pub(crate) fn compact_icon_action(
         .key(key)
         .size(24.0, 24.0)
         .center()
-        .radius(5.0)
+        .radius(k.radius.md)
         .hover_fill(hover_bg)
         .help(tooltip)
         .child(icons::svg(icon, 12.0, fg).a11y_hidden());

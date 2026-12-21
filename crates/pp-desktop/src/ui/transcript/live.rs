@@ -1008,7 +1008,7 @@ pub(crate) fn render_turn_exit_dot(pane_key: &str, t: &PocketTokens) -> El {
         .child(
             el().key(format!("{pane_key}-turn-exit-dot"))
                 .size(8.0, 8.0)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(t.muted),
         )
 }
@@ -1041,7 +1041,7 @@ fn live_dot(pane_key: &str, color: Color, waiting: bool, t: &PocketTokens) -> El
     if waiting {
         el().key(key)
             .size(8.0, 8.0)
-            .radius(t.r_pill)
+            .radius(t.r_round)
             .fill(color)
             .box_shadow(rune::Shadow {
                 x: 0.0,

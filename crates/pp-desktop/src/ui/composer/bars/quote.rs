@@ -251,7 +251,7 @@ pub(crate) fn render_reply_pill(
         .radius(t.r_control)
         .fill(t.card_raised)
         .border(1.0, t.hair_strong)
-        .shadow(4.0, 12.0, rune::Color::BLACK.alpha(if t.is_light { 0.10 } else { 0.35 }));
+        .box_shadow(t.overlay_shadow(3.0));
     if reply {
         let passage = passage.clone();
         bar = bar.child(pill_button(

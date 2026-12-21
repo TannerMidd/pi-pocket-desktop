@@ -844,7 +844,7 @@ fn render_model_checkbox_row(
     let checkbox = el()
         .size(16.0, 16.0)
         .center()
-        .radius(4.0)
+        .radius(t.r_row)
         .fill(if checked { t.brand_fill } else { t.card })
         .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
         .child(if checked {
@@ -907,7 +907,7 @@ fn checkbox_toggle(
     let box_el = el()
         .size(15.0, 15.0)
         .center()
-        .radius(4.0)
+        .radius(t.r_row)
         .fill(if checked { t.brand_fill } else { t.card })
         .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
         .child(if checked {

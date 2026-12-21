@@ -516,12 +516,12 @@ fn keyed_toggle_setting_row(
         .px(2.0)
         .items_center()
         .justify_start()
-        .radius(t.r_pill)
+        .radius(t.r_round)
         .fill(if on { t.brand_fill } else { t.well })
         .border(1.0, if on { t.brand_fill } else { t.hair_strong })
         .child(
             crate::ui::motion::switch_thumb(el(), on)
-                .radius(t.r_pill)
+                .radius(t.r_round)
                 .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
 

@@ -164,7 +164,7 @@ pub(crate) fn push_classifier_hub(
         .child(
             el().size(28.0, 28.0)
                 .center()
-                .radius(8.0)
+                .radius(t.r_control)
                 .fill(t.brand_soft)
                 .border(1.0, t.brand.alpha(0.28))
                 .child(icons::svg(&CLASSIFIER_ICON, 14.0, t.brand).a11y_hidden()),

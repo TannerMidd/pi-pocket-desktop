@@ -675,7 +675,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             el().key("running-board-icon")
                 .size(30.0, 30.0)
                 .center()
-                .radius(8.0)
+                .radius(t.r_control)
                 .fill(t.card)
                 .border(1.0, t.hair)
                 .child(icons::svg(&icons::PULSE, 15.0, t.brand)),
@@ -1845,13 +1845,13 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .w_full()
                         .min_w(0.0)
                         .h(26.0)
-                        .radius(4.0)
+                        .radius(t.r_row)
                         .fill(if lit {
                             t.well
                         } else {
                             t.well.alpha(0.45)
                         })
-                        .clip_rounded(4.0)
+                        .clip_rounded(t.r_row)
                         .child(
                             el().absolute(0.0, 0.0)
                                 .w(now_x)
@@ -1920,7 +1920,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                                 .absolute(pin_x, 1.0)
                                 .size(pin_box, pin_box)
                                 .center()
-                                .radius(12.0)
+                                .radius(t.r_control)
                                 .hover_fill(pin_color.alpha(0.18))
                                 .help(format!("{sc_preview} · {when_hint}"))
                                 .child(pin_dot),

@@ -64,7 +64,7 @@ pub(crate) fn checkbox_box(checked: bool, _k: &Kit, t: &PocketTokens) -> El {
     row()
         .size(18.0, 18.0)
         .center()
-        .radius(4.0)
+        .radius(t.r_row)
         .fill(if checked { t.brand_fill } else { t.well })
         .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
         .child(if checked {

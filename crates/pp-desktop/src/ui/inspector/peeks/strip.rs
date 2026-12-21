@@ -101,7 +101,7 @@ fn compact_card(s: &DesktopState, sess: &SessionListItem, k: &Kit, t: &PocketTok
                 .w_full()
                 .gap(5.0)
                 .items_center()
-                .child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot))
+                .child(el().size(7.0, 7.0).radius(t.r_round).fill(dot))
                 .child(
                     text(sess.display_title())
                         .font(k.ty.small_medium)

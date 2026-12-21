@@ -2657,21 +2657,23 @@ impl DesktopState {
         }
     }
 
+    pub(crate) fn restore_extension_setting_edit(&mut self, slug: &str, name: &str, secret: bool) {
+        let Some(schema) = self.app.extension_settings.get(slug) else {
+            return;
+        };
+        let text = match schema.values.get(name) {
+            Some(serde_json::Value::String(s)) if !secret => s.clone(),
+            Some(serde_json::Value::Number(n)) if !secret => n.to_string(),
+            _ => String::new(),
+        };
+        self.ext_setting_edits
+            .insert(format!("{slug}:{name}"), TextEdit::new(&text));
+    }
+
     pub fn sync_extension_setting_edits(&mut self, slug: &str) {
         if let Some(schema) = self.app.extension_settings.get(slug).cloned() {
             for field in &schema.fields {
-                let edit_key = format!("{slug}:{}", field.name);
-                let val_str = if field.secret.unwrap_or(false) {
-                    String::new()
-                } else {
-                    match schema.values.get(&field.name) {
-                        Some(serde_json::Value::String(s)) => s.clone(),
-                        Some(serde_json::Value::Number(n)) => n.to_string(),
-                        _ => String::new(),
-                    }
-                };
-                self.ext_setting_edits
-                    .insert(edit_key, TextEdit::new(&val_str));
+                self.restore_extension_setting_edit(slug, &field.name, field.secret.unwrap_or(false));
             }
             self.ext_setting_drafts.remove(slug);
         }
