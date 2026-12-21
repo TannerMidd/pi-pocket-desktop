@@ -16,7 +16,8 @@ use rune_kit::{Kit, KitExt};
 use crate::motion::MotionPolicy;
 
 pub use color::{
-    WCAG_AA_TEXT, WCAG_AA_UI, color_u32, color_u32_alpha, composite_over, contrast_over,
+    WCAG_AA_TEXT, WCAG_AA_UI, color_u32, color_u32_alpha, composite_over, composite_over_for_blend,
+    composite_over_linear, contrast_over, contrast_over_for_blend, contrast_over_linear,
     contrast_ratio, contrasting_ink, delta_e_oklab, ensure_contrast, ensure_contrast_on_all,
     mix_oklab, mix_srgb, oklch_from, parse_css_hex_color, relative_luminance, to_srgb_u8,
     to_srgb_u32,

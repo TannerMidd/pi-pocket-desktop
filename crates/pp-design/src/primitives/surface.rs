@@ -7,7 +7,9 @@ use rune::{Color, El, col, el, row, text};
 use crate::a11y::{alert_region, status_region};
 use crate::icons::IconId;
 use crate::layout::TextFlow;
-use crate::tokens::{DesignTokens, WCAG_AA_TEXT, composite_over, ensure_contrast_on_all};
+use crate::tokens::{
+    DesignTokens, WCAG_AA_TEXT, composite_over, composite_over_for_blend, ensure_contrast_on_all,
+};
 
 use super::button::{ButtonVariant, IconButton};
 use super::{ControlSize, Ds};
@@ -278,7 +280,8 @@ pub enum BadgeTone {
     Neutral,
     Accent,
     /// Hyperlink / informational tone (`accent.link` ink calibrated for WCAG AA `>= 4.5:1` over
-    /// composited subtle link fill/border in soft mode, or `ink_on(accent.link)` in solid mode).
+    /// the active blend-space composited subtle link fill/border in soft mode, or
+    /// `ink_on(accent.link)` in solid mode).
     Link,
     Ok,
     Warn,
@@ -287,14 +290,27 @@ pub enum BadgeTone {
 }
 
 impl BadgeTone {
-    /// Resolves `(fill, ink, border)` for a [`Badge`] of this tone using `tokens`.
+    /// Resolves `(fill, ink, border)` for a [`Badge`] of this tone using `tokens` and an explicit
+    /// `blends_srgb` blend-space flag (`true` for sRGB alpha blending, `false` for linear-light
+    /// alpha blending; pure equivalent of [`Self::badge_colors`]).
     ///
-    /// For [`BadgeTone::Link`], soft mode uses a subtle translucent link wash (`accent.link` at
-    /// `14%` alpha) and subtle link hairline (`42%` alpha) with ink calibrated to WCAG 2.1 AA
-    /// (`>= 4.5:1`) against the composited badge fill across content surfaces (`pane`, `panel`,
-    /// `card`, `card_2`, `sheet`, `code_bg`, `raised`). Solid mode uses `accent.link` fill paired
-    /// with `tokens.ink_on(accent.link)` (`>= 4.5:1`).
-    pub fn badge_colors(self, tokens: &DesignTokens, solid: bool) -> (Color, Color, Color) {
+    /// For [`BadgeTone::Link`], soft mode authors a subtle translucent link wash (`accent.link` at
+    /// `14%` alpha) and subtle link hairline (`42%` alpha). Under sRGB blending
+    /// (`blends_srgb == true`), those authored translucent colors are emitted directly; under
+    /// linear-light blending (`blends_srgb == false`), both translucent tokens are
+    /// alpha-compensated via [`rune::theme::srgb_equivalent`] against `tokens.surface.pane` so the
+    /// painted wash preserves the authored sRGB tint without blowing out luminance on dark
+    /// surfaces. In both blend spaces, foreground ink is calibrated via [`ensure_contrast_on_all`]
+    /// against the blend-space-composited badge fill across all content surfaces (`pane`, `panel`,
+    /// `card`, `card_2`, `sheet`, `code_bg`, `raised`) to guarantee WCAG 2.1 AA (`>= 4.5:1`).
+    /// Solid mode uses opaque `accent.link` fill paired with `tokens.ink_on(accent.link)`
+    /// (`>= 4.5:1` in both blend spaces).
+    pub fn badge_colors_for_blend(
+        self,
+        tokens: &DesignTokens,
+        solid: bool,
+        blends_srgb: bool,
+    ) -> (Color, Color, Color) {
         let t = tokens;
         match (self, solid) {
             (Self::Neutral, false) => (
@@ -306,19 +322,28 @@ impl BadgeTone {
             (Self::Accent, false) => (t.accent.soft, t.accent.accent, t.accent.line),
             (Self::Accent, true) => (t.accent.fill, t.accent.ink, Color::TRANSPARENT),
             (Self::Link, false) => {
-                let fill = t.accent.link.alpha(0.14);
+                let authored_fill = t.accent.link.alpha(0.14);
+                let authored_border = t.accent.link.alpha(0.42);
+                let (fill, border) = if blends_srgb {
+                    (authored_fill, authored_border)
+                } else {
+                    (
+                        rune::theme::srgb_equivalent(authored_fill, t.surface.pane),
+                        rune::theme::srgb_equivalent(authored_border, t.surface.pane),
+                    )
+                };
                 let composited = [
-                    composite_over(fill, t.surface.pane),
-                    composite_over(fill, t.surface.panel),
-                    composite_over(fill, t.surface.card),
-                    composite_over(fill, t.surface.card_2),
-                    composite_over(fill, t.surface.sheet),
-                    composite_over(fill, t.surface.code_bg),
-                    composite_over(fill, t.surface.raised),
+                    composite_over_for_blend(fill, t.surface.pane, blends_srgb),
+                    composite_over_for_blend(fill, t.surface.panel, blends_srgb),
+                    composite_over_for_blend(fill, t.surface.card, blends_srgb),
+                    composite_over_for_blend(fill, t.surface.card_2, blends_srgb),
+                    composite_over_for_blend(fill, t.surface.sheet, blends_srgb),
+                    composite_over_for_blend(fill, t.surface.code_bg, blends_srgb),
+                    composite_over_for_blend(fill, t.surface.raised, blends_srgb),
                 ];
                 let ink =
                     ensure_contrast_on_all(t.accent.link, &composited, WCAG_AA_TEXT, t.is_light);
-                (fill, ink, t.accent.link.alpha(0.42))
+                (fill, ink, border)
             }
             (Self::Link, true) => (t.accent.link, t.ink_on(t.accent.link), Color::TRANSPARENT),
             (Self::Ok, false) => (t.status.ok_soft, t.status.ok, Color::TRANSPARENT),
@@ -334,6 +359,13 @@ impl BadgeTone {
             ),
             (Self::Spark, true) => (t.accent.spark, t.ink_on(t.accent.spark), Color::TRANSPARENT),
         }
+    }
+
+    /// Resolves `(fill, ink, border)` for a [`Badge`] of this tone using `tokens` in Rune's
+    /// active blend space ([`rune::theme::blends_srgb`]).
+    #[inline]
+    pub fn badge_colors(self, tokens: &DesignTokens, solid: bool) -> (Color, Color, Color) {
+        self.badge_colors_for_blend(tokens, solid, rune::theme::blends_srgb())
     }
 }
 

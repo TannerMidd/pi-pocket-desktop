@@ -2949,8 +2949,10 @@ fn button_toggle_and_badge_default_truncate_off_preserves_untruncated_rendering(
 }
 
 #[test]
-fn badge_link_rendered_contrast_meets_wcag_aa_across_looks_densities_and_surfaces() {
-    use pp_design::tokens::{delta_e_oklab, to_srgb_u8};
+fn badge_link_rendered_contrast_meets_wcag_aa_across_looks_densities_surfaces_and_blend_modes() {
+    use pp_design::tokens::{
+        composite_over_for_blend, contrast_over_for_blend, delta_e_oklab, to_srgb_u8,
+    };
 
     #[derive(Clone, Copy)]
     enum Backdrop {
@@ -3049,97 +3051,235 @@ fn badge_link_rendered_contrast_meets_wcag_aa_across_looks_densities_and_surface
 
             for &(plane_name, backdrop) in Backdrop::ALL {
                 let surface = backdrop.color(&tokens);
-                let mut rt = Runtime::new(
-                    LinkBadgeProbe {
-                        spec: spec.clone(),
-                        backdrop,
-                    },
-                    view,
-                    (420.0, 96.0),
-                    Env::new(true, 1.0),
-                );
-                rt.set_system_reduced_motion(true);
 
-                let snap = rt.frame_snapshot(0.0);
-                let issues = rt.a11y_audit();
-                assert!(
-                    issues.is_empty(),
-                    "{theme_name}/{density:?}/{plane_name}: expected 0 a11y_audit issues, got {issues:?}"
-                );
-                assert!(
-                    rt.overflow_warnings().is_empty(),
-                    "{theme_name}/{density:?}/{plane_name}: unexpected overflow warnings"
-                );
+                for blends_srgb in [true, false] {
+                    let mode_name = if blends_srgb { "srgb" } else { "linear" };
+                    let ctx = format!("{theme_name}/{density:?}/{plane_name}/{mode_name}");
 
-                let find_fill = |key: &str| {
-                    snap.snapshot
-                        .commands
-                        .iter()
-                        .find_map(|cmd| match cmd {
-                            PaintCommand::Fill {
-                                key: Some(k),
-                                role: "surface",
+                    let mut rt = Runtime::new(
+                        LinkBadgeProbe {
+                            spec: spec.clone(),
+                            backdrop,
+                        },
+                        view,
+                        (420.0, 96.0),
+                        Env::new(true, 1.0),
+                    );
+                    rt.set_system_reduced_motion(true);
+                    rt.set_srgb_blend(blends_srgb);
+                    let snap = rt.frame_snapshot(0.0);
+                    assert_eq!(
+                        snap.snapshot.srgb_blend, blends_srgb,
+                        "{ctx}: FrameSnapshot.srgb_blend must reflect Runtime::set_srgb_blend"
+                    );
+
+                    let issues = rt.a11y_audit();
+                    assert!(
+                        issues.is_empty(),
+                        "{ctx}: expected 0 a11y_audit issues, got {issues:?}"
+                    );
+                    assert!(
+                        rt.overflow_warnings().is_empty(),
+                        "{ctx}: unexpected overflow warnings"
+                    );
+
+                    let find_fill_with_idx = |key: &str| {
+                        snap.snapshot
+                            .commands
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                PaintCommand::Fill {
+                                    element_index,
+                                    key: Some(k),
+                                    role: "surface",
+                                    color,
+                                    ..
+                                } if k.as_ref() == key => Some((*element_index, *color)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| panic!("{ctx}: missing Fill for {key}"))
+                    };
+                    let find_border = |elem_idx: Option<usize>| {
+                        snap.snapshot.commands.iter().find_map(|cmd| match cmd {
+                            PaintCommand::Border {
+                                element_index,
                                 color,
                                 ..
-                            } if k.as_ref() == key => Some(*color),
+                            } if *element_index == elem_idx => Some(*color),
                             _ => None,
                         })
-                        .unwrap_or_else(|| {
-                            panic!("{theme_name}/{density:?}/{plane_name}: missing Fill for {key}")
-                        })
-                };
-                let find_text_color = |display: &str| {
-                    snap.snapshot
-                        .commands
-                        .iter()
-                        .find_map(|cmd| match cmd {
-                            PaintCommand::Text(run) if run.display.as_ref() == display => {
-                                Some(run.color)
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "{theme_name}/{density:?}/{plane_name}: missing Text `{display}`"
-                            )
-                        })
-                };
+                    };
+                    let find_text_color = |display: &str| {
+                        snap.snapshot
+                            .commands
+                            .iter()
+                            .find_map(|cmd| match cmd {
+                                PaintCommand::Text(run) if run.display.as_ref() == display => {
+                                    Some(run.color)
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| panic!("{ctx}: missing Text `{display}`"))
+                    };
 
-                // Soft BadgeTone::Link rendered contrast against composited badge fill on `surface`.
-                let soft_fill = find_fill("link-soft");
-                let soft_ink = find_text_color("Remote");
-                let soft_bg = composite_over(soft_fill, surface);
-                let soft_cr = contrast_over(soft_ink, soft_bg);
-                assert!(
-                    soft_cr >= WCAG_AA_TEXT,
-                    "{theme_name}/{density:?}/{plane_name}: rendered soft BadgeTone::Link contrast {soft_cr:.3} < {WCAG_AA_TEXT} (ink={soft_ink:?}, fill={soft_fill:?}, composited={soft_bg:?})"
-                );
-
-                // Solid BadgeTone::Link rendered contrast against composited badge fill.
-                let solid_fill = find_fill("link-solid");
-                let solid_ink = find_text_color("SolidLink");
-                let solid_bg = composite_over(solid_fill, surface);
-                let solid_cr = contrast_over(solid_ink, solid_bg);
-                assert!(
-                    solid_cr >= WCAG_AA_TEXT,
-                    "{theme_name}/{density:?}/{plane_name}: rendered solid BadgeTone::Link contrast {solid_cr:.3} < {WCAG_AA_TEXT}"
-                );
-
-                // In Pocket Dark & Light, link badge ink stays blue (b > r) and distinct from coral Accent.
-                if *theme_name == "pocket-dark" || *theme_name == "pocket-light" {
-                    let accent_ink = find_text_color("AccentRef");
-                    let [r, _, b] = to_srgb_u8(soft_ink);
-                    assert!(
-                        b > r,
-                        "{theme_name}/{density:?}/{plane_name}: expected blue link ink, got rgb={:?}",
-                        to_srgb_u8(soft_ink)
+                    let (_, rendered_backdrop) = find_fill_with_idx("probe-root");
+                    assert_eq!(
+                        rendered_backdrop, surface,
+                        "{ctx}: rendered backdrop fill must match expected surface"
                     );
-                    assert!(
-                        delta_e_oklab(soft_ink, accent_ink) > 0.15,
-                        "{theme_name}/{density:?}/{plane_name}: rendered BadgeTone::Link ink must stay distinct from coral BadgeTone::Accent"
+
+                    // Soft BadgeTone::Link rendered contrast against actual blend-space composited
+                    // badge fill over the emitted backdrop fill.
+                    let (soft_idx, soft_fill) = find_fill_with_idx("link-soft");
+                    let soft_border = find_border(soft_idx)
+                        .unwrap_or_else(|| panic!("{ctx}: missing Border for link-soft"));
+                    let soft_ink = find_text_color("Remote");
+                    let (expected_soft_fill, expected_soft_ink, expected_soft_border) =
+                        BadgeTone::Link.badge_colors_for_blend(&tokens, false, blends_srgb);
+                    assert_eq!(
+                        soft_fill, expected_soft_fill,
+                        "{ctx}: emitted soft fill must match active blend-space resolution"
                     );
+                    assert_eq!(
+                        soft_border, expected_soft_border,
+                        "{ctx}: emitted soft border must match active blend-space resolution"
+                    );
+                    assert_eq!(
+                        soft_ink, expected_soft_ink,
+                        "{ctx}: emitted soft ink must match active blend-space resolution"
+                    );
+                    if !blends_srgb {
+                        assert!(
+                            (soft_fill.a - 0.14).abs() > 1e-3,
+                            "{ctx}: linear-blended soft fill must carry srgb_equivalent alpha (got {})",
+                            soft_fill.a
+                        );
+                        assert!(
+                            (soft_border.a - 0.42).abs() > 1e-3,
+                            "{ctx}: linear-blended soft border must carry srgb_equivalent alpha (got {})",
+                            soft_border.a
+                        );
+                    }
+                    let soft_bg = composite_over_for_blend(
+                        soft_fill,
+                        rendered_backdrop,
+                        snap.snapshot.srgb_blend,
+                    );
+                    let soft_cr =
+                        contrast_over_for_blend(soft_ink, soft_bg, snap.snapshot.srgb_blend);
+                    assert!(
+                        soft_cr >= WCAG_AA_TEXT,
+                        "{ctx}: rendered soft BadgeTone::Link contrast {soft_cr:.3} < {WCAG_AA_TEXT} (ink={soft_ink:?}, fill={soft_fill:?}, composited={soft_bg:?})"
+                    );
+
+                    // Solid BadgeTone::Link rendered contrast against actual blend-space composited
+                    // badge fill.
+                    let (_, solid_fill) = find_fill_with_idx("link-solid");
+                    let solid_ink = find_text_color("SolidLink");
+                    let (expected_solid_fill, expected_solid_ink, _) =
+                        BadgeTone::Link.badge_colors_for_blend(&tokens, true, blends_srgb);
+                    assert_eq!(
+                        solid_fill, expected_solid_fill,
+                        "{ctx}: emitted solid fill must match active blend-space resolution"
+                    );
+                    assert_eq!(
+                        solid_ink, expected_solid_ink,
+                        "{ctx}: emitted solid ink must match active blend-space resolution"
+                    );
+                    let solid_bg = composite_over_for_blend(
+                        solid_fill,
+                        rendered_backdrop,
+                        snap.snapshot.srgb_blend,
+                    );
+                    let solid_cr =
+                        contrast_over_for_blend(solid_ink, solid_bg, snap.snapshot.srgb_blend);
+                    assert!(
+                        solid_cr >= WCAG_AA_TEXT,
+                        "{ctx}: rendered solid BadgeTone::Link contrast {solid_cr:.3} < {WCAG_AA_TEXT}"
+                    );
+
+                    // In Pocket Dark & Light, link badge ink stays blue (b > r) and distinct from
+                    // coral Accent in both blend modes.
+                    if *theme_name == "pocket-dark" || *theme_name == "pocket-light" {
+                        let accent_ink = find_text_color("AccentRef");
+                        let [r, _, b] = to_srgb_u8(soft_ink);
+                        assert!(
+                            b > r,
+                            "{ctx}: expected blue link ink, got rgb={:?}",
+                            to_srgb_u8(soft_ink)
+                        );
+                        assert!(
+                            delta_e_oklab(soft_ink, accent_ink) > 0.15,
+                            "{ctx}: rendered BadgeTone::Link ink must stay distinct from coral BadgeTone::Accent"
+                        );
+                    }
                 }
             }
+        }
+    }
+
+    // Live runtime blend-mode switching (sRGB -> linear -> sRGB) on the same Runtime updates
+    // emitted BadgeTone::Link fills/inks cleanly and maintains >= 4.5:1 rendered contrast.
+    for (theme_name, base_spec) in &themes {
+        let spec = base_spec.clone().with_motion(MotionPref::Reduced, true);
+        let tokens = resolve_theme(&spec).tokens;
+        let surface = Backdrop::Raised.color(&tokens);
+        let mut rt = Runtime::new(
+            LinkBadgeProbe {
+                spec,
+                backdrop: Backdrop::Raised,
+            },
+            view,
+            (420.0, 96.0),
+            Env::new(true, 1.0),
+        );
+        rt.set_system_reduced_motion(true);
+
+        for blends_srgb in [true, false, true] {
+            rt.set_srgb_blend(blends_srgb);
+            rt.frame(0.0);
+            let snap = rt.frame_snapshot(1.0);
+            assert_eq!(snap.snapshot.srgb_blend, blends_srgb);
+
+            let soft_fill = snap
+                .snapshot
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    PaintCommand::Fill {
+                        key: Some(k),
+                        role: "surface",
+                        color,
+                        ..
+                    } if k.as_ref() == "link-soft" => Some(*color),
+                    _ => None,
+                })
+                .expect("link-soft surface fill");
+            let soft_ink = snap
+                .snapshot
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    PaintCommand::Text(run) if run.display.as_ref() == "Remote" => Some(run.color),
+                    _ => None,
+                })
+                .expect("link-soft text color");
+            let (expected_fill, expected_ink, _) =
+                BadgeTone::Link.badge_colors_for_blend(&tokens, false, blends_srgb);
+            assert_eq!(
+                soft_fill, expected_fill,
+                "{theme_name} live toggle (srgb={blends_srgb}): soft fill mismatch"
+            );
+            assert_eq!(
+                soft_ink, expected_ink,
+                "{theme_name} live toggle (srgb={blends_srgb}): soft ink mismatch"
+            );
+            let eff_bg = composite_over_for_blend(soft_fill, surface, blends_srgb);
+            let cr = contrast_over_for_blend(soft_ink, eff_bg, blends_srgb);
+            assert!(
+                cr >= WCAG_AA_TEXT,
+                "{theme_name} live toggle (srgb={blends_srgb}): contrast {cr:.3} < {WCAG_AA_TEXT}"
+            );
         }
     }
 }

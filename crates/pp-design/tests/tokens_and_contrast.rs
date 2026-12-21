@@ -5,8 +5,9 @@ use std::collections::HashSet;
 use pp_design::tokens::{
     AccentHue, Density, OverrideAccess, PaletteSpec, RadiusScale, THEME_API, ThemeLook, ThemeMode,
     ThemeSpec, TokenSupport, WCAG_AA_TEXT, WCAG_AA_UI, WEB_TOKENS, classify_css_override,
-    color_u32, composite_over, contrast_over, contrast_ratio, contrasting_ink, delta_e_oklab,
-    mix_oklab, oklch_from, resolve_theme, resolve_tokens, validate_css_overrides,
+    color_u32, composite_over, composite_over_for_blend, composite_over_linear, contrast_over,
+    contrast_over_for_blend, contrast_ratio, contrasting_ink, delta_e_oklab, mix_oklab, oklch_from,
+    resolve_theme, resolve_tokens, validate_css_overrides,
 };
 use pp_design::{BadgeTone, ColumnWidth, MotionPref};
 use rune::Color;
@@ -756,8 +757,21 @@ fn scroll_bar_thumb_uses_rune_active_blend_space_across_looks() {
 }
 
 #[test]
-fn badge_link_tone_meets_wcag_aa_across_themes_densities_and_surfaces() {
-    // 1. Primary themes × all 3 densities × all content surfaces (soft and solid).
+fn badge_link_tone_meets_wcag_aa_across_themes_densities_surfaces_and_blend_modes() {
+    // Verify linear-light vs sRGB compositing diverge as expected on bright translucent fg over
+    // dark bg (Lantern regression guard: linear composition of uncompensated 14% wash is lighter).
+    let lantern_t = resolve_tokens(&ThemeSpec::lantern());
+    let raw_wash = lantern_t.accent.link.alpha(0.14);
+    let raw_srgb_raised = composite_over(raw_wash, lantern_t.surface.raised);
+    let raw_lin_raised = composite_over_linear(raw_wash, lantern_t.surface.raised);
+    assert!(
+        pp_design::tokens::relative_luminance(raw_lin_raised)
+            > pp_design::tokens::relative_luminance(raw_srgb_raised),
+        "linear-light compositing of bright wash over dark raised surface must be lighter than sRGB"
+    );
+
+    // 1. Primary themes × all 3 densities × both blend modes (sRGB & linear-light) × all 7 surfaces
+    //    × soft and solid variants.
     let primary_themes = [
         ("pocket-dark", ThemeSpec::pocket_dark()),
         ("pocket-light", ThemeSpec::pocket_light()),
@@ -767,21 +781,7 @@ fn badge_link_tone_meets_wcag_aa_across_themes_densities_and_surfaces() {
     for (theme_name, base_spec) in &primary_themes {
         for &density in Density::ALL {
             let t = resolve_tokens(&base_spec.clone().with_density(density));
-            let ctx = format!("{theme_name}/{density:?}");
-
-            let (soft_fill, soft_ink, soft_border) = BadgeTone::Link.badge_colors(&t, false);
-            assert!(
-                soft_fill.a > 0.0 && soft_fill.a <= 0.20,
-                "{ctx}: soft link badge fill should be subtle translucent tint, got a={}",
-                soft_fill.a
-            );
-            assert!(
-                soft_border.a > 0.0 && soft_border.a <= 0.60,
-                "{ctx}: soft link badge border should be subtle hairline, got a={}",
-                soft_border.a
-            );
-
-            for (plane_name, plane) in [
+            let planes = [
                 ("pane", t.surface.pane),
                 ("panel", t.surface.panel),
                 ("card", t.surface.card),
@@ -789,40 +789,112 @@ fn badge_link_tone_meets_wcag_aa_across_themes_densities_and_surfaces() {
                 ("sheet", t.surface.sheet),
                 ("code_bg", t.surface.code_bg),
                 ("raised", t.surface.raised),
-            ] {
-                let eff_bg = composite_over(soft_fill, plane);
-                let cr = contrast_over(soft_ink, eff_bg);
-                assert!(
-                    cr >= WCAG_AA_TEXT,
-                    "{ctx}: soft BadgeTone::Link on {plane_name} failed WCAG AA ({cr:.3} < {WCAG_AA_TEXT})"
-                );
-            }
+            ];
 
-            // Solid link badge: opaque accent.link fill with >= 4.5:1 ink_on foreground.
-            let (solid_fill, solid_ink, solid_border) = BadgeTone::Link.badge_colors(&t, true);
-            assert_eq!(
-                solid_fill, t.accent.link,
-                "{ctx}: solid fill must be accent.link"
-            );
-            assert_eq!(solid_border, Color::TRANSPARENT);
-            let solid_cr = contrast_over(solid_ink, composite_over(solid_fill, t.surface.pane));
-            assert!(
-                solid_cr >= WCAG_AA_TEXT,
-                "{ctx}: solid BadgeTone::Link failed WCAG AA ({solid_cr:.3} < {WCAG_AA_TEXT})"
-            );
+            for blends_srgb in [true, false] {
+                let mode_name = if blends_srgb { "srgb" } else { "linear" };
+                let ctx = format!("{theme_name}/{density:?}/{mode_name}");
 
-            // In Pocket neutral dark/light, link badge ink must remain distinct from coral Accent.
-            if *theme_name == "pocket-dark" || *theme_name == "pocket-light" {
-                let (_, accent_ink, _) = BadgeTone::Accent.badge_colors(&t, false);
-                assert!(
-                    delta_e_oklab(soft_ink, accent_ink) > 0.15,
-                    "{ctx}: BadgeTone::Link ink must stay clearly distinct from coral BadgeTone::Accent"
+                let (soft_fill, soft_ink, soft_border) =
+                    BadgeTone::Link.badge_colors_for_blend(&t, false, blends_srgb);
+                let active_soft = rune::theme::with_blend(blends_srgb, || {
+                    BadgeTone::Link.badge_colors(&t, false)
+                });
+                assert_eq!(
+                    active_soft,
+                    (soft_fill, soft_ink, soft_border),
+                    "{ctx}: active-blend badge_colors must match badge_colors_for_blend"
                 );
+                assert!(
+                    (soft_ink.a - 1.0).abs() < 1e-4,
+                    "{ctx}: soft link ink must be opaque, got a={}",
+                    soft_ink.a
+                );
+
+                if blends_srgb {
+                    assert!(
+                        soft_fill.a > 0.0 && soft_fill.a <= 0.20,
+                        "{ctx}: sRGB soft link badge fill should be subtle translucent tint, got a={}",
+                        soft_fill.a
+                    );
+                    assert!(
+                        soft_border.a > 0.0 && soft_border.a <= 0.60,
+                        "{ctx}: sRGB soft link badge border should be subtle hairline, got a={}",
+                        soft_border.a
+                    );
+                } else {
+                    let expected_fill =
+                        rune::theme::srgb_equivalent(t.accent.link.alpha(0.14), t.surface.pane);
+                    let expected_border =
+                        rune::theme::srgb_equivalent(t.accent.link.alpha(0.42), t.surface.pane);
+                    assert_eq!(
+                        soft_fill, expected_fill,
+                        "{ctx}: linear soft link fill must match srgb_equivalent"
+                    );
+                    assert_eq!(
+                        soft_border, expected_border,
+                        "{ctx}: linear soft link border must match srgb_equivalent"
+                    );
+                    assert!(
+                        soft_fill.a > 0.0 && soft_fill.a < 0.99,
+                        "{ctx}: linear soft link fill must stay translucent, got a={}",
+                        soft_fill.a
+                    );
+                    assert!(
+                        (soft_fill.a - 0.14).abs() > 1e-3,
+                        "{ctx}: linear soft link fill must compensate alpha relative to sRGB 0.14 (got {})",
+                        soft_fill.a
+                    );
+                }
+
+                for (plane_name, plane) in planes {
+                    let eff_bg = composite_over_for_blend(soft_fill, plane, blends_srgb);
+                    let cr = contrast_over_for_blend(soft_ink, eff_bg, blends_srgb);
+                    assert!(
+                        cr >= WCAG_AA_TEXT,
+                        "{ctx}: soft BadgeTone::Link on {plane_name} failed WCAG AA ({cr:.3} < {WCAG_AA_TEXT})"
+                    );
+                }
+
+                // Solid link badge: opaque accent.link fill with >= 4.5:1 ink_on foreground in
+                // both blend spaces across every surface.
+                let (solid_fill, solid_ink, solid_border) =
+                    BadgeTone::Link.badge_colors_for_blend(&t, true, blends_srgb);
+                let active_solid =
+                    rune::theme::with_blend(blends_srgb, || BadgeTone::Link.badge_colors(&t, true));
+                assert_eq!(
+                    active_solid,
+                    (solid_fill, solid_ink, solid_border),
+                    "{ctx}: active-blend solid badge_colors must match badge_colors_for_blend"
+                );
+                assert_eq!(
+                    solid_fill, t.accent.link,
+                    "{ctx}: solid fill must be accent.link"
+                );
+                assert_eq!(solid_border, Color::TRANSPARENT);
+                for (plane_name, plane) in planes {
+                    let eff_bg = composite_over_for_blend(solid_fill, plane, blends_srgb);
+                    let solid_cr = contrast_over_for_blend(solid_ink, eff_bg, blends_srgb);
+                    assert!(
+                        solid_cr >= WCAG_AA_TEXT,
+                        "{ctx}: solid BadgeTone::Link on {plane_name} failed WCAG AA ({solid_cr:.3} < {WCAG_AA_TEXT})"
+                    );
+                }
+
+                // In Pocket neutral dark/light, link badge ink must remain distinct from coral Accent.
+                if *theme_name == "pocket-dark" || *theme_name == "pocket-light" {
+                    let (_, accent_ink, _) = BadgeTone::Accent.badge_colors(&t, false);
+                    assert!(
+                        delta_e_oklab(soft_ink, accent_ink) > 0.15,
+                        "{ctx}: BadgeTone::Link ink must stay clearly distinct from coral BadgeTone::Accent"
+                    );
+                }
             }
         }
     }
 
-    // 2. Exhaustive matrix across all 12 built-in + 3 adversarial palettes × both looks.
+    // 2. Exhaustive matrix across all 12 built-in + 3 adversarial palettes × both looks
+    //    × all 3 densities × both blend modes (sRGB & linear) × all 7 surfaces × soft & solid.
     let mut palettes: Vec<(&str, PaletteSpec)> = vec![
         ("pocket-neutral", PaletteSpec::pocket_neutral()),
         ("pocket-neutral-light", PaletteSpec::pocket_neutral_light()),
@@ -841,47 +913,59 @@ fn badge_link_tone_meets_wcag_aa_across_themes_densities_and_surfaces() {
 
     for (name, palette) in palettes {
         for &look in ThemeLook::ALL {
-            let t = resolve_tokens(&ThemeSpec {
-                palette,
-                look,
-                mode: if palette.is_light {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                },
-                system_is_light: palette.is_light,
-                density: Density::Comfortable,
-                motion_pref: MotionPref::Auto,
-                system_reduced_motion: false,
-                tiled: true,
-                stamp: name.to_string(),
-            });
-            let ctx = format!("{name}/{look:?}");
+            for &density in Density::ALL {
+                let t = resolve_tokens(&ThemeSpec {
+                    palette,
+                    look,
+                    mode: if palette.is_light {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    },
+                    system_is_light: palette.is_light,
+                    density,
+                    motion_pref: MotionPref::Auto,
+                    system_reduced_motion: false,
+                    tiled: true,
+                    stamp: name.to_string(),
+                });
+                let planes = [
+                    ("pane", t.surface.pane),
+                    ("panel", t.surface.panel),
+                    ("card", t.surface.card),
+                    ("card_2", t.surface.card_2),
+                    ("sheet", t.surface.sheet),
+                    ("code_bg", t.surface.code_bg),
+                    ("raised", t.surface.raised),
+                ];
 
-            let (soft_fill, soft_ink, _) = BadgeTone::Link.badge_colors(&t, false);
-            for (plane_name, plane) in [
-                ("pane", t.surface.pane),
-                ("panel", t.surface.panel),
-                ("card", t.surface.card),
-                ("card_2", t.surface.card_2),
-                ("sheet", t.surface.sheet),
-                ("code_bg", t.surface.code_bg),
-                ("raised", t.surface.raised),
-            ] {
-                let eff_bg = composite_over(soft_fill, plane);
-                let cr = contrast_over(soft_ink, eff_bg);
-                assert!(
-                    cr >= WCAG_AA_TEXT - 0.01,
-                    "{ctx}: soft BadgeTone::Link on {plane_name} failed AA ({cr:.3} < {WCAG_AA_TEXT})"
-                );
+                for blends_srgb in [true, false] {
+                    let mode_name = if blends_srgb { "srgb" } else { "linear" };
+                    let ctx = format!("{name}/{look:?}/{density:?}/{mode_name}");
+
+                    let (soft_fill, soft_ink, _) =
+                        BadgeTone::Link.badge_colors_for_blend(&t, false, blends_srgb);
+                    for (plane_name, plane) in planes {
+                        let eff_bg = composite_over_for_blend(soft_fill, plane, blends_srgb);
+                        let cr = contrast_over_for_blend(soft_ink, eff_bg, blends_srgb);
+                        assert!(
+                            cr >= WCAG_AA_TEXT,
+                            "{ctx}: soft BadgeTone::Link on {plane_name} failed AA ({cr:.3} < {WCAG_AA_TEXT})"
+                        );
+                    }
+
+                    let (solid_fill, solid_ink, _) =
+                        BadgeTone::Link.badge_colors_for_blend(&t, true, blends_srgb);
+                    for (plane_name, plane) in planes {
+                        let eff_bg = composite_over_for_blend(solid_fill, plane, blends_srgb);
+                        let solid_cr = contrast_over_for_blend(solid_ink, eff_bg, blends_srgb);
+                        assert!(
+                            solid_cr >= WCAG_AA_TEXT,
+                            "{ctx}: solid BadgeTone::Link on {plane_name} failed AA ({solid_cr:.3} < {WCAG_AA_TEXT})"
+                        );
+                    }
+                }
             }
-
-            let (solid_fill, solid_ink, _) = BadgeTone::Link.badge_colors(&t, true);
-            let solid_cr = contrast_over(solid_ink, composite_over(solid_fill, t.surface.pane));
-            assert!(
-                solid_cr >= WCAG_AA_TEXT - 0.01,
-                "{ctx}: solid BadgeTone::Link failed AA ({solid_cr:.3} < {WCAG_AA_TEXT})"
-            );
         }
     }
 }

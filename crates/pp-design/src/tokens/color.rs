@@ -168,6 +168,36 @@ pub fn composite_over(fg: Color, bg: Color) -> Color {
     }
 }
 
+/// Composites `fg` (potentially translucent) over an opaque `bg` using Porter-Duff source-over
+/// in linear-light space (matching Rune when `srgb_blend` is disabled).
+#[inline]
+pub fn composite_over_linear(fg: Color, bg: Color) -> Color {
+    let alpha = fg.a.clamp(0.0, 1.0);
+    if alpha >= 1.0 {
+        return Color { a: 1.0, ..fg };
+    }
+    if alpha <= 0.0 {
+        return Color { a: 1.0, ..bg };
+    }
+    Color {
+        r: (fg.r.clamp(0.0, 1.0) * alpha + bg.r.clamp(0.0, 1.0) * (1.0 - alpha)).clamp(0.0, 1.0),
+        g: (fg.g.clamp(0.0, 1.0) * alpha + bg.g.clamp(0.0, 1.0) * (1.0 - alpha)).clamp(0.0, 1.0),
+        b: (fg.b.clamp(0.0, 1.0) * alpha + bg.b.clamp(0.0, 1.0) * (1.0 - alpha)).clamp(0.0, 1.0),
+        a: 1.0,
+    }
+}
+
+/// Composites `fg` (potentially translucent) over an opaque `bg` in either sRGB
+/// (`blends_srgb == true`) or linear-light (`blends_srgb == false`) space.
+#[inline]
+pub fn composite_over_for_blend(fg: Color, bg: Color, blends_srgb: bool) -> Color {
+    if blends_srgb {
+        composite_over(fg, bg)
+    } else {
+        composite_over_linear(fg, bg)
+    }
+}
+
 /// WCAG 2.1 relative luminance (`0.0..=1.0`) for an opaque linear-light [`rune::Color`].
 #[inline]
 pub fn relative_luminance(c: Color) -> f32 {
@@ -183,10 +213,27 @@ pub fn contrast_ratio(a: Color, b: Color) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// WCAG 2.1 contrast ratio of `fg` (composited if translucent) against an opaque `surface`.
+/// WCAG 2.1 contrast ratio of `fg` (composited in sRGB if translucent) against an opaque
+/// `surface`.
 #[inline]
 pub fn contrast_over(fg: Color, surface: Color) -> f32 {
     let effective = composite_over(fg, surface);
+    contrast_ratio(effective, Color { a: 1.0, ..surface })
+}
+
+/// WCAG 2.1 contrast ratio of `fg` (composited in linear light if translucent) against an opaque
+/// `surface`.
+#[inline]
+pub fn contrast_over_linear(fg: Color, surface: Color) -> f32 {
+    let effective = composite_over_linear(fg, surface);
+    contrast_ratio(effective, Color { a: 1.0, ..surface })
+}
+
+/// WCAG 2.1 contrast ratio of `fg` (composited in `blends_srgb` space if translucent) against an
+/// opaque `surface`.
+#[inline]
+pub fn contrast_over_for_blend(fg: Color, surface: Color, blends_srgb: bool) -> f32 {
+    let effective = composite_over_for_blend(fg, surface, blends_srgb);
     contrast_ratio(effective, Color { a: 1.0, ..surface })
 }
 
