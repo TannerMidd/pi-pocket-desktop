@@ -222,6 +222,40 @@ fn assert_option_position(rt: &Runtime<DesktopState>, key: &str, position: u64, 
 }
 
 #[test]
+fn large_catalog_cancels_held_press_when_same_model_changes_level() {
+    let (mut rt, mut rx) = large_popup(false);
+    let target = "model-row-catalog-m000";
+    rt.update(|s, _| {
+        let model = &mut s.app.models[0];
+        model.reasoning = true;
+        model.levels = vec!["low".into()];
+    });
+    settle(&mut rt, 2.0);
+    assert_filter_target(&rt, "model-row-catalog-m200");
+    let [x, y, w, h] = rect_of(&rt, target);
+    let (x, y) = (x + w * 0.5, y + h * 0.5);
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    rt.update(|s, _| s.app.models[0].levels = vec!["high".into()]);
+    settle(&mut rt, 3.0);
+    rt.pointer_up(x, y);
+    settle(&mut rt, 4.0);
+    let commands = drain(&mut rx);
+    assert!(commands.is_empty(), "stale press applied {commands:?}");
+    assert_filter_target(&rt, "model-row-catalog-m200");
+
+    rt.click(target);
+    settle(&mut rt, 5.0);
+    let commands = drain(&mut rx);
+    assert!(
+        matches!(&commands[..], [BackendCommand::App(AppAction::Configure {
+            id: 101, model: Some(m), thinking_level: Some(level), ..
+        })] if m.model_id == "m000" && level == "high"),
+        "fresh click: {commands:?}"
+    );
+}
+
+#[test]
 fn large_catalog_same_length_reorder_keeps_global_positions_and_cancels_held_press() {
     let (mut rt, mut rx) = large_popup(false);
     let current = "model-row-catalog-m200";
@@ -289,6 +323,8 @@ fn large_catalog_compare_windows_groups_and_reveals_the_roving_choice() {
     assert!((2..50).contains(&mounted), "mounted {mounted} options");
     assert!(find_by_key(&rt, "model-row-catalog-m399").is_none());
     assert!(find_by_key(&rt, "model-row-catalog-m200").is_some());
+    // m300 and m000 start groups. m001 has neither a group heading nor the pin.
+    assert_option_position(&rt, "model-row-catalog-m001", 3, 400);
     rt.update(|s, tx| show_active(s, tx));
     settle(&mut rt, 3.0);
     assert_eq!(rt.presented_focus_key(), Some("model-row-catalog-m200"));
@@ -297,6 +333,7 @@ fn large_catalog_compare_windows_groups_and_reveals_the_roving_choice() {
     settle(&mut rt, clock);
     assert_eq!(rt.presented_focus_key(), Some("model-row-catalog-m201"));
     assert_option_position(&rt, "model-row-catalog-m201", 203, 400);
+    assert_option_position(&rt, "model-row-catalog-m200", 202, 400);
     let [_, y, _, h] = rect_of(&rt, "model-row-catalog-m201");
     let [_, top, _, height] = rect_of(&rt, "model-picker-scroll");
     assert!(y >= top - 1.0 && y + h <= top + height + 1.0);

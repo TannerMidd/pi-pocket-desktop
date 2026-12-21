@@ -122,15 +122,12 @@ impl CatalogList {
                 pp_design::Ds::new(k, &design),
                 move |_, i| keys.row_ids[i].clone().into(),
                 move |s, i| {
-                    let stop = pinned == Some(i);
-                    let item = rows.item(s, i, stop, &render);
-                    if stop {
-                        // The pin owns the slot key. Keep the option, press intent and inline
-                        // group heading keys on their original children.
-                        col().w_full().min_w(0.0).child(item)
-                    } else {
-                        item
-                    }
+                    // Rune assigns the slot key to every row root, not just the pin.
+                    // Keep press intent, option and heading keys on their own children.
+                    col()
+                        .w_full()
+                        .min_w(0.0)
+                        .child(rows.item(s, i, pinned == Some(i), &render))
                 },
             )
             .key("model-picker-list")
