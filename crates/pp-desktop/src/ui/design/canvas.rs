@@ -20,6 +20,38 @@ use super::docks;
 use super::format_variation_for_pi;
 use super::widgets::{seg_btn, small_action_btn};
 
+/// Single preview and both comparison panes use the same zoom control. Each pane owns its scroll.
+pub(super) fn preview_image(
+    frame: El,
+    img: &rune::Image,
+    zoom: DesignZoom,
+    scroll_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let picture = el()
+        .radius(t.r_row)
+        .border(1.0, t.hair_strong)
+        .pixels_fit(img.pixels(), SurfaceFit::Fit);
+    match zoom {
+        DesignZoom::Fit => frame.child(picture.w_full().h_full()),
+        DesignZoom::Scale(scale) => {
+            let [iw, ih] = img.size().unwrap_or([800, 600]);
+            let width = (iw as f32 * scale).clamp(160.0, 4096.0);
+            let height = (ih as f32 * scale).clamp(120.0, 4096.0);
+            frame
+                .key(scroll_key.to_owned())
+                .scroll_xy()
+                .child(
+                    picture
+                        .key(format!("{scroll_key}-image"))
+                        .size(width, height),
+                )
+                .pocket_scroll_bar(k)
+        }
+    }
+}
+
 pub(super) fn render_canvas_tab(
     s: &DesktopState,
     conv_id: ConversationId,
@@ -623,37 +655,14 @@ pub(super) fn render_canvas_tab(
                     .fill(canvas_bg)
             };
             let viewport_content = if let Some(img) = img_opt {
-                let preview_box = match s.design.zoom {
-                    DesignZoom::Fit => el()
-                        .w_full()
-                        .h(frame_h)
-                        .padding(10.0)
-                        .fill(canvas_bg)
-                        .child(
-                            el().w_full()
-                                .h_full()
-                                .radius(t.r_row)
-                                .border(1.0, t.hair_strong)
-                                .pixels_fit(img.pixels(), SurfaceFit::Fit),
-                        ),
-                    DesignZoom::Scale(scale) => {
-                        let [iw, ih] = img.size().unwrap_or([800, 600]);
-                        let scaled_w = (iw as f32 * scale).clamp(160.0, 4096.0);
-                        let scaled_h = (ih as f32 * scale).clamp(120.0, 4096.0);
-                        el().key("design-preview-zoom-scroll")
-                            .w_full()
-                            .h(frame_h)
-                            .padding(10.0)
-                            .fill(canvas_bg)
-                            .scroll_xy()
-                            .child(
-                                el().size(scaled_w, scaled_h)
-                                    .radius(t.r_row)
-                                    .border(1.0, t.hair_strong)
-                                    .pixels_fit(img.pixels(), SurfaceFit::Fit),
-                            )
-                    }
-                };
+                let preview_box = preview_image(
+                    el().w_full().h(frame_h).padding(10.0).fill(canvas_bg),
+                    img,
+                    s.design.zoom,
+                    "design-preview-zoom-scroll",
+                    k,
+                    t,
+                );
                 loaded(
                     col()
                         .key(format!("design-preview-img-{expected_key}"))

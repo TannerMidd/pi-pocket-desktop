@@ -5,7 +5,7 @@
 //! - Native Tweaks dock with manifest controls & server persistence (P-225)
 
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
-use rune::{Align, Color, Cursor, El, SurfaceFit, TextEdit, Tx, col, el, row, text};
+use rune::{Align, Color, Cursor, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput, headless};
 use serde_json::{Map, Value};
 
@@ -268,13 +268,17 @@ fn render_compare_pane(
     let frame = col().w_full().min_w(0.0).h(300.0).fill(canvas_bg);
     let content = if let Some(img) = s.decoded_images.get(&cache_key) {
         crate::ui::motion::loaded(
-            frame.key(format!("design-compare-img-{side_key}-{cache_key}")).padding(8.0).child(
-                el().w_full()
-                    .h_full()
-                    .radius(t.r_row)
-                    .border(1.0, t.hair_strong)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fit),
-            ),
+            frame
+                .key(format!("design-compare-img-{side_key}-{cache_key}"))
+                .padding(8.0)
+                .child(super::canvas::preview_image(
+                    el().w_full().h_full().min_w(0.0).min_h(0.0),
+                    img,
+                    s.design.zoom,
+                    &format!("design-compare-zoom-{side_key}"),
+                    k,
+                    t,
+                )),
         )
     } else {
         frame.padding(16.0).center().child(
