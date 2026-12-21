@@ -982,10 +982,20 @@ fn review_drafts_are_scoped_and_only_the_current_comment_can_seed_a_text_edit() 
     rt.update(|st, _| st.design.tab = DesignTab::Comments);
     rt.frame(0.5);
     assert!(!has(&rt, "design-comment-edit-title-3"));
-    rt.update(|st, _| {
-        st.app.user.role = "owner".into();
-        st.design.selected_version = Some(1);
-    });
+    a11y9_assert_button(&rt, "design-comment-version-title-1", "Show version 1");
+    rt.click("design-comment-version-title-1");
+    rt.frame(0.5);
+    assert_eq!(rt.state.design.selected_version, Some(1));
+    assert_eq!(rt.state.design.tab, DesignTab::Comments);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::LoadDesignDetail { .. })
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::LoadDesignSource { version: 1, .. })
+    ));
+    rt.update(|st, _| st.app.user.role = "owner".into());
     rt.frame(0.5);
     rt.click("design-add-comment-submit");
     rt.frame(0.5);
@@ -998,6 +1008,39 @@ fn review_drafts_are_scoped_and_only_the_current_comment_can_seed_a_text_edit() 
         matches!(rx.try_recv(), Ok(BackendCommand::AddDesignComment {conv_id, artifact_id, version:3, text, ..}) if conv_id == id && artifact_id == "landing" && text == "Keep this draft")
     );
     assert!(rt.state.design.review_drafts[&key].comment.text.is_empty());
+}
+
+#[test]
+fn design_share_opens_review_for_the_selected_version_without_creating_a_link() {
+    use crate::worker::BackendCommand;
+    let mut st = seeded_design_state(false);
+    let id = st.app.active_session.unwrap();
+    st.design.selected_version = Some(2);
+    st.app.user.role = "owner".into();
+    st.app.user.sessions = None;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    st.cmd_tx = Some(tx);
+    st.app.demo_mode = false;
+    let mut rt = run_studio_at(st, 320.0, 1300.0);
+    a11y9_assert_button(&rt, "design-share", "Share a link");
+    assert_fits_pane(&rt, PANE_KEY, "Design share action");
+    rt.click("design-share");
+    let viewer = rt.state.artifact_viewer.as_ref().unwrap();
+    assert!(viewer.share_open && !viewer.share_follow_newest);
+    assert_eq!(viewer.version, 2);
+    assert_eq!(viewer.artifact_id, "landing");
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::LoadArtifactContent { conv_id, .. }) if conv_id == id)
+    );
+    assert!(matches!(rx.try_recv(), Ok(BackendCommand::LoadShares { conv_id }) if conv_id == id));
+    assert!(rx.try_recv().is_err());
+    for (role, grant) in [("owner", Some(vec![id])), ("viewer", None), ("", None)] {
+        let mut st = seeded_design_state(false);
+        st.app.user.role = role.into();
+        st.app.user.sessions = grant;
+        let rt = run_studio_at(st, 320.0, 1300.0);
+        assert!(rt.presented("design-share").is_none());
+    }
 }
 
 #[test]

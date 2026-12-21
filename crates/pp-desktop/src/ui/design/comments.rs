@@ -394,14 +394,38 @@ fn render_comment_card(
                 .fluid()
                 .max_w(160.0),
         )
-        .child(pill_badge(
-            format!("v{}", comment.version.max(1)),
-            t.muted,
-            t.well,
-            t.hair,
-            k,
-            t,
-        ));
+        .child(
+            if comment.version > 0 && comment.version != active_version {
+                let version = comment.version;
+                let art = art_id.to_owned();
+                sheet_button(
+                    pill_badge(format!("v{version}"), t.link, t.well, t.hair, k, t)
+                        .min_w(24.0)
+                        .min_h(24.0)
+                        .key(format!("design-comment-version-{}", comment.id))
+                        .help(format!("Show version {version}")),
+                    format!("Show version {version}"),
+                    false,
+                    k,
+                    move |st: &mut DesktopState| {
+                        if st.app.active_session == Some(conv_id)
+                            && st.design.selected_artifact.as_deref() == Some(&art)
+                        {
+                            st.select_design_artifact(art.clone(), Some(version));
+                        }
+                    },
+                )
+            } else {
+                pill_badge(
+                    format!("v{}", comment.version.max(1)),
+                    t.muted,
+                    t.well,
+                    t.hair,
+                    k,
+                    t,
+                )
+            },
+        );
 
     if !comment.target.selector.trim().is_empty() {
         head = head.child(
@@ -488,38 +512,36 @@ fn render_comment_card(
         let selector = selector.to_owned();
         let before = before.to_owned();
         let pid = comment.target.pid.clone().filter(|p| !p.trim().is_empty());
-        card = card.child(
-            super::widgets::small_action_btn_tx(
-                format!("design-comment-edit-{}", comment.id),
-                &icons::EDIT,
-                "Edit target text",
-                false,
-                k,
-                t,
-                move |st: &mut DesktopState, tx| {
-                    if !super::can_submit_review(st, &target) {
-                        return;
-                    }
-                    let draft = st.design.review_drafts.entry(target.clone()).or_default();
-                    if !draft.selector.text.is_empty()
-                        || !draft.before.text.is_empty()
-                        || !draft.after.text.is_empty()
-                    {
-                        st.app.push_notice(
-                            "warning",
-                            "Finish your current text edit before picking another target.",
-                        );
-                    } else {
-                        draft.selector = TextEdit::new(&selector);
-                        draft.before = TextEdit::new(&before);
-                        draft.picked = Some((selector.clone(), pid.clone()));
-                    }
-                    st.design.tab = DesignTab::Canvas;
-                    st.design.canvas_dock = DesignCanvasDock::Edits;
-                    tx.focus_in("design-edit-after", "input", true);
-                },
-            ),
-        );
+        card = card.child(super::widgets::small_action_btn_tx(
+            format!("design-comment-edit-{}", comment.id),
+            &icons::EDIT,
+            "Edit target text",
+            false,
+            k,
+            t,
+            move |st: &mut DesktopState, tx| {
+                if !super::can_submit_review(st, &target) {
+                    return;
+                }
+                let draft = st.design.review_drafts.entry(target.clone()).or_default();
+                if !draft.selector.text.is_empty()
+                    || !draft.before.text.is_empty()
+                    || !draft.after.text.is_empty()
+                {
+                    st.app.push_notice(
+                        "warning",
+                        "Finish your current text edit before picking another target.",
+                    );
+                } else {
+                    draft.selector = TextEdit::new(&selector);
+                    draft.before = TextEdit::new(&before);
+                    draft.picked = Some((selector.clone(), pid.clone()));
+                }
+                st.design.tab = DesignTab::Canvas;
+                st.design.canvas_dock = DesignCanvasDock::Edits;
+                tx.focus_in("design-edit-after", "input", true);
+            },
+        ));
     }
     card
 }

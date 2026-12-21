@@ -20,6 +20,12 @@ use super::docks;
 use super::format_variation_for_pi;
 use super::widgets::{seg_btn, small_action_btn};
 
+// Session grants permit editing, not publishing artifact links.
+fn can_share(s: &DesktopState) -> bool {
+    let role = s.app.user.role.trim();
+    !role.is_empty() && !role.eq_ignore_ascii_case("viewer") && s.app.user.sessions.is_none()
+}
+
 /// Single preview and both comparison panes use the same zoom control. Each pane owns its scroll.
 pub(super) fn preview_image(
     frame: El,
@@ -407,6 +413,37 @@ pub(super) fn render_canvas_tab(
                             tweaks: tw_exp.clone(),
                             slide: slide.filter(|_| fmt == "png"),
                         });
+                    },
+                ));
+            }
+            if can_share(s) {
+                let title = art.title.clone();
+                let latest = art.latest_version();
+                export_row = export_row.child(small_action_btn(
+                    "design-share",
+                    &icons::EXTERNAL,
+                    "Share a link…",
+                    false,
+                    k,
+                    t,
+                    move |st| {
+                        if !can_share(st) || !st.design_selection_matches(conv_id, &aid, ver) {
+                            return;
+                        }
+                        crate::ui::overlays_parity::open_artifact_in_viewer(
+                            st,
+                            conv_id,
+                            aid.clone(),
+                            title.clone(),
+                            "html".into(),
+                            ver,
+                            latest,
+                        );
+                        if let Some(viewer) = st.artifact_viewer.as_mut() {
+                            viewer.share_open = true;
+                            viewer.share_follow_newest = false;
+                            st.send_command(BackendCommand::LoadShares { conv_id });
+                        }
                     },
                 ));
             }
