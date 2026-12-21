@@ -348,6 +348,31 @@ pub use pp_design::tokens::{
     color_u32, contrast_ratio, contrasting_ink, ensure_contrast, relative_luminance,
 };
 
+/// Keep the native link hue curve for existing palette snapshots. Let the shared
+/// resolver find an AA fallback if that curve cannot reach the required ratio.
+fn desktop_link(fg: Color, surface: Color, minimum: f32, darken: bool) -> Color {
+    if contrast_ratio(fg, surface) >= minimum {
+        return fg;
+    }
+    let [l, a, b, alpha] = fg.to_oklab();
+    let target = if darken { 0.16 } else { 0.94 };
+    let mut lo = 0.0;
+    let mut hi = 1.0;
+    let mut best = None;
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        let c = 1.0 - 0.28 * mid;
+        let candidate = Color::from_oklab([l + (target - l) * mid, a * c, b * c, alpha]);
+        if contrast_ratio(candidate, surface) >= minimum {
+            best = Some(candidate);
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    best.unwrap_or_else(|| ensure_contrast(fg, surface, minimum, darken))
+}
+
 /// Perceptually interpolates `t` (`0.0..=1.0`) of the way from `a` to `b` in OKLab.
 #[inline]
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
@@ -795,7 +820,7 @@ fn desktop_tokens(
         d.surface.code_bg = color_u32(spec.bg_dark);
     }
     let contrast = if spec.is_light { 4.6 } else { 4.5 };
-    d.accent.link = ensure_contrast(
+    d.accent.link = desktop_link(
         color_u32(spec.accent),
         d.surface.pane,
         contrast,
