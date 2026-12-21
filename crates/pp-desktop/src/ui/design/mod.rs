@@ -5,14 +5,18 @@ mod docks;
 mod header;
 #[cfg(test)]
 mod layout_tests;
+mod live;
+mod live_input;
+mod present;
+mod preview;
 mod system;
 mod system_edit;
 mod versions;
 mod widgets;
 
 use pp_protocol::types::{
-    DesignCheckFinding, DesignCheckResponse, DesignComment, DesignDetailResponse,
-    DesignSystemResponse,
+    ConversationId, DesignArtifactSummary, DesignCheckFinding, DesignCheckResponse, DesignComment,
+    DesignDetailResponse, DesignSystemResponse,
 };
 use rune::{Align, Color, El, TextStyle, col, text};
 use rune_kit::Kit;
@@ -264,6 +268,33 @@ pub fn format_raw_tweaks_for_pi(
     lines.join("\n")
 }
 
+fn selected_artifact<'a>(
+    s: &DesktopState,
+    artifacts: &'a [DesignArtifactSummary],
+) -> Option<&'a DesignArtifactSummary> {
+    match s.design.selected_artifact.as_deref() {
+        Some(id) => artifacts.iter().find(|a| {
+            a.id == id
+                && s.design
+                    .selected_version
+                    .is_none_or(|v| a.versions.iter().any(|m| m.version == v))
+        }),
+        None => artifacts.first(),
+    }
+}
+
+fn can_submit_review(s: &DesktopState, key: &(ConversationId, String, u32)) -> bool {
+    s.design_system_can_edit()
+        && s.app.active_session == Some(key.0)
+        && selected_artifact(s, &s.design_artifacts_for(key.0)).is_some_and(|art| {
+            art.id == key.1
+                && s.design
+                    .selected_version
+                    .unwrap_or_else(|| art.latest_version())
+                    == key.2
+        })
+}
+
 /// Renders the native Design Studio panel inside the right-hand inspector (`InspectorTab::Design`).
 pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
@@ -298,21 +329,20 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
     };
 
     let artifacts = s.design_artifacts_for(conv_id);
-    let selected_art = match s.design.selected_artifact.as_deref() {
-        Some(id) => artifacts.iter().find(|a| {
-            a.id == id
-                && s.design
-                    .selected_version
-                    .is_none_or(|v| a.versions.iter().any(|m| m.version == v))
-        }),
-        None => artifacts.first(),
-    };
+    let selected_art = selected_artifact(s, &artifacts);
     let active_art_id = selected_art.map(|a| a.id.clone());
     let active_version = selected_art.map(|a| {
         s.design
             .selected_version
             .unwrap_or_else(|| a.latest_version())
     });
+
+    if s.design.render.present
+        && let Some(art) = selected_art.filter(|a| a.is_deck())
+        && let Some(version) = active_version
+    {
+        return present::render(s, conv_id, art, version, k, &t);
+    }
 
     let detail: Option<&DesignDetailResponse> = active_art_id
         .as_deref()
@@ -332,8 +362,16 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
     });
     let check_resp: Option<&DesignCheckResponse> =
         check.and_then(|c| c.result.as_ref()?.as_ref().ok());
-    let check_errors = check_resp.map_or(0, |c| c.report.summary.errors);
-    let check_warnings = check_resp.map_or(0, |c| c.report.summary.warnings);
+    let report = selected_art
+        .zip(active_version)
+        .and_then(|(art, ver)| {
+            let spec =
+                s.design_artifact_spec(conv_id, art, ver, crate::app_state::DesignSlot::Check);
+            s.design.render.frame(&spec)?.snapshot.check.as_ref()
+        })
+        .or_else(|| check_resp.map(|r| &r.report));
+    let check_errors = report.map_or(0, |r| r.summary.errors);
+    let check_warnings = report.map_or(0, |r| r.summary.warnings);
 
     let system_resp: Option<&DesignSystemResponse> = s.design.system_by_room.get(&conv_id);
 

@@ -1733,13 +1733,14 @@ impl DesktopState {
                 } else {
                     if self.app.active_session == Some(conv_id)
                         && let Some(sys) = response.system.as_ref()
-                        && self
-                            .design
-                            .system_selected_mode
-                            .as_deref()
-                            .is_none_or(|m| !sys.modes.iter().any(|x| x == m))
                     {
-                        self.design.system_selected_mode = sys.modes.first().cloned();
+                        self.design.retain_system_mode(&sys.modes);
+                    }
+                    if self.design_system_of(conv_id).map(|s| &s.revision)
+                        != response.system.as_ref().map(|s| &s.revision)
+                        && let Some(draft) = self.design.system_drafts.get_mut(&conv_id)
+                    {
+                        draft.clear_history();
                     }
                     if let Some(draft) = self.design.system_drafts.get_mut(&conv_id)
                         && let Some(sys) = response.system.as_ref()
@@ -1854,6 +1855,27 @@ impl DesktopState {
                 if self.app.active_session == Some(conv_id) {
                     self.app.push_notice("error", format!("Tweaks: {error}"));
                 }
+            }
+            BackendEvent::DesignLive {
+                conv_id,
+                serial,
+                update,
+            } => {
+                self.finish_design_live(conv_id, serial, *update);
+            }
+            BackendEvent::DesignRendered {
+                conv_id,
+                serial,
+                result,
+            } => {
+                self.finish_design_render(conv_id, serial, result);
+            }
+            BackendEvent::DesignHitTested {
+                conv_id,
+                serial,
+                result,
+            } => {
+                self.finish_design_hit(conv_id, serial, result);
             }
             BackendEvent::DesignSourceLoaded {
                 conv_id,

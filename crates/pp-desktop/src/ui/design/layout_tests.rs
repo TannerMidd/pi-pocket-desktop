@@ -20,6 +20,9 @@ use crate::theme_kit::build_kit_cached_for_state;
 
 use super::render_design_studio;
 
+mod preview_tests;
+mod real_server;
+
 const INSPECTOR_W: f32 = 420.0;
 const PANE_KEY: &str = "design-test-pane";
 const TOL: f32 = 1.0;
@@ -541,6 +544,8 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                             rule: "contrast".into(),
                             level: "error".into(),
                             selector: format!("section.hero > button.cta.{LONG_TOKEN}"),
+                            pid: Some("signup".into()),
+                            value: Some(format!("var(--color-{LONG_TOKEN})")),
                             suggestion: Some(format!("--color-brand-{LONG_TOKEN}")),
                             message: format!(
                                 "Foreground contrast ratio 2.8:1 is below 4.5:1 on {LONG_TOKEN}"
@@ -602,6 +607,23 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                 PANE_KEY,
                 &format!("populated {tab:?} at {width:.0}pt (long={long_strings})"),
             );
+            if tab == DesignTab::Check {
+                let elements = rt.elements();
+                for expected in [
+                    format!("Selector: section.hero > button.cta.{LONG_TOKEN}"),
+                    "data-pid: signup".into(),
+                    format!("Value: var(--color-{LONG_TOKEN})"),
+                    format!("Suggestion: --color-brand-{LONG_TOKEN}"),
+                    "Selector: footer h4".into(),
+                ] {
+                    assert!(
+                        elements
+                            .iter()
+                            .any(|el| !el.exiting && el.text.as_deref() == Some(expected.as_str())),
+                        "missing: {expected}"
+                    );
+                }
+            }
         }
     }
 }
@@ -769,6 +791,92 @@ fn t138_check_preview_caption_narrow_pane(width: f32) {
 }
 
 #[test]
+fn long_decks_support_direct_slide_selection_without_exporting() {
+    let mut s = seeded_design_state(false);
+    let id = s.app.active_session.unwrap();
+    s.app.user.role = "viewer".into();
+    s.design.selected_artifact = Some("pitch".into());
+    s.design.selected_version = Some(1);
+    s.design
+        .deck_slide_count_by_key
+        .insert((id, "pitch".into(), 1), 50);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    s.cmd_tx = Some(tx);
+    s.app.demo_mode = false;
+    let mut rt = run_studio_at(s, 320.0, 1600.0);
+    assert_fits_pane(&rt, PANE_KEY, "50-slide deck");
+    a11y9_assert_button(&rt, "design-deck-go", "Go to slide");
+    rt.click("design-deck-number");
+    let mut clock = 1.0;
+    a11y9_press_key(&mut rt, rune::Key::Text("42".into()), &mut clock);
+    a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+    assert_eq!(rt.state.design.deck_slide, 42);
+    rt.click("design-deck-number");
+    a11y9_press_key(&mut rt, rune::Key::Text("51".into()), &mut clock);
+    rt.click("design-deck-go");
+    rt.frame(2.0);
+    assert_eq!(rt.state.design.deck_slide, 42, "reject out-of-range input");
+    while let Ok(cmd) = rx.try_recv() {
+        assert!(
+            matches!(
+                cmd,
+                crate::worker::BackendCommand::RenderDesign { point: None, .. }
+            ),
+            "navigation must only read previews"
+        );
+    }
+}
+
+#[test]
+fn compare_zoom_scales_both_saved_previews_without_growing_the_inspector() {
+    use crate::app_state::DesignZoom;
+    for width in [320.0, 720.0] {
+        let mut st = seeded_design_state(false);
+        let id = st.app.active_session.unwrap();
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        for (version, w) in [(1, 480), (3, 640)] {
+            st.decoded_images.insert(
+                format!("design:{id}:landing:{version}:desktop"),
+                cache.rgba(w, 400, vec![180; w as usize * 400 * 4]),
+            );
+        }
+        st.open_design_compare(1, 3);
+        let mut rt = run_studio_at(st, width, 1800.0);
+        let before = rect_of(&rt, "design-compare-pane-before");
+        rt.click("design-zoom-in");
+        rt.frame(0.5);
+        assert_eq!(rt.state.design.zoom, DesignZoom::Scale(1.25));
+        for (side, w) in [("before", 600.0), ("after", 800.0)] {
+            let key = format!("design-compare-zoom-{side}");
+            let scroll = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(&key))
+                .unwrap();
+            assert_eq!(scroll.scroll_axes, [true, true]);
+            assert!(scroll.rect[2] < w && scroll.rect[3] < 500.0);
+            let rect = rect_of(&rt, &format!("{key}-image"));
+            assert_eq!([rect[2], rect[3]], [w, 500.0]);
+        }
+        assert_eq!(before, rect_of(&rt, "design-compare-pane-before"));
+        assert_fits_pane(&rt, PANE_KEY, "Zoomed Design Compare");
+        rt.click("design-compare-swap");
+        rt.frame(0.5);
+        assert_eq!(rect_of(&rt, "design-compare-zoom-before-image")[2], 800.0);
+        rt.click("design-zoom-fit");
+        rt.frame(0.5);
+        assert_eq!(rt.state.design.zoom, DesignZoom::Fit);
+        assert!(!rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("design-compare-zoom-"))
+        }));
+        assert_fits_pane(&rt, PANE_KEY, "Fit Design Compare");
+    }
+}
+
+#[test]
 fn design_starters_wait_for_a_successful_empty_response() {
     use crate::worker::BackendEvent;
 
@@ -806,6 +914,156 @@ fn design_starters_wait_for_a_successful_empty_response() {
 }
 
 #[test]
+fn review_drafts_are_scoped_and_only_the_current_comment_can_seed_a_text_edit() {
+    use crate::worker::BackendCommand;
+    let mut s = seeded_design_state(false);
+    let id = s.app.active_session.unwrap();
+    let key = (id, "landing".to_string(), 3);
+    s.design.tab = DesignTab::Comments;
+    s.design.detail_by_key.insert(
+        (id, "landing".into()),
+        DesignDetailResponse {
+            comments: [1, 3]
+                .into_iter()
+                .map(|version| DesignComment {
+                    version,
+                    id: format!("title-{version}"),
+                    text: "Make this clearer".into(),
+                    target: DesignCommentTarget {
+                        selector: "h1".into(),
+                        pid: Some("hero-title".into()),
+                        text: "Old title".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            tweaks: None,
+            accepted: HashMap::new(),
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    s.cmd_tx = Some(tx);
+    s.app.demo_mode = false;
+    let mut rt = run_studio_at(s, 320.0, 1800.0);
+    let has = |rt: &Runtime<DesktopState>, key: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    };
+    let type_text = |rt: &mut Runtime<DesktopState>, value: &str| {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(value.into()),
+            mods: rune::Mods::NONE,
+        });
+        rt.frame(0.5);
+    };
+    assert!(!has(&rt, "design-comment-edit-title-1"));
+    a11y9_assert_button(&rt, "design-comment-edit-title-3", "Edit target text");
+    assert_fits_pane(&rt, PANE_KEY, "Edit target action");
+    rt.click("design-comment-body");
+    type_text(&mut rt, "Keep this draft");
+    assert_eq!(
+        rt.state.design.review_drafts[&key].comment.text,
+        "Keep this draft"
+    );
+    rt.click("design-comment-edit-title-3");
+    rt.frame(0.5);
+    assert_eq!(rt.state.design.tab, DesignTab::Canvas);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::RenderDesign { point: None, .. })
+    ));
+    type_text(&mut rt, "New title");
+    assert_eq!(rt.state.design.review_drafts[&key].after.text, "New title");
+    rt.update(|st, _| st.design.selected_version = Some(2));
+    rt.frame(0.5);
+    assert!(!super::can_submit_review(&rt.state, &key));
+    rt.click("design-edits-add");
+    rt.frame(0.5);
+    assert!(rt.state.design.text_edits_by_key.is_empty());
+    rt.update(|st, _| st.design.selected_version = Some(3));
+    rt.frame(0.5);
+    rt.click("design-edits-add");
+    rt.frame(0.5);
+    let edit = &rt.state.design.text_edits_by_key[&key][0];
+    assert_eq!(edit.selector, "h1");
+    assert_eq!(edit.pid.as_deref(), Some("hero-title"));
+    assert_eq!(edit.before, "Old title");
+    assert_eq!(edit.after, "New title");
+    rt.update(|st, _| st.app.user.role = "viewer".into());
+    rt.frame(0.5);
+    assert!(!has(&rt, "design-edit-rm-0"));
+    assert!(!super::can_submit_review(&rt.state, &key));
+    rt.update(|st, _| st.design.tab = DesignTab::Comments);
+    rt.frame(0.5);
+    assert!(!has(&rt, "design-comment-edit-title-3"));
+    a11y9_assert_button(&rt, "design-comment-version-title-1", "Show version 1");
+    rt.click("design-comment-version-title-1");
+    rt.frame(0.5);
+    assert_eq!(rt.state.design.selected_version, Some(1));
+    assert_eq!(rt.state.design.tab, DesignTab::Comments);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::LoadDesignDetail { .. })
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::LoadDesignSource { version: 1, .. })
+    ));
+    rt.update(|st, _| st.app.user.role = "owner".into());
+    rt.frame(0.5);
+    rt.click("design-add-comment-submit");
+    rt.frame(0.5);
+    assert!(rx.try_recv().is_err());
+    rt.update(|st, _| st.design.selected_version = Some(3));
+    rt.frame(0.5);
+    rt.click("design-add-comment-submit");
+    rt.frame(0.5);
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::AddDesignComment {conv_id, artifact_id, version:3, text, ..}) if conv_id == id && artifact_id == "landing" && text == "Keep this draft")
+    );
+    assert!(rt.state.design.review_drafts[&key].comment.text.is_empty());
+}
+
+#[test]
+fn design_share_opens_review_for_the_selected_version_without_creating_a_link() {
+    use crate::worker::BackendCommand;
+    let mut st = seeded_design_state(false);
+    let id = st.app.active_session.unwrap();
+    st.design.selected_version = Some(2);
+    st.app.user.role = "owner".into();
+    st.app.user.sessions = None;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    st.cmd_tx = Some(tx);
+    st.app.demo_mode = false;
+    let mut rt = run_studio_at(st, 320.0, 1300.0);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::RenderDesign { point: None, .. })
+    ));
+    a11y9_assert_button(&rt, "design-share", "Share a link");
+    assert_fits_pane(&rt, PANE_KEY, "Design share action");
+    rt.click("design-share");
+    let viewer = rt.state.artifact_viewer.as_ref().unwrap();
+    assert!(viewer.share_open && !viewer.share_follow_newest);
+    assert_eq!(viewer.version, 2);
+    assert_eq!(viewer.artifact_id, "landing");
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::LoadArtifactContent { conv_id, .. }) if conv_id == id)
+    );
+    assert!(matches!(rx.try_recv(), Ok(BackendCommand::LoadShares { conv_id }) if conv_id == id));
+    assert!(rx.try_recv().is_err());
+    for (role, grant) in [("owner", Some(vec![id])), ("viewer", None), ("", None)] {
+        let mut st = seeded_design_state(false);
+        st.app.user.role = role.into();
+        st.app.user.sessions = grant;
+        let rt = run_studio_at(st, 320.0, 1300.0);
+        assert!(rt.presented("design-share").is_none());
+    }
+}
+
+#[test]
 fn design_export_save_locally_uses_the_origin_and_relative_path() {
     use crate::worker::{BackendCommand, BackendEvent};
     let mut st = seeded_design_state(false);
@@ -829,6 +1087,10 @@ fn design_export_save_locally_uses_the_origin_and_relative_path() {
     assert!(st.design.last_export.is_none());
     st.apply_backend_event(exported(cid, 3));
     let mut rt = run_studio_at(st, 640.0, 1400.0);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::RenderDesign { point: None, .. })
+    ));
     rt.click("design-save-locally");
     rt.frame(2.0);
     let (kind, options) = rt.file_dialog().unwrap();

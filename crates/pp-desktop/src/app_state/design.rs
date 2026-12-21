@@ -20,6 +20,9 @@ pub struct DesignCheck {
     pub result: Option<Result<DesignCheckResponse, String>>,
 }
 
+mod history;
+pub(crate) mod render;
+
 use super::DesktopState;
 use super::design_tools::{
     DesignCanvasDock, DesignCompareState, DesignTextEdit, DesignTweakKnob, DesignZoom,
@@ -174,6 +177,7 @@ impl PartialEq for DesignSaveStatus {
 /// The unsaved edits of the design system of one conversation (P-226).
 #[derive(Debug, Clone, Default)]
 pub struct DesignSystemDraft {
+    history: history::History,
     /// The value text typed for a token in a mode, by `(mode, token)`.
     pub values: BTreeMap<(String, String), String>,
     /// Tokens of a mode that is not the default that go back to the default's value.
@@ -380,8 +384,23 @@ pub fn design_system_change_of(
 /// Compact signature of `room.artifacts` (ids and newest versions) per conversation (ST-12).
 pub type DesignArtifactsSignature = Vec<(String, u32, u32)>;
 
+/// Local input belongs to the same session, artifact and version as its submission.
+#[derive(Default)]
+pub struct DesignReviewDraft {
+    pub slide_number: TextEdit,
+    pub comment: TextEdit,
+    pub comment_selector: TextEdit,
+    pub comment_target: Option<pp_protocol::types::DesignCommentTarget>,
+    pub selector: TextEdit,
+    pub before: TextEdit,
+    pub after: TextEdit,
+    /// A picked CSS selector such as "h1" must not be interpreted as a typed data-pid.
+    pub picked: Option<(String, Option<String>)>,
+}
+
 /// State for the native Design Studio (`InspectorTab::Design`).
 pub struct DesignStudioState {
+    pub(crate) render: render::DesignRender,
     pub tab: DesignTab,
     pub selected_artifact: Option<String>,
     pub selected_version: Option<u32>,
@@ -405,9 +424,7 @@ pub struct DesignStudioState {
     pub canvas_dock: DesignCanvasDock,
     /// Queued text edits per `(conv_id, artifact_id, version)` (P-224).
     pub text_edits_by_key: HashMap<(ConversationId, String, u32), Vec<DesignTextEdit>>,
-    pub text_edit_selector: TextEdit,
-    pub text_edit_before: TextEdit,
-    pub text_edit_after: TextEdit,
+    pub review_drafts: HashMap<(ConversationId, String, u32), DesignReviewDraft>,
     /// Parsed `pocket-tweaks` manifest knobs per `(conv_id, artifact_id, version)` (P-225).
     pub tweaks_knobs_by_key: HashMap<(ConversationId, String, u32), Vec<DesignTweakKnob>>,
     /// Working tweak values per `(conv_id, artifact_id)` (P-225).
@@ -434,6 +451,7 @@ pub struct DesignStudioState {
     pub system_loading: bool,
     pub system_error: Option<String>,
     pub system_selected_mode: Option<String>,
+    pub system_search: HashMap<ConversationId, TextEdit>,
     /// Unsaved design system edits and the save status, by conversation (P-226).
     pub system_drafts: HashMap<ConversationId, DesignSystemDraft>,
     /// The value fields of the editor, by `(conversation, mode, token)` (P-226).
@@ -452,14 +470,13 @@ pub struct DesignStudioState {
     pub check_mode: Option<String>,
     check_request: u64,
     pub last_export: Option<(ConversationId, String, Option<u32>, DesignExportResponse)>,
-    pub comment_text_edit: TextEdit,
-    pub comment_selector_edit: TextEdit,
 }
 
 impl Default for DesignStudioState {
     fn default() -> Self {
         Self {
             tab: DesignTab::Canvas,
+            render: render::DesignRender::default(),
             selected_artifact: None,
             selected_version: None,
             viewport: DesignViewport::Desktop,
@@ -474,9 +491,7 @@ impl Default for DesignStudioState {
             deck_slide_count_by_key: HashMap::new(),
             canvas_dock: DesignCanvasDock::None,
             text_edits_by_key: HashMap::new(),
-            text_edit_selector: TextEdit::default(),
-            text_edit_before: TextEdit::default(),
-            text_edit_after: TextEdit::default(),
+            review_drafts: HashMap::new(),
             tweaks_knobs_by_key: HashMap::new(),
             tweaks_draft_by_key: HashMap::new(),
             tweaks_text_edits: HashMap::new(),
@@ -497,6 +512,7 @@ impl Default for DesignStudioState {
             system_loading: false,
             system_error: None,
             system_selected_mode: None,
+            system_search: HashMap::new(),
             system_drafts: HashMap::new(),
             system_value_edits: HashMap::new(),
             system_guidelines_edits: HashMap::new(),
@@ -508,13 +524,22 @@ impl Default for DesignStudioState {
             check_mode: None,
             check_request: 0,
             last_export: None,
-            comment_text_edit: TextEdit::default(),
-            comment_selector_edit: TextEdit::default(),
         }
     }
 }
 
 impl DesignStudioState {
+    // ':' cannot occur in a mode slug. A real mode named 'both' stays selectable.
+    pub(crate) const COMPARE_MODES: &str = ":both";
+
+    pub(super) fn retain_system_mode(&mut self, modes: &[String]) {
+        if self.system_selected_mode.as_ref().is_none_or(|mode| {
+            !(modes.contains(mode) || (mode == Self::COMPARE_MODES && modes.len() > 1))
+        }) {
+            self.system_selected_mode = modes.first().cloned();
+        }
+    }
+
     /// Active viewport dimensions in CSS pixels after applying `viewport_swapped` or `Custom`.
     pub fn effective_viewport_dimensions(&self) -> (u32, u32) {
         let (w, h) = match self.viewport {
@@ -677,6 +702,7 @@ impl DesktopState {
         });
         let key = (mode.to_string(), token.to_string());
         let draft = self.design_system_draft_for_edit(conv_id);
+        draft.record(Some(&key), (!same).then_some(text.as_str()), false, true);
         draft.resets.remove(&key);
         if same {
             draft.values.remove(&key);
@@ -699,6 +725,7 @@ impl DesktopState {
             .system_value_edits
             .remove(&(conv_id, key.0.clone(), key.1.clone()));
         let draft = self.design_system_draft_for_edit(conv_id);
+        draft.record(Some(&key), None, overridden, false);
         draft.values.remove(&key);
         if overridden {
             draft.resets.insert(key);
@@ -714,7 +741,9 @@ impl DesktopState {
             return;
         };
         let draft = self.design_system_draft_for_edit(conv_id);
-        draft.guidelines = (text != saved).then_some(text);
+        let value = (text != saved).then_some(text);
+        draft.record(None, value.as_deref(), false, true);
+        draft.guidelines = value;
     }
 
     /// Sends the edits of `conv_id` with `baseRevision`. Nothing happens for a viewer, while a
@@ -756,6 +785,7 @@ impl DesktopState {
             if draft.status == DesignSaveStatus::Saving {
                 return;
             }
+            draft.clear_history();
             draft.values.clear();
             draft.resets.clear();
             draft.guidelines = None;
@@ -770,6 +800,7 @@ impl DesktopState {
     pub fn reload_design_system_keeping_edits(&mut self, conv_id: ConversationId) {
         let draft = self.design.system_drafts.entry(conv_id).or_default();
         draft.status = DesignSaveStatus::Idle;
+        draft.clear_history();
         draft.reload_keeps_edits = true;
         self.design.system_loading = true;
         self.design.system_error = None;
@@ -911,6 +942,47 @@ impl DesktopState {
         self.design.compare.active = false;
     }
 
+    pub fn design_selection_matches(
+        &self,
+        conv_id: ConversationId,
+        artifact_id: &str,
+        version: u32,
+    ) -> bool {
+        self.app.active_session == Some(conv_id)
+            && self.design.selected_artifact.as_deref() == Some(artifact_id)
+            && self.design.selected_version == Some(version)
+    }
+
+    pub fn jump_to_design_slide(&mut self, key: &(ConversationId, String, u32)) {
+        if !self.design_selection_matches(key.0, &key.1, key.2) {
+            return;
+        }
+        let Some(&count) = self.design.deck_slide_count_by_key.get(key) else {
+            return;
+        };
+        let field = &mut self
+            .design
+            .review_drafts
+            .entry(key.clone())
+            .or_default()
+            .slide_number;
+        let Some(slide) = field
+            .text
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=count).contains(n))
+        else {
+            self.app.push_notice(
+                "warning",
+                format!("Enter a slide number from 1 to {count}."),
+            );
+            return;
+        };
+        field.clear();
+        self.select_design_slide(slide);
+    }
+
     /// Steps to 1-based slide `slide` on the active deck artifact (P-222).
     pub fn select_design_slide(&mut self, slide: u32) {
         let Some(conv_id) = self.app.active_session else {
@@ -1019,12 +1091,12 @@ impl DesktopState {
             .insert((conv_id, artifact_id.clone(), version), knobs);
         let slides = count_deck_slides_in_html(html);
         if slides > 0 {
+            if self.design_selection_matches(conv_id, &artifact_id, version) {
+                self.design.deck_slide = self.design.deck_slide.min(slides);
+            }
             self.design
                 .deck_slide_count_by_key
                 .insert((conv_id, artifact_id, version), slides);
-            if self.design.deck_slide > slides {
-                self.design.deck_slide = slides;
-            }
         }
     }
 
@@ -1114,14 +1186,8 @@ impl DesktopState {
     ) {
         let new_revision = system.revision.clone();
         let css = system.dist.get("tokens.css").copied().unwrap_or(0);
-        if self.app.active_session == Some(conv_id)
-            && self
-                .design
-                .system_selected_mode
-                .as_deref()
-                .is_none_or(|m| !system.modes.iter().any(|x| x == m))
-        {
-            self.design.system_selected_mode = system.modes.first().cloned();
+        if self.app.active_session == Some(conv_id) {
+            self.design.retain_system_mode(&system.modes);
         }
         self.design.system_by_room.insert(
             conv_id,
@@ -1131,6 +1197,7 @@ impl DesktopState {
             },
         );
         let draft = self.design.system_drafts.entry(conv_id).or_default();
+        draft.clear_history();
         let (name, removed) = match kind {
             DesignSaveKind::Edits { count } => {
                 draft.values.clear();
@@ -1284,6 +1351,7 @@ impl DesktopState {
     }
 
     pub(super) fn reset_design_selection(&mut self) {
+        self.design.render.reset();
         self.design.selected_artifact = None;
         self.design.selected_version = None;
         self.design.compare.active = false;
@@ -1405,8 +1473,16 @@ impl DesktopState {
         self.design.selected_version = resolved_ver;
         self.design.artifacts_error = None;
         if changed_artifact {
+            self.design.render.reset();
             self.design.compare.active = false;
             self.design.deck_slide = 1;
+        } else if let Some(version) = resolved_ver
+            && let Some(&slides) =
+                self.design
+                    .deck_slide_count_by_key
+                    .get(&(conv_id, artifact_id.clone(), version))
+        {
+            self.design.deck_slide = self.design.deck_slide.min(slides);
         }
         self.send_command(BackendCommand::LoadDesignDetail {
             conv_id,
@@ -2228,6 +2304,31 @@ mod t139_tests {
         let (mut viewer, _rx2) = editor_state("viewer");
         assert!(!viewer.publish_design_system_docs(CONV));
         assert!(!viewer.export_design_system_code(CONV));
+    }
+
+    #[test]
+    fn deck_source_only_clamps_the_matching_slide_selection() {
+        let (mut st, _rx) = editor_state("owner");
+        st.app.active_session = Some(CONV);
+        st.design.selected_artifact = Some("pitch".into());
+        st.design.selected_version = Some(3);
+        st.design.deck_slide = 22;
+        let short = r#"<section class="slide">Intro</section>"#;
+        for (room, id, version) in [
+            (CONV + 1, "pitch", 3),
+            (CONV, "other", 3),
+            (CONV, "pitch", 2),
+        ] {
+            st.ingest_design_source(room, id.into(), version, short);
+            assert_eq!(st.design.deck_slide, 22);
+        }
+        st.ingest_design_source(CONV, "pitch".into(), 3, &short.repeat(20));
+        assert_eq!(st.design.deck_slide, 20);
+        st.select_design_artifact("pitch".into(), Some(2));
+        assert_eq!(
+            st.design.deck_slide, 1,
+            "use the cached count before the reply"
+        );
     }
 
     #[test]

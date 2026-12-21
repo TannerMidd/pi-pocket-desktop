@@ -5,7 +5,7 @@
 //! - Native Tweaks dock with manifest controls & server persistence (P-225)
 
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
-use rune::{Align, Color, Cursor, El, SurfaceFit, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Align, Color, Cursor, El, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput, headless};
 use serde_json::{Map, Value};
 
@@ -269,15 +269,34 @@ fn render_compare_pane(
                 .pocket_scroll_bar(k),
         );
     let frame = col().w_full().min_w(0.0).h(300.0).fill(canvas_bg);
-    let content = if let Some(img) = s.decoded_images.get(&cache_key) {
+    let slot = if is_left {
+        crate::app_state::DesignSlot::Before
+    } else {
+        crate::app_state::DesignSlot::After
+    };
+    let spec = s.design_artifact_spec(conv_id, art, version, slot);
+    let active_frame = s.design.render.frame(&spec);
+    let saved = s.decoded_images.get(&cache_key);
+    let content = if active_frame.is_none()
+        && s.design_render_available()
+        && (saved.is_none() || s.design.render.error(&spec).is_none())
+    {
+        frame
+            .fill(t.well)
+            .child(super::preview::waiting(s, spec, k, t))
+    } else if let Some(img) = active_frame.map(|f| &f.image).or(saved) {
         crate::ui::motion::loaded(
-            frame.key(format!("design-compare-img-{side_key}-{cache_key}")).padding(8.0).child(
-                el().w_full()
-                    .h_full()
-                    .radius(t.r_row)
-                    .border(1.0, t.hair_strong)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fit),
-            ),
+            frame
+                .key(format!("design-compare-img-{side_key}-{cache_key}"))
+                .padding(8.0)
+                .child(super::canvas::preview_image(
+                    el().w_full().h_full().min_w(0.0).min_h(0.0),
+                    img,
+                    s.design.zoom,
+                    &format!("design-compare-zoom-{side_key}"),
+                    k,
+                    t,
+                )),
         )
     } else {
         frame.padding(16.0).center().child(
@@ -418,12 +437,57 @@ pub(super) fn render_deck_bar(
                 },
             ));
         }
+    } else if total.is_some_and(|n| n > 12) {
+        let key = (conv_id, art.id.clone(), active_version);
+        let field_key = key.clone();
+        let submit_key = key.clone();
+        let empty = TextEdit::default();
+        let value = s
+            .design
+            .review_drafts
+            .get(&key)
+            .map_or(&empty, |d| &d.slide_number);
+        let number = TextInput::new(value)
+            .label("Slide number")
+            .placeholder("Slide #")
+            .width(Some(84.0))
+            .on_edit(move |st: &mut DesktopState| {
+                &mut st
+                    .design
+                    .review_drafts
+                    .entry(field_key.clone())
+                    .or_default()
+                    .slide_number
+            })
+            .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                st.jump_to_design_slide(&submit_key);
+            })
+            .build(k)
+            .key("design-deck-number");
+        nav = nav.child(number).child(small_action_btn(
+            "design-deck-go",
+            &icons::CHEVRON_RIGHT,
+            "Go to slide",
+            false,
+            k,
+            t,
+            move |st| st.jump_to_design_slide(&key),
+        ));
     }
 
     nav = nav.child(next_btn);
 
     let browser_url =
         design_browser_url(&s.app.server_url, conv_id, Some(art), Some(active_version));
+    let native_btn = super::widgets::small_action_btn_tx(
+        super::present::TRIGGER,
+        &icons::EYE,
+        "Present",
+        true,
+        k,
+        t,
+        super::present::open,
+    );
     let present_body = row()
         .key("design-deck-present")
         .min_w(24.0)
@@ -433,17 +497,17 @@ pub(super) fn render_deck_bar(
         .items_center()
         .fluid()
         .radius(t.r_control)
-        .fill(t.brand_fill)
-        .border(1.0, t.brand_fill)
-        .hover_fill(t.brand_fill_hover)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(t.card_raised)
         .cursor(Cursor::Pointer)
         .help("Open live full-screen presentation in your browser")
         .hit()
-        .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_fill_ink).a11y_hidden())
+        .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted).a11y_hidden())
         .child(
             text("Present in Browser")
                 .font(k.ty.small_medium)
-                .color(t.brand_fill_ink)
+                .color(t.text)
                 .truncate()
                 .fluid(),
         );
@@ -479,6 +543,7 @@ pub(super) fn render_deck_bar(
         .fill(t.card)
         .border(1.0, t.hair)
         .child(nav)
+        .child(native_btn)
         .child(present_btn)
 }
 
@@ -511,7 +576,9 @@ pub(super) fn render_text_edits_dock(
             k,
             t,
             move |st: &mut DesktopState| {
-                st.design.text_edits_by_key.remove(&discard_key);
+                if super::can_submit_review(st, &discard_key) {
+                    st.design.text_edits_by_key.remove(&discard_key);
+                }
             },
         ));
     }
@@ -569,25 +636,54 @@ pub(super) fn render_text_edits_dock(
         );
 
     if can_edit {
-        let aid_add = art.id.clone();
-        let sel_input = TextInput::new(&s.design.text_edit_selector)
+        let empty = TextEdit::default();
+        let draft = s.design.review_drafts.get(&edit_key);
+        let submit_key = edit_key.clone();
+        let selector_key = edit_key.clone();
+        let before_key = edit_key.clone();
+        let after_key = edit_key.clone();
+        let sel_input = TextInput::new(draft.map_or(&empty, |d| &d.selector))
             .label("Element selector or data-pid")
             .placeholder("Selector or data-pid (e.g. h1.hero or hero-title)")
             .width(None)
-            .on_edit(|st: &mut DesktopState| &mut st.design.text_edit_selector)
-            .build(k);
-        let before_input = TextInput::new(&s.design.text_edit_before)
+            .on_edit(move |st: &mut DesktopState| {
+                &mut st
+                    .design
+                    .review_drafts
+                    .entry(selector_key.clone())
+                    .or_default()
+                    .selector
+            })
+            .build(k)
+            .key("design-edit-selector");
+        let before_input = TextInput::new(draft.map_or(&empty, |d| &d.before))
             .label("Text before")
             .placeholder("Current text on the page")
             .width(None)
-            .on_edit(|st: &mut DesktopState| &mut st.design.text_edit_before)
-            .build(k);
-        let after_input = TextInput::new(&s.design.text_edit_after)
+            .on_edit(move |st: &mut DesktopState| {
+                &mut st
+                    .design
+                    .review_drafts
+                    .entry(before_key.clone())
+                    .or_default()
+                    .before
+            })
+            .build(k)
+            .key("design-edit-before");
+        let after_input = TextInput::new(draft.map_or(&empty, |d| &d.after))
             .label("Text after")
             .placeholder("Replacement text")
             .width(None)
-            .on_edit(|st: &mut DesktopState| &mut st.design.text_edit_after)
-            .build(k);
+            .on_edit(move |st: &mut DesktopState| {
+                &mut st
+                    .design
+                    .review_drafts
+                    .entry(after_key.clone())
+                    .or_default()
+                    .after
+            })
+            .build(k)
+            .key("design-edit-after");
 
         dock = dock.child(
             col()
@@ -598,6 +694,14 @@ pub(super) fn render_text_edits_dock(
                 .child(sel_input)
                 .child(before_input)
                 .child(after_input)
+                .children(
+                    s.design
+                        .render
+                        .live
+                        .as_ref()
+                        .and_then(|live| live.frame.as_ref())
+                        .map(|frame| super::live::text_controls(frame.serial, k, t)),
+                )
                 .child(
                     row()
                         .w_full()
@@ -607,7 +711,7 @@ pub(super) fn render_text_edits_dock(
                         .gap(6.0)
                         .items_center()
                         .child(
-                            text("Open in Browser to click text directly on the live page.")
+                            text("Choose Pick text in the preview, or enter a target below.")
                                 .font(k.ty.small)
                                 .color(t.muted)
                                 .grow(1.0)
@@ -622,9 +726,17 @@ pub(super) fn render_text_edits_dock(
                             k,
                             t,
                             move |st: &mut DesktopState| {
-                                let raw_sel = st.design.text_edit_selector.text.trim().to_string();
-                                let before = st.design.text_edit_before.text.trim().to_string();
-                                let after = st.design.text_edit_after.text.trim().to_string();
+                                if !super::can_submit_review(st, &submit_key) {
+                                    return;
+                                }
+                                let draft = st
+                                    .design
+                                    .review_drafts
+                                    .entry(submit_key.clone())
+                                    .or_default();
+                                let raw_sel = draft.selector.text.trim().to_string();
+                                let before = draft.before.text.trim().to_string();
+                                let after = draft.after.text.trim().to_string();
                                 if before.is_empty() || after.is_empty() {
                                     st.app.push_notice(
                                         "warning",
@@ -639,7 +751,13 @@ pub(super) fn render_text_edits_dock(
                                     );
                                     return;
                                 }
-                                let (selector, pid) = if raw_sel.is_empty() {
+                                let (selector, pid) = if let Some(picked) = draft
+                                    .picked
+                                    .take()
+                                    .filter(|(selector, _)| selector == &raw_sel)
+                                {
+                                    picked
+                                } else if raw_sel.is_empty() {
                                     ("body".to_string(), None)
                                 } else if raw_sel
                                     .bytes()
@@ -650,9 +768,12 @@ pub(super) fn render_text_edits_dock(
                                 } else {
                                     (raw_sel, None)
                                 };
+                                draft.selector.clear();
+                                draft.before.clear();
+                                draft.after.clear();
                                 st.add_design_text_edit_for(
                                     conv_id,
-                                    aid_add.clone(),
+                                    submit_key.1.clone(),
                                     version,
                                     DesignTextEdit {
                                         selector,
@@ -661,9 +782,6 @@ pub(super) fn render_text_edits_dock(
                                         after,
                                     },
                                 );
-                                st.design.text_edit_selector.clear();
-                                st.design.text_edit_before.clear();
-                                st.design.text_edit_after.clear();
                             },
                         )),
                 ),
@@ -688,66 +806,69 @@ pub(super) fn render_text_edits_dock(
         );
     } else {
         for (idx, edit) in edits.iter().enumerate() {
-            let rm_key = edit_key.clone();
-            dock = dock.child(
-                row()
-                    .key(format!("design-edit-item-{idx}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .padding(8.0)
-                    .gap(8.0)
-                    .items_start()
-                    .radius(t.r_row)
-                    .fill(t.well)
-                    .border(1.0, t.hair)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .fluid()
-                            .gap(2.0)
-                            .child(
-                                text(&edit.selector)
-                                    .font(TextStyle::new(10.0, 560.0).mono().lh(13.0))
-                                    .color(t.link)
-                                    .truncate()
-                                    .fluid(),
-                            )
-                            .child(
-                                text(format!("Before: {}", edit.before))
-                                    .font(k.ty.small)
-                                    .color(t.muted)
-                                    .w_full()
-                                    .flow(),
-                            )
-                            .child(
-                                text(format!("After: {}", edit.after))
-                                    .font(k.ty.small_medium)
-                                    .color(t.text)
-                                    .w_full()
-                                    .flow(),
-                            ),
-                    )
-                    .child(sheet_button(
-                        el().key(format!("design-edit-rm-{idx}"))
-                            .size(24.0, 24.0)
-                            .center()
-                            .radius(t.r_control)
-                            .fill(Color::TRANSPARENT)
-                            .hover_fill(t.err_soft)
-                            .help("Leave this one out of the message")
-                            .child(icons::svg(&icons::CLOSE, 12.0, t.muted).a11y_hidden()),
-                        "Leave this one out of the message",
-                        false,
-                        k,
-                        move |st: &mut DesktopState| {
-                            if let Some(list) = st.design.text_edits_by_key.get_mut(&rm_key)
-                                && idx < list.len()
-                            {
-                                list.remove(idx);
-                            }
-                        },
-                    )),
-            );
+            let mut item = row()
+                .key(format!("design-edit-item-{idx}"))
+                .w_full()
+                .min_w(0.0)
+                .padding(8.0)
+                .gap(8.0)
+                .items_start()
+                .radius(t.r_row)
+                .fill(t.well)
+                .border(1.0, t.hair)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .fluid()
+                        .gap(2.0)
+                        .child(
+                            text(&edit.selector)
+                                .font(TextStyle::new(10.0, 560.0).mono().lh(13.0))
+                                .color(t.link)
+                                .truncate()
+                                .fluid(),
+                        )
+                        .child(
+                            text(format!("Before: {}", edit.before))
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .w_full()
+                                .flow(),
+                        )
+                        .child(
+                            text(format!("After: {}", edit.after))
+                                .font(k.ty.small_medium)
+                                .color(t.text)
+                                .w_full()
+                                .flow(),
+                        ),
+                );
+            if can_edit {
+                let rm_key = edit_key.clone();
+                let original = edit.clone();
+                item = item.child(sheet_button(
+                    el().key(format!("design-edit-rm-{idx}"))
+                        .size(24.0, 24.0)
+                        .center()
+                        .radius(t.r_control)
+                        .fill(Color::TRANSPARENT)
+                        .hover_fill(t.err_soft)
+                        .help("Leave this one out of the message")
+                        .child(icons::svg(&icons::CLOSE, 12.0, t.muted).a11y_hidden()),
+                    "Leave this one out of the message",
+                    false,
+                    k,
+                    move |st: &mut DesktopState| {
+                        if super::can_submit_review(st, &rm_key)
+                            && let Some(list) = st.design.text_edits_by_key.get_mut(&rm_key)
+                            && list.get(idx) == Some(&original)
+                        {
+                            list.remove(idx);
+                        }
+                    },
+                ));
+            }
+            dock = dock.child(item);
         }
 
         if can_edit {
@@ -772,6 +893,12 @@ pub(super) fn render_text_edits_dock(
                         k,
                         t,
                         move |st: &mut DesktopState| {
+                            if !super::can_submit_review(st, &clear_key)
+                                || st.design.text_edits_by_key.get(&clear_key)
+                                    != Some(&edits_cloned)
+                            {
+                                return;
+                            }
                             let msg = format_text_edits_for_pi(
                                 &title_owned,
                                 &aid_apply,

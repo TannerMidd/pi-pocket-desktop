@@ -16,7 +16,7 @@ use tracing::{debug, trace, warn};
 
 const INITIAL_BACKOFF_MS: u64 = 500;
 const MAX_BACKOFF_MS: u64 = 10_000;
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// The longest SSE line that the parser keeps (SEC-11). The largest real events (the `view` of a
 /// long session) are a few MB.
@@ -285,7 +285,16 @@ impl SseParser {
         self.push_bytes(chunk.as_bytes())
     }
 
-    pub fn push_bytes(&mut self, mut chunk: &[u8]) -> Vec<SseFrame> {
+    pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
+        self.push_bytes_with_limits(chunk, MAX_SSE_LINE_BYTES, MAX_SSE_EVENT_BYTES)
+    }
+
+    pub(crate) fn push_bytes_with_limits(
+        &mut self,
+        mut chunk: &[u8],
+        line_limit: usize,
+        event_limit: usize,
+    ) -> Vec<SseFrame> {
         let mut frames = Vec::new();
 
         if !self.started && !chunk.is_empty() {
@@ -306,12 +315,12 @@ impl SseParser {
             match byte {
                 b'\r' => {
                     self.pending_cr = true;
-                    if let Some(frame) = self.flush_line() {
+                    if let Some(frame) = self.flush_line(event_limit) {
                         frames.push(frame);
                     }
                 }
                 b'\n' => {
-                    if let Some(frame) = self.flush_line() {
+                    if let Some(frame) = self.flush_line(event_limit) {
                         frames.push(frame);
                     }
                 }
@@ -319,10 +328,10 @@ impl SseParser {
                     if self.line_too_long {
                         continue;
                     }
-                    if self.line_buf.len() >= MAX_SSE_LINE_BYTES {
+                    if self.line_buf.len() >= line_limit {
                         self.line_too_long = true;
                         self.line_buf = Vec::new();
-                        self.drop_event("a line is too long");
+                        self.drop_event("a line is too long", line_limit);
                         continue;
                     }
                     self.line_buf.push(other);
@@ -334,12 +343,12 @@ impl SseParser {
     }
 
     /// Drops the data of the current event, and keeps dropping it up to its end (SEC-11).
-    fn drop_event(&mut self, why: &str) {
+    fn drop_event(&mut self, why: &str, limit: usize) {
         if !self.dropping_event {
             warn!(
                 event = self.current_event.as_deref().unwrap_or("message"),
                 reason = why,
-                limit = MAX_SSE_EVENT_BYTES,
+                limit,
                 "Dropped an SSE event over the size limit"
             );
             self.dropping_event = true;
@@ -348,7 +357,7 @@ impl SseParser {
         self.data_len = 0;
     }
 
-    fn flush_line(&mut self) -> Option<SseFrame> {
+    fn flush_line(&mut self, event_limit: usize) -> Option<SseFrame> {
         let raw_line = std::mem::take(&mut self.line_buf);
         if std::mem::take(&mut self.line_too_long) {
             return None;
@@ -397,8 +406,8 @@ impl SseParser {
             "data" => {
                 if !self.dropping_event {
                     let added = value.len() + usize::from(!self.data_lines.is_empty());
-                    if self.data_len + added > MAX_SSE_EVENT_BYTES {
-                        self.drop_event("the event is too large");
+                    if self.data_len + added > event_limit {
+                        self.drop_event("the event is too large", event_limit);
                     } else {
                         self.data_len += added;
                         self.data_lines.push(value.to_string());

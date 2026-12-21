@@ -4,8 +4,8 @@ use rune::{Align, Cursor, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, ro
 use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::{
-    DesignBackdrop, DesignCanvasDock, DesignTab, DesignViewport, DesignZoom, DesktopState,
-    design_preview_cache_key,
+    DesignBackdrop, DesignCanvasDock, DesignSlot, DesignTab, DesignViewport, DesignZoom,
+    DesktopState, design_preview_cache_key,
 };
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
@@ -19,6 +19,44 @@ use crate::worker::BackendCommand;
 use super::docks;
 use super::format_variation_for_pi;
 use super::widgets::{seg_btn, small_action_btn};
+
+// Session grants permit editing, not publishing artifact links.
+fn can_share(s: &DesktopState) -> bool {
+    let role = s.app.user.role.trim();
+    !role.is_empty() && !role.eq_ignore_ascii_case("viewer") && s.app.user.sessions.is_none()
+}
+
+/// Single preview and both comparison panes use the same zoom control. Each pane owns its scroll.
+pub(super) fn preview_image(
+    frame: El,
+    img: &rune::Image,
+    zoom: DesignZoom,
+    scroll_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let picture = el()
+        .radius(t.r_row)
+        .border(1.0, t.hair_strong)
+        .pixels_fit(img.pixels(), SurfaceFit::Fit);
+    match zoom {
+        DesignZoom::Fit => frame.child(picture.w_full().h_full()),
+        DesignZoom::Scale(scale) => {
+            let [iw, ih] = img.size().unwrap_or([800, 600]);
+            let width = (iw as f32 * scale).clamp(160.0, 4096.0);
+            let height = (ih as f32 * scale).clamp(120.0, 4096.0);
+            frame
+                .key(scroll_key.to_owned())
+                .scroll_xy()
+                .child(
+                    picture
+                        .key(format!("{scroll_key}-image"))
+                        .size(width, height),
+                )
+                .pocket_scroll_bar(k)
+        }
+    }
+}
 
 pub(super) fn render_canvas_tab(
     s: &DesktopState,
@@ -378,6 +416,37 @@ pub(super) fn render_canvas_tab(
                     },
                 ));
             }
+            if can_share(s) {
+                let title = art.title.clone();
+                let latest = art.latest_version();
+                export_row = export_row.child(small_action_btn(
+                    "design-share",
+                    &icons::EXTERNAL,
+                    "Share a link…",
+                    false,
+                    k,
+                    t,
+                    move |st| {
+                        if !can_share(st) || !st.design_selection_matches(conv_id, &aid, ver) {
+                            return;
+                        }
+                        crate::ui::overlays_parity::open_artifact_in_viewer(
+                            st,
+                            conv_id,
+                            aid.clone(),
+                            title.clone(),
+                            "html".into(),
+                            ver,
+                            latest,
+                        );
+                        if let Some(viewer) = st.artifact_viewer.as_mut() {
+                            viewer.share_open = true;
+                            viewer.share_follow_newest = false;
+                            st.send_command(BackendCommand::LoadShares { conv_id });
+                        }
+                    },
+                ));
+            }
             toolbar = toolbar.child(export_row);
         }
     }
@@ -563,6 +632,9 @@ pub(super) fn render_canvas_tab(
                 s, conv_id, art, canvas_bg, canvas_fg, k, t,
             ));
         } else {
+            let spec = s.design_artifact_spec(conv_id, art, ver, DesignSlot::Canvas);
+            let frame = s.design.render.frame(&spec);
+            let live = super::live::stage(s, &spec, k, t);
             let img_opt = s.decoded_images.get(&expected_key);
 
             let bezel_chrome = row()
@@ -626,38 +698,38 @@ pub(super) fn render_canvas_tab(
                     .gap(8.0)
                     .fill(canvas_bg)
             };
-            let viewport_content = if let Some(img) = img_opt {
-                let preview_box = match s.design.zoom {
-                    DesignZoom::Fit => el()
-                        .w_full()
-                        .h(frame_h)
-                        .padding(10.0)
-                        .fill(canvas_bg)
-                        .child(
-                            el().w_full()
-                                .h_full()
-                                .radius(t.r_row)
-                                .border(1.0, t.hair_strong)
-                                .pixels_fit(img.pixels(), SurfaceFit::Fit),
-                        ),
-                    DesignZoom::Scale(scale) => {
-                        let [iw, ih] = img.size().unwrap_or([800, 600]);
-                        let scaled_w = (iw as f32 * scale).clamp(160.0, 4096.0);
-                        let scaled_h = (ih as f32 * scale).clamp(120.0, 4096.0);
-                        el().key("design-preview-zoom-scroll")
-                            .w_full()
-                            .h(frame_h)
-                            .padding(10.0)
-                            .fill(canvas_bg)
-                            .scroll_xy()
-                            .child(
-                                el().size(scaled_w, scaled_h)
-                                    .radius(t.r_row)
-                                    .border(1.0, t.hair_strong)
-                                    .pixels_fit(img.pixels(), SurfaceFit::Fit),
-                            )
-                    }
-                };
+            let viewport_content = if let Some(stage) = live {
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .h(frame_h)
+                    .fill(canvas_bg)
+                    .child(stage)
+            } else if let Some(frame) = frame {
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .h(frame_h)
+                    .fill(canvas_bg)
+                    .child(super::preview::picture(s, &spec, frame, k, t))
+            } else if s.design_render_available()
+                && (img_opt.is_none() || s.design.render.error(&spec).is_none())
+            {
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .h(frame_h)
+                    .fill(t.well)
+                    .child(super::preview::waiting(s, spec.clone(), k, t))
+            } else if let Some(img) = img_opt {
+                let preview_box = preview_image(
+                    el().w_full().h(frame_h).padding(10.0).fill(canvas_bg),
+                    img,
+                    s.design.zoom,
+                    "design-preview-zoom-scroll",
+                    k,
+                    t,
+                );
                 loaded(
                     col()
                         .key(format!("design-preview-img-{expected_key}"))
@@ -689,6 +761,11 @@ pub(super) fn render_canvas_tab(
             if art.is_deck() {
                 inner = inner.child(docks::render_deck_bar(s, conv_id, art, ver, k, t));
             }
+            if s.design.render.live.is_some() {
+                inner = inner.child(super::live::controls(s, &spec, k, t));
+            } else if let Some(frame) = frame {
+                inner = inner.child(super::preview::toolbar(s, frame, k, t));
+            }
 
             inner = inner.child(
                 col()
@@ -710,7 +787,17 @@ pub(super) fn render_canvas_tab(
                             .fill(t.card)
                             .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
                             .child(
-                                text(if img_opt.is_some() {
+                                text(if s.design.render.live.is_some() {
+                                    "Live preview. Stop discards text overrides. The page can save your personal state."
+                                } else if let Some(frame) = frame {
+                                    if s.design.render.picking(frame.serial) {
+                                        "Finding element…"
+                                    } else {
+                                        if s.design_system_can_edit() { "Select an element or choose Run to interact with the page." } else { "Select an element in the preview. Open in Browser to run the page." }
+                                    }
+                                } else if s.design_render_available() && img_opt.is_none() {
+                                    "Preview does not write to the session. Open in Browser to run the page."
+                                } else if img_opt.is_some() {
                                     "Static picture. Open in Browser to scroll, click and run it."
                                 } else {
                                     "This canvas only shows previously exported PNGs."
@@ -763,6 +850,8 @@ pub(super) fn render_canvas_tab(
                         .collect();
                     let grp_owned = group.to_string();
                     let sib_id_choose = sib_id.clone();
+                    let preview_id = sib_id.clone();
+                    let previewing = s.design.render.variation.as_ref() == Some(&sib.id);
                     let sib_title_choose = sib_title.clone();
 
                     strip = strip.child(
@@ -809,6 +898,17 @@ pub(super) fn render_canvas_tab(
                                     .min_w(0.0)
                                     .gap(6.0)
                                     .flex_wrap()
+                                    .child(seg_btn(
+                                        format!("design-var-preview-{}", sib.id),
+                                        "Preview",
+                                        previewing,
+                                        k,
+                                        t,
+                                        move |st| {
+                                            st.design.render.variation =
+                                                (!previewing).then(|| preview_id.clone());
+                                        },
+                                    ))
                                     .child(small_action_btn(
                                         format!("design-var-sel-{}", sib.id),
                                         &icons::EYE,
@@ -843,7 +943,21 @@ pub(super) fn render_canvas_tab(
                                             );
                                         },
                                     )),
-                            ),
+                            )
+                            .children(previewing.then(|| {
+                                super::preview::panel(
+                                    s,
+                                    s.design_artifact_spec(
+                                        conv_id,
+                                        sib,
+                                        sib.latest_version(),
+                                        DesignSlot::Variation,
+                                    ),
+                                    160.0,
+                                    k,
+                                    t,
+                                )
+                            })),
                     );
                 }
 

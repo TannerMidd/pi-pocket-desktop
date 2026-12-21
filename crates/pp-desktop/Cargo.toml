@@ -15,6 +15,7 @@ default = []
 dev-tooling = ["rune/tooling"]
 
 [dependencies]
+base64 = "0.22"
 pp-protocol = { path = "../pp-protocol" }
 pp-state = { path = "../pp-state" }
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "24865d7eb2e6c1168c1eeab3ee1dbe8d1cfbaa7a", features = ["native-file-dialog", "svg-text", "woff2"] }
