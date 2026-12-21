@@ -79,4 +79,12 @@ cargo test --locked -p pp-desktop --bin pi-pocket-desktop -- \
   density_reflow_tracks web_chrome_metrics wp40_a11y_whole_view picker_stream_tests t82_x97 t82_x184 --test-threads=1
 ```
 
+The desktop structural goldens record 180 cases (10 views × 2 viewports × 3 looks × 3 densities). They run with the CPU renderer, bundled fonts and reduced motion. Each line in `crates/pp-desktop/tests/goldens/desktop.txt` records keyed roles, half-point bounds, radius, sRGB fill and, where present, border and text metrics. They do not compare screenshots. The same cases check all mounted controls for the 7 tracked accessibility issues.
+
+```sh
+cargo test --locked -p pp-desktop --bin pi-pocket-desktop -- desktop_chrome_goldens --test-threads=1
+```
+
+For an intended change, set `PP_DESKTOP_UPDATE_GOLDENS=1` on that command, inspect the manifest diff, then run the comparison without the variable.
+
 The 126-case chrome matrix checks the Files, Design and PiP inspectors, Artifacts, launcher, Extensions and Appearance at 2 viewport sizes, 3 looks and 3 densities. It checks panel bounds, target size, reorder geometry, horizontal overflow and all 7 tracked accessibility rules. The whole-view guard checks these rules without a prefix filter, including controls on another package’s surface. A separate test checks column measures and reading leading. It does not compare screenshots or exercise every dialog. See the [native style inventory](native-design.md) for remaining compatibility cases. The streaming tests also check focus, selection, IME composition and scroll position. X-97 remains a CPU table paint-keep mismatch in the pinned Rune build. The canary and strict allowlist still detect the known signature and reject unknown lines.

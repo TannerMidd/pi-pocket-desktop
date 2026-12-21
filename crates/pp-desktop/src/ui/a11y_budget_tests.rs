@@ -12,6 +12,8 @@
 //! the inner editor is `input` (`BUDGET_OTHER`, no small targets), and the diff chrome of the
 //! Changes panel is `all`, `All` and `toggle` (A11Y-7).
 
+mod goldens;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 

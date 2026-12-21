@@ -1,0 +1,180 @@
+Home/1440x900/pocket-dark/Comfortable | home-top-menu button 1341.5,22 70.5x32 r7 #1d1f24ff b#dce1ea12 | home-act-new button 530,72 284.5x42 r7 #ff7455ff b#ff7455ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/1440x900/pocket-dark/Compact | home-top-menu button 1341.5,22 70.5x32 r7 #1d1f24ff b#dce1ea12 | home-act-new button 530,72 284.5x42 r7 #ff7455ff b#ff7455ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/1440x900/pocket-dark/Tight | home-top-menu button 1341.5,22 70.5x32 r7 #1d1f24ff b#dce1ea12 | home-act-new button 530,72 284.5x42 r7 #ff7455ff b#ff7455ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/1440x900/pocket-light/Comfortable | home-top-menu button 1341.5,22 70.5x32 r7 #ffffffff b#1b202912 | home-act-new button 530,72 284.5x42 r7 #cf3104ff b#cf3104ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/1440x900/pocket-light/Compact | home-top-menu button 1341.5,22 70.5x32 r7 #ffffffff b#1b202912 | home-act-new button 530,72 284.5x42 r7 #cf3104ff b#cf3104ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/1440x900/pocket-light/Tight | home-top-menu button 1341.5,22 70.5x32 r7 #ffffffff b#1b202912 | home-act-new button 530,72 284.5x42 r7 #cf3104ff b#cf3104ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/1440x900/lantern/Comfortable | home-top-menu button 1341.5,22 70.5x32 r8 #292522ff b#ddd3c41a | home-act-new button 530,72 284.5x42 r8 #d0a463ff b#d0a463ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/1440x900/lantern/Compact | home-top-menu button 1341.5,22 70.5x32 r8 #292522ff b#ddd3c41a | home-act-new button 530,72 284.5x42 r8 #d0a463ff b#d0a463ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/1440x900/lantern/Tight | home-top-menu button 1341.5,22 70.5x32 r8 #292522ff b#ddd3c41a | home-act-new button 530,72 284.5x42 r8 #d0a463ff b#d0a463ff | home-neofetch-pi group 530,588 64x64 r0 #00000000
+Home/800x600/pocket-dark/Comfortable | home-top-menu button 701.5,22 70.5x32 r7 #1d1f24ff b#dce1ea12 | home-act-new button 412,72 284.5x42 r7 #ff7455ff b#ff7455ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Home/800x600/pocket-dark/Compact | home-top-menu button 701.5,22 70.5x32 r7 #1d1f24ff b#dce1ea12 | home-act-new button 412,72 284.5x42 r7 #ff7455ff b#ff7455ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Home/800x600/pocket-dark/Tight | home-top-menu button 701.5,22 70.5x32 r7 #1d1f24ff b#dce1ea12 | home-act-new button 412,72 284.5x42 r7 #ff7455ff b#ff7455ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Home/800x600/pocket-light/Comfortable | home-top-menu button 701.5,22 70.5x32 r7 #ffffffff b#1b202912 | home-act-new button 412,72 284.5x42 r7 #cf3104ff b#cf3104ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Home/800x600/pocket-light/Compact | home-top-menu button 701.5,22 70.5x32 r7 #ffffffff b#1b202912 | home-act-new button 412,72 284.5x42 r7 #cf3104ff b#cf3104ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Home/800x600/pocket-light/Tight | home-top-menu button 701.5,22 70.5x32 r7 #ffffffff b#1b202912 | home-act-new button 412,72 284.5x42 r7 #cf3104ff b#cf3104ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Home/800x600/lantern/Comfortable | home-top-menu button 701.5,22 70.5x32 r8 #292522ff b#ddd3c41a | home-act-new button 412,72 284.5x42 r8 #d0a463ff b#d0a463ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Home/800x600/lantern/Compact | home-top-menu button 701.5,22 70.5x32 r8 #292522ff b#ddd3c41a | home-act-new button 412,72 284.5x42 r8 #d0a463ff b#d0a463ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Home/800x600/lantern/Tight | home-top-menu button 701.5,22 70.5x32 r8 #292522ff b#ddd3c41a | home-act-new button 412,72 284.5x42 r8 #d0a463ff b#d0a463ff | home-neofetch-pi group 412,726 64x64 r0 #00000000
+Session/1440x900/pocket-dark/Comfortable | sidebar-panel group 72,8 300x884 r0 #0a0c0fff | topbar-menu-101 button 1353.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 534,720.5 752x135.5 r0 #00000000
+Session/1440x900/pocket-dark/Compact | sidebar-panel group 72,8 300x884 r0 #0a0c0fff | topbar-menu-101 button 1353.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 534,720.5 752x135.5 r0 #00000000
+Session/1440x900/pocket-dark/Tight | sidebar-panel group 72,8 300x884 r0 #0a0c0fff | topbar-menu-101 button 1353.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 534,720.5 752x135.5 r0 #00000000
+Session/1440x900/pocket-light/Comfortable | sidebar-panel group 72,8 300x884 r0 #ebedf0ff | topbar-menu-101 button 1353.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 534,720.5 752x135.5 r0 #00000000
+Session/1440x900/pocket-light/Compact | sidebar-panel group 72,8 300x884 r0 #ebedf0ff | topbar-menu-101 button 1353.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 534,720.5 752x135.5 r0 #00000000
+Session/1440x900/pocket-light/Tight | sidebar-panel group 72,8 300x884 r0 #ebedf0ff | topbar-menu-101 button 1353.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 534,720.5 752x135.5 r0 #00000000
+Session/1440x900/lantern/Comfortable | sidebar-panel group 72,8 300x884 r0 #1b1816ff | topbar-menu-101 button 1353.5,20 64.5x28 r8 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 580,720.5 660x135.5 r0 #00000000
+Session/1440x900/lantern/Compact | sidebar-panel group 72,8 300x884 r0 #1b1816ff | topbar-menu-101 button 1353.5,20 64.5x28 r8 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 580,720.5 660x135.5 r0 #00000000
+Session/1440x900/lantern/Tight | sidebar-panel group 72,8 300x884 r0 #1b1816ff | topbar-menu-101 button 1353.5,20 64.5x28 r8 #00000000 | primary-scroll group 388,66 1044x608.5 r0 #00000000 | composer-column group 580,720.5 660x135.5 r0 #00000000
+Session/800x600/pocket-dark/Comfortable | sidebar-panel group 72,8 300x584 r0 #0a0c0fff | topbar-menu-101 button 713.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+Session/800x600/pocket-dark/Compact | sidebar-panel group 72,8 300x584 r0 #0a0c0fff | topbar-menu-101 button 713.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+Session/800x600/pocket-dark/Tight | sidebar-panel group 72,8 300x584 r0 #0a0c0fff | topbar-menu-101 button 713.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+Session/800x600/pocket-light/Comfortable | sidebar-panel group 72,8 300x584 r0 #ebedf0ff | topbar-menu-101 button 713.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+Session/800x600/pocket-light/Compact | sidebar-panel group 72,8 300x584 r0 #ebedf0ff | topbar-menu-101 button 713.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+Session/800x600/pocket-light/Tight | sidebar-panel group 72,8 300x584 r0 #ebedf0ff | topbar-menu-101 button 713.5,20 64.5x28 r7 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+Session/800x600/lantern/Comfortable | sidebar-panel group 72,8 300x584 r0 #1b1816ff | topbar-menu-101 button 713.5,20 64.5x28 r8 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+Session/800x600/lantern/Compact | sidebar-panel group 72,8 300x584 r0 #1b1816ff | topbar-menu-101 button 713.5,20 64.5x28 r8 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+Session/800x600/lantern/Tight | sidebar-panel group 72,8 300x584 r0 #1b1816ff | topbar-menu-101 button 713.5,20 64.5x28 r8 #00000000 | primary-scroll group 388,66 404x308.5 r0 #00000000 | composer-column group 404,420.5 372x135.5 r0 #00000000
+RunningBoard/1440x900/pocket-dark/Comfortable | running-board-header group 388,8 1044x51 r0 #14161bff b#dce1ea12 | running-board-icon group 408,18.5 30x30 r8 #1d1f24ff b#dce1ea12 | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#f6f8fcff
+RunningBoard/1440x900/pocket-dark/Compact | running-board-header group 388,8 1044x51 r0 #14161bff b#dce1ea12 | running-board-icon group 408,18.5 30x30 r8 #1d1f24ff b#dce1ea12 | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#f6f8fcff
+RunningBoard/1440x900/pocket-dark/Tight | running-board-header group 388,8 1044x51 r0 #14161bff b#dce1ea12 | running-board-icon group 408,18.5 30x30 r8 #1d1f24ff b#dce1ea12 | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#f6f8fcff
+RunningBoard/1440x900/pocket-light/Comfortable | running-board-header group 388,8 1044x51 r0 #f5f7faff b#1b202912 | running-board-icon group 408,18.5 30x30 r8 #ffffffff b#1b202912 | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#10141cff
+RunningBoard/1440x900/pocket-light/Compact | running-board-header group 388,8 1044x51 r0 #f5f7faff b#1b202912 | running-board-icon group 408,18.5 30x30 r8 #ffffffff b#1b202912 | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#10141cff
+RunningBoard/1440x900/pocket-light/Tight | running-board-header group 388,8 1044x51 r0 #f5f7faff b#1b202912 | running-board-icon group 408,18.5 30x30 r8 #ffffffff b#1b202912 | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#10141cff
+RunningBoard/1440x900/lantern/Comfortable | running-board-header group 388,8 1044x51 r0 #211e1bff b#ddd3c41a | running-board-icon group 408,18.5 30x30 r8 #292522ff b#ddd3c41a | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#ebe3d6ff
+RunningBoard/1440x900/lantern/Compact | running-board-header group 388,8 1044x51 r0 #211e1bff b#ddd3c41a | running-board-icon group 408,18.5 30x30 r8 #292522ff b#ddd3c41a | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#ebe3d6ff
+RunningBoard/1440x900/lantern/Tight | running-board-header group 388,8 1044x51 r0 #211e1bff b#ddd3c41a | running-board-icon group 408,18.5 30x30 r8 #292522ff b#ddd3c41a | running-board-heading text 448,18 451x18 r0 #00000000 14/18/600 t#ebe3d6ff
+RunningBoard/800x600/pocket-dark/Comfortable | running-board-header group 388,8 404x87 r0 #14161bff b#dce1ea12 | running-board-icon group 402,18.5 30x30 r8 #1d1f24ff b#dce1ea12 | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#f6f8fcff
+RunningBoard/800x600/pocket-dark/Compact | running-board-header group 388,8 404x87 r0 #14161bff b#dce1ea12 | running-board-icon group 402,18.5 30x30 r8 #1d1f24ff b#dce1ea12 | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#f6f8fcff
+RunningBoard/800x600/pocket-dark/Tight | running-board-header group 388,8 404x87 r0 #14161bff b#dce1ea12 | running-board-icon group 402,18.5 30x30 r8 #1d1f24ff b#dce1ea12 | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#f6f8fcff
+RunningBoard/800x600/pocket-light/Comfortable | running-board-header group 388,8 404x87 r0 #f5f7faff b#1b202912 | running-board-icon group 402,18.5 30x30 r8 #ffffffff b#1b202912 | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#10141cff
+RunningBoard/800x600/pocket-light/Compact | running-board-header group 388,8 404x87 r0 #f5f7faff b#1b202912 | running-board-icon group 402,18.5 30x30 r8 #ffffffff b#1b202912 | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#10141cff
+RunningBoard/800x600/pocket-light/Tight | running-board-header group 388,8 404x87 r0 #f5f7faff b#1b202912 | running-board-icon group 402,18.5 30x30 r8 #ffffffff b#1b202912 | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#10141cff
+RunningBoard/800x600/lantern/Comfortable | running-board-header group 388,8 404x87 r0 #211e1bff b#ddd3c41a | running-board-icon group 402,18.5 30x30 r8 #292522ff b#ddd3c41a | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#ebe3d6ff
+RunningBoard/800x600/lantern/Compact | running-board-header group 388,8 404x87 r0 #211e1bff b#ddd3c41a | running-board-icon group 402,18.5 30x30 r8 #292522ff b#ddd3c41a | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#ebe3d6ff
+RunningBoard/800x600/lantern/Tight | running-board-header group 388,8 404x87 r0 #211e1bff b#ddd3c41a | running-board-icon group 402,18.5 30x30 r8 #292522ff b#ddd3c41a | running-board-heading text 442,18 187x18 r0 #00000000 14/18/600 t#ebe3d6ff
+InspectorFiles/1440x900/pocket-dark/Comfortable | inspector-header group 972,8 460x37 r0 #00000000 b#dce1ea12 | insp-close button 1402,16 24x24 r10 #00000000
+InspectorFiles/1440x900/pocket-dark/Compact | inspector-header group 972,8 460x37 r0 #00000000 b#dce1ea12 | insp-close button 1402,16 24x24 r10 #00000000
+InspectorFiles/1440x900/pocket-dark/Tight | inspector-header group 972,8 460x37 r0 #00000000 b#dce1ea12 | insp-close button 1402,16 24x24 r10 #00000000
+InspectorFiles/1440x900/pocket-light/Comfortable | inspector-header group 972,8 460x37 r0 #00000000 b#1b202912 | insp-close button 1402,16 24x24 r10 #00000000
+InspectorFiles/1440x900/pocket-light/Compact | inspector-header group 972,8 460x37 r0 #00000000 b#1b202912 | insp-close button 1402,16 24x24 r10 #00000000
+InspectorFiles/1440x900/pocket-light/Tight | inspector-header group 972,8 460x37 r0 #00000000 b#1b202912 | insp-close button 1402,16 24x24 r10 #00000000
+InspectorFiles/1440x900/lantern/Comfortable | inspector-header group 972,8 460x37 r0 #00000000 b#ddd3c41a | insp-close button 1402,16 24x24 r8 #00000000
+InspectorFiles/1440x900/lantern/Compact | inspector-header group 972,8 460x37 r0 #00000000 b#ddd3c41a | insp-close button 1402,16 24x24 r8 #00000000
+InspectorFiles/1440x900/lantern/Tight | inspector-header group 972,8 460x37 r0 #00000000 b#ddd3c41a | insp-close button 1402,16 24x24 r8 #00000000
+InspectorFiles/800x600/pocket-dark/Comfortable | inspector-header group 389,9 402x37 r0 #00000000 b#dce1ea12 | insp-close button 761,17 24x24 r10 #00000000
+InspectorFiles/800x600/pocket-dark/Compact | inspector-header group 389,9 402x37 r0 #00000000 b#dce1ea12 | insp-close button 761,17 24x24 r10 #00000000
+InspectorFiles/800x600/pocket-dark/Tight | inspector-header group 389,9 402x37 r0 #00000000 b#dce1ea12 | insp-close button 761,17 24x24 r10 #00000000
+InspectorFiles/800x600/pocket-light/Comfortable | inspector-header group 389,9 402x37 r0 #00000000 b#1b202912 | insp-close button 761,17 24x24 r10 #00000000
+InspectorFiles/800x600/pocket-light/Compact | inspector-header group 389,9 402x37 r0 #00000000 b#1b202912 | insp-close button 761,17 24x24 r10 #00000000
+InspectorFiles/800x600/pocket-light/Tight | inspector-header group 389,9 402x37 r0 #00000000 b#1b202912 | insp-close button 761,17 24x24 r10 #00000000
+InspectorFiles/800x600/lantern/Comfortable | inspector-header group 389,9 402x37 r0 #00000000 b#ddd3c41a | insp-close button 761,17 24x24 r8 #00000000
+InspectorFiles/800x600/lantern/Compact | inspector-header group 389,9 402x37 r0 #00000000 b#ddd3c41a | insp-close button 761,17 24x24 r8 #00000000
+InspectorFiles/800x600/lantern/Tight | inspector-header group 389,9 402x37 r0 #00000000 b#ddd3c41a | insp-close button 761,17 24x24 r8 #00000000
+InspectorDesign/1440x900/pocket-dark/Comfortable | design-studio-header group 804,45 628x44 r0 #14161bff b#dce1ea12 | design-hdr-browser button 1300.5,54 119.5x26 r7 #1d1f24ff b#dce1ea21
+InspectorDesign/1440x900/pocket-dark/Compact | design-studio-header group 804,45 628x44 r0 #14161bff b#dce1ea12 | design-hdr-browser button 1300.5,54 119.5x26 r7 #1d1f24ff b#dce1ea21
+InspectorDesign/1440x900/pocket-dark/Tight | design-studio-header group 804,45 628x44 r0 #14161bff b#dce1ea12 | design-hdr-browser button 1300.5,54 119.5x26 r7 #1d1f24ff b#dce1ea21
+InspectorDesign/1440x900/pocket-light/Comfortable | design-studio-header group 804,45 628x44 r0 #f5f7faff b#1b202912 | design-hdr-browser button 1300.5,54 119.5x26 r7 #ffffffff b#1b202921
+InspectorDesign/1440x900/pocket-light/Compact | design-studio-header group 804,45 628x44 r0 #f5f7faff b#1b202912 | design-hdr-browser button 1300.5,54 119.5x26 r7 #ffffffff b#1b202921
+InspectorDesign/1440x900/pocket-light/Tight | design-studio-header group 804,45 628x44 r0 #f5f7faff b#1b202912 | design-hdr-browser button 1300.5,54 119.5x26 r7 #ffffffff b#1b202921
+InspectorDesign/1440x900/lantern/Comfortable | design-studio-header group 804,45 628x44 r0 #211e1bff b#ddd3c41a | design-hdr-browser button 1300.5,54 119.5x26 r8 #292522ff b#ddd3c42b
+InspectorDesign/1440x900/lantern/Compact | design-studio-header group 804,45 628x44 r0 #211e1bff b#ddd3c41a | design-hdr-browser button 1300.5,54 119.5x26 r8 #292522ff b#ddd3c42b
+InspectorDesign/1440x900/lantern/Tight | design-studio-header group 804,45 628x44 r0 #211e1bff b#ddd3c41a | design-hdr-browser button 1300.5,54 119.5x26 r8 #292522ff b#ddd3c42b
+InspectorDesign/800x600/pocket-dark/Comfortable | design-studio-header group 389,46 402x44 r0 #14161bff b#dce1ea12 | design-hdr-browser button 659.5,55 119.5x26 r7 #1d1f24ff b#dce1ea21
+InspectorDesign/800x600/pocket-dark/Compact | design-studio-header group 389,46 402x44 r0 #14161bff b#dce1ea12 | design-hdr-browser button 659.5,55 119.5x26 r7 #1d1f24ff b#dce1ea21
+InspectorDesign/800x600/pocket-dark/Tight | design-studio-header group 389,46 402x44 r0 #14161bff b#dce1ea12 | design-hdr-browser button 659.5,55 119.5x26 r7 #1d1f24ff b#dce1ea21
+InspectorDesign/800x600/pocket-light/Comfortable | design-studio-header group 389,46 402x44 r0 #f5f7faff b#1b202912 | design-hdr-browser button 659.5,55 119.5x26 r7 #ffffffff b#1b202921
+InspectorDesign/800x600/pocket-light/Compact | design-studio-header group 389,46 402x44 r0 #f5f7faff b#1b202912 | design-hdr-browser button 659.5,55 119.5x26 r7 #ffffffff b#1b202921
+InspectorDesign/800x600/pocket-light/Tight | design-studio-header group 389,46 402x44 r0 #f5f7faff b#1b202912 | design-hdr-browser button 659.5,55 119.5x26 r7 #ffffffff b#1b202921
+InspectorDesign/800x600/lantern/Comfortable | design-studio-header group 389,46 402x44 r0 #211e1bff b#ddd3c41a | design-hdr-browser button 659.5,55 119.5x26 r8 #292522ff b#ddd3c42b
+InspectorDesign/800x600/lantern/Compact | design-studio-header group 389,46 402x44 r0 #211e1bff b#ddd3c41a | design-hdr-browser button 659.5,55 119.5x26 r8 #292522ff b#ddd3c42b
+InspectorDesign/800x600/lantern/Tight | design-studio-header group 389,46 402x44 r0 #211e1bff b#ddd3c41a | design-hdr-browser button 659.5,55 119.5x26 r8 #292522ff b#ddd3c42b
+InspectorPip/1440x900/pocket-dark/Comfortable | pip-composer group 972,828 460x64 r0 #1d1f24ff b#dce1ea12 | pip-attach-btn button 982,846 28x28 r10 #00000000
+InspectorPip/1440x900/pocket-dark/Compact | pip-composer group 972,828 460x64 r0 #1d1f24ff b#dce1ea12 | pip-attach-btn button 982,846 28x28 r10 #00000000
+InspectorPip/1440x900/pocket-dark/Tight | pip-composer group 972,828 460x64 r0 #1d1f24ff b#dce1ea12 | pip-attach-btn button 982,846 28x28 r10 #00000000
+InspectorPip/1440x900/pocket-light/Comfortable | pip-composer group 972,828 460x64 r0 #ffffffff b#1b202912 | pip-attach-btn button 982,846 28x28 r10 #00000000
+InspectorPip/1440x900/pocket-light/Compact | pip-composer group 972,828 460x64 r0 #ffffffff b#1b202912 | pip-attach-btn button 982,846 28x28 r10 #00000000
+InspectorPip/1440x900/pocket-light/Tight | pip-composer group 972,828 460x64 r0 #ffffffff b#1b202912 | pip-attach-btn button 982,846 28x28 r10 #00000000
+InspectorPip/1440x900/lantern/Comfortable | pip-composer group 972,828 460x64 r0 #292522ff b#ddd3c41a | pip-attach-btn button 982,846 28x28 r8 #00000000
+InspectorPip/1440x900/lantern/Compact | pip-composer group 972,828 460x64 r0 #292522ff b#ddd3c41a | pip-attach-btn button 982,846 28x28 r8 #00000000
+InspectorPip/1440x900/lantern/Tight | pip-composer group 972,828 460x64 r0 #292522ff b#ddd3c41a | pip-attach-btn button 982,846 28x28 r8 #00000000
+InspectorPip/800x600/pocket-dark/Comfortable | pip-composer group 389,527 402x64 r0 #1d1f24ff b#dce1ea12 | pip-attach-btn button 399,545 28x28 r10 #00000000
+InspectorPip/800x600/pocket-dark/Compact | pip-composer group 389,527 402x64 r0 #1d1f24ff b#dce1ea12 | pip-attach-btn button 399,545 28x28 r10 #00000000
+InspectorPip/800x600/pocket-dark/Tight | pip-composer group 389,527 402x64 r0 #1d1f24ff b#dce1ea12 | pip-attach-btn button 399,545 28x28 r10 #00000000
+InspectorPip/800x600/pocket-light/Comfortable | pip-composer group 389,527 402x64 r0 #ffffffff b#1b202912 | pip-attach-btn button 399,545 28x28 r10 #00000000
+InspectorPip/800x600/pocket-light/Compact | pip-composer group 389,527 402x64 r0 #ffffffff b#1b202912 | pip-attach-btn button 399,545 28x28 r10 #00000000
+InspectorPip/800x600/pocket-light/Tight | pip-composer group 389,527 402x64 r0 #ffffffff b#1b202912 | pip-attach-btn button 399,545 28x28 r10 #00000000
+InspectorPip/800x600/lantern/Comfortable | pip-composer group 389,527 402x64 r0 #292522ff b#ddd3c41a | pip-attach-btn button 399,545 28x28 r8 #00000000
+InspectorPip/800x600/lantern/Compact | pip-composer group 389,527 402x64 r0 #292522ff b#ddd3c41a | pip-attach-btn button 399,545 28x28 r8 #00000000
+InspectorPip/800x600/lantern/Tight | pip-composer group 389,527 402x64 r0 #292522ff b#ddd3c41a | pip-attach-btn button 399,545 28x28 r8 #00000000
+Artifacts/1440x900/pocket-dark/Comfortable | artifacts-panel dialog 280,105 880x690 r10 #25272dff b#dce1ea21 | modal-close-All Artifacts button 1096,129 36x36 r10 #00000000
+Artifacts/1440x900/pocket-dark/Compact | artifacts-panel dialog 280,105 880x690 r10 #25272dff b#dce1ea21 | modal-close-All Artifacts button 1096,129 36x36 r10 #00000000
+Artifacts/1440x900/pocket-dark/Tight | artifacts-panel dialog 280,105 880x690 r10 #25272dff b#dce1ea21 | modal-close-All Artifacts button 1096,129 36x36 r10 #00000000
+Artifacts/1440x900/pocket-light/Comfortable | artifacts-panel dialog 280,105 880x690 r10 #e7eaedff b#1b202921 | modal-close-All Artifacts button 1096,129 36x36 r10 #00000000
+Artifacts/1440x900/pocket-light/Compact | artifacts-panel dialog 280,105 880x690 r10 #e7eaedff b#1b202921 | modal-close-All Artifacts button 1096,129 36x36 r10 #00000000
+Artifacts/1440x900/pocket-light/Tight | artifacts-panel dialog 280,105 880x690 r10 #e7eaedff b#1b202921 | modal-close-All Artifacts button 1096,129 36x36 r10 #00000000
+Artifacts/1440x900/lantern/Comfortable | artifacts-panel dialog 280,105 880x690 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 1096,129 36x36 r8 #00000000
+Artifacts/1440x900/lantern/Compact | artifacts-panel dialog 280,105 880x690 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 1096,129 36x36 r8 #00000000
+Artifacts/1440x900/lantern/Tight | artifacts-panel dialog 280,105 880x690 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 1096,129 36x36 r8 #00000000
+Artifacts/800x600/pocket-dark/Comfortable | artifacts-panel dialog 24,42 752x516 r10 #25272dff b#dce1ea21 | modal-close-All Artifacts button 712,66 36x36 r10 #00000000
+Artifacts/800x600/pocket-dark/Compact | artifacts-panel dialog 24,42 752x516 r10 #25272dff b#dce1ea21 | modal-close-All Artifacts button 712,66 36x36 r10 #00000000
+Artifacts/800x600/pocket-dark/Tight | artifacts-panel dialog 24,42 752x516 r10 #25272dff b#dce1ea21 | modal-close-All Artifacts button 712,66 36x36 r10 #00000000
+Artifacts/800x600/pocket-light/Comfortable | artifacts-panel dialog 24,42 752x516 r10 #e7eaedff b#1b202921 | modal-close-All Artifacts button 712,66 36x36 r10 #00000000
+Artifacts/800x600/pocket-light/Compact | artifacts-panel dialog 24,42 752x516 r10 #e7eaedff b#1b202921 | modal-close-All Artifacts button 712,66 36x36 r10 #00000000
+Artifacts/800x600/pocket-light/Tight | artifacts-panel dialog 24,42 752x516 r10 #e7eaedff b#1b202921 | modal-close-All Artifacts button 712,66 36x36 r10 #00000000
+Artifacts/800x600/lantern/Comfortable | artifacts-panel dialog 24,42 752x516 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 712,66 36x36 r8 #00000000
+Artifacts/800x600/lantern/Compact | artifacts-panel dialog 24,42 752x516 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 712,66 36x36 r8 #00000000
+Artifacts/800x600/lantern/Tight | artifacts-panel dialog 24,42 752x516 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 712,66 36x36 r8 #00000000
+Launcher/1440x900/pocket-dark/Comfortable | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/1440x900/pocket-dark/Compact | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/1440x900/pocket-dark/Tight | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/1440x900/pocket-light/Comfortable | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/1440x900/pocket-light/Compact | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/1440x900/pocket-light/Tight | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/1440x900/lantern/Comfortable | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/1440x900/lantern/Compact | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/1440x900/lantern/Tight | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 520.5x44 r0 #00000000
+Launcher/800x600/pocket-dark/Comfortable | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/800x600/pocket-dark/Compact | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/800x600/pocket-dark/Tight | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/800x600/pocket-light/Comfortable | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/800x600/pocket-light/Compact | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/800x600/pocket-light/Tight | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/800x600/lantern/Comfortable | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/800x600/lantern/Compact | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/800x600/lantern/Tight | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 520.5x44 r0 #00000000
+Extensions/1440x900/pocket-dark/Comfortable | ext-modal-header group 260,65 920x70 r0 #00000000 b#dce1ea12 | ext-modal-close button 1116,82 36x36 r10 #00000000
+Extensions/1440x900/pocket-dark/Compact | ext-modal-header group 260,70 920x60 r0 #00000000 b#dce1ea12 | ext-modal-close button 1120,82 36x36 r10 #00000000
+Extensions/1440x900/pocket-dark/Tight | ext-modal-header group 260,73 920x54 r0 #00000000 b#dce1ea12 | ext-modal-close button 1124,82 36x36 r10 #00000000
+Extensions/1440x900/pocket-light/Comfortable | ext-modal-header group 260,65 920x70 r0 #00000000 b#1b202912 | ext-modal-close button 1116,82 36x36 r10 #00000000
+Extensions/1440x900/pocket-light/Compact | ext-modal-header group 260,70 920x60 r0 #00000000 b#1b202912 | ext-modal-close button 1120,82 36x36 r10 #00000000
+Extensions/1440x900/pocket-light/Tight | ext-modal-header group 260,73 920x54 r0 #00000000 b#1b202912 | ext-modal-close button 1124,82 36x36 r10 #00000000
+Extensions/1440x900/lantern/Comfortable | ext-modal-header group 260,65 920x70 r0 #00000000 b#ddd3c41a | ext-modal-close button 1116,82 36x36 r8 #00000000
+Extensions/1440x900/lantern/Compact | ext-modal-header group 260,70 920x60 r0 #00000000 b#ddd3c41a | ext-modal-close button 1120,82 36x36 r8 #00000000
+Extensions/1440x900/lantern/Tight | ext-modal-header group 260,73 920x54 r0 #00000000 b#ddd3c41a | ext-modal-close button 1124,82 36x36 r8 #00000000
+Extensions/800x600/pocket-dark/Comfortable | ext-modal-header group 24,42 752x70 r0 #00000000 b#dce1ea12 | ext-modal-close button 712,59 36x36 r10 #00000000
+Extensions/800x600/pocket-dark/Compact | ext-modal-header group 24,42 752x60 r0 #00000000 b#dce1ea12 | ext-modal-close button 716,54 36x36 r10 #00000000
+Extensions/800x600/pocket-dark/Tight | ext-modal-header group 24,42 752x54 r0 #00000000 b#dce1ea12 | ext-modal-close button 720,51 36x36 r10 #00000000
+Extensions/800x600/pocket-light/Comfortable | ext-modal-header group 24,42 752x70 r0 #00000000 b#1b202912 | ext-modal-close button 712,59 36x36 r10 #00000000
+Extensions/800x600/pocket-light/Compact | ext-modal-header group 24,42 752x60 r0 #00000000 b#1b202912 | ext-modal-close button 716,54 36x36 r10 #00000000
+Extensions/800x600/pocket-light/Tight | ext-modal-header group 24,42 752x54 r0 #00000000 b#1b202912 | ext-modal-close button 720,51 36x36 r10 #00000000
+Extensions/800x600/lantern/Comfortable | ext-modal-header group 24,42 752x70 r0 #00000000 b#ddd3c41a | ext-modal-close button 712,59 36x36 r8 #00000000
+Extensions/800x600/lantern/Compact | ext-modal-header group 24,42 752x60 r0 #00000000 b#ddd3c41a | ext-modal-close button 716,54 36x36 r8 #00000000
+Extensions/800x600/lantern/Tight | ext-modal-header group 24,42 752x54 r0 #00000000 b#ddd3c41a | ext-modal-close button 720,51 36x36 r8 #00000000
+Appearance/1440x900/pocket-dark/Comfortable | settings-workspace-panel dialog 200,40 1040x820 r10 #0a0c0fff b#dce1ea21 | appearance-density group 464,1185 752x66 r0 #00000000 b#dce1ea12 | appearance-density-tight button 1146,1200 51x36 r6 #00000000 b#00000000 13/20/530 t#9599a1ff
+Appearance/1440x900/pocket-dark/Compact | settings-workspace-panel dialog 200,40 1040x820 r10 #0a0c0fff b#dce1ea21 | appearance-density group 464,1125 752x60 r0 #00000000 b#dce1ea12 | appearance-density-tight button 1148,1137 51x36 r6 #00000000 b#00000000 13/20/530 t#9599a1ff
+Appearance/1440x900/pocket-dark/Tight | settings-workspace-panel dialog 200,40 1040x820 r10 #0a0c0fff b#dce1ea21 | appearance-density group 464,1085 752x56 r0 #00000000 b#dce1ea12 | appearance-density-tight button 1151,1095 51x36 r6 #25272dff b#dce1ea21 13/20/530 t#f6f8fcff
+Appearance/1440x900/pocket-light/Comfortable | settings-workspace-panel dialog 200,40 1040x820 r10 #ebedf0ff b#1b202921 | appearance-density group 464,1185 752x66 r0 #00000000 b#1b202912 | appearance-density-tight button 1146,1200 51x36 r6 #00000000 b#00000000 13/20/530 t#5d6169ff
+Appearance/1440x900/pocket-light/Compact | settings-workspace-panel dialog 200,40 1040x820 r10 #ebedf0ff b#1b202921 | appearance-density group 464,1125 752x60 r0 #00000000 b#1b202912 | appearance-density-tight button 1148,1137 51x36 r6 #00000000 b#00000000 13/20/530 t#5d6169ff
+Appearance/1440x900/pocket-light/Tight | settings-workspace-panel dialog 200,40 1040x820 r10 #ebedf0ff b#1b202921 | appearance-density group 464,1085 752x56 r0 #00000000 b#1b202912 | appearance-density-tight button 1151,1095 51x36 r6 #e7eaedff b#1b202921 13/20/530 t#10141cff
+Appearance/1440x900/lantern/Comfortable | settings-workspace-panel dialog 200,40 1040x820 r10 #1b1816ff b#393631ff | appearance-density group 464,1185 752x66 r0 #00000000 b#ddd3c41a | appearance-density-tight button 1146,1200 51x36 r6 #00000000 b#00000000 13/20/530 t#afa79bff
+Appearance/1440x900/lantern/Compact | settings-workspace-panel dialog 200,40 1040x820 r10 #1b1816ff b#393631ff | appearance-density group 464,1125 752x60 r0 #00000000 b#ddd3c41a | appearance-density-tight button 1148,1137 51x36 r6 #00000000 b#00000000 13/20/530 t#afa79bff
+Appearance/1440x900/lantern/Tight | settings-workspace-panel dialog 200,40 1040x820 r10 #1b1816ff b#393631ff | appearance-density group 464,1085 752x56 r0 #00000000 b#ddd3c41a | appearance-density-tight button 1151,1095 51x36 r6 #302c29ff b#ddd3c42b 13/20/530 t#ebe3d6ff
+Appearance/800x600/pocket-dark/Comfortable | settings-workspace-panel dialog 24,24 752x552 r10 #0a0c0fff b#dce1ea21 | appearance-density group 288,1499 464x86 r0 #00000000 b#dce1ea12 | appearance-density-tight button 682,1524 51x36 r6 #00000000 b#00000000 13/20/530 t#9599a1ff
+Appearance/800x600/pocket-dark/Compact | settings-workspace-panel dialog 24,24 752x552 r10 #0a0c0fff b#dce1ea21 | appearance-density group 288,1377 464x80 r0 #00000000 b#dce1ea12 | appearance-density-tight button 684,1399 51x36 r6 #00000000 b#00000000 13/20/530 t#9599a1ff
+Appearance/800x600/pocket-dark/Tight | settings-workspace-panel dialog 24,24 752x552 r10 #0a0c0fff b#dce1ea21 | appearance-density group 288,1315 464x76 r0 #00000000 b#dce1ea12 | appearance-density-tight button 687,1335 51x36 r6 #25272dff b#dce1ea21 13/20/530 t#f6f8fcff
+Appearance/800x600/pocket-light/Comfortable | settings-workspace-panel dialog 24,24 752x552 r10 #ebedf0ff b#1b202921 | appearance-density group 288,1499 464x86 r0 #00000000 b#1b202912 | appearance-density-tight button 682,1524 51x36 r6 #00000000 b#00000000 13/20/530 t#5d6169ff
+Appearance/800x600/pocket-light/Compact | settings-workspace-panel dialog 24,24 752x552 r10 #ebedf0ff b#1b202921 | appearance-density group 288,1377 464x80 r0 #00000000 b#1b202912 | appearance-density-tight button 684,1399 51x36 r6 #00000000 b#00000000 13/20/530 t#5d6169ff
+Appearance/800x600/pocket-light/Tight | settings-workspace-panel dialog 24,24 752x552 r10 #ebedf0ff b#1b202921 | appearance-density group 288,1315 464x76 r0 #00000000 b#1b202912 | appearance-density-tight button 687,1335 51x36 r6 #e7eaedff b#1b202921 13/20/530 t#10141cff
+Appearance/800x600/lantern/Comfortable | settings-workspace-panel dialog 24,24 752x552 r10 #1b1816ff b#393631ff | appearance-density group 288,1499 464x86 r0 #00000000 b#ddd3c41a | appearance-density-tight button 682,1524 51x36 r6 #00000000 b#00000000 13/20/530 t#afa79bff
+Appearance/800x600/lantern/Compact | settings-workspace-panel dialog 24,24 752x552 r10 #1b1816ff b#393631ff | appearance-density group 288,1377 464x80 r0 #00000000 b#ddd3c41a | appearance-density-tight button 684,1399 51x36 r6 #00000000 b#00000000 13/20/530 t#afa79bff
+Appearance/800x600/lantern/Tight | settings-workspace-panel dialog 24,24 752x552 r10 #1b1816ff b#393631ff | appearance-density group 288,1315 464x76 r0 #00000000 b#ddd3c41a | appearance-density-tight button 687,1335 51x36 r6 #302c29ff b#ddd3c42b 13/20/530 t#ebe3d6ff
