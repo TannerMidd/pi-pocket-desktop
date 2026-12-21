@@ -24,9 +24,32 @@ fn landmark(elements: &[ElementInfo], key: &str, out: &mut String) {
     assert!(matches.next().is_none(), "duplicate {key}");
     assert!(e.rect[2] > 0.0 && e.rect[3] > 0.0, "{key}: {:?}", e.rect);
     let [x, y, w, h] = e.rect.map(|v| (v * 2.0).round() * 0.5);
+    // The native Mod K keycap takes space from the flexible edit, not the bar.
+    // Check both the label and the exact width on each host. Keep one portable manifest.
+    let width = if key == "launcher-edit" {
+        let (ctrl_width, cmd_width) = (520.5, 547.0);
+        let (label, expected) = if cfg!(target_os = "macos") {
+            ("⌘K", cmd_width)
+        } else {
+            ("Ctrl K", ctrl_width)
+        };
+        assert!(
+            elements.iter().any(|el| {
+                !el.exiting
+                    && el.text.as_deref() == Some(label)
+                    && el.rect[0] >= x + w
+                    && (y..y + h).contains(&el.rect[1])
+            }),
+            "missing {label} beside {key}"
+        );
+        assert_eq!(w, expected, "{key} with {label}");
+        format!("[Ctrl:{ctrl_width},Cmd:{cmd_width}]")
+    } else {
+        w.to_string()
+    };
     write!(
         out,
-        " | {key} {} {x},{y} {w}x{h} r{} {}",
+        " | {key} {} {x},{y} {width}x{h} r{} {}",
         e.role,
         e.radius,
         color(e.fill)

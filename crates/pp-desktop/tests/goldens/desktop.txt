@@ -124,24 +124,24 @@ Artifacts/800x600/pocket-light/Tight | artifacts-panel dialog 24,42 752x516 r10 
 Artifacts/800x600/lantern/Comfortable | artifacts-panel dialog 24,42 752x516 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 712,66 36x36 r8 #00000000
 Artifacts/800x600/lantern/Compact | artifacts-panel dialog 24,42 752x516 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 712,66 36x36 r8 #00000000
 Artifacts/800x600/lantern/Tight | artifacts-panel dialog 24,42 752x516 r10 #302c29ff b#393631ff | modal-close-All Artifacts button 712,66 36x36 r8 #00000000
-Launcher/1440x900/pocket-dark/Comfortable | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/1440x900/pocket-dark/Compact | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/1440x900/pocket-dark/Tight | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/1440x900/pocket-light/Comfortable | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/1440x900/pocket-light/Compact | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/1440x900/pocket-light/Tight | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/1440x900/lantern/Comfortable | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/1440x900/lantern/Compact | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/1440x900/lantern/Tight | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 520.5x44 r0 #00000000
-Launcher/800x600/pocket-dark/Comfortable | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 520.5x44 r0 #00000000
-Launcher/800x600/pocket-dark/Compact | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 520.5x44 r0 #00000000
-Launcher/800x600/pocket-dark/Tight | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 520.5x44 r0 #00000000
-Launcher/800x600/pocket-light/Comfortable | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 520.5x44 r0 #00000000
-Launcher/800x600/pocket-light/Compact | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 520.5x44 r0 #00000000
-Launcher/800x600/pocket-light/Tight | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 520.5x44 r0 #00000000
-Launcher/800x600/lantern/Comfortable | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 520.5x44 r0 #00000000
-Launcher/800x600/lantern/Compact | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 520.5x44 r0 #00000000
-Launcher/800x600/lantern/Tight | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 520.5x44 r0 #00000000
+Launcher/1440x900/pocket-dark/Comfortable | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/1440x900/pocket-dark/Compact | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/1440x900/pocket-dark/Tight | launcher-panel dialog 380,52 680x763 r10 #25272dff b#dce1ea21 | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/1440x900/pocket-light/Comfortable | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/1440x900/pocket-light/Compact | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/1440x900/pocket-light/Tight | launcher-panel dialog 380,52 680x763 r10 #e7eaedff b#1b202921 | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/1440x900/lantern/Comfortable | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/1440x900/lantern/Compact | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/1440x900/lantern/Tight | launcher-panel dialog 380,52 680x763 r10 #302c29ff b#393631ff | launcher-edit group 420,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/pocket-dark/Comfortable | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/pocket-dark/Compact | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/pocket-dark/Tight | launcher-panel dialog 60,52 680x493 r10 #25272dff b#dce1ea21 | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/pocket-light/Comfortable | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/pocket-light/Compact | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/pocket-light/Tight | launcher-panel dialog 60,52 680x493 r10 #e7eaedff b#1b202921 | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/lantern/Comfortable | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/lantern/Compact | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
+Launcher/800x600/lantern/Tight | launcher-panel dialog 60,52 680x493 r10 #302c29ff b#393631ff | launcher-edit group 100,59 [Ctrl:520.5,Cmd:547]x44 r0 #00000000
 Extensions/1440x900/pocket-dark/Comfortable | ext-modal-header group 260,65 920x70 r0 #00000000 b#dce1ea12 | ext-modal-close button 1116,82 36x36 r10 #00000000
 Extensions/1440x900/pocket-dark/Compact | ext-modal-header group 260,70 920x60 r0 #00000000 b#dce1ea12 | ext-modal-close button 1120,82 36x36 r10 #00000000
 Extensions/1440x900/pocket-dark/Tight | ext-modal-header group 260,73 920x54 r0 #00000000 b#dce1ea12 | ext-modal-close button 1124,82 36x36 r10 #00000000
