@@ -58,12 +58,16 @@ impl WidgetLibrary {
     }
 
     pub fn reset_share_edits(&mut self) {
+        self.error = None;
+        self.load_share_settings();
+    }
+
+    fn load_share_settings(&mut self) {
         if let Some(d) = &self.detail {
             self.title = TextEdit::new(&d.thing.name);
             self.scope = d.thing.scope.clone();
             self.scope_session = d.thing.conversation_id;
             self.share_revision = Some(d.thing.revision);
-            self.error = None;
         }
     }
 }
@@ -228,14 +232,19 @@ impl DesktopState {
         let result = match result {
             Ok(r) => *r,
             Err(error) => {
-                if poll || (w.page == Page::Share && matches!(error.status, Some(401 | 403 | 404)))
+                if w.page == Page::Share
+                    && w.access_ready
+                    && matches!(error.status, Some(404 | 409))
+                {
+                    // A mutation can miss a link, person or session. Check widget access first.
+                    self.widget_page(Page::Share);
+                } else if poll
+                    || (w.page == Page::Share && matches!(error.status, Some(401 | 403 | 404)))
                 {
                     **w = WidgetLibrary {
                         active: true,
                         ..Default::default()
                     };
-                } else if w.page == Page::Share && w.access_ready && error.status == Some(409) {
-                    self.widget_page(Page::Share);
                 }
                 self.widgets.error = Some(error.message);
                 return;
@@ -279,7 +288,7 @@ impl DesktopState {
                 w.detail = Some(detail);
                 w.access_ready = true;
                 if !keep_edits {
-                    w.reset_share_edits();
+                    w.load_share_settings();
                 }
             }
             Reply::Saved(id) => self.open_widget(id, None),

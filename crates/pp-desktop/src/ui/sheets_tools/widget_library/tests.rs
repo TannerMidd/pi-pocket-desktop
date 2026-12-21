@@ -259,6 +259,79 @@ fn widget_share_preserves_edits_and_revision_until_explicit_discard() {
 }
 
 #[test]
+fn widget_stale_revoke_refreshes_links_without_rebasing_share_edits() {
+    let mut n = sharing_widget();
+    let session = n.rt.state.app.active_session.unwrap();
+    n.rt.update(|s, _| s.widgets.title.replace_text("Draft"));
+    n.click("widget-scope-session");
+    n.click("widget-revoke-0");
+    assert!(matches!(
+        n.reply(Err(WidgetError {
+            status: Some(404),
+            message: "No such share".into(),
+        })),
+        Request::Revoke { token, .. } if token == "a".repeat(32)
+    ));
+    let mut refreshed = access(6);
+    if let Reply::Access { shares, .. } = &mut refreshed {
+        shares.remove(0);
+    }
+    assert!(matches!(n.reply(Ok(refreshed)), Request::Access { id } if id == ID));
+    let w = &n.rt.state.widgets;
+    assert_eq!(w.page, Page::Share);
+    assert_eq!(w.shares.len(), 1);
+    assert_eq!(w.shares[0].token, "b".repeat(32));
+    assert_eq!(w.title.text, "Draft");
+    assert_eq!(w.scope, "session");
+    assert_eq!(w.scope_session, Some(session));
+    assert_eq!(w.share_revision, Some(5));
+    assert!(n.has("widget-share-conflict") && !n.has("widget-apply"));
+}
+
+#[test]
+fn widget_share_clears_draft_when_access_refresh_confirms_missing_widget() {
+    let mut n = sharing_widget();
+    n.rt.update(|s, _| s.widgets.title.replace_text("Draft"));
+    n.click("widget-revoke-0");
+    let missing = || {
+        Err(WidgetError {
+            status: Some(404),
+            message: "No such thing".into(),
+        })
+    };
+    assert!(matches!(n.reply(missing()), Request::Revoke { .. }));
+    assert!(matches!(n.reply(missing()), Request::Access { .. }));
+    let w = &n.rt.state.widgets;
+    assert_eq!(w.page, Page::Library);
+    assert!(w.detail.is_none() && w.shares.is_empty() && w.grants.is_empty());
+    assert!(w.title.text.is_empty() && w.share_revision.is_none());
+    assert_eq!(w.error.as_deref(), Some("No such thing"));
+}
+
+#[test]
+fn widget_public_link_limit_remains_visible_after_refresh_without_edits() {
+    let mut n = sharing_widget();
+    let message = "One widget keeps 100 shares at most.";
+    n.click("widget-link");
+    assert!(matches!(
+        n.reply(Err(WidgetError {
+            status: Some(409),
+            message: message.into(),
+        })),
+        Request::Share { .. }
+    ));
+    assert!(matches!(n.reply(Ok(access(6))), Request::Access { .. }));
+    assert_eq!(n.rt.state.widgets.share_revision, Some(6));
+    assert!(
+        n.rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(message))
+    );
+    n.click("widget-revoke-0");
+    assert!(n.rt.state.widgets.error.is_none());
+}
+
+#[test]
 fn widget_poll_timer_is_relative_to_reply_and_stops_on_revocation() {
     let mut n = Native::new();
     n.rt.update(|s, _| s.open_widget(ID.into(), None));
