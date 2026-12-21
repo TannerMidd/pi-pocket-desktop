@@ -148,6 +148,8 @@ pub(crate) fn mac_titlebar_band(
 #[cfg(any(test, feature = "perf"))]
 #[derive(Default)]
 pub(crate) struct MemoBuilds {
+    #[cfg(test)]
+    pub(crate) view_us: std::cell::Cell<u128>,
     pub(crate) chrome: std::cell::Cell<u64>,
     pub(crate) root: std::cell::Cell<u64>,
 }
@@ -183,6 +185,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();
     let theme_key = (s.chrome_key_for(&theme), motion::reduced());
+    let fixed_key = (s.fixed_chrome_key(&theme), motion::reduced());
     // The view reads the window width (not the height) to place the inspector.
     let window_w = cx.window_width();
     let tiled = s.app.tiling;
@@ -234,7 +237,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
 
     // 1 + 2. Unified Left Navigation Window (Places Rail + Resizable Sidebar with zero gap)
     let peek_switch = (s.peeks_enabled, s.supports_peeks());
-    let rail_ver = (memo_versions::rail_version(s), theme_key, peek_switch);
+    let rail_ver = (memo_versions::rail_version(s), fixed_key, peek_switch);
 
     let mut nav_window = row().key("nav-window").h_full().min_h(0.0).fill(t.rail);
     nav_window = if tiled {
@@ -302,7 +305,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     };
 
     if let Some(sb_width) = sb_width {
-        let sidebar_ver = (sidebar_memo_version(s), theme_key, peek_switch);
+        let sidebar_ver = (sidebar_memo_version(s), fixed_key, peek_switch);
         nav_window = nav_window.child(
             col()
                 .key("sidebar-slot")
@@ -370,7 +373,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
 
     // Optional horizontal numbered session tabs strip (memoized)
     if s.app.show_session_tabs && !s.app.sessions.is_empty() {
-        let tabs_ver = (s.app.sessions_rev, s.app.active_session, theme_key);
+        let tabs_ver = (s.app.sessions_rev, s.app.active_session, fixed_key);
         main_pane = main_pane.child(memo("session-tabs", tabs_ver, || {
             topbar::render_session_tabs(s, &k)
         }));
@@ -397,10 +400,10 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .count();
         let topbar_ver = (
             memo_versions::topbar_version(s, room, rid),
-            theme_key,
+            fixed_key,
             peek_switch,
         );
-        let linked_ver = (s.app.sessions_rev, rid, theme_key);
+        let linked_ver = (s.app.sessions_rev, rid, fixed_key);
         main_pane = main_pane
             .child(memo(format!("topbar-{rid}"), topbar_ver, || {
                 #[cfg(any(test, feature = "perf"))]
@@ -518,7 +521,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     }
 
     let active_room_ref = s.app.active_room();
-    let status_ver = (memo_versions::status_version(s, active_room_ref), theme_key);
+    let status_ver = (memo_versions::status_version(s, active_room_ref), fixed_key);
     main_pane = main_pane.child(memo("status-line", status_ver, || {
         #[cfg(any(test, feature = "perf"))]
         s.window_ui.builds.chrome_miss();

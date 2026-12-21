@@ -267,20 +267,41 @@ fn density_reflow_baseline() {
     ] {
         let mut rt = Runtime::new(
             view_state(view),
-            crate::ui::render_root,
+            |s, cx| {
+                let start = Instant::now();
+                let tree = crate::ui::render_root(s, cx);
+                let timer = &s.window_ui.builds.view_us;
+                timer.set(timer.get() + start.elapsed().as_micros());
+                tree
+            },
             WIDE,
             Env::new(true, 1.0),
         );
+        let mut view_samples = Vec::new();
         let mut samples = Vec::new();
         for i in 0..132 {
             let density = [Density::Comfortable, Density::Compact, Density::Tight][i % 3];
+            rt.state.window_ui.builds.view_us.set(0);
             let start = Instant::now();
             rt.update(|st, _| st.app.density = density);
             rt.frame(1.0 / 60.0);
             if i >= 12 {
                 samples.push(start.elapsed().as_micros());
+                view_samples.push(rt.state.window_ui.builds.view_us.get());
             }
         }
+        view_samples.sort_unstable();
+        eprintln!(
+            "{view:?}: root p50={} p95={} us; live nodes={} solver visits={} placed={} chrome builds={} columns={} rows={}",
+            view_samples[59],
+            view_samples[113],
+            rt.stats.layout_total_nodes,
+            rt.stats.layout_solver_visits,
+            rt.stats.layout_placed_nodes,
+            rt.state.window_ui.builds.chrome.get(),
+            rt.state.transcript_inputs.columns.get(),
+            rt.state.transcript_inputs.rows.get()
+        );
         samples.sort_unstable();
         eprintln!(
             "{view:?}: density reflow us: p50={} p95={} p99={} max={}",

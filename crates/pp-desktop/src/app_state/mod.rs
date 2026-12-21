@@ -1879,13 +1879,19 @@ impl DesktopState {
 
     pub(crate) fn chrome_key_for(&self, theme: &PocketTheme) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.fixed_chrome_key(theme), self.app.density as u8).hash(&mut h);
+        h.finish()
+    }
+
+    /// Fixed chrome does not use the conversation leading or control padding scale.
+    pub(crate) fn fixed_chrome_key(&self, theme: &PocketTheme) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
         (
             theme.spec,
             theme.stamp.as_str(),
             self.app.tiling,
             &self.app.wallpaper,
             self.app.motion,
-            self.app.density as u8,
         )
             .hash(&mut h);
         h.finish()

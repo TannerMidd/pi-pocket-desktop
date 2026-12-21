@@ -166,7 +166,11 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
         }
     }
 
-    let palette_grid = render_palette_grid(s, is_desktop_theme, desktop_name, k, t);
+    // These sections have fixed metrics. Keep their controls mounted for Tab,
+    // scroll-to-key and accessibility while the reading density changes.
+    let chrome = s.fixed_chrome_key(&resolved_theme);
+    let palette_grid = render_palette_grid(s, is_desktop_theme, chrome, k, t);
+    let inventory = |section| layout_items::render(section, s, k, t, chrome);
     let mut layout_controls = render_layout_controls(s, k, t);
     let more_layout_controls = layout_controls.split_off(4);
     let mut conversation_controls = render_conversation_controls(s, k, t);
@@ -310,11 +314,15 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
                 )
                 .child(palette_grid),
         )
-        .child(self::status_items::render_status_items_section(s, k, t))
-        .child(layout_items::render(Section::Composer, s, k, t))
-        .child(layout_items::render(Section::Slot(Group::Topbar), s, k, t))
-        .child(layout_items::render(Section::Slot(Group::Places), s, k, t))
-        .child(layout_items::render(Section::Slot(Group::Reply), s, k, t))
+        .child(rune::memo(
+            "appearance-status-section",
+            (chrome, &s.app.status_order, &s.app.status_hidden),
+            || self::status_items::render_status_items_section(s, k, t),
+        ))
+        .child(inventory(Section::Composer))
+        .child(inventory(Section::Slot(Group::Topbar)))
+        .child(inventory(Section::Slot(Group::Places)))
+        .child(inventory(Section::Slot(Group::Reply)))
 }
 
 #[cfg(test)]

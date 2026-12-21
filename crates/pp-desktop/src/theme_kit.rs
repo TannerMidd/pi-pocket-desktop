@@ -625,8 +625,8 @@ struct CachedKit {
     stamp: String,
     scale_bits: u32,
     motion: pp_design::MotionPolicy,
-    density: pp_design::Density,
-    kit: Kit,
+    // Each density differs only in spacing. Keep at most one live palette per window.
+    kits: [Option<Kit>; 3],
 }
 
 /// Notes the system's light or dark setting before the view resolves the theme (X-178). Rune reads
@@ -700,25 +700,22 @@ fn build_kit_cached_stamped(
     font_size: f32,
 ) -> Kit {
     let scale_bits = font_size.to_bits();
-    if let Some(cached) = window.kit.borrow().as_ref()
-        && cached.spec == *spec
-        && cached.stamp == stamp
-        && cached.density == density
-        && cached.motion == motion
-        && cached.scale_bits == scale_bits
-    {
-        return cached.kit.clone();
+    let mut slot = window.kit.borrow_mut();
+    if slot.as_ref().is_none_or(|c| {
+        c.spec != *spec || c.stamp != stamp || c.motion != motion || c.scale_bits != scale_bits
+    }) {
+        *slot = Some(CachedKit {
+            spec: *spec,
+            stamp: stamp.to_string(),
+            scale_bits,
+            motion,
+            kits: Default::default(),
+        });
     }
-    let kit = build_desktop_kit(spec, font_size, motion, density);
-    *window.kit.borrow_mut() = Some(CachedKit {
-        spec: *spec,
-        stamp: stamp.to_string(),
-        scale_bits,
-        motion,
-        density,
-        kit: kit.clone(),
-    });
-    kit
+    let cache = slot.as_mut().expect("initialized window kit");
+    cache.kits[density as usize]
+        .get_or_insert_with(|| build_desktop_kit(spec, font_size, motion, density))
+        .clone()
 }
 
 pub(crate) fn conversation_font(s: &DesktopState, k: &Kit) -> TextStyle {

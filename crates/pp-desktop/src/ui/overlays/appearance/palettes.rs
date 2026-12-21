@@ -185,7 +185,7 @@ fn card_frame(key: String, on: bool, previewed: bool, c: CardColors, t: &PocketT
 pub(super) fn render_palette_grid(
     s: &DesktopState,
     is_desktop_theme: bool,
-    _desktop_name: &str,
+    chrome: u64,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -288,7 +288,11 @@ pub(super) fn render_palette_grid(
     for (idx, pal) in PALETTES.iter().enumerate() {
         let selected = !is_desktop_theme && !is_server_theme && s.app.palette_index == idx;
         let previewed = s.app.preview_palette_id.as_deref() == Some(pal.id);
-        cards = cards.child(render_palette_card(pal, selected, previewed, k, t));
+        cards = cards.child(rune::memo(
+            format!("pal-card-{}", pal.id),
+            (chrome, selected, previewed),
+            || render_palette_card(pal, selected, previewed, k, t),
+        ));
     }
     // The server's theme folders add their palettes after the app's own (web `folderPaletteIds`,
     // P-051). One the app has built in (Lantern) shows once.

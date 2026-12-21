@@ -25,6 +25,7 @@ pub(super) enum Section {
     Slot(Group),
 }
 
+#[derive(Hash)]
 struct Entry {
     id: String,
     label: String,
@@ -93,16 +94,37 @@ impl Section {
     }
 }
 
-pub(super) fn render(section: Section, s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
-    let (key, title, _) = section.labels();
+pub(super) fn render(
+    section: Section,
+    s: &DesktopState,
+    k: &Kit,
+    t: &PocketTokens,
+    chrome: u64,
+) -> El {
     let entries = section.entries(s);
-    let movable_len = entries.iter().filter(|e| !e.fixed).count();
     let changed = match section {
         Section::Composer => {
             has_custom_composer_layout(&s.app.composer_order, &s.app.composer_hidden)
         }
         Section::Slot(group) => !group.layout(s).is_empty(),
     };
+    let key = section.labels().0;
+    rune::memo(
+        format!("appearance-{key}-section"),
+        (chrome, &entries, changed),
+        || render_section(section, &entries, changed, k, t),
+    )
+}
+
+fn render_section(
+    section: Section,
+    entries: &[Entry],
+    changed: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let (key, title, _) = section.labels();
+    let movable_len = entries.iter().filter(|e| !e.fixed).count();
     let mut header = row()
         .key(format!("appearance-{key}-header"))
         .w_full()
@@ -174,20 +196,20 @@ pub(super) fn render(section: Section, s: &DesktopState, k: &Kit, t: &PocketToke
 
 fn render_row(
     section: Section,
-    entry: Entry,
+    entry: &Entry,
     movable_pos: Option<usize>,
     movable_len: usize,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
     let (key, _, location) = section.labels();
-    let id = entry.id;
+    let id = entry.id.clone();
     let slug = slot_key_slug(&id);
-    let label = entry.label;
+    let label = entry.label.clone();
     let note = if entry.fixed {
         Some("Always shown".into())
     } else {
-        entry.note
+        entry.note.clone()
     };
 
     let mut text_col = col().grow(1.0).min_w(0.0).gap(4.0).child(
