@@ -2,10 +2,7 @@ use pp_design::TypeScale;
 use pp_protocol::types::ConversationId;
 use pp_state::family::FamilyIndex;
 use pp_state::{InspectorTab, RoomState, SessionMark, folder_color_hex};
-use rune::{
-    Align, Color, Cursor, El, Icon, IntoPressHandler, Side,
-    TextStyle, col, el, row, text,
-};
+use rune::{Align, Color, Cursor, El, Icon, IntoPressHandler, Side, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 #[path = "notices.rs"]
@@ -187,7 +184,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
             .child(
                 el().w(3.0)
                     .h(14.0)
-                    .radius(2.0)
+                    .radius(t.r_pill)
                     .fill(if is_active {
                         folder_color
                     } else {
@@ -201,7 +198,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                     .h(16.0)
                     .px(4.0)
                     .center()
-                    .radius(4.0)
+                    .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.5))
                     .a11y_hidden()
@@ -215,7 +212,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                     .a11y_hidden()
                     .child(
                         text(format!("{}", idx + 1))
-                            .font(TextStyle::new(10.5, 500.0).mono().lh(14.0))
+                            .font(TypeScale::chrome().keycap)
                             .color(if is_active { t.muted } else { t.faint }),
                     )
             })
@@ -324,7 +321,7 @@ fn text_w(s: &str, size: f32, mono: bool) -> f32 {
 }
 
 fn badge_w(text: &str) -> f32 {
-    (9.0 + text_w(text, 9.5, true)).max(16.0)
+    (9.0 + text_w(text, TypeScale::chrome().badge.size, true)).max(16.0)
 }
 
 impl IconButton {
@@ -402,7 +399,7 @@ impl IconButton {
                     .a11y_hidden()
                     .child(
                         text(b.text)
-                            .font(TextStyle::new(9.5, 620.0).mono().lh(11.0))
+                            .font(TypeScale::chrome().badge.mono())
                             .color(b.fg),
                     ),
             );
@@ -818,7 +815,7 @@ fn render_more_menu(
         if let Some(note) = item.note {
             line = line.child(
                 text(note)
-                    .font(TextStyle::new(10.5, 540.0).mono().lh(13.0))
+                    .font(TypeScale::chrome().keycap)
                     .color(t.faint)
                     .a11y_hidden(),
             );
@@ -1072,7 +1069,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             .group_fill(t.card_raised)
             .child(
                 text(model_label)
-                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                    .font(TypeScale::chrome().keycap)
                     .color(t.muted)
                     .truncate()
                     .fluid(),
@@ -1101,10 +1098,14 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     .shrink()
                     .min_w(40.0)
                     .help(cwd.to_string())
-                    .child(el().size(6.0, 6.0).radius(2.0).fill(folder_color))
+                    .child(
+                        el().size(6.0, 6.0)
+                            .radius(k.ext::<pp_design::DesignTokens>().radius.mark)
+                            .fill(folder_color),
+                    )
                     .child(
                         text(folder_name)
-                            .font(TextStyle::new(11.0, 480.0).lh(14.0))
+                            .font(TypeScale::chrome().status)
                             .color(t.muted)
                             .truncate()
                             .fluid(),
@@ -1137,7 +1138,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .child(icons::svg(&icons::BRANCH, 12.0, t.muted).a11y_hidden())
                 .child(
                     text(branch)
-                        .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                        .font(TypeScale::chrome().keycap)
                         .color(t.muted)
                         .truncate()
                         .fluid(),
@@ -1261,19 +1262,19 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     };
     let changes_widths = if changed_count > 0 {
         let adds = if total_add > 0 {
-            5.5 + text_w(&add_text, 11.0, true)
+            5.5 + text_w(&add_text, TypeScale::chrome().keycap.size, true)
         } else {
             0.0
         };
         let dels = if total_del > 0 {
-            5.5 + text_w(&del_text, 11.0, true)
+            5.5 + text_w(&del_text, TypeScale::chrome().keycap.size, true)
         } else {
             0.0
         };
         let frame = 18.0 + 14.0 + 5.5;
         ChangesWidths {
-            full: frame + text_w(&files_word, 11.0, false) + adds + dels,
-            count: frame + text_w(&count_text, 11.0, true) + adds,
+            full: frame + text_w(&files_word, TypeScale::chrome().status.size, false) + adds + dels,
+            count: frame + text_w(&count_text, TypeScale::chrome().keycap.size, true) + adds,
             icon: changes_btn.width(),
         }
     } else {
@@ -1463,7 +1464,14 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .copied()
         .unwrap_or(waiting_subagents > 0);
     let subagents_w = if active_subagents > 0 {
-        let mut w = 16.0 + 14.0 + 5.0 + text_w(&active_subagents.to_string(), 11.0, true);
+        let mut w = 16.0
+            + 14.0
+            + 5.0
+            + text_w(
+                &active_subagents.to_string(),
+                TypeScale::chrome().keycap.size,
+                true,
+            );
         if waiting_subagents > 0 {
             w += 5.0 + badge_w(&format!("!{waiting_subagents}"));
         }
@@ -1872,7 +1880,7 @@ fn render_changes_pill(
 
     pill = pill.child(if look == ChangesLook::Full {
         text(files_word.to_string())
-            .font(TextStyle::new(11.0, 520.0).lh(14.0))
+            .font(TypeScale::chrome().status)
             .color(if active { t.brand } else { t.text })
     } else {
         text(count)
@@ -1972,7 +1980,7 @@ fn render_subagents_pill(
                 .a11y_hidden()
                 .child(
                     text(format!("!{waiting}"))
-                        .font(TextStyle::new(9.5, 700.0).mono().lh(11.0))
+                        .font(TypeScale::chrome().badge.mono())
                         .color(t.ink_on(t.warn)),
                 ),
         );

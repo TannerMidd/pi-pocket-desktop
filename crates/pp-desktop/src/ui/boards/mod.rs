@@ -6,7 +6,7 @@ mod team_bar;
 
 use pp_protocol::types::{ConversationId, SubagentRunsOn};
 use pp_state::RoomState;
-use rune::{Color, El, Icon, TextStyle, el, row, text};
+use rune::{Color, El, Icon, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
@@ -413,7 +413,7 @@ pub(super) fn small_pill(label: String, fg: Color, bg: Color, border: Color, t: 
         .fluid()
         .child(
             text(label)
-                .font(TextStyle::new(10.0, 560.0).mono().lh(12.5))
+                .font(pp_design::TypeScale::chrome().badge.mono())
                 .color(fg)
                 .truncate(),
         )
@@ -425,14 +425,14 @@ pub(super) fn model_badge(name: String, other: bool, t: &PocketTokens) -> El {
         .py(1.5)
         .gap(3.5)
         .items_center()
-        .radius(5.0)
+        .radius(t.r_row)
         .fill(t.well)
         .border(1.0, t.hair)
         .fluid()
         .max_w_full()
         .child(
             text(name)
-                .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                .font(pp_design::TypeScale::chrome().keycap)
                 .color(t.muted)
                 .truncate()
                 .fluid()

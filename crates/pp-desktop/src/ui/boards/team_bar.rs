@@ -5,7 +5,7 @@ use pp_protocol::types::{
     ApprovalRequest, ConversationId, SessionApprovalBrief, SessionListItem,
 };
 use pp_state::{AppAction, ColumnWidth, RoomState};
-use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
 use rune_kit::{FocusRingMetrics, Kit, headless};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
@@ -685,7 +685,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if total_spend >= 0.01 {
             toggle_area = toggle_area.child(
                 text(format!("${total_spend:.2}"))
-                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                    .font(TypeScale::chrome().keycap)
                     .color(t.faint),
             );
         }
@@ -813,15 +813,11 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         }
         if active_items.len() > 6 {
             dots = dots.child(
-                el().px(5.0)
-                    .py(1.0)
-                    .radius(t.r_pill)
-                    .fill(t.well)
-                    .child(
-                        text(format!("+{}", active_items.len() - 6))
-                            .font(TextStyle::new(9.5, 580.0).mono().lh(11.0))
-                            .color(t.muted),
-                    ),
+                el().px(5.0).py(1.0).radius(t.r_pill).fill(t.well).child(
+                    text(format!("+{}", active_items.len() - 6))
+                        .font(TypeScale::chrome().badge.mono())
+                        .color(t.muted),
+                ),
             );
         }
 
@@ -944,7 +940,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if total_spend >= 0.01 {
             bar = bar.child(
                 text(format!("${total_spend:.2}"))
-                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                    .font(TypeScale::chrome().keycap)
                     .color(t.muted),
             );
         }
@@ -992,10 +988,10 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     let mut card = col()
         .key(format!("team-bar-{conv_id}"))
         .w_full()
-        .radius(10.0)
+        .radius(t.r_card)
         .fill(t.card)
         .border(1.0, border_color)
-        .clip_rounded(10.0);
+        .clip_rounded(t.r_card);
 
     match s.app.column_width {
         ColumnWidth::Comfortable => card = card.max_w(860.0),
@@ -1309,7 +1305,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 }
 
 fn team_tag(label: &str, mono: bool, t: &PocketTokens) -> El {
-    let mut style = TextStyle::new(11.0, 420.0).lh(16.0);
+    let mut style = TypeScale::chrome().status;
     if mono {
         style = style.mono();
     }
@@ -1685,11 +1681,7 @@ fn render_team_item_row(
             .pl(22.0)
             .gap(8.0)
             .items_center()
-            .child(
-                text("Step")
-                    .font(TextStyle::new(10.5, 600.0).lh(14.0))
-                    .color(t.muted),
-            )
+            .child(text("Step").font(TypeScale::chrome().badge).color(t.muted))
             .child(
                 text(&step.text)
                     .font(TypeScale::chrome().small)
@@ -1841,7 +1833,7 @@ fn render_team_item_row(
                 .size(14.0, 14.0)
                 .mt(1.0)
                 .center()
-                .radius(3.5)
+                .radius(k.ext::<pp_design::DesignTokens>().radius.tag)
                 .fill(if checked { t.brand_fill } else { t.card })
                 .border(1.0, if checked { t.brand_fill } else { t.hair_strong });
             if checked {

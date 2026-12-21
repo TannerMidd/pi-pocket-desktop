@@ -514,7 +514,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
         .items_center()
         .child(
             text("Account")
-                .font(TextStyle::new(15.5, 650.0).lh(20.0).tracking(-0.15))
+                .font(pp_design::TypeScale::chrome().title)
                 .color(t.text),
         );
 
@@ -742,7 +742,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                                 .child(
                                     text(user_name)
                                         .key("account-profile-name")
-                                        .font(TextStyle::new(13.5, 600.0).lh(18.0))
+                                        .font(pp_design::TypeScale::chrome().section)
                                         .color(t.text)
                                         .grow(1.0)
                                         .shrink()
@@ -880,7 +880,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
             .py(7.0)
             .gap(10.0)
             .items_center()
-            .radius(8.0)
+            .radius(t.r_row)
             .fill(Color::TRANSPARENT)
             .hover_fill(k.c.hover)
             .child(
@@ -896,13 +896,13 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                     .gap(1.5)
                     .child(
                         text("Sign out")
-                            .font(TextStyle::new(12.5, 540.0).lh(16.0))
+                            .font(pp_design::TypeScale::chrome().small_medium)
                             .color(t.text)
                             .truncate(),
                     )
                     .child(
                         text("End this sign-in and forget this server's key")
-                            .font(TextStyle::new(11.0, 420.0).lh(14.5))
+                            .font(pp_design::TypeScale::chrome().status)
                             .color(t.muted)
                             .truncate()
                             .a11y_hidden(),
@@ -937,7 +937,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                 .py(7.0)
                 .gap(10.0)
                 .items_center()
-                .radius(8.0)
+                .radius(t.r_row)
                 .fill(Color::TRANSPARENT)
                 .hover_fill(t.err_soft)
                 .child(
@@ -953,13 +953,13 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                         .gap(1.5)
                         .child(
                             text("Restart Server")
-                                .font(TextStyle::new(12.5, 540.0).lh(16.0))
+                                .font(pp_design::TypeScale::chrome().small_medium)
                                 .color(t.err)
                                 .truncate(),
                         )
                         .child(
                             text("Running work resumes after the restart")
-                                .font(TextStyle::new(11.0, 420.0).lh(14.5))
+                                .font(pp_design::TypeScale::chrome().status)
                                 .color(t.muted)
                                 .truncate()
                                 .a11y_hidden(),

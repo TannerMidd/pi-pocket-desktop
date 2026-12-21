@@ -4,7 +4,7 @@ use pp_design::TypeScale;
 use pp_protocol::types::{ConversationId, RunningBoardTask, SessionListItem};
 use pp_state::AppAction;
 use pp_state::family::{at_work, relative_age};
-use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, WakeKey, col, el, row, text};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, Tx, WakeKey, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
@@ -1798,48 +1798,54 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .flow(),
                 );
             } else {
+                let track_radius = k.ext::<pp_design::DesignTokens>().radius.tag;
                 for &idx in &shown_matrix_indices {
                     let mr = &matrix_rows[idx];
                     let cid = mr.id;
                     let lit = highlighted_row == Some(cid);
 
-                    let lane_label = sheet_toggle(
-                        row()
-                            .key(format!("running-tl-lane-label-{cid}"))
-                            .w_full()
-                            .min_w(0.0)
-                            .h(24.0)
-                            .px(6.0)
-                            .gap(6.0)
-                            .items_center()
-                            .radius(t.r_row)
-                            .fill(if lit { t.card_raised } else { Color::TRANSPARENT })
-                            .hover_fill(t.well)
-                            .child(
-                                el().size(6.0, 6.0).radius(3.0).fill(if mr.approvals > 0 {
-                                    t.warn
-                                } else if mr.busy {
-                                    t.brand
+                    let lane_label =
+                        sheet_toggle(
+                            row()
+                                .key(format!("running-tl-lane-label-{cid}"))
+                                .w_full()
+                                .min_w(0.0)
+                                .h(24.0)
+                                .px(6.0)
+                                .gap(6.0)
+                                .items_center()
+                                .radius(t.r_row)
+                                .fill(if lit {
+                                    t.card_raised
                                 } else {
-                                    t.spark
-                                }),
-                            )
-                            .child(
-                                text(&mr.title)
-                                    .font(if lit { k.ty.small_medium } else { k.ty.small })
-                                    .color(if lit { t.text } else { t.muted })
-                                    .truncate()
-                                    .grow(1.0)
-                                    .fluid(),
-                            ),
-                        mr.title.clone(),
-                        None,
-                        lit,
-                        k,
-                        move |st: &mut DesktopState| {
-                            toggle_timeline_row(st, cid);
-                        },
-                    );
+                                    Color::TRANSPARENT
+                                })
+                                .hover_fill(t.well)
+                                .child(el().size(6.0, 6.0).radius(t.r_pill).fill(
+                                    if mr.approvals > 0 {
+                                        t.warn
+                                    } else if mr.busy {
+                                        t.brand
+                                    } else {
+                                        t.spark
+                                    },
+                                ))
+                                .child(
+                                    text(&mr.title)
+                                        .font(if lit { k.ty.small_medium } else { k.ty.small })
+                                        .color(if lit { t.text } else { t.muted })
+                                        .truncate()
+                                        .grow(1.0)
+                                        .fluid(),
+                                ),
+                            mr.title.clone(),
+                            None,
+                            lit,
+                            k,
+                            move |st: &mut DesktopState| {
+                                toggle_timeline_row(st, cid);
+                            },
+                        );
 
                     let mut track = el()
                         .key(format!("running-tl-track-{cid}"))
@@ -1847,13 +1853,13 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .w_full()
                         .min_w(0.0)
                         .h(26.0)
-                        .radius(4.0)
+                        .radius(track_radius)
                         .fill(if lit {
                             t.well
                         } else {
                             t.well.alpha(0.45)
                         })
-                        .clip_rounded(4.0)
+                        .clip_rounded(track_radius)
                         .child(
                             el().absolute(0.0, 0.0)
                                 .w(now_x)
@@ -1870,7 +1876,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                             el().absolute(bar_left, 10.0)
                                 .w(bar_w)
                                 .h(6.0)
-                                .radius(3.0)
+                                .radius(t.r_pill)
                                 .fill(bar_color),
                         );
                     }
@@ -1922,7 +1928,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                                 .absolute(pin_x, 1.0)
                                 .size(pin_box, pin_box)
                                 .center()
-                                .radius(12.0)
+                                .radius(t.r_pill)
                                 .hover_fill(pin_color.alpha(0.18))
                                 .help(format!("{sc_preview} · {when_hint}"))
                                 .child(pin_dot),
@@ -2655,7 +2661,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             if !foot_parts.is_empty() {
                 detail_cell = detail_cell.child(
                     text(foot_parts.join(" · "))
-                        .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                        .font(TypeScale::chrome().keycap)
                         .color(t.faint)
                         .truncate()
                         .fluid(),
@@ -3384,11 +3390,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .fluid(),
                 );
             if !age.is_empty() {
-                top_row = top_row.child(
-                    text(age)
-                        .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
-                        .color(t.faint),
-                );
+                top_row = top_row.child(text(age).font(TypeScale::chrome().keycap).color(t.faint));
             }
 
             let mut meta_row = row()
@@ -3417,7 +3419,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 recent_name_parts.push(spend_str.clone());
                 meta_row = meta_row.child(
                     text(spend_str)
-                        .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                        .font(TypeScale::chrome().keycap)
                         .color(t.muted),
                 );
             }

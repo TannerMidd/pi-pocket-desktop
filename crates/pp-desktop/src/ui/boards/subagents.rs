@@ -2,12 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use pp_design::TypeScale;
 use pp_protocol::types::{ConversationId, SubagentBoardEntry, SubagentRunsOn};
-use pp_state::family::FamilyIndex;
 use pp_state::AppAction;
-use rune::{
-    Color, Cursor, El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row,
-    text,
-};
+use pp_state::family::FamilyIndex;
+use rune::{Color, Cursor, El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
@@ -689,7 +686,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
             }
             gh_right = gh_right.child(
                 text(format!("{} total", group.agents.len()))
-                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                    .font(TypeScale::chrome().keycap)
                     .color(t.muted),
             );
 
@@ -774,7 +771,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         .hover_fill(t.card_raised)
                         .child(
                             text(&pill_label)
-                                .font(TextStyle::new(10.5, 560.0).mono().lh(13.0))
+                                .font(TypeScale::chrome().keycap)
                                 .color(t.muted),
                         ),
                     pill_label,
@@ -1012,7 +1009,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 ))
                 .child(
                     text("NEEDS ATTENTION")
-                        .font(TextStyle::new(10.5, 650.0).lh(13.0))
+                        .font(TypeScale::chrome().badge)
                         .color(if attention_agents.is_empty() {
                             t.muted
                         } else {
@@ -1214,7 +1211,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
         .gap(8.0)
         .child(
             text("SELECTED AGENT")
-                .font(TextStyle::new(10.5, 650.0).lh(13.0))
+                .font(TypeScale::chrome().badge)
                 .color(t.muted),
         );
 

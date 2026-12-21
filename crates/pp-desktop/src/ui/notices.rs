@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use pp_protocol::types::NoticeLink;
 use pp_state::{AppAction, InspectorTab, UiNoticeAction};
-use rune::{Color, Cursor, El, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -266,7 +266,7 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         .child(
             text(message.clone())
                 .key(format!("notice-text-{notice_id}"))
-                .font(TextStyle::new(13.0, 500.0).lh(18.0))
+                .font(pp_design::TypeScale::chrome().ui_medium.lh(18.0))
                 .color(t.text)
                 .grow(1.0)
                 .flow()
@@ -569,7 +569,7 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .help("Dismiss all queued notices")
                 .child(
                     text(clear_text.clone())
-                        .font(TextStyle::new(11.0, 540.0).lh(14.0))
+                        .font(pp_design::TypeScale::chrome().status)
                         .color(t.muted),
                 ),
             k,

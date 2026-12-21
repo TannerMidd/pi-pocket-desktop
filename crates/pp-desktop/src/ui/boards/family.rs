@@ -8,7 +8,7 @@ use pp_state::family::{
 };
 use pp_state::paths::short_path;
 use pp_state::{Priority, folder_color_hex};
-use rune::{Align, Color, El, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Align, Color, El, ScrollSpec, Side, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
@@ -288,7 +288,7 @@ pub(super) fn render_family_board(
         .gap(1.0)
         .child(
             text(eyebrow)
-                .font(TextStyle::new(10.5, 600.0).lh(13.0).tracking(0.35))
+                .font(TypeScale::chrome().badge.tracking(0.35))
                 .color(t.muted)
                 .truncate(),
         )
@@ -1172,7 +1172,7 @@ fn render_index_row(
     if !age.is_empty() {
         let mut age_el = text(age.clone())
             .key(format!("family-item-age-{cid}"))
-            .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+            .font(TypeScale::chrome().keycap)
             .color(t.faint);
         if let Some(blabel) = bucket_label {
             age_el = age_el.help(format!("{blabel} · {age}"));
