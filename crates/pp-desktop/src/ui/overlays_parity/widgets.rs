@@ -6,7 +6,8 @@ use rune_kit::Kit;
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::{icons, modal, motion};
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::controls::Action;
+use crate::ui::sheets_settings::widgets::sheet_button;
 
 
 use super::close_parity_overlay;
@@ -139,20 +140,9 @@ pub(super) fn icon_primary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .gap(7.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .hover_fill(t.brand_fill_hover)
-        .press_fill(t.brand_fill_pressed)
-        .motion(motion::control())
-        .child(icons::svg(icon, 15.0, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
-    sheet_button(body, label, false, k, on_press)
+    Action::primary(label)
+        .icon(icon, 15.0)
+        .build(k, t, on_press)
 }
 
 pub(super) fn trailing_icon_primary_button(
@@ -162,20 +152,10 @@ pub(super) fn trailing_icon_primary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .gap(7.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .hover_fill(t.brand_fill_hover)
-        .press_fill(t.brand_fill_pressed)
-        .motion(motion::control())
-        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink))
-        .child(icons::svg(icon, 15.0, t.brand_fill_ink).a11y_hidden());
-    sheet_button(body, label, false, k, on_press)
+    Action::primary(label)
+        .icon(icon, 15.0)
+        .trailing()
+        .build(k, t, on_press)
 }
 
 pub(super) fn icon_secondary_button(
@@ -185,21 +165,9 @@ pub(super) fn icon_secondary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .gap(7.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .motion(motion::control())
-        .child(icons::svg(icon, 15.0, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.text));
-    sheet_button(body, label, false, k, on_press)
+    Action::secondary(label)
+        .icon(icon, 15.0)
+        .build(k, t, on_press)
 }
 
 pub(super) fn icon_danger_button(
@@ -209,21 +177,7 @@ pub(super) fn icon_danger_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .gap(7.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.err_soft)
-        .border(1.0, t.err.alpha(0.45))
-        .hover_fill(t.err.alpha(0.22))
-        .press_fill(t.err.alpha(0.32))
-        .motion(motion::control())
-        .child(icons::svg(icon, 15.0, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.err));
-    sheet_button(body, label, false, k, on_press)
+    Action::danger(label).icon(icon, 15.0).build(k, t, on_press)
 }
 
 pub(super) fn kbd_hint(key_label: &str, desc: &str, k: &Kit, t: &PocketTokens) -> El {
@@ -311,23 +265,7 @@ pub(super) fn pill_choice(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key)
-        .px(10.0)
-        .min_h(32.0)
-        .py(6.0)
-        .items_center()
-        .press_fill(k.c.pressed)
-        .radius(t.r_pill)
-        .fill(if active { t.brand_soft } else { t.well })
-        .border(1.0, if active { t.brand.alpha(0.5) } else { t.hair })
-        .hover_fill(if active { t.brand_soft } else { k.c.hover })
-        .child(
-            text(label)
-                .font(k.ty.small_medium)
-                .color(if active { t.brand } else { t.muted }),
-        );
-    sheet_toggle(body, label, None, active, k, on_press)
+    crate::ui::sheets_settings::widgets::choice_pill(key, label, active, k, t, on_press)
 }
 
 pub(super) fn summary_stat_tile(

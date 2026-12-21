@@ -1,26 +1,19 @@
 use rune::{Color, Cursor, El, Icon, col, el, row, text};
-use rune_kit::{FocusRingMetrics, Kit, headless};
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::controls::Action;
 use crate::ui::{icons, modal, motion};
 
 pub(crate) fn kit_focus_ring(el: El, k: &Kit) -> El {
-    let fr = k
-        .metrics
-        .focus_ring
-        .unwrap_or_else(|| FocusRingMetrics::kit(k));
-    k.focus_ring(el, fr.width, fr.offset)
+    pp_design::focus_ring(el, &k.ext::<pp_design::DesignTokens>())
 }
 
-/// Kit focus ring drawn flush inside the control edge, for rows that fill a clipped card.
+/// Draw the focus ring inside a clipped card.
 pub(crate) fn kit_focus_ring_inset(el: El, k: &Kit) -> El {
-    let fr = k
-        .metrics
-        .focus_ring
-        .unwrap_or_else(|| FocusRingMetrics::kit(k));
-    k.focus_ring(el, fr.width, -fr.width)
+    pp_design::focus_ring_inset(el, &k.ext::<pp_design::DesignTokens>())
 }
 
 /// Wraps a sheet button visual `El` with button semantics (`role="button"`, accessible name,
@@ -257,13 +250,8 @@ pub(crate) fn segment_item(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(32.0)
-        .px(10.0)
-        .py(6.0)
-        .items_center()
-        .press_fill(k.c.pressed)
+    crate::ui::controls::choice(key, label, active, k, on_press)
+        .min_h(pp_design::PRIMARY_CONTROL_HEIGHT)
         .radius(t.r_row)
         .fill(if active {
             t.brand_soft
@@ -279,12 +267,7 @@ pub(crate) fn segment_item(
             },
         )
         .hover_fill(if active { t.brand_soft } else { k.c.hover })
-        .child(
-            text(label)
-                .font(k.ty.small_medium)
-                .color(if active { t.brand } else { t.muted }),
-        );
-    sheet_toggle(body, label, None, active, k, on_press)
+        .press_fill(k.c.pressed)
 }
 
 pub(crate) fn choice_pill(
@@ -295,23 +278,13 @@ pub(crate) fn choice_pill(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(32.0)
-        .px(10.0)
-        .py(6.0)
-        .items_center()
-        .press_fill(k.c.pressed)
+    crate::ui::controls::choice(key, label, active, k, on_press)
+        .min_h(pp_design::PRIMARY_CONTROL_HEIGHT)
         .radius(t.r_pill)
         .fill(if active { t.brand_soft } else { t.well })
         .border(1.0, if active { t.brand.alpha(0.45) } else { t.hair })
         .hover_fill(if active { t.brand_soft } else { k.c.hover })
-        .child(
-            text(label)
-                .font(k.ty.small_medium)
-                .color(if active { t.brand } else { t.body }),
-        );
-    sheet_toggle(body, label, None, active, k, on_press)
+        .press_fill(k.c.pressed)
 }
 
 pub(crate) fn toggle_row(
@@ -323,20 +296,7 @@ pub(crate) fn toggle_row(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = row()
-        .w(38.0)
-        .h(22.0)
-        .px(3.0)
-        .items_center()
-        .justify_start()
-        .radius(t.r_pill)
-        .fill(if on { t.brand_fill } else { t.card })
-        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(
-            motion::switch_thumb(el(), on)
-                .radius(t.r_pill)
-                .fill(if on { t.brand_fill_ink } else { t.muted }),
-        );
+    let track = crate::ui::controls::switch_track(on, false, t);
 
     let body = row()
         .key(key.into())
@@ -440,20 +400,7 @@ pub(crate) fn settings_toggle_row(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = row()
-        .w(36.0)
-        .h(20.0)
-        .px(2.0)
-        .items_center()
-        .justify_start()
-        .radius(t.r_pill)
-        .fill(if on { t.brand_fill } else { t.well })
-        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(
-            motion::switch_thumb(el(), on)
-                .radius(t.r_pill)
-                .fill(if on { t.brand_fill_ink } else { t.muted }),
-        );
+    let track = crate::ui::controls::switch_track(on, true, t);
     let state_label = text(if on { "On" } else { "Off" })
         .font(k.ty.small_medium)
         .color(t.muted);
@@ -534,13 +481,8 @@ pub(crate) fn settings_segment_row(
     row_el
 }
 
-pub(crate) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> El {
-    el().px(7.0)
-        .py(2.0)
-        .radius(t.r_pill)
-        .fill(bg)
-        .fluid()
-        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
+pub(crate) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, _t: &PocketTokens) -> El {
+    crate::ui::controls::badge(label, None, fg, bg, k)
 }
 
 pub(crate) fn badge_pill_icon(
@@ -550,18 +492,9 @@ pub(crate) fn badge_pill_icon(
     fg: Color,
     bg: Color,
     k: &Kit,
-    t: &PocketTokens,
+    _t: &PocketTokens,
 ) -> El {
-    row()
-        .px(7.0)
-        .py(2.0)
-        .gap(4.0)
-        .items_center()
-        .radius(t.r_pill)
-        .fill(bg)
-        .fluid()
-        .child(icons::svg(icon, icon_size, fg))
-        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
+    crate::ui::controls::badge(label, Some((icon, icon_size)), fg, bg, k)
 }
 
 pub(crate) fn primary_btn(
@@ -571,19 +504,7 @@ pub(crate) fn primary_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .motion(motion::control())
-        .hover_fill(t.brand_fill_hover)
-        .press_fill(t.brand_fill_pressed)
-        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
-    sheet_button(body, label, false, k, on_press)
+    Action::primary(label).key(key).build(k, t, on_press)
 }
 
 pub(crate) fn primary_icon_btn(
@@ -595,21 +516,10 @@ pub(crate) fn primary_icon_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .gap(6.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .motion(motion::control())
-        .hover_fill(t.brand_fill_hover)
-        .press_fill(t.brand_fill_pressed)
-        .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
-    sheet_button(body, label, false, k, on_press)
+    Action::primary(label)
+        .key(key)
+        .icon(icon, icon_size)
+        .build(k, t, on_press)
 }
 
 pub(crate) fn secondary_btn(
@@ -619,20 +529,7 @@ pub(crate) fn secondary_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .motion(motion::control())
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .child(text(label).font(k.ty.ui_medium).color(t.text));
-    sheet_button(body, label, false, k, on_press)
+    Action::secondary(label).key(key).build(k, t, on_press)
 }
 
 pub(crate) fn secondary_icon_btn(
@@ -644,22 +541,10 @@ pub(crate) fn secondary_icon_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .gap(6.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .motion(motion::control())
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.text));
-    sheet_button(body, label, false, k, on_press)
+    Action::secondary(label)
+        .key(key)
+        .icon(icon, icon_size)
+        .build(k, t, on_press)
 }
 
 pub(crate) fn danger_icon_btn(
@@ -671,22 +556,10 @@ pub(crate) fn danger_icon_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .gap(6.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.err_soft)
-        .border(1.0, t.err.alpha(0.45))
-        .hover_fill(t.err.alpha(0.22))
-        .press_fill(t.err.alpha(0.32))
-        .motion(motion::control())
-        .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.err));
-    sheet_button(body, label, false, k, on_press)
+    Action::danger(label)
+        .key(key)
+        .icon(icon, icon_size)
+        .build(k, t, on_press)
 }
 
 pub(crate) fn compact_btn(
@@ -696,20 +569,11 @@ pub(crate) fn compact_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(32.0)
-        .px(10.0)
-        .py(6.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .motion(motion::control())
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .child(text(label).font(k.ty.small_medium).color(t.text));
-    sheet_button(body, label, false, k, on_press)
+    Action::secondary(label)
+        .key(key)
+        .small()
+        .build(k, t, on_press)
+        .min_h(pp_design::PRIMARY_CONTROL_HEIGHT)
 }
 
 pub(crate) fn compact_icon_btn(
@@ -735,22 +599,13 @@ pub(crate) fn compact_icon_btn_disabled(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let mut body = row()
-        .key(key.into())
-        .min_h(32.0)
-        .px(10.0)
-        .py(6.0)
-        .gap(5.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.text));
-    if !disabled {
-        body = body.motion(motion::control()).hover_fill(k.c.hover).press_fill(k.c.pressed);
-    }
-    sheet_button(body, label, disabled, k, on_press)
+    Action::secondary(label)
+        .key(key)
+        .icon(icon, icon_size)
+        .small()
+        .disabled(disabled)
+        .build(k, t, on_press)
+        .min_h(pp_design::PRIMARY_CONTROL_HEIGHT)
 }
 
 pub(crate) fn danger_compact_icon_btn(
@@ -762,22 +617,12 @@ pub(crate) fn danger_compact_icon_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
-        .min_h(32.0)
-        .px(10.0)
-        .py(6.0)
-        .gap(5.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.err_soft)
-        .border(1.0, t.err.alpha(0.42))
-        .hover_fill(t.err.alpha(0.22))
-        .press_fill(t.err.alpha(0.32))
-        .motion(motion::control())
-        .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.err));
-    sheet_button(body, label, false, k, on_press)
+    Action::danger(label)
+        .key(key)
+        .icon(icon, icon_size)
+        .small()
+        .build(k, t, on_press)
+        .min_h(pp_design::PRIMARY_CONTROL_HEIGHT)
 }
 
 pub(crate) fn format_tokens(tokens: u64) -> String {

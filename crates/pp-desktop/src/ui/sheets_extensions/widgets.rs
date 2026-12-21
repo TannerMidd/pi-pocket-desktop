@@ -1,12 +1,11 @@
 use pp_protocol::types::{ExtensionModuleRow, ExtensionsResponse};
-use rune::{Color, El, Icon, TextStyle, col, el, row, text};
+use rune::{Color, El, Icon, TextStyle, col, el, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
-use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::sheets_settings::widgets::sheet_button;
-use crate::ui::{icons, motion};
+use crate::ui::controls::Action;
+use crate::ui::icons;
 
 // ---------------------------------------------------------------------------
 // Helpers & Shared Primitives
@@ -39,13 +38,8 @@ pub(super) fn wrapped_text(content: impl Into<String>, font: TextStyle, color: C
         .child(text(s).font(font).color(color).wrap())
 }
 
-pub(super) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> El {
-    el().px(7.0)
-        .py(2.0)
-        .radius(t.r_pill)
-        .fill(bg)
-        .fluid()
-        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
+pub(super) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, _t: &PocketTokens) -> El {
+    crate::ui::controls::badge(label, None, fg, bg, k)
 }
 
 pub(super) fn badge_pill_icon(
@@ -55,18 +49,9 @@ pub(super) fn badge_pill_icon(
     fg: Color,
     bg: Color,
     k: &Kit,
-    t: &PocketTokens,
+    _t: &PocketTokens,
 ) -> El {
-    row()
-        .px(7.0)
-        .py(2.0)
-        .gap(4.0)
-        .items_center()
-        .radius(t.r_pill)
-        .fill(bg)
-        .fluid()
-        .child(icons::svg(icon, icon_size, fg))
-        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
+    crate::ui::controls::badge(label, Some((icon, icon_size)), fg, bg, k)
 }
 
 pub(super) fn icon_badge_pill(
@@ -102,23 +87,11 @@ pub(super) fn primary_button_disabled(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let mut body = row()
-        .key(key.into())
+    Action::primary(label)
+        .key(key)
+        .disabled(disabled)
+        .build(k, t, on_press)
         .min_w(38.0)
-        .min_h(38.0)
-        .px(16.0)
-        .py(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
-    if !disabled {
-        body = body
-            .motion(motion::control())
-            .hover_fill(t.brand_fill_hover)
-            .press_fill(t.brand_fill_pressed);
-    }
-    sheet_button(body, label, disabled, k, on_press)
 }
 
 pub(super) fn primary_icon_button(
@@ -130,22 +103,11 @@ pub(super) fn primary_icon_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
+    Action::primary(label)
+        .key(key)
+        .icon(icon, icon_size)
+        .build(k, t, on_press)
         .min_w(38.0)
-        .min_h(38.0)
-        .px(16.0)
-        .py(8.0)
-        .gap(7.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .motion(motion::control())
-        .hover_fill(t.brand_fill_hover)
-        .press_fill(t.brand_fill_pressed)
-        .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
-    sheet_button(body, label, false, k, on_press)
 }
 
 pub(super) fn secondary_button(
@@ -166,24 +128,11 @@ pub(super) fn secondary_button_disabled(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let mut body = row()
-        .key(key.into())
+    Action::secondary(label)
+        .key(key)
+        .disabled(disabled)
+        .build(k, t, on_press)
         .min_w(38.0)
-        .min_h(38.0)
-        .px(15.0)
-        .py(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .child(text(label).font(k.ty.ui_medium).color(t.text));
-    if !disabled {
-        body = body
-            .motion(motion::control())
-            .hover_fill(k.c.hover)
-            .press_fill(k.c.pressed);
-    }
-    sheet_button(body, label, disabled, k, on_press)
 }
 
 pub(super) fn secondary_icon_button(
@@ -209,26 +158,12 @@ pub(super) fn secondary_icon_button_disabled(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let mut body = row()
-        .key(key.into())
+    Action::secondary(label)
+        .key(key)
+        .icon(icon, icon_size)
+        .disabled(disabled)
+        .build(k, t, on_press)
         .min_w(38.0)
-        .min_h(38.0)
-        .px(15.0)
-        .py(8.0)
-        .gap(7.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.text));
-    if !disabled {
-        body = body
-            .motion(motion::control())
-            .hover_fill(k.c.hover)
-            .press_fill(k.c.pressed);
-    }
-    sheet_button(body, label, disabled, k, on_press)
 }
 
 pub(super) fn danger_icon_button(
@@ -240,21 +175,9 @@ pub(super) fn danger_icon_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .key(key.into())
+    Action::danger(label)
+        .key(key)
+        .icon(icon, icon_size)
+        .build(k, t, on_press)
         .min_w(38.0)
-        .min_h(38.0)
-        .px(15.0)
-        .py(8.0)
-        .gap(7.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.err_soft)
-        .border(1.0, t.err.alpha(0.45))
-        .motion(motion::control())
-        .hover_fill(t.err.alpha(0.22))
-        .press_fill(t.err.alpha(0.32))
-        .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.err));
-    sheet_button(body, label, false, k, on_press)
 }

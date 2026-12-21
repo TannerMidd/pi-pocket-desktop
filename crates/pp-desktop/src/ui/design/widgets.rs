@@ -1,12 +1,11 @@
 use pp_protocol::types::DesignResolvedToken;
-use rune::{Color, El, Icon, el, row, text};
+use rune::{Color, El, Icon, el, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::controls::Action;
 
 pub(super) fn token_color_hex<'a>(token: &'a DesignResolvedToken, mode: Option<&str>) -> Option<&'a str> {
     let mv = mode
@@ -97,29 +96,18 @@ pub(super) fn small_action_btn(
     t: &PocketTokens,
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let (fill, border, hover, fg, icon_fg) = if primary {
-        (t.brand_fill, t.brand_fill, t.brand_fill_hover, t.brand_fill_ink, t.brand_fill_ink)
+    let action = if primary {
+        Action::primary(label)
     } else {
-        (t.card, t.hair_strong, t.card_raised, t.text, t.muted)
+        Action::secondary(label)
     };
-    let body = row()
-        .key(key.into())
-        .min_w(24.0)
+    action
+        .key(key)
+        .icon(icon, 12.5)
+        .small()
+        .build(k, t, on_click)
         .min_h(26.0)
-        .py(2.0)
-        .px(8.5)
-        .gap(5.0)
-        .items_center()
         .fluid()
-        .radius(t.r_control)
-        .fill(fill)
-        .border(1.0, border)
-        .hover_fill(hover)
-        .press_fill(if primary { t.brand_fill_pressed } else { k.c.pressed })
-        .motion(crate::ui::motion::control())
-        .child(icons::svg(icon, 12.5, icon_fg).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(fg).truncate().fluid());
-    sheet_button(body, label, false, k, on_click)
 }
 
 pub(super) fn seg_btn(
@@ -130,15 +118,13 @@ pub(super) fn seg_btn(
     t: &PocketTokens,
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = el()
-        .key(key.into())
-        .min_w(24.0)
-        .min_h(24.0)
-        .py(2.0)
-        .px(8.0)
-        .center()
+    crate::ui::controls::choice(key, label, active, k, on_click)
         .radius(t.r_control)
-        .fill(if active { t.brand_soft } else { Color::TRANSPARENT })
+        .fill(if active {
+            t.brand_soft
+        } else {
+            Color::TRANSPARENT
+        })
         .border(
             1.0,
             if active {
@@ -148,10 +134,4 @@ pub(super) fn seg_btn(
             },
         )
         .hover_fill(if active { t.brand_soft } else { t.card_raised })
-        .child(
-            text(label)
-                .font(if active { k.ty.small_medium } else { k.ty.small })
-                .color(if active { t.brand } else { t.muted }),
-        );
-    sheet_toggle(body, label, None, active, k, on_click)
 }

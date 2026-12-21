@@ -1,7 +1,6 @@
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
-use super::sheets_settings::widgets::sheet_button;
 use super::{icons, motion};
 use crate::app_state::DesktopState;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -204,23 +203,11 @@ pub(super) fn close_button(
     k: &Kit,
     on_close: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let t = k.ext::<PocketTokens>();
-    sheet_button(
-        row()
-            .key(key.into())
-            .size(36.0, 36.0)
-            .center()
-            .radius(t.r_control)
-            .hover_fill(k.c.hover)
-            .press_fill(k.c.pressed)
-            .motion(motion::control())
-            .help("Close")
-            .child(icons::svg(&icons::CLOSE, 17.0, t.muted).a11y_hidden()),
-        label,
-        false,
-        k,
-        on_close,
-    )
+    let tokens = k.ext::<pp_design::DesignTokens>();
+    pp_design::IconButton::new(key, pp_design::IconId::Close, label)
+        .tooltip("Close")
+        .build(pp_design::Ds::new(k, &tokens), on_close)
+        .size(36.0, 36.0)
 }
 
 pub(super) fn header(

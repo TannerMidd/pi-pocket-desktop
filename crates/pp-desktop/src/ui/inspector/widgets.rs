@@ -1,14 +1,10 @@
-use pp_protocol::types::{
-    ClientBlock, ClientEntry, SessionListItem,
-};
-use rune::{
-    Color, El, Icon, col, el, row, text,
-};
+use pp_protocol::types::{ClientBlock, ClientEntry, SessionListItem};
+use rune::{Color, El, Icon, col, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
-use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::controls::Action;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
 
@@ -49,13 +45,8 @@ pub(crate) fn empty_state(title: &str, subtitle: &str, k: &Kit, t: &PocketTokens
         )
 }
 
-pub(crate) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> El {
-    el().px(6.0)
-        .py(2.0)
-        .radius(t.r_pill)
-        .fill(bg)
-        .fluid()
-        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
+pub(crate) fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, _t: &PocketTokens) -> El {
+    crate::ui::controls::badge(label, None, fg, bg, k)
 }
 
 pub(crate) fn icon_small_button(
@@ -65,20 +56,10 @@ pub(crate) fn icon_small_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .px(8.5)
-        .py(4.0)
-        .min_w(24.0)
-        .min_h(24.0)
-        .gap(4.5)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(t.card_raised)
-        .child(icons::svg(icon, 12.5, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.text));
-    sheet_button(body, label, false, k, on_press)
+    Action::secondary(label)
+        .icon(icon, 12.5)
+        .small()
+        .build(k, t, on_press)
 }
 
 pub(crate) fn trailing_icon_small_button(
@@ -88,20 +69,11 @@ pub(crate) fn trailing_icon_small_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .px(8.5)
-        .py(4.0)
-        .min_w(24.0)
-        .min_h(24.0)
-        .gap(4.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(t.card_raised)
-        .child(text(label).font(k.ty.small_medium).color(t.text))
-        .child(icons::svg(icon, 12.0, t.muted).a11y_hidden());
-    sheet_button(body, label, false, k, on_press)
+    Action::secondary(label)
+        .icon(icon, 12.0)
+        .small()
+        .trailing()
+        .build(k, t, on_press)
 }
 
 pub(crate) fn icon_primary_button(
@@ -111,19 +83,10 @@ pub(crate) fn icon_primary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .px(10.0)
-        .py(5.0)
-        .min_w(24.0)
-        .min_h(24.0)
-        .gap(4.5)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .hover_fill(t.brand_fill_hover)
-        .child(icons::svg(icon, 12.5, t.brand_fill_ink).a11y_hidden())
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
-    sheet_button(body, label, false, k, on_press)
+    Action::primary(label)
+        .icon(icon, 12.5)
+        .small()
+        .build(k, t, on_press)
 }
 
 pub(crate) fn trailing_icon_primary_button(
@@ -133,19 +96,11 @@ pub(crate) fn trailing_icon_primary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let body = row()
-        .px(10.0)
-        .py(5.0)
-        .min_w(24.0)
-        .min_h(24.0)
-        .gap(4.5)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .hover_fill(t.brand_fill_hover)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
-        .child(icons::svg(icon, 12.5, t.brand_fill_ink).a11y_hidden());
-    sheet_button(body, label, false, k, on_press)
+    Action::primary(label)
+        .icon(icon, 12.5)
+        .small()
+        .trailing()
+        .build(k, t, on_press)
 }
 
 pub(crate) fn compact_icon_action(

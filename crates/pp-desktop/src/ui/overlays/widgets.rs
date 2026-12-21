@@ -1,11 +1,11 @@
-use rune::{El, el, row, text};
+use rune::El;
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
+use crate::ui::controls::Action;
+use crate::ui::modal;
 pub(crate) use crate::ui::sheets_settings::widgets::badge_pill;
-use crate::ui::sheets_settings::widgets::sheet_button;
-use crate::ui::{icons, modal, motion};
 
 use super::KEY_NEW_FOLDER;
 
@@ -61,17 +61,7 @@ pub(crate) fn close_active_modal(st: &mut DesktopState) {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn checkbox_box(checked: bool, _k: &Kit, t: &PocketTokens) -> El {
-    row()
-        .size(18.0, 18.0)
-        .center()
-        .radius(4.0)
-        .fill(if checked { t.brand_fill } else { t.well })
-        .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
-        .child(if checked {
-            icons::svg(&icons::CHECK, 11.5, t.brand_fill_ink)
-        } else {
-            el()
-        })
+    crate::ui::controls::check_mark(checked, t)
 }
 
 pub(crate) fn primary_button(
@@ -80,18 +70,7 @@ pub(crate) fn primary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let content = row()
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .hover_fill(t.brand_fill_hover)
-        .press_fill(t.brand_fill_pressed)
-        .motion(motion::control())
-        .child(text(label).font(k.ty.ui_medium).color(t.brand_fill_ink));
-    sheet_button(content, label, false, k, on_press)
+    Action::primary(label).build(k, t, on_press)
 }
 
 pub(crate) fn secondary_icon_button(
@@ -101,22 +80,9 @@ pub(crate) fn secondary_icon_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let content = row()
-        .items_center()
-        .gap(7.0)
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .motion(motion::control())
-        .child(icons::svg(icon, 15.0, t.muted).a11y_hidden())
-        .child(text(label).font(k.ty.ui_medium).color(t.text));
-    sheet_button(content, label, false, k, on_press)
+    Action::secondary(label)
+        .icon(icon, 15.0)
+        .build(k, t, on_press)
 }
 
 pub(crate) fn secondary_button(
@@ -125,19 +91,7 @@ pub(crate) fn secondary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let content = row()
-        .min_h(modal::ACTION_HEIGHT)
-        .px(14.0)
-        .py(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .motion(motion::control())
-        .child(text(label).font(k.ty.ui_medium).color(t.text));
-    sheet_button(content, label, false, k, on_press)
+    Action::secondary(label).build(k, t, on_press)
 }
 
 pub(crate) fn path_basename(path: &str) -> &str {

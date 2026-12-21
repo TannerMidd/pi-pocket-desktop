@@ -363,15 +363,17 @@ impl IconButton {
             )
         };
 
+        let design = k.ext::<pp_design::DesignTokens>();
         let has_extra = self.badge.is_some() || self.dot.is_some();
         let mut btn = row()
             .key(self.key)
             .h(28.0)
+            .motion(design.motion.control_spring())
             .min_w(if has_extra { 34.0 } else { ICON_BTN_W })
             .px(if has_extra { 7.0 } else { 0.0 })
             .gap(4.5)
             .center()
-            .radius(7.0)
+            .radius(design.radius.control)
             .fill(fill)
             .border(1.0, border)
             .hover_fill(hover)
@@ -407,10 +409,7 @@ impl IconButton {
 
         // X-199: top-bar icon buttons are keyboard buttons (Tab stop, focus ring, Return and
         // Space) so any dialog or menu they open returns focus to them on close.
-        let content = crate::ui::sheets_settings::widgets::kit_focus_ring(
-            btn.cursor(Cursor::Pointer).hit(),
-            k,
-        );
+        let content = pp_design::focus_ring(btn.cursor(Cursor::Pointer).hit(), &design);
         headless::Button::new(content)
             .label(self.name)
             .press_on_return(true)

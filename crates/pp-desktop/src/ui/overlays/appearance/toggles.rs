@@ -2,7 +2,7 @@ use pp_state::{
     CodeLigaturesPref, ColumnWidth, Density, FoldedLessons, MotionPref, PipMode, QuoteStyle,
     ThinkingMode, ToolCallsPref,
 };
-use rune::{Color, Cursor, El, col, el, row, text};
+use rune::{Color, Cursor, El, col, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -510,20 +510,7 @@ fn keyed_toggle_setting_row(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = row()
-        .w(36.0)
-        .h(20.0)
-        .px(2.0)
-        .items_center()
-        .justify_start()
-        .radius(t.r_pill)
-        .fill(if on { t.brand_fill } else { t.well })
-        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(
-            crate::ui::motion::switch_thumb(el(), on)
-                .radius(t.r_pill)
-                .fill(if on { t.brand_fill_ink } else { t.muted }),
-        );
+    let track = crate::ui::controls::switch_track(on, true, t);
 
     let mut content = row()
         .key(key)
