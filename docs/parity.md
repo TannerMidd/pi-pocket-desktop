@@ -2,6 +2,13 @@
 
 **97 %** for [Desktop `v0.1.0-alpha.9`](https://github.com/TannerMidd/pi-pocket-desktop/tree/b835e26) (`b835e26`) against [Pi Pocket `0.36.7`](https://github.com/TannerMidd/pi-pocket/tree/0505ffc9) (`0505ffc9`). This source comparison gives **465 points out of 478** (97.28 % before rounding down). It is not a live test of every feature or platform.
 
+## Changes since the measured release
+
+- **P-149:** Assistant now offers **Play reply** when audio output fails. It retries the queued answer, not the acknowledgement. Headless tests cover replay, cancellation, voice availability and keyboard activation. They do not test a physical audio device.
+- **P-166:** Pocket Models now shows Lancet Guard status. Owners can set it up, manage the extension and confirm turning it off. Tests cover permissions, setup states, confirmation and an 800 × 600 layout.
+
+The scores and remaining gaps below describe the pinned alpha.9 release, not this branch.
+
 ## By area
 
 | Area | Measured | Full | Partial | Missing | Parity |
