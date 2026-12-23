@@ -8,7 +8,8 @@ use pp_protocol::{
     compat,
     discovery::{
         ServerInstallSource, default_data_dir, discover_local_server, ensure_server_installed,
-        is_pid_or_descendant, locate_node_runtime, read_owner_token, read_server_package_version,
+        is_pid_or_descendant, locate_node_runtime, profile_needs_newer_server, read_owner_token,
+        read_server_package_version,
         spawn_server_from_source_with_access,
     },
     is_valid_access_mode,
@@ -365,6 +366,15 @@ fn is_app_owned_source(source: &ServerInstallSource) -> bool {
     )
 }
 
+/// Why the app does not start a server on a profile that a newer server made, and what to do.
+fn newer_profile_message(server_version: &str) -> String {
+    // A notice shows 3 lines.
+    format!(
+        "Your profile needs a newer server: {server_version} would turn on features that you left \
+         off. Update Pi Pocket Desktop, or connect to your newer server."
+    )
+}
+
 /// The version a server update would install (`latest.version` of the updates status).
 fn update_target_version(status: &UpdatesStatus) -> Option<String> {
     status
@@ -509,6 +519,14 @@ pub(super) async fn try_spawn_and_wait(
         .unwrap_or("system");
     let server_version = read_server_package_version(&source);
     let version_label = server_version.as_deref().unwrap_or("unknown version");
+    let profile = data_dir.map_or_else(default_data_dir, Path::to_path_buf);
+    if profile_needs_newer_server(&profile, server_version.as_deref()) {
+        let msg = newer_profile_message(version_label);
+        warn!(source = source.label(), version = version_label, "{msg}");
+        emit_notice("error", msg.clone());
+        emit(ServerEvent::Disconnected { reason: msg });
+        return None;
+    }
     let app_owned = is_app_owned_source(&source);
     let compat_state = compat::check_server_version(server_version.as_deref());
     if let Some(warning) = compat_state.warning() {

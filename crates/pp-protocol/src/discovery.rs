@@ -128,6 +128,24 @@ struct ConfigFile {
     owner_token: String,
 }
 
+/// The first server that reads `cleanSlate` in `config.json`. An older one ignores it, and turns on
+/// each feature that the owner of such a profile left off.
+const CLEAN_SLATE_SINCE: &str = "0.37.0-beta.2";
+
+/// Whether a server of this version must not open the profile in `data_dir`, because a newer server
+/// made it: its `config.json` has `cleanSlate`, and the version is older than that field (or unknown).
+pub fn profile_needs_newer_server(data_dir: &Path, server_version: Option<&str>) -> bool {
+    let clean_slate = std::fs::read_to_string(data_dir.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .is_some_and(|config| config["cleanSlate"] == true);
+    let since: compat::Version = CLEAN_SLATE_SINCE.parse().expect("a valid version");
+    clean_slate
+        && !server_version
+            .and_then(|version| version.parse::<compat::Version>().ok())
+            .is_some_and(|version| version >= since)
+}
+
 /// Returns the default Pi Pocket data directory (`~/.pi-pocket`), respecting `PI_POCKET_DIR`.
 pub fn default_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("PI_POCKET_DIR")
@@ -1945,6 +1963,28 @@ mod tests {
             file.sync_all().unwrap();
         }
         make_executable(path);
+    }
+
+    #[test]
+    fn an_older_server_does_not_open_a_clean_slate_profile() {
+        let dir = TempDir::new();
+        let refuses = |version| profile_needs_newer_server(&dir.0, version);
+        assert!(!refuses(Some("0.36.7")), "no profile yet");
+
+        fs::write(dir.0.join("config.json"), r#"{"version":1,"ownerToken":"t"}"#).unwrap();
+        assert!(!refuses(Some("0.36.7")), "a profile from before 0.37");
+
+        fs::write(
+            dir.0.join("config.json"),
+            r#"{"version":1,"ownerToken":"t","cleanSlate":true}"#,
+        )
+        .unwrap();
+        for version in [Some("0.36.7"), Some("0.37.0-beta.1"), Some("?"), None] {
+            assert!(refuses(version), "{version:?}");
+        }
+        for version in ["0.37.0-beta.2", "0.37.0", "0.38.1"] {
+            assert!(!refuses(Some(version)), "{version}");
+        }
     }
 
     #[test]

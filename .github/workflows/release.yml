@@ -224,8 +224,7 @@ jobs:
         run: |
           set -euo pipefail
           STAGE="dist/pi-pocket-desktop-macos-${ARCH}"
-          SERVER_VERSION="$(sed -n 's/^PI_POCKET_SERVER_VERSION="\([0-9][0-9.]*\)"$/\1/p' scripts/bundle.sh)"
-          if [[ -z "$SERVER_VERSION" ]]; then echo "PI_POCKET_SERVER_VERSION not found in scripts/bundle.sh" >&2; exit 1; fi
+          SERVER_VERSION="$(cat SERVER_VERSION)"
           mkdir -p "$STAGE/node" "$STAGE/server" "$STAGE/assets"
           cp target/release/pi-pocket-desktop "$STAGE/"
           cp assets/pi-pocket-desktop.svg "$STAGE/assets/"
@@ -314,8 +313,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $stage = "dist\pi-pocket-desktop-windows-x64"
-          $serverVersion = (Select-String -Path "scripts/bundle.sh" -Pattern '^PI_POCKET_SERVER_VERSION="([0-9][0-9.]*)"$').Matches[0].Groups[1].Value
-          if (-not $serverVersion) { throw "PI_POCKET_SERVER_VERSION not found in scripts/bundle.sh" }
+          $serverVersion = (Get-Content -Raw "SERVER_VERSION").Trim()
           New-Item -ItemType Directory -Force -Path "$stage\server", "$stage\assets" | Out-Null
           Copy-Item "target\release\pi-pocket-desktop.exe" "$stage\"
           Copy-Item "assets\pi-pocket-desktop.svg" "$stage\assets\"

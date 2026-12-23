@@ -51,7 +51,7 @@ rune_root = pathlib.Path(rune["manifest_path"]).parents[2]
 rune_rev = (rune["source"] or "").rsplit("#", 1)[-1][:7]
 bundle = (repo / "scripts" / "bundle.sh").read_text()
 node = re.search(r'^NODE_VERSION="([^"]+)"', bundle, re.M).group(1)
-server = re.search(r'^PI_POCKET_SERVER_VERSION="([^"]+)"', bundle, re.M).group(1)
+server = (repo / "SERVER_VERSION").read_text().strip()
 RULE = "=" * 80
 out = []
 
