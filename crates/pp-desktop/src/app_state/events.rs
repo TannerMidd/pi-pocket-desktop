@@ -188,6 +188,7 @@ impl DesktopState {
                 );
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                self.drop_switch_notices();
                 if check_codex_access {
                     self.recheck_codex_usage(
                         is_hello && self.app.connection_id != prev_connection_id,
@@ -244,6 +245,7 @@ impl DesktopState {
                 if is_hello {
                     self.migrate_legacy_drafts_once();
                     self.restore_kept_scope();
+                    self.sync_setup_after_hello();
                     if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
                         self.app.server_meta.access = prev_detected_access;
                     }
@@ -1386,6 +1388,15 @@ impl DesktopState {
                 self.classifier_hub.loading = false;
                 self.classifier_hub.error = Some(error);
             }
+            BackendEvent::FeaturesLoaded { load, result } => {
+                self.on_features_loaded(load, result);
+            }
+            BackendEvent::FeatureSwitched {
+                file,
+                enabled,
+                error,
+            } => self.on_feature_switched(file, enabled, error),
+            BackendEvent::SetupFinished(result) => self.on_setup_finished(result),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──

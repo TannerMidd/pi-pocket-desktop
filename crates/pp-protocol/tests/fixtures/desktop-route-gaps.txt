@@ -13,6 +13,7 @@ POST /api/x/design/c/*/render/sessions/*/commands  n/a: Interactive Design comma
 POST /api/x/design/c/*/render/sessions/*/bridge  n/a: The interactive Design bridge requires the render session routes after 0.36.7.
 DELETE /api/x/design/c/*/render/sessions/*  n/a: Stopping interactive Design sessions requires the render session routes after 0.36.7.
 GET /api/x/subscription-usage/usage  n/a: Owner-only GET usage is registered by the optional pocket-subscription-usage gallery extension, not the pinned server.
+POST /api/onboarding  n/a: The first-run setup state came in 0.37.0; the desktop calls it only after hello says that setup is pending.
 GET /api/things  n/a: Saved widgets require the Things API after 0.36.7.
 POST /api/things  n/a: Saved widgets require the Things API after 0.36.7.
 GET /api/things/*  n/a: Saved widgets require the Things API after 0.36.7.

@@ -123,6 +123,27 @@ pub(super) async fn handle(
             )
             .await;
         }
+        BackendCommand::LoadFeatures { load } => {
+            let result = client.get_extensions().await;
+            emit(BackendEvent::FeaturesLoaded {
+                load,
+                result: result.map_err(|err| user_facing_error(&err)),
+            });
+        }
+        BackendCommand::SwitchFeature { file, enabled } => {
+            let result = client.set_extension_enabled(&file, enabled).await;
+            emit(BackendEvent::FeatureSwitched {
+                file,
+                enabled,
+                error: result.err().map(|err| user_facing_error(&err)),
+            });
+        }
+        BackendCommand::FinishSetup => {
+            let result = client.finish_onboarding().await;
+            emit(BackendEvent::SetupFinished(
+                result.map_err(|err| user_facing_error(&err)),
+            ));
+        }
         BackendCommand::LoadGallerySource { name } => match client.gallery_source(&name).await {
             Ok(source) => {
                 emit(BackendEvent::GallerySourceLoaded { name, source });

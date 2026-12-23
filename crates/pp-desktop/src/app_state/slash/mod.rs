@@ -25,7 +25,7 @@ impl DesktopState {
 
         if let Some(title) = self.app.off_feature(cmd) {
             let way = if self.app.user.role.eq_ignore_ascii_case("owner") {
-                "Turn it on in Extensions."
+                "Turn it on in Tools → Set up features."
             } else {
                 "The owner can turn it on."
             };

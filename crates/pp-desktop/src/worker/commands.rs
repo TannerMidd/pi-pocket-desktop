@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use pp_protocol::types::{
-    AutoCleanupPreview, AutoCleanupStatus, CustomProviderInput, ListedModel, ScheduledPurge,
-    WorktreeInventory,
+    AutoCleanupPreview, AutoCleanupStatus, CustomProviderInput, ExtensionsResponse, ListedModel,
+    ScheduledPurge, WorktreeInventory,
 };
 use pp_protocol::{
     AgyRunSummary, AgyStepsResponse, Attachment, CleanupJobResponse, CleanupPlanResponse,
@@ -573,6 +573,17 @@ pub enum BackendCommand {
         owner: bool,
     },
     LoadClassifierActivity,
+    /// GET `/api/extensions` for the feature switches; `load` says which request it answers.
+    LoadFeatures {
+        load: u64,
+    },
+    /// POST `/api/extensions/:file` from a feature switch.
+    SwitchFeature {
+        file: String,
+        enabled: bool,
+    },
+    /// POST `/api/onboarding` (owner).
+    FinishSetup,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -1239,7 +1250,8 @@ impl BackendCommand {
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
             Self::OpenInWebApp { .. } => false,
-            Self::LoadClassifierActivity => true,
+            Self::LoadClassifierActivity | Self::LoadFeatures { .. } => true,
+            Self::SwitchFeature { .. } | Self::FinishSetup => false,
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -1861,6 +1873,16 @@ pub enum BackendEvent {
     ClassifierActivityFailed {
         error: String,
     },
+    FeaturesLoaded {
+        load: u64,
+        result: Result<ExtensionsResponse, String>,
+    },
+    FeatureSwitched {
+        file: String,
+        enabled: bool,
+        error: Option<String>,
+    },
+    SetupFinished(Result<String, String>),
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──

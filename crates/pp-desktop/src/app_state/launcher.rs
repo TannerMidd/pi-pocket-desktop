@@ -768,6 +768,7 @@ impl DesktopState {
             "session-menu" => {
                 self.app.active_modal = Some(ActiveModal::SessionMenu);
             }
+            "set-up-features" => self.open_setup(),
             "home" | "go-home" => {
                 self.close_workspace_board();
                 self.dispatch(AppAction::SwitchSession(None));

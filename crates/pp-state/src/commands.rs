@@ -1096,6 +1096,14 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         };
         push_action(
             &mut out,
+            "set-up-features",
+            "Set up features",
+            "",
+            "walkthrough onboarding welcome turn on off extensions",
+            "",
+        );
+        push_action(
+            &mut out,
             "worktree-settings",
             "Worktrees",
             wt_detail,

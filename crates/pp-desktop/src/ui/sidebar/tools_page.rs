@@ -375,6 +375,15 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             t,
             |st: &mut DesktopState| st.run_named_action("extensions"),
         ))
+        .children(crate::ui::overlays::is_owner(s).then(|| render_tool_row(
+            "tool-set-up-features",
+            &icons::SLIDERS,
+            "Set up features",
+            "Turn features on or off, one at a time",
+            ToolTrailing::None,
+            t,
+            |st: &mut DesktopState| st.run_named_action("set-up-features"),
+        )))
         .child(render_tool_row(
             "tool-providers",
             &icons::KEY,

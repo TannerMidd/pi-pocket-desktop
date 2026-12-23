@@ -448,6 +448,12 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
     if access.is_owner {
         push_act(
             &mut rows,
+            "set-up-features",
+            "Set up features",
+            "Turn features on or off, one at a time",
+        );
+        push_act(
+            &mut rows,
             "providers",
             "Providers & models",
             "API keys, OAuth & custom endpoints",
@@ -605,7 +611,7 @@ impl MenuRowSpec {
                 }
                 "providers" | "pocket-models" | "notifications" | "appearance" | "shortcuts"
                 | "assistant" => Section::Settings,
-                "extensions" | "hooks" | "agy-defaults" => Section::Integrations,
+                "extensions" | "set-up-features" | "hooks" | "agy-defaults" => Section::Integrations,
                 _ => Section::Places,
             },
         }

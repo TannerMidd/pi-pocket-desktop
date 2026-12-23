@@ -427,6 +427,23 @@ pub(crate) fn settings_hairline_card(
         .children(children)
 }
 
+pub(crate) fn switch_track(on: bool, t: &PocketTokens) -> El {
+    row()
+        .w(36.0)
+        .h(20.0)
+        .px(2.0)
+        .items_center()
+        .justify_start()
+        .radius(t.r_round)
+        .fill(if on { t.brand_fill } else { t.well })
+        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
+        .child(
+            motion::switch_thumb(el(), on)
+                .radius(t.r_round)
+                .fill(if on { t.brand_fill_ink } else { t.muted }),
+        )
+}
+
 /// Flush toggle row for Settings workspace panes (same toggle semantics as [`toggle_row`],
 /// without the padded accent card). The returned element accepts `.autofocus()` for deep links.
 #[allow(clippy::too_many_arguments)]
@@ -440,20 +457,6 @@ pub(crate) fn settings_toggle_row(
     t: &PocketTokens,
     on_toggle: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let track = row()
-        .w(36.0)
-        .h(20.0)
-        .px(2.0)
-        .items_center()
-        .justify_start()
-        .radius(t.r_round)
-        .fill(if on { t.brand_fill } else { t.well })
-        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
-        .child(
-            motion::switch_thumb(el(), on)
-                .radius(t.r_round)
-                .fill(if on { t.brand_fill_ink } else { t.muted }),
-        );
     let state_label = text(if on { "On" } else { "Off" })
         .font(k.ty.small_medium)
         .color(t.muted);
@@ -489,7 +492,7 @@ pub(crate) fn settings_toggle_row(
                 .items_center()
                 .a11y_hidden()
                 .child(state_label)
-                .child(track),
+                .child(switch_track(on, t)),
         );
     if !last {
         body = body.border_sides([0.0, 0.0, 1.0, 0.0], t.hair);

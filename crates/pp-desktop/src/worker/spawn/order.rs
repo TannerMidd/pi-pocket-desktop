@@ -56,6 +56,8 @@ fn runs_alongside(cmd: &BackendCommand) -> bool {
             | BackendCommand::CheckUpdates
             | BackendCommand::ApplyUpdates { .. }
             | BackendCommand::OpenInWebApp { .. }
+            | BackendCommand::SwitchFeature { .. }
+            | BackendCommand::FinishSetup
             | BackendCommand::ExportDesign { .. }
             | BackendCommand::DownloadSessionFile { .. }
     )

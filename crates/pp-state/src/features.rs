@@ -2,8 +2,51 @@
 //! (web `web/features.js`). The server's `hello` names the extensions it runs, and it comes again when
 //! one starts or stops, so a control that asks as it draws comes and goes with its feature. What a
 //! feature made before it was turned off stays in reach.
+//!
+//! Also the texts of the built-in features (`features.json`), for the walkthrough.
+
+use std::sync::LazyLock;
+
+use serde::Deserialize;
 
 use crate::state::AppState;
+
+/// What the web app says about the built-in features, from the server package that the app bundles
+/// (`scripts/feature-data.mjs`).
+#[derive(Debug, Deserialize)]
+pub struct FeatureCatalog {
+    /// The groups, in the order the walkthrough shows them.
+    pub groups: Vec<String>,
+    pub features: Vec<FeatureText>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FeatureText {
+    /// The module's file, such as `plan.ts`.
+    pub file: String,
+    pub group: String,
+    /// The web app's icon name.
+    pub icon: String,
+    pub line: String,
+    pub does: String,
+    #[serde(default)]
+    pub helps: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The modules that this one cannot work without.
+    #[serde(default)]
+    pub needs: Vec<String>,
+}
+
+pub static FEATURES: LazyLock<FeatureCatalog> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("features.json")).expect("features.json is generated")
+});
+
+impl FeatureCatalog {
+    pub fn get(&self, file: &str) -> Option<&FeatureText> {
+        self.features.iter().find(|f| f.file == file)
+    }
+}
 
 /// The extension that a slash command needs, and that feature's name for people.
 fn command_feature(command: &str) -> Option<(&'static str, &'static str)> {
@@ -234,5 +277,16 @@ mod tests {
         state.active_session = Some(1);
         assert!(state.action_available("background"));
         assert!(state.action_available("subagents-board"));
+    }
+
+    #[test]
+    fn the_catalog_names_only_what_it_has() {
+        assert!(FEATURES.features.len() > 30);
+        for feature in &FEATURES.features {
+            assert!(FEATURES.groups.contains(&feature.group), "{}", feature.file);
+            for need in &feature.needs {
+                assert!(FEATURES.get(need).is_some(), "{} needs {need}", feature.file);
+            }
+        }
     }
 }

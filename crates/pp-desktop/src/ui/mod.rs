@@ -19,6 +19,7 @@ mod own1c_tests;
 pub(crate) mod pane_focus;
 pub mod rail;
 pub mod server_compat;
+pub mod setup;
 pub mod sheets_extensions;
 pub mod sheets_relay;
 pub mod sheets_sandbox;
@@ -182,6 +183,21 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     } else {
         None
     };
+    if s.setup_shown() {
+        let window = cx.window_size();
+        let top_inset = titlebar_band.map_or(0.0, |b| b.height);
+        let screen = setup::render_setup(s, &k, window, top_inset);
+        let geometry = overlays::OverlayGeometry { window, top_inset };
+        let mut layer = overlays::render_overlays(s, &k, geometry);
+        if !s.app.notices.is_empty() {
+            layer.push(topbar::render_notices(s, &k));
+        }
+        return rune_kit::root(
+            window_frame(screen, titlebar_band, t.desk, is_macos),
+            layer,
+        )
+        .on_focus_within_change(note_window_focus);
+    }
     let root_pad = if tiled { ROOT_PAD } else { 0.0 };
     let root_top_pad = if tiled && titlebar_band.is_none() {
         ROOT_PAD
@@ -670,34 +686,12 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         let guide_top = titlebar_band.map_or(ROOT_PAD, |b| b.height + root_top_pad);
         overlay_layer.push(render_resize_guide_overlay_at(guide, guide_top, &k, &t));
     }
-    let root_surface = if is_macos {
-        // Keep `root-workspace` under a stable frame parent on macOS so entering or leaving
-        // full screen collapses `mac-titlebar-band` without remounting the workspace tree.
-        let mut frame = col()
-            .key("root-window-frame")
-            .w_full()
-            .h_full()
-            .min_h(0.0);
-        if let Some(band) = titlebar_band {
-            let titlebar = row()
-                .key("mac-titlebar-band")
-                .w_full()
-                .h(band.height)
-                .min_h(band.height)
-                .pl(band.leading)
-                .pr(band.trailing)
-                .fill(if wallpaper_img.is_some() {
-                    rune::Color::TRANSPARENT
-                } else {
-                    t.desk
-                })
-                .window_drag();
-            frame = frame.child(titlebar);
-        }
-        frame.child(workspace.grow(1.0))
+    let band_fill = if wallpaper_img.is_some() {
+        rune::Color::TRANSPARENT
     } else {
-        workspace.h_full()
+        t.desk
     };
+    let root_surface = window_frame(workspace, titlebar_band, band_fill, is_macos);
     let root_content = if let Some(img) = wallpaper_img {
         el().key("root-backdrop")
             .w_full()
@@ -719,6 +713,38 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     rune_kit::root(root_content, overlay_layer)
         .on_focus_within_change(note_window_focus)
         .on_paste(sheets_tools::handle_browser_stage_paste)
+}
+
+/// The window's content under the macOS titlebar band.
+fn window_frame(
+    content: El,
+    titlebar_band: Option<MacTitlebarBand>,
+    band_fill: rune::Color,
+    is_macos: bool,
+) -> El {
+    if !is_macos {
+        return content.h_full();
+    }
+    // Keep the content under a stable frame parent on macOS so entering or leaving full screen
+    // collapses `mac-titlebar-band` without remounting the workspace tree.
+    let mut frame = col()
+        .key("root-window-frame")
+        .w_full()
+        .h_full()
+        .min_h(0.0);
+    if let Some(band) = titlebar_band {
+        let titlebar = row()
+            .key("mac-titlebar-band")
+            .w_full()
+            .h(band.height)
+            .min_h(band.height)
+            .pl(band.leading)
+            .pr(band.trailing)
+            .fill(band_fill)
+            .window_drag();
+        frame = frame.child(titlebar);
+    }
+    frame.child(content.grow(1.0))
 }
 
 /// The composer's text area is the first control in this box that can take focus.

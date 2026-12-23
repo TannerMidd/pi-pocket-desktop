@@ -289,6 +289,9 @@ pub struct ScopedPrefs {
     /// `"sb-*"` keys mark folded groups; `"!sb-group:quiet"` marks Quiet opened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_groups: Vec<String>,
+    /// The step of the first-run walkthrough that the owner of a new profile is at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_step: Option<String>,
 }
 
 fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
@@ -327,6 +330,7 @@ impl ScopedPrefs {
             && self.look.is_none()
             && self.pinned_sessions.is_empty()
             && self.closed_groups.is_empty()
+            && self.setup_step.is_none()
     }
 
     /// `true` when `origin` is a bare `scheme://host:port` origin and `person` is set, so the
