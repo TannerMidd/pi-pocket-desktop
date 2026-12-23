@@ -450,6 +450,14 @@ mod tests {
             url.as_deref(),
             Some("http://127.0.0.1:8787/login?once=abc&next=/%3Fwidget%3Dnotes%26version%3D2")
         );
+        for base in ["http://127.0.0.1:8787/?token=never", "http://127.0.0.1:8787#never"] {
+            let clean = crate::ext_ui::open_in_web_url(base, "/?widget=notes", None);
+            assert_eq!(
+                clean.as_deref(),
+                Some("http://127.0.0.1:8787/?widget=notes"),
+                "{base}"
+            );
+        }
     }
 
     #[test]
