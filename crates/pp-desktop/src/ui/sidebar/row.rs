@@ -588,11 +588,23 @@ fn subagents_tip(sess: &SessionListItem) -> String {
 }
 
 /// The state mark at the start of a row (web `state-mark`, as the Pocket theme draws it): a 10 pt
-/// shape in the state's own color. The one place a row draws it. A session that is read has
+/// shape in the state's own color. A session that is read has
 /// nothing to tell: its column stays empty.
 fn row_state_mark(mark: SessionMark, key: &str, t: &PocketTokens) -> El {
+    el().size(MARK_W, 16.0)
+        .center()
+        .child(state_mark_shape(mark, key, crate::ui::sidebar_surface(t), t))
+}
+
+/// The shape alone, on `surface`. The chat's top bar draws the same one.
+pub(crate) fn state_mark_shape(
+    mark: SessionMark,
+    key: &str,
+    surface: Color,
+    t: &PocketTokens,
+) -> El {
     let square = |fill: Color| el().size(10.0, 10.0).radius(MARK_RADIUS).fill(fill);
-    let shape = match mark {
+    match mark {
         SessionMark::Waiting => row()
             .gap(2.0)
             .child(el().size(4.0, 10.0).fill(t.warn))
@@ -614,13 +626,12 @@ fn row_state_mark(mark: SessionMark, key: &str, t: &PocketTokens) -> El {
         SessionMark::Failed => square(t.err).center().child(icons::svg(
             &icons::CLOSE,
             20.0,
-            crate::ui::sidebar_surface(t),
+            surface,
         )),
         SessionMark::FailedSeen => icons::svg(&icons::CLOSE, 20.0, t.err),
         SessionMark::Fresh => square(t.brand),
         SessionMark::Seen => el(),
-    };
-    el().size(MARK_W, 16.0).center().child(shape)
+    }
 }
 
 /// The open row's fill: the list's surface with some accent. An accent as dark as the surface

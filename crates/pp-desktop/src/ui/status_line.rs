@@ -3053,7 +3053,6 @@ mod tests {
     fn a11y16_check_topbar_at(
         width: f32,
         height: f32,
-        expect_wt_text: &str,
         check_keyboard: bool,
     ) {
         use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
@@ -3083,36 +3082,31 @@ mod tests {
 
         let bar = rect_of(&rt, "topbar-row-101");
         assert!(
-            (bar[3] - 52.0).abs() < 0.5,
-            "{label}: topbar height must remain 52.0 pt, got {:.1}",
+            (bar[3] - 40.0).abs() < 0.5,
+            "{label}: topbar height must remain 40.0 pt, got {:.1}",
             bar[3]
         );
 
         let els = live(&rt);
+        let key = "topbar-worktree-101";
+        let el = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{label}: missing `{key}`"));
+        assert_eq!(el.role, "button", "{label}: `{key}` must be a button");
+        assert!(el.focusable, "{label}: `{key}` must be focusable");
         assert!(
-            els.iter().any(|e| e.text.as_deref() == Some(expect_wt_text)),
-            "{label}: expected worktree text {expect_wt_text:?}"
+            el.rect[2] >= 24.0 - 0.1 && el.rect[3] >= 24.0 - 0.1,
+            "{label}: `{key}` rect {:.1}x{:.1} pt is smaller than 24x24 pt",
+            el.rect[2],
+            el.rect[3]
         );
-        for key in ["topbar-branch-101", "topbar-worktree-101"] {
-            let el = els
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap_or_else(|| panic!("{label}: missing `{key}`"));
-            assert_eq!(el.role, "button", "{label}: `{key}` must be a button");
-            assert!(el.focusable, "{label}: `{key}` must be focusable");
-            assert!(
-                el.rect[2] >= 24.0 - 0.1 && el.rect[3] >= 24.0 - 0.1,
-                "{label}: `{key}` rect {:.1}x{:.1} pt is smaller than 24x24 pt",
-                el.rect[2],
-                el.rect[3]
-            );
-            assert!(
-                el.target[2] >= 24.0 - 0.1 && el.target[3] >= 24.0 - 0.1,
-                "{label}: `{key}` hit target {:.1}x{:.1} pt is smaller than 24x24 pt",
-                el.target[2],
-                el.target[3]
-            );
-        }
+        assert!(
+            el.target[2] >= 24.0 - 0.1 && el.target[3] >= 24.0 - 0.1,
+            "{label}: `{key}` hit target {:.1}x{:.1} pt is smaller than 24x24 pt",
+            el.target[2],
+            el.target[3]
+        );
 
         let bad: Vec<_> = rt
             .a11y_audit()
@@ -3130,19 +3124,6 @@ mod tests {
 
         if check_keyboard {
             let mut clock = 3.0;
-            rt.update(|_, tx| tx.blur());
-            clock += 0.25;
-            rt.frame(clock);
-            a11y16_tab_to(&mut rt, "topbar-branch-101", &mut clock);
-            press_key_and_settle(&mut rt, Key::Enter, &mut clock);
-            assert_eq!(
-                rt.state.app.active_modal,
-                Some(ActiveModal::BranchPicker),
-                "{label}: Return on topbar-branch-101 must open BranchPicker"
-            );
-            press_key_and_settle(&mut rt, Key::Escape, &mut clock);
-            assert_eq!(rt.state.app.active_modal, None);
-
             rt.update(|_, tx| tx.blur());
             clock += 0.25;
             rt.frame(clock);
@@ -3326,8 +3307,8 @@ mod tests {
 
     #[test]
     fn a11y16_topbar_and_status_targets_24pt() {
-        a11y16_check_topbar_at(1280.0, 800.0, "worktree", true);
-        a11y16_check_topbar_at(800.0, 600.0, "wt", false);
+        a11y16_check_topbar_at(1280.0, 800.0, true);
+        a11y16_check_topbar_at(800.0, 600.0, false);
         a11y16_check_busy_status_line(1400.0);
         a11y16_check_busy_status_line(320.0);
         a11y16_check_tokens_and_offline_status_line();

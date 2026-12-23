@@ -801,11 +801,17 @@ impl Default for NotifyPrefs {
 pub struct SlotLayout {
     pub order: Vec<String>,
     pub hidden: BTreeSet<String>,
+    /// The items a person turned on that are off by default. `None`: no choice yet, or a file
+    /// from before items could be off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<BTreeSet<String>>,
 }
 
 impl SlotLayout {
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty() && self.hidden.is_empty()
+        self.order.is_empty()
+            && self.hidden.is_empty()
+            && self.shown.as_ref().is_none_or(BTreeSet::is_empty)
     }
 }
 
@@ -1604,6 +1610,9 @@ impl LocalPrefs {
             &mut self.reply_layout,
         ] {
             trim_slot_ids(&mut layout.order, &mut layout.hidden);
+            if let Some(shown) = &mut layout.shown {
+                trim_slot_ids(&mut Vec::new(), shown);
+            }
         }
     }
 

@@ -27,9 +27,12 @@ fn popup(
     assert!(focus_within(&rt, "model-picker-filter"));
     assert!(find_by_key(&rt, "model-picker-panel").is_none());
     let [x, y, w, h] = rect_of(&rt, "quick-model-picker");
-    let [ax, ay, _, ah] = rect_of(&rt, trigger);
+    let [ax, ay, aw, ah] = rect_of(&rt, trigger);
     assert!(x >= 0.0 && x + w <= viewport.0 && y >= 0.0 && y + h <= viewport.1);
-    assert!(w <= 360.0 && h < 440.0 && (x - ax).abs() < 1.0);
+    assert!(w <= 360.0 && h < 440.0);
+    // In line with the left edge of its button, or with the right edge near the window's side.
+    let right = (x + w - ax - aw).abs() < 1.0;
+    assert!((x - ax).abs() < 1.0 || right, "{x} {w} {ax} {aw}");
     let gap = if subagent { y - ay - ah } else { ay - y - h };
     assert!((5.0..=7.0).contains(&gap), "gap {gap}");
     assert!(rect_of(&rt, "model-row-faux-m2")[1] < rect_of(&rt, "model-row-faux-m1")[1]);

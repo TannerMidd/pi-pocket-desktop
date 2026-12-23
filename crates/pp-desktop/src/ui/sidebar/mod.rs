@@ -25,6 +25,7 @@ pub(crate) use self::activity::{
     is_activity_page_open,
 };
 use self::activity::render_activity_page;
+pub(crate) use self::row::state_mark_shape;
 #[allow(unused_imports)]
 #[cfg(test)]
 pub(super) use self::row::{open_row_fill, open_row_muted};

@@ -244,6 +244,15 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
         });
     }
 
+    if !access.collab {
+        // With others there, Places has the chat, on the same panel.
+        push_act(
+            &mut rows,
+            "chat-people",
+            "People and notes".to_string(),
+            "People here, side chat and notes",
+        );
+    }
     for place in crate::ui::layout_slots::places(s) {
         let label = match place.action {
             "find" => "Find in session".to_string(),
@@ -635,8 +644,36 @@ impl MenuRowSpec {
     }
 }
 
+/// The tools of the open session that the chat's top bar does not show, with a short label. They
+/// are the first thing in the Menu, 2 on a line.
+fn session_tool_label(action_id: &str) -> Option<&'static str> {
+    Some(match action_id {
+        "chat-people" => "People",
+        "edit-tags" => "Tags",
+        "session-artifacts" => "Artifacts",
+        "branch-picker" => "Branch",
+        "toggle-peeks" => "Peeks",
+        "toggle-browser" => "Browser",
+        "design" => "Design",
+        "agy-runs" => "Antigravity",
+        _ => return None,
+    })
+}
+
+fn session_tools(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
+    let mut rows = build_session_rows(s, access);
+    rows.retain(|row| {
+        matches!(row, MenuRowSpec::Action { action_id, .. } if session_tool_label(action_id).is_some())
+    });
+    rows
+}
+
 fn menu_rows(s: &DesktopState, access: &MenuAccess, query: &str) -> Vec<MenuRowSpec> {
-    let mut rows = Vec::new();
+    let mut rows = if query.is_empty() {
+        session_tools(s, access)
+    } else {
+        Vec::new()
+    };
     if access.can_start {
         rows.push(MenuRowSpec::action(
             "new-session",
@@ -891,7 +928,31 @@ pub(super) fn push_session_menu(
                 .child(text("No matching actions").font(k.ty.ui).color(t.muted)),
         );
     }
-    for (index, spec) in specs.iter().enumerate() {
+    let tools = specs
+        .iter()
+        .take_while(|spec| {
+            query.is_empty()
+                && matches!(spec, MenuRowSpec::Action { action_id, .. } if session_tool_label(action_id).is_some())
+        })
+        .count();
+    if tools > 0 {
+        let mut grid = col().key("session-menu-tools").w_full().pb(6.0);
+        for (line, pair) in specs[..tools].chunks(2).enumerate() {
+            let mut cells = row().w_full();
+            for (at, spec) in pair.iter().enumerate() {
+                cells = cells.child(
+                    el().w_frac(0.5)
+                        .min_w(0.0)
+                        .child(render_menu_row(spec, true, nav(line * 2 + at), k, t)),
+                );
+            }
+            grid = grid.child(cells);
+        }
+        scroll_inner = scroll_inner
+            .child(grid)
+            .child(el().w_full().h(1.0).fill(t.hair));
+    }
+    for (index, spec) in specs.iter().enumerate().skip(tools) {
         if query.is_empty()
             && matches!(
                 spec,
@@ -903,7 +964,7 @@ pub(super) fn push_session_menu(
         {
             scroll_inner = scroll_inner.child(el().w_full().h(1.0).fill(t.hair));
         }
-        scroll_inner = scroll_inner.child(render_menu_row(spec, nav(index), k, t));
+        scroll_inner = scroll_inner.child(render_menu_row(spec, false, nav(index), k, t));
     }
     let panel = col().key("session-menu-panel");
     let menu = if s.workspace_board.is_some() {
@@ -941,7 +1002,7 @@ pub(super) fn push_session_menu(
                 .key("session-menu-scroll")
                 .w_full()
                 .min_h(0.0)
-                .max_h((window_height - 188.0).clamp(56.0, 310.0))
+                .max_h((window_height - 188.0).clamp(56.0, 500.0))
                 .scroll(ScrollSpec::default())
                 .child(scroll_inner)
                 .pocket_scroll_bar(k),
@@ -1037,7 +1098,14 @@ fn menu_row_content(
         .child(trailing)
 }
 
-fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -> El {
+/// `tool`: a cell of the session tools, with its short label.
+fn render_menu_row(
+    spec: &MenuRowSpec,
+    tool: bool,
+    nav: RowNav,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let row_el = match spec {
         MenuRowSpec::Action {
             action_id,
@@ -1045,6 +1113,7 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
             desc,
         } => {
             let id = *action_id;
+            let label = session_tool_label(id).filter(|_| tool).unwrap_or(label);
             let shortcut = match id {
                 "find" => Some("F"),
                 "launcher" => Some("K"),
@@ -1058,7 +1127,7 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
                 .key(spec.key());
             let name = match shortcut {
                 Some(key) => format!("{label} ({})", icons::mod_chord(key)),
-                None => label.clone(),
+                None => label.to_string(),
             };
             sheet_button(content, name, false, k, move |st: &mut DesktopState| {
                 st.app.active_modal = None;
@@ -1342,7 +1411,7 @@ mod b223c_tests {
             let (st, _rx) = menu_state("owner", true);
             let rt = run(st, view);
             let panel = find_el(&rt, "session-menu-panel").rect;
-            assert!(panel[2] <= 320.0 && panel[3] <= 425.0, "{panel:?}");
+            assert!(panel[2] <= 320.0 && panel[3] <= 620.0, "{panel:?}");
             assert!(panel[0] >= view.0 - 380.0, "{panel:?}");
             assert!(panel[1] + panel[3] <= view.1, "{panel:?}");
             let keys: Vec<_> = rt
@@ -1357,6 +1426,13 @@ mod b223c_tests {
             assert_eq!(
                 keys,
                 [
+                    "smenu-act-toggle-browser",
+                    "smenu-act-session-artifacts",
+                    "smenu-act-chat-people",
+                    "smenu-act-branch-picker",
+                    "smenu-act-toggle-peeks",
+                    "smenu-act-edit-tags",
+                    "smenu-act-agy-runs",
                     "smenu-act-new-session",
                     "smenu-act-home",
                     "smenu-act-launcher",
@@ -1424,7 +1500,7 @@ mod b223c_tests {
             assert!(desc.contains("Pi Pocket Desktop"));
             assert_eq!(desc.contains("server"), role == "owner");
             let mut clock = 2.0;
-            for _ in 0..10 {
+            for _ in 0..20 {
                 if rt.presented_focus_key() == Some("session-menu-updates") {
                     break;
                 }

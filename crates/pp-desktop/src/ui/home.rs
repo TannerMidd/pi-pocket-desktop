@@ -3820,9 +3820,10 @@ mod a11y17_working_mark_tests {
         let lit_rect = |clock: f64, rt: &mut Runtime<DesktopState>| -> [f32; 4] {
             let fills = quadrant_fills_in(rt, clock, root_idx);
             assert!(
-                !fills
-                    .iter()
-                    .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
+                color_close(folder, t.brand)
+                    || !fills
+                        .iter()
+                        .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
                 "X-125 ({place}): working mark must not use t.brand/t.brand_soft; got {fills:?}"
             );
             let mut dims: Vec<[f32; 4]> = fills
@@ -3948,7 +3949,7 @@ mod a11y17_working_mark_tests {
         st.app.palette_index = pal_idx;
         st.theme_id = palette_id.into();
         let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
-        let (cwd, folder) = distinct_folder_cwd(&t);
+        let (cwd, _) = distinct_folder_cwd(&t);
 
         let working = SessionListItem {
             id: 902,
@@ -3988,7 +3989,8 @@ mod a11y17_working_mark_tests {
         let all = rt.elements();
         let title_line = find_idx(&all, "topbar-title-line-902");
         let topbar_mark = direct_children(&all, title_line)[0];
-        assert_working_quadrant_mark(&mut rt, topbar_mark, folder, &t, &format!("Topbar/{palette_id}"));
+        // The mark of the session's row, in its color.
+        assert_working_quadrant_mark(&mut rt, topbar_mark, t.brand, &t, &format!("Topbar/{palette_id}"));
     }
 
     #[test]

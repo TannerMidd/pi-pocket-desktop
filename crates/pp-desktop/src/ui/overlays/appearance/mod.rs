@@ -1098,7 +1098,7 @@ mod b3_29d_tests {
                 assert!(rect_opt(&rt, &format!("appearance-{group}-up-core-{slug}")).is_none());
             }
             let groups = [
-                (Group::Topbar, "topbar", "changes", "files"),
+                (Group::Topbar, "topbar", "peeks", "files"),
                 (Group::Places, "places", "changes", "find"),
                 (Group::Reply, "reply", "react", "time"),
             ];

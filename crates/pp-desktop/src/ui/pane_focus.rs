@@ -668,6 +668,7 @@ mod tests {
         rt.update(|s, _| {
             s.app.sidebar_folded = false;
             s.app.inspector = InspectorTab::None;
+            crate::ui::topbar::turn_on_every_button(s);
         });
         step_frames(&mut rt, &mut clock, 4);
 

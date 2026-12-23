@@ -111,8 +111,9 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
         .w_full()
         .pl(12.0)
         .pr(8.0)
-        .pt(11.0)
-        .pb(10.0)
+        // Its middle is the middle of the chat's top bar.
+        .h(super::super::topbar::BAR_H + 4.0)
+        .pb(4.0)
         .gap(8.0)
         .items_center()
         .child(

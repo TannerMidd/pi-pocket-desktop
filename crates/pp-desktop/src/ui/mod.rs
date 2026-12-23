@@ -122,8 +122,9 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
     h.finish()
 }
 
-/// Height of the macOS custom titlebar band (`Titlebar::new(MAC_TITLEBAR_HEIGHT)`):
-/// AppKit's slim 28 pt titlebar with the 14 pt traffic lights centered vertically at `y = 7`.
+/// Height of the macOS custom titlebar (`Titlebar::new(MAC_TITLEBAR_HEIGHT)`), AppKit's slim
+/// one. The setup screen keeps a band this high above it. The workspace has no band: its panes
+/// start at the top, and [`workspace_titlebar`] puts the window buttons over the rail.
 pub const MAC_TITLEBAR_HEIGHT: f32 = 28.0;
 
 /// Resolved geometry of the macOS top titlebar band for one frame, or `None` when no band
@@ -166,6 +167,20 @@ pub(crate) fn mac_titlebar_band(
     })
 }
 
+/// How far under the window's top edge the workspace's panes start.
+const fn pane_top(tiled: bool) -> f32 {
+    // The gap, and the pane's border.
+    if tiled { ROOT_PAD + 1.0 } else { 0.0 }
+}
+
+/// The titlebar of the workspace: the 3 window buttons (54 to 60 pt wide, 14 pt high) over the rail,
+/// on the middle line of the chat's top bar.
+fn workspace_titlebar(tiled: bool) -> rune::Titlebar {
+    let x = if tiled { 11.0 } else { 9.0 };
+    let y = pane_top(tiled) + (topbar::BAR_H - 14.0) / 2.0;
+    rune::Titlebar::new(MAC_TITLEBAR_HEIGHT).traffic_lights(x, y)
+}
+
 /// Root view of Pi Pocket Desktop (`AppSpec::view`).
 pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     render_root_for_platform(s, cx, cfg!(target_os = "macos"))
@@ -195,6 +210,9 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     };
     if s.setup_shown() {
         let window = cx.window_size();
+        if is_macos {
+            cx.set_titlebar(rune::Titlebar::new(MAC_TITLEBAR_HEIGHT));
+        }
         let top_inset = titlebar_band.map_or(0.0, |b| b.height);
         let screen = setup::render_setup(s, &k, window, top_inset);
         let geometry = overlays::OverlayGeometry { window, top_inset };
@@ -209,6 +227,22 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         .on_focus_within_change(note_window_focus);
     }
     let root_pad = if tiled { ROOT_PAD } else { 0.0 };
+    // The window buttons are on the right in a right-to-left system. The rail is not there, so
+    // the band above the panes stays.
+    let buttons_over_rail = titlebar_band.is_some_and(|b| b.trailing == 0.0);
+    if is_macos {
+        cx.set_titlebar(if titlebar_band.is_some_and(|b| b.trailing > 0.0) {
+            rune::Titlebar::new(MAC_TITLEBAR_HEIGHT)
+        } else {
+            workspace_titlebar(tiled)
+        });
+    }
+    let titlebar_band = titlebar_band.filter(|_| !buttons_over_rail);
+    let overlay_top = if buttons_over_rail {
+        MAC_TITLEBAR_HEIGHT
+    } else {
+        titlebar_band.map_or(0.0, |b| b.height)
+    };
     let root_top_pad = if tiled && titlebar_band.is_none() {
         ROOT_PAD
     } else {
@@ -262,7 +296,18 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     } else {
         nav_window.border_sides([0.0, 1.0, 0.0, 0.0], t.hair)
     };
-    nav_window = nav_window.child(memo("rail", rail_ver, || rail::render_rail(s, &k)));
+    let rail = memo("rail", rail_ver, || rail::render_rail(s, &k));
+    nav_window = nav_window.child(if buttons_over_rail {
+        // Room for the window buttons.
+        col()
+            .key("rail-under-window-buttons")
+            .h_full()
+            .min_h(0.0)
+            .pt(topbar::BAR_H - 5.0)
+            .child(rail.grow(1.0).min_h(0.0))
+    } else {
+        rail
+    });
 
     // The sidebar gives way before the conversation column gets under its floor (the saved
     // width stays as it is).
@@ -413,15 +458,21 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             peek_switch,
         );
         let linked_ver = (s.app.sessions_rev, rid, theme_key);
-        main_pane = main_pane
-            .child(memo(format!("topbar-{rid}"), topbar_ver, || {
-                topbar::render_topbar(s, room, &k)
-            }))
-            .child(memo(
-                format!("linked-sessions-bar-{rid}"),
-                linked_ver,
-                || topbar::render_linked_sessions_bar(s, room, &k),
-            ));
+        // One thin line ends the chat's head, with linked sessions or without.
+        main_pane = main_pane.child(
+            col()
+                .key("chat-head")
+                .w_full()
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+                .child(memo(format!("topbar-{rid}"), topbar_ver, || {
+                    topbar::render_topbar(s, room, &k)
+                }))
+                .child(memo(
+                    format!("linked-sessions-bar-{rid}"),
+                    linked_ver,
+                    || topbar::render_linked_sessions_bar(s, room, &k),
+                )),
+        );
 
         if peek_strip && !overlaid {
             main_pane = main_pane.child(strip());
@@ -659,7 +710,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     // Floating PiP window sits beneath modals/launcher/overlays so Appearance & Model picker draw
     // cleanly above it while floating PiP stays above the workspace (`web/pip.js` z-index 18).
     if s.pip_float.open {
-        let top_inset = titlebar_band.map_or(0.0, |b| b.height);
+        let top_inset = overlay_top;
         let (win_w, win_h) = cx.window_size();
         overlay_layer.extend(sheets_tools::render_floating_pip_overlay(
             s, &k, win_w, win_h, top_inset,
@@ -667,7 +718,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     }
     let overlay_geometry = overlays::OverlayGeometry {
         window: cx.window_size(),
-        top_inset: titlebar_band.map_or(0.0, |b| b.height),
+        top_inset: overlay_top,
     };
     overlay_layer.extend(overlays::render_overlays(s, &k, overlay_geometry));
     // SH-02: an overlay that opened while nothing had focus gives focus to the composer when
@@ -701,7 +752,24 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     } else {
         t.desk
     };
-    let root_surface = window_frame(workspace, titlebar_band, band_fill, is_macos);
+    let root_surface = if buttons_over_rail {
+        // The panes start at the top of the window. Where they have no control in the strip as
+        // high as the chat's top bar, this layer below them moves the window.
+        el().key("root-window-frame")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(
+                el().key("mac-titlebar-band")
+                    .w_full()
+                    .h(pane_top(tiled) + topbar::BAR_H)
+                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                    .window_drag(),
+            )
+            .child(workspace.h_full())
+    } else {
+        window_frame(workspace, titlebar_band, band_fill, is_macos)
+    };
     let root_content = if let Some(img) = wallpaper_img {
         el().key("root-backdrop")
             .w_full()
@@ -2149,7 +2217,6 @@ mod tests {
     fn mac_titlebar_clears_traffic_lights_drags_and_collapses_in_fullscreen() {
         let viewport = (1280.0, 800.0);
         let insets = rune::ChromeInsets::new(68.0, 0.0, MAC_TITLEBAR_HEIGHT);
-        let traffic_lights = [0.0, 0.0, insets.leading, insets.height];
 
         for tiled in [true, false] {
             let mut st = DesktopState::new_with_demo(None, None, true);
@@ -2172,20 +2239,28 @@ mod tests {
                 rt.duplicate_keys()
             );
 
+            let strip = pane_top(tiled) + topbar::BAR_H;
             let band = rect_of(&rt, "mac-titlebar-band");
             assert!(
                 band[0].abs() < 0.5
                     && band[1].abs() < 0.5
                     && (band[2] - viewport.0).abs() < 0.5
-                    && (band[3] - MAC_TITLEBAR_HEIGHT).abs() < 0.5,
-                "tiled={tiled}: mac-titlebar-band must span top {MAC_TITLEBAR_HEIGHT} pt, got {band:?}"
+                    && (band[3] - strip).abs() < 0.5,
+                "tiled={tiled}: mac-titlebar-band must span the top {strip} pt, got {band:?}"
             );
+            // The window buttons fit over the rail, on the middle line of the chat's top bar.
+            let (x, y) = workspace_titlebar(tiled).traffic_lights_origin().unwrap();
+            let bar = rect_of(&rt, "topbar-row-101");
+            assert!((y + 7.0 - (bar[1] + bar[3] / 2.0)).abs() <= 1.0, "{y} {bar:?}");
+            let rail = rect_of(&rt, "rail-under-window-buttons");
+            let head = rect_of(&rt, "sidebar-sessions-header");
+            assert!(x >= rail[0] && x + 60.0 <= head[0] + 12.0, "{x} {rail:?} {head:?}");
+            let traffic_lights = [x, y, 60.0, 14.0];
 
             let ws = rect_of(&rt, "root-workspace");
             assert!(
-                (ws[1] - MAC_TITLEBAR_HEIGHT).abs() < 0.5
-                    && (ws[1] + ws[3] - viewport.1).abs() < 0.5,
-                "tiled={tiled}: root-workspace {ws:?} must fill below the {MAC_TITLEBAR_HEIGHT} pt band"
+                ws[1].abs() < 0.5 && (ws[1] + ws[3] - viewport.1).abs() < 0.5,
+                "tiled={tiled}: root-workspace {ws:?} must fill the window"
             );
 
             let brand = rect_of(&rt, "rail-brand-home");
@@ -2193,15 +2268,12 @@ mod tests {
                 !rects_intersect(brand, traffic_lights),
                 "tiled={tiled}: rail-brand-home {brand:?} must not intersect macOS traffic lights {traffic_lights:?}"
             );
-            assert!(
-                brand[1] >= MAC_TITLEBAR_HEIGHT - 0.5,
-                "tiled={tiled}: rail-brand-home {brand:?} must sit below titlebar band ({MAC_TITLEBAR_HEIGHT} pt)"
-            );
 
             let main = rect_of(&rt, "main-pane");
             assert!(
-                main[1] >= MAC_TITLEBAR_HEIGHT - 0.5 && main[1] + main[3] <= viewport.1 + 0.5,
-                "tiled={tiled}: main-pane {main:?} must stay inside window below titlebar"
+                (main[1] - if tiled { ROOT_PAD } else { 0.0 }).abs() < 0.5
+                    && main[1] + main[3] <= viewport.1 + 0.5,
+                "tiled={tiled}: main-pane {main:?} must start at the top of the window"
             );
 
             let overflows: Vec<String> = horizontal_overflows(&rt)
@@ -2230,9 +2302,10 @@ mod tests {
                 "tiled={tiled}: mac titlebar introduced a11y audit issues: {titlebar_a11y:?}"
             );
 
-            // Dragging inside the top band initiates a native window drag.
-            let drag_x = insets.leading + 120.0;
-            let drag_y = MAC_TITLEBAR_HEIGHT * 0.5;
+            // An empty place in the chat's top bar moves the window.
+            let title = rect_of(&rt, "topbar-title-line-101");
+            let drag_x = title[0] + title[2] - 20.0;
+            let drag_y = bar[1] + bar[3] / 2.0;
             rt.pointer_move(drag_x, drag_y);
             rt.pointer_down(drag_x, drag_y);
             rt.pointer_move(drag_x + 12.0, drag_y);
@@ -2242,6 +2315,26 @@ mod tests {
                 "tiled={tiled}: dragging mac-titlebar-band must request TitlebarAction::Drag"
             );
             rt.pointer_up(drag_x + 12.0, drag_y);
+            // So does the sidebar's head, and the strip beside the window buttons.
+            let head = rect_of(&rt, "sidebar-sessions-header");
+            for (x, y) in [(head[0] + head[2] / 2.0, head[1] + 20.0), (4.0, 4.0)] {
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_move(x + 12.0, y);
+                assert_eq!(
+                    rt.take_titlebar_action(),
+                    Some(rune::TitlebarAction::Drag),
+                    "tiled={tiled}: {x},{y} must move the window"
+                );
+                rt.pointer_up(x + 12.0, y);
+            }
+            // The transcript does not.
+            let (x, y) = (main[0] + main[2] / 2.0, main[1] + main[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_move(x + 12.0, y);
+            assert_eq!(rt.take_titlebar_action(), None, "tiled={tiled}: transcript");
+            rt.pointer_up(x + 12.0, y);
             rt.frame(1.25);
 
             // Clicking the top-left brand logo below the band keeps its press and does not drag.
@@ -2285,7 +2378,7 @@ mod tests {
             );
             let brand_after = rect_of(&rt, "rail-brand-home");
             assert!(
-                !rects_intersect(brand_after, traffic_lights),
+                brand_after == brand,
                 "tiled={tiled}: after leaving full screen rail-brand-home {brand_after:?} must stay clear"
             );
         }
