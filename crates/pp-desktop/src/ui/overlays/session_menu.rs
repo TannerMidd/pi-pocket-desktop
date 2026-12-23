@@ -829,7 +829,7 @@ pub(super) fn push_session_menu(
         .clone(),
         beside: (index < tools)
             .then(|| {
-                if index % 2 == 0 {
+                if index.is_multiple_of(2) {
                     (Key::Right, index + 1)
                 } else {
                     (Key::Left, index - 1)
