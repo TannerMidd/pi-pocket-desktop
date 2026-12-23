@@ -152,8 +152,11 @@ fn a_small_file_with_a_huge_picture_is_refused_from_its_header() {
     arrive(&mut st, 101, "/srv/huge.svg", svg.to_vec());
     let key = reply_image_key(101, "/srv/huge.svg");
     assert_eq!(st.decoded_images[&key].size(), Some([2048, 2048]));
+    let rev = st.reply_images.rev;
     finish_svg(&mut st);
     assert_eq!(st.decoded_images[&key].size(), Some([2048, 2048]));
+    assert_eq!(st.image_display_size(&key), Some([90_000, 90_000]));
+    assert_ne!(st.reply_images.rev, rev, "the reply draws again");
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -164,10 +167,12 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 fn finish_svg(st: &mut DesktopState) {
     for _ in 0..2000 {
-        if !st.svg_rasters.draws(is_reply_image) {
+        if !st.svg_rasters.draws(is_reply_image) && st.reply_images.decoding.is_none() {
             return;
         }
         st.finish_svg_rasters();
+        st.update_reply_images();
+        assert!(st.decoded_images.values().all(Image::is_ready), "the first drawing stays until then");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("the SVG job did not end");

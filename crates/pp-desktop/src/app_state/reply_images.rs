@@ -51,6 +51,8 @@ struct Decoding {
     image: Image,
     /// The source of an SVG, to draw it again with the app fonts.
     svg: Option<Vec<u8>>,
+    /// The own size of an SVG that was drawn with the app fonts.
+    natural: Option<[f32; 2]>,
 }
 
 /// An image that was let go. Its place keeps its size.
@@ -195,8 +197,19 @@ impl DesktopState {
             .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
         let image =
             cache.load_resized_with_limits(bytes, [side; 2], SCALE, SurfaceFit::Fit, limits);
-        self.reply_images.decoding = Some(Decoding { key, image, svg });
+        self.reply_images.decoding = Some(Decoding { key, image, svg, natural: None });
         self.trim_reply_images();
+    }
+
+    /// An SVG was drawn with the app fonts: it takes the place of the first drawing when it is
+    /// ready. Nothing else decodes while its job runs.
+    pub(super) fn take_reply_svg(&mut self, key: String, w: u32, h: u32, rgba: Vec<u8>) {
+        let natural = self.decoded_images.get(&key).and_then(Image::intrinsic_size);
+        let cache = self
+            .image_cache
+            .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
+        let image = cache.rgba(w, h, rgba);
+        self.reply_images.decoding = Some(Decoding { key, image, svg: None, natural });
     }
 
     /// Shows the image that decoded, in place of an older one. Returns whether there was one.
@@ -204,7 +217,7 @@ impl DesktopState {
         if !self.reply_images.decoding.as_ref().is_some_and(|d| d.image.is_ready()) {
             return false;
         }
-        let Some(Decoding { key, image, svg }) = self.reply_images.decoding.take() else {
+        let Some(Decoding { key, image, svg, natural }) = self.reply_images.decoding.take() else {
             return false;
         };
         self.drop_reply_image(&key);
@@ -215,6 +228,9 @@ impl DesktopState {
         }
         let side = image.size().map_or(1, |[w, h]| w.max(h));
         self.put_image(key.clone(), image);
+        if let Some(natural) = natural {
+            self.svg_rasters.intrinsic_sizes.insert(key.clone(), natural);
+        }
         self.reply_images.away.remove(&key);
         self.reply_images.loaded.push_back(key.clone());
         if let Some(source) = svg {

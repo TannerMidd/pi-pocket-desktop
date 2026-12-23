@@ -26,7 +26,7 @@ pub struct SvgRasters {
     /// Keys whose image in `decoded_images` already has its text.
     drawn: HashSet<String>,
     /// Intrinsic CSS-pixel size `[width, height]` of SVG previews before 2x rasterization (X-157).
-    intrinsic_sizes: HashMap<String, [f32; 2]>,
+    pub(super) intrinsic_sizes: HashMap<String, [f32; 2]>,
 }
 
 /// Parses an SVG length attribute (`"240"`, `"240px"`, `"180pt"`, etc.) into CSS pixels.
@@ -280,6 +280,9 @@ impl DesktopState {
                 None => self.svg_rasters.jobs.push((key, reply)),
                 // Its image was let go while the job ran.
                 Some(_) if !self.decoded_images.contains_key(&key) => {}
+                Some(Ok(Ok((w, h, rgba)))) if super::is_reply_image(&key) => {
+                    self.take_reply_svg(key, w, h, rgba);
+                }
                 Some(Ok(Ok((w, h, rgba)))) => {
                     if let Some(prev_intrinsic) = self
                         .decoded_images
