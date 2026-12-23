@@ -344,8 +344,11 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .radius(t.r_window)
             .border(1.0, sidebar_border(&t, true))
             .clip_rounded(t.r_window)
-    } else {
+    } else if s.app.sidebar_folded {
         nav_window.border_sides([0.0, 1.0, 0.0, 0.0], sidebar_border(&t, false))
+    } else {
+        // The line is on the gutter, where the list ends.
+        nav_window
     };
     let rail = memo("rail", rail_ver, || rail::render_rail(s, &k));
     let rail_room = if buttons_over_rail && !tiled { RAIL_EDGE_ROOM } else { 0.0 };
