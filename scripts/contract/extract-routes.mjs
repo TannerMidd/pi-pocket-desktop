@@ -78,6 +78,8 @@ const DISPATCHERS = [
         prefix: { 0: "c", 1: PARAM, 2: "browser" },
     },
     { file: "src/server/http/push-routes.ts", params: { action: 1 }, prefix: { 0: "push" } },
+    // api.ts passes the parts after `things`.
+    { file: "src/server/http/things.ts", parts: "parts", from: 1, prefix: { 0: "things" } },
 ];
 
 // Files outside `src/server/extensions/` that register routes for a module.
@@ -173,6 +175,7 @@ class Walker {
     constructor(sf, dispatcher) {
         this.sf = sf;
         this.d = dispatcher;
+        this.from = dispatcher.from ?? 0;
         this.sets = stringSets(sf);
         this.vars = new Map(Object.entries(dispatcher.params ?? {}));
         this.routes = [];
@@ -184,7 +187,7 @@ class Walker {
             const init = unwrap(node.initializer);
             if (ts.isArrayBindingPattern(node.name) && ts.isIdentifier(init) && init.text === this.d.parts) {
                 node.name.elements.forEach((el, i) => {
-                    if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) this.vars.set(el.name.text, i);
+                    if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) this.vars.set(el.name.text, i + this.from);
                 });
             } else if (ts.isIdentifier(node.name)) {
                 const index = this.partIndex(init);
@@ -205,7 +208,7 @@ class Walker {
             node.expression.text === this.d.parts &&
             ts.isNumericLiteral(node.argumentExpression)
         ) {
-            return Number(node.argumentExpression.text);
+            return Number(node.argumentExpression.text) + this.from;
         }
         return undefined;
     }
@@ -544,7 +547,8 @@ function extensionRoutes() {
 // ── Main ────────────────────────────────────────────────────────────────────────────────────
 
 const all = [];
-for (const d of DISPATCHERS) all.push(...new Walker(parse(d.file), d).run());
+// An older server has no file for the routes that came later.
+for (const d of DISPATCHERS) if (existsSync(join(WEB, d.file))) all.push(...new Walker(parse(d.file), d).run());
 // `/api/pocket/info` is answered in http.ts before the API router (no sign-in).
 // The top level (http.ts): `/api/pocket/info` before the API router (no sign-in), and the paths
 // outside `/api/` (`/a/…` artifacts, `/x/…` extension files, …). Those hand the request on without
