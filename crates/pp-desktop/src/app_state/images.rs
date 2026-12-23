@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pp_protocol::types::{ClientEntry, ConversationId};
 use rune::task::Reply;
-use rune::{ImageCache, SvgRasterOptions, Waker};
+use rune::{Image, ImageCache, SvgRasterOptions, Waker};
 
 use crate::worker::BackendCommand;
 
@@ -26,7 +26,7 @@ pub struct SvgRasters {
     /// Keys whose image in `decoded_images` already has its text.
     drawn: HashSet<String>,
     /// Intrinsic CSS-pixel size `[width, height]` of SVG previews before 2x rasterization (X-157).
-    intrinsic_sizes: HashMap<String, [f32; 2]>,
+    pub(super) intrinsic_sizes: HashMap<String, [f32; 2]>,
 }
 
 /// Parses an SVG length attribute (`"240"`, `"240px"`, `"180pt"`, etc.) into CSS pixels.
@@ -158,13 +158,39 @@ pub(crate) fn svg_intrinsic_size_from_source(source: &str) -> Option<[f32; 2]> {
 /// Draws `svg` with the app fonts (`rune_theme_opencode::FONTS`); generic families such as
 /// `sans-serif` use the app sans family. Slow on a large drawing: call it off the UI thread.
 pub fn rasterize_svg_with_app_fonts(svg: &[u8]) -> Result<SvgPixels, String> {
+    rasterize_svg_within(svg, 0)
+}
+
+/// [`rasterize_svg_with_app_fonts`] with `side` pixels on the long side (0: twice its own size).
+fn rasterize_svg_within(svg: &[u8], side: u32) -> Result<SvgPixels, String> {
     let (sans, _) = rune_theme_opencode::FAMILIES;
     let options = rune_theme_opencode::FONTS
         .iter()
-        .fold(SvgRasterOptions::new(0).fallback_family(sans), |o, font| {
+        .fold(SvgRasterOptions::new(side).fallback_family(sans), |o, font| {
             o.font_bytes(*font)
         });
     rune::svg_rgba_with_options(svg, &options).map_err(|e| e.to_string())
+}
+
+impl SvgRasters {
+    /// Drops what is known of `key`, also the job that still draws it.
+    pub(super) fn forget(&mut self, key: &str) {
+        self.jobs.retain(|(k, _)| k != key);
+        self.drawn.remove(key);
+        self.intrinsic_sizes.remove(key);
+    }
+
+    /// Whether a job draws an image whose key is one of `which`.
+    pub(super) fn draws(&self, which: impl Fn(&str) -> bool) -> bool {
+        self.jobs.iter().any(|(key, _)| which(key))
+    }
+
+    /// Drops everything after a change of the server or the person. A job that still runs has
+    /// nowhere to put its image.
+    pub(super) fn clear(&mut self) {
+        let waker = self.waker.take();
+        *self = Self { waker, ..Self::default() };
+    }
 }
 
 impl DesktopState {
@@ -188,13 +214,18 @@ impl DesktopState {
                 .intrinsic_sizes
                 .insert(key.clone(), intrinsic);
         }
+        self.draw_svg_with_app_fonts(key, source.as_bytes().to_vec(), 0);
+    }
+
+    /// Starts the job that draws the SVG under `key` again with the app fonts, with `side` pixels
+    /// on its long side (0: twice its own size).
+    pub(super) fn draw_svg_with_app_fonts(&mut self, key: String, bytes: Vec<u8>, side: u32) {
         let rasters = &mut *self.svg_rasters;
         if rasters.drawn.contains(&key) || rasters.jobs.iter().any(|(k, _)| *k == key) {
             return;
         }
-        let bytes = source.as_bytes().to_vec();
         match rune::task::spawn_reply("svg-preview", rasters.waker.clone(), move || {
-            rasterize_svg_with_app_fonts(&bytes)
+            rasterize_svg_within(&bytes, side)
         }) {
             Ok(reply) => rasters.jobs.push((key, reply)),
             Err(err) => tracing::warn!("SVG preview job did not start: {err}"),
@@ -247,6 +278,11 @@ impl DesktopState {
         for (key, mut reply) in jobs {
             match reply.take() {
                 None => self.svg_rasters.jobs.push((key, reply)),
+                // Its image was let go while the job ran.
+                Some(_) if !self.decoded_images.contains_key(&key) => {}
+                Some(Ok(Ok((w, h, rgba)))) if super::is_reply_image(&key) => {
+                    self.take_reply_svg(key, w, h, rgba);
+                }
                 Some(Ok(Ok((w, h, rgba)))) => {
                     if let Some(prev_intrinsic) = self
                         .decoded_images
@@ -283,6 +319,11 @@ impl DesktopState {
             .image_cache
             .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
         let img = cache.load(bytes);
+        self.put_image(key, img);
+    }
+
+    /// Shows `img` under `key`, in place of what was there.
+    pub(super) fn put_image(&mut self, key: String, img: Image) {
         self.decoded_images.insert(key.clone(), img);
         self.svg_rasters.drawn.remove(&key);
         self.svg_rasters.intrinsic_sizes.remove(&key);
@@ -309,6 +350,10 @@ impl DesktopState {
     /// Bumps transcript revision counters for the room/entry owning `key` so memoized transcript
     /// rows re-render immediately when an image finishes loading or fails.
     fn bump_image_memo_revs(&mut self, key: &str) {
+        if super::is_reply_image(key) {
+            self.reply_images.rev = self.reply_images.rev.wrapping_add(1);
+            return;
+        }
         if let Some(rest) = key.strip_prefix("entry:") {
             let mut parts = rest.split(':');
             if let (Some(cid_s), Some(eid_s)) = (parts.next(), parts.next())

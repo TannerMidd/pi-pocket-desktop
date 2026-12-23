@@ -1224,7 +1224,9 @@ mod tests {
 
     #[inline(never)]
     fn design_studio_chrome_at(version: &str) -> (bool, bool) {
-        let s = connected_owner_with_room(version);
+        let mut s = connected_owner_with_room(version);
+        // Off in the bar by default.
+        s.app.topbar_layout.shown = Some(["ext:design:design".to_string()].into());
         let rt = run_frames(s);
         (
             crate::ui::layout_slots::places(&rt.state).any(|p| p.action == "design"),

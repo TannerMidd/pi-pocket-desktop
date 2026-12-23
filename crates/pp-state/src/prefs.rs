@@ -801,11 +801,17 @@ impl Default for NotifyPrefs {
 pub struct SlotLayout {
     pub order: Vec<String>,
     pub hidden: BTreeSet<String>,
+    /// The items a person turned on that are off by default. `None`: no choice yet, or a file
+    /// from before items could be off by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<BTreeSet<String>>,
 }
 
 impl SlotLayout {
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty() && self.hidden.is_empty()
+        self.order.is_empty()
+            && self.hidden.is_empty()
+            && self.shown.as_ref().is_none_or(BTreeSet::is_empty)
     }
 }
 
@@ -1014,6 +1020,7 @@ pub struct LocalPrefs {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub status_hidden: BTreeSet<String>,
     /// Tiled windows look: pane gaps, rounded corners, and active border (`web/theme.js` `tiling`, P-054).
+    /// Off for a new installation ([`Self::first_start`]).
     #[serde(default = "default_true")]
     pub tiling: bool,
     /// Show the desktop theme's wallpaper behind tiled window gaps (`web/theme.js` `wallpaper`, P-054).
@@ -1028,6 +1035,9 @@ pub struct LocalPrefs {
     /// Fold the session sidebar down to the places rail (`web/theme.js` `sidebar`, P-054).
     #[serde(default)]
     pub sidebar_folded: bool,
+    /// Show the folder and the tags under each session's title in the sidebar.
+    #[serde(default)]
+    pub session_details: bool,
     /// Keep activity groups collapsed by default (`web/theme.js` `foldActivity`, P-054).
     #[serde(default = "default_true")]
     pub fold_activity: bool,
@@ -1218,6 +1228,7 @@ impl Default for LocalPrefs {
             show_session_tabs: false,
             peeks: false,
             sidebar_folded: false,
+            session_details: false,
             fold_activity: true,
             motion: MotionPref::default(),
             tool_calls: ToolCallsPref::default(),
@@ -1366,14 +1377,24 @@ impl LocalPrefs {
         }
     }
 
-    /// Loads preferences from `path`, falling back to defaults on missing or invalid files.
+    /// What a new installation starts with. A file of an older version that does not name a
+    /// setting gets [`Self::default`] for it, so nothing changes for a person who has the app.
+    pub fn first_start() -> Self {
+        Self {
+            tiling: false,
+            ..Self::default()
+        }
+    }
+
+    /// Loads preferences from `path`: [`Self::first_start`] without a file, and defaults when it
+    /// is not valid.
     ///
     /// If the file exists but fails to parse, it is renamed to `<path>.bak` (keeping one backup)
     /// and logged before returning defaults so a later save does not overwrite the corrupt file.
     pub fn load_from(path: &Path) -> Self {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Self::first_start(),
             Err(err) => {
                 eprintln!(
                     "pp-state: failed to read preferences at {}: {err}",
@@ -1600,6 +1621,9 @@ impl LocalPrefs {
             &mut self.reply_layout,
         ] {
             trim_slot_ids(&mut layout.order, &mut layout.hidden);
+            if let Some(shown) = &mut layout.shown {
+                trim_slot_ids(&mut Vec::new(), shown);
+            }
         }
     }
 
@@ -1661,9 +1685,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pp-prefs-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("prefs.json");
 
-        // Missing file silently returns defaults
+        // A missing file silently gives what a new installation starts with
         let defaults = LocalPrefs::load_from(&path);
-        assert_eq!(defaults, LocalPrefs::default());
+        assert_eq!(defaults, LocalPrefs::first_start());
         assert_eq!(defaults.theme_id, "pocket-dark");
         assert_eq!(defaults.font_size, 15.0);
 
@@ -2497,11 +2521,18 @@ mod tests {
         assert!(!defaults.wallpaper);
         assert!(!defaults.show_session_tabs);
         assert!(!defaults.sidebar_folded);
+        assert!(!defaults.session_details);
         assert!(defaults.fold_activity);
         assert_eq!(defaults.motion, MotionPref::Auto);
         assert_eq!(defaults.tool_calls, ToolCallsPref::StayOpen);
         assert_eq!(defaults.folded_lessons, FoldedLessons::Card);
         assert!(!defaults.wait_for_updates);
+
+        // A new installation has no tiles; a person who has the app keeps them.
+        let first = LocalPrefs::load_from(&path);
+        assert_eq!(first, LocalPrefs { tiling: false, ..LocalPrefs::default() });
+        first.save_to(&path).unwrap();
+        assert!(!LocalPrefs::load_from(&path).tiling);
 
         // Old JSON missing new fields falls back to defaults cleanly.
         fs::write(&path, r#"{"themeId":"pocket-dark"}"#).unwrap();
@@ -2511,6 +2542,7 @@ mod tests {
         assert!(!from_old.show_session_tabs);
         assert!(!from_old.peeks);
         assert!(!from_old.sidebar_folded);
+        assert!(!from_old.session_details);
         assert!(from_old.fold_activity);
         assert_eq!(from_old.motion, MotionPref::Auto);
         assert_eq!(from_old.tool_calls, ToolCallsPref::StayOpen);
@@ -2524,6 +2556,7 @@ mod tests {
             show_session_tabs: true,
             peeks: true,
             sidebar_folded: true,
+            session_details: true,
             fold_activity: false,
             motion: MotionPref::Reduced,
             tool_calls: ToolCallsPref::OnlyWhenFinished,
@@ -2538,6 +2571,7 @@ mod tests {
         assert!(loaded.show_session_tabs);
         assert!(loaded.peeks);
         assert!(loaded.sidebar_folded);
+        assert!(loaded.session_details);
         assert!(!loaded.fold_activity);
         assert_eq!(loaded.motion, MotionPref::Reduced);
         assert_eq!(loaded.tool_calls, ToolCallsPref::OnlyWhenFinished);

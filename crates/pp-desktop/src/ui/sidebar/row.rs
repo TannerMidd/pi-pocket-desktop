@@ -418,8 +418,9 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
 
 /// The smallest hit area of a row control (WCAG 2.5.8, AY-03).
 const MIN_HIT: f32 = 24.0;
-/// The hit area of a select checkbox: its width sets the tag row indent in select mode.
-const CHECK_HIT: f32 = MIN_HIT;
+/// The column of the state mark: the title starts under the name in its group's head, so a row
+/// with no mark does not look indented.
+const MARK_W: f32 = 12.0;
 
 fn row_action_button(
     content: El,
@@ -504,6 +505,20 @@ const QUICK_PAD: f32 = 10.0;
 /// The corners of a state mark (web `--r-mark`).
 const MARK_RADIUS: f32 = 1.5;
 const META_FONT: TextStyle = TextStyle::new(12.0, 420.0).lh(15.0);
+/// The unsent draft's mark before the title (web `session-draft`).
+const DRAFT_FONT: TextStyle = TextStyle::new(12.0, 500.0).lh(15.0);
+/// The title's line, as tall as the button at the end of a needs-you row.
+const LINE_H: f32 = 26.0;
+
+/// The height of a row of 1 line (web `--row-line`, `web/style.css:8589`).
+fn row_line_h(density: pp_state::Density) -> f32 {
+    24.0 + 12.0
+        * match density {
+            pp_state::Density::Comfortable => 1.0,
+            pp_state::Density::Compact => 0.7,
+            pp_state::Density::Tight => 0.45,
+        }
+}
 
 fn text_w(s: &str, style: TextStyle) -> f32 {
     rune::text::measure(s, &[], style, None).0
@@ -572,18 +587,24 @@ fn subagents_tip(sess: &SessionListItem) -> String {
     format!("{} subagent{}", shown.join(" · "), if total == 1 { "" } else { "s" })
 }
 
-/// The bubble of a session that has nothing new (web `.state-mark.seen`).
-fn row_seen_mark(color: Color) -> El {
-    icons::svg(&icons::CONVERSATION, 15.0, color)
-        .size(16.0, 16.0)
-        .a11y_hidden()
+/// The state mark at the start of a row (web `state-mark`, as the Pocket theme draws it): a 10 pt
+/// shape in the state's own color. A session that is read has
+/// nothing to tell: its column stays empty.
+fn row_state_mark(mark: SessionMark, key: &str, t: &PocketTokens) -> El {
+    el().size(MARK_W, 16.0)
+        .center()
+        .child(state_mark_shape(mark, key, crate::ui::sidebar_surface(t), t))
 }
 
-/// The state mark at the start of a row (web `state-mark`, as the Pocket theme draws it): a 10 pt
-/// shape in the state's own color. The one place a row draws it.
-fn row_state_mark(mark: SessionMark, key: &str, t: &PocketTokens) -> El {
+/// The shape alone, on `surface`. The chat's top bar draws the same one.
+pub(crate) fn state_mark_shape(
+    mark: SessionMark,
+    key: &str,
+    surface: Color,
+    t: &PocketTokens,
+) -> El {
     let square = |fill: Color| el().size(10.0, 10.0).radius(MARK_RADIUS).fill(fill);
-    let shape = match mark {
+    match mark {
         SessionMark::Waiting => row()
             .gap(2.0)
             .child(el().size(4.0, 10.0).fill(t.warn))
@@ -605,13 +626,36 @@ fn row_state_mark(mark: SessionMark, key: &str, t: &PocketTokens) -> El {
         SessionMark::Failed => square(t.err).center().child(icons::svg(
             &icons::CLOSE,
             20.0,
-            crate::ui::sidebar_surface(t),
+            surface,
         )),
         SessionMark::FailedSeen => icons::svg(&icons::CLOSE, 20.0, t.err),
         SessionMark::Fresh => square(t.brand),
-        SessionMark::Seen => return row_seen_mark(t.muted),
-    };
-    el().size(16.0, 16.0).center().child(shape)
+        SessionMark::Seen => el(),
+    }
+}
+
+/// The open row's fill: the list's surface with some accent. An accent as dark as the surface
+/// (a black palette with a grey accent) does not show, so the text's color takes its place.
+pub(crate) fn open_row_fill(surface: Color, t: &PocketTokens) -> Color {
+    let fill = crate::theme_kit::mix(surface, t.brand, 0.133);
+    if t.is_light || crate::theme_kit::contrast_ratio(fill, surface) >= 1.12 {
+        return fill;
+    }
+    crate::theme_kit::mix(surface, t.text, 0.22)
+}
+
+/// Quiet text on the open row, whose fill is lighter than the list (web `--mute` + 12%).
+pub(crate) fn open_row_muted(t: &PocketTokens) -> Color {
+    crate::theme_kit::mix(t.muted, t.body, 0.5)
+}
+
+/// The accent for small text on `fill`: with more of the text's colour where it needs that for 4.5:1.
+pub(crate) fn accent_text(fill: Color, t: &PocketTokens) -> Color {
+    let mixes = (0..=10).map(|i| crate::theme_kit::mix(t.brand, t.text, i as f32 * 0.1));
+    mixes
+        .into_iter()
+        .find(|ink| crate::theme_kit::contrast_ratio(*ink, fill) >= 4.5)
+        .unwrap_or(t.text)
 }
 
 /// An icon with its count on a row's right side (web `session-fork`, `session-background`).
@@ -841,11 +885,11 @@ pub(super) fn render_family_more_row(
         .key(format!("sess-fam-more-{section_tag}-{lead_id}"))
         .w_full()
         .min_h(MIN_HIT)
-        .pl(29.0)
+        .pl(25.0)
         .pr(10.0)
         .items_center()
         .radius(t.r_row)
-        .hover_fill(t.card)
+        .hover_fill(crate::ui::row_hover(t))
         .child(
             text(format!("+{count} more"))
                 .font(k.text(KEYCAP))
@@ -875,7 +919,6 @@ pub(super) fn render_session_row_with_family(
     show_unarchive: bool,
     allow_inline_expand: bool,
     is_child_row: bool,
-    rule: bool,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -888,11 +931,11 @@ pub(super) fn render_session_row_with_family(
         by_id,
         ref_now_ms,
         section_tag,
+        "",
         needs_you,
         show_unarchive,
         allow_inline_expand,
         is_child_row,
-        rule,
         t,
         k,
     )
@@ -907,11 +950,11 @@ pub(super) fn render_session_row_with_priority(
     by_id: &HashMap<ConversationId, &SessionListItem>,
     ref_now_ms: u64,
     section_tag: &str,
+    crumb: &str,
     needs_you: bool,
     show_unarchive: bool,
     allow_inline_expand: bool,
     is_child_row: bool,
-    rule: bool,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -922,11 +965,11 @@ pub(super) fn render_session_row_with_priority(
         family,
         ref_now_ms,
         section_tag,
+        crumb,
         needs_you,
         show_unarchive,
         is_child_row,
         allow_inline_expand,
-        rule,
         t,
         k,
     );
@@ -950,10 +993,11 @@ pub(super) fn render_session_row_with_priority(
 
     // AY-03: a row with linked children always sits in its wrapper, so the family pill keeps
     // keyboard focus when Return or Space folds or opens the family.
+    let gap = if s.app.session_details { 2.0 } else { 0.0 };
     let mut wrapper = col()
         .key(format!("sess-fam-wrap-{section_tag}-{sess_id}"))
         .w_full()
-        .gap(2.0)
+        .gap(gap)
         .child(row_el);
     if !is_expanded {
         return wrapper;
@@ -968,7 +1012,7 @@ pub(super) fn render_session_row_with_priority(
         .grow(1.0)
         .min_w(0.0)
         .pl(10.0)
-        .gap(2.0)
+        .gap(gap)
         .border_sides([0.0, 0.0, 0.0, 1.5], t.hair_strong);
 
     for child in direct_children.iter().take(shown_kids) {
@@ -979,11 +1023,11 @@ pub(super) fn render_session_row_with_priority(
             family,
             ref_now_ms,
             &format!("{section_tag}-kid-{sess_id}"),
+            "",
             false,
             false,
             true,
             false,
-            true,
             t,
             k,
         ));
@@ -999,7 +1043,7 @@ pub(super) fn render_session_row_with_priority(
         .gap(5.0)
         .items_center()
         .radius(t.r_row)
-        .hover_fill(t.card)
+        .hover_fill(crate::ui::row_hover(t))
         .child(text(&footer_label).font(k.ty.small_medium).color(t.link))
         .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link).a11y_hidden());
     kids_col = kids_col.child(row_action_button(
@@ -1197,12 +1241,12 @@ fn render_review(
     )))
 }
 
-/// One session as a row (web `SessionRow`): its state mark, its title over its folder, and 1 quiet
+/// One session as a row (web `SessionRow`): 1 line with its state mark, its title, and 1 quiet
 /// item at the right: a word when the person must act or something failed or ended, else its time.
-/// The rest is in the row's tooltip and in the session's menu.
+/// The rest is in the row's tooltip and in the session's menu. With **Session details** on
+/// (Appearance), the folder and the tags show under the title.
 ///
-/// `needs_you`: the row is in a needs-you list, so it has Review, Open or Dismiss. `rule`: a
-/// hairline ends the row, when another row follows it.
+/// `crumb`: the path from the lead to a deeper linked session, for the tooltip. `needs_you`: the row is in a needs-you list, so it has Review, Open or Dismiss.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_session_row(
     s: &DesktopState,
@@ -1211,11 +1255,11 @@ pub(super) fn render_session_row(
     family: &FamilyIndex,
     ref_now_ms: u64,
     section_tag: &str,
+    crumb: &str,
     needs_you: bool,
     show_unarchive: bool,
     is_child_row: bool,
     inline_fold: bool,
-    rule: bool,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -1228,6 +1272,8 @@ pub(super) fn render_session_row(
     let need = if needs_you { priority.need_of(sess) } else { None };
     let steers = can_steer(s);
     let released = is_released(s, sess);
+    let details = s.app.session_details;
+    let draft = draft_label(s, sess, released);
 
     let mark = priority.session_mark(sess);
     // OWN-1b (web `sessionStatus`, `rowStatus`, `web/sessions.js:1346-1390`): the state in words,
@@ -1242,8 +1288,8 @@ pub(super) fn render_session_row(
     };
     let state_label = status.map_or_else(|| priority.mark_label(sess), |st| st.label());
     // The mark or the command count says Working (web `.session-status.indicated`); the row's
-    // description keeps the word.
-    let status_word = status.filter(|st| !st.indicated);
+    // description keeps the word. While rows are selected, the checkbox has the mark's place.
+    let status_word = status.filter(|st| !st.indicated || is_multi_mode);
     let live = live_subagents(sess);
     let failed_agents = failing_count(sess);
     let agents_said = failed_agents > 0
@@ -1265,12 +1311,18 @@ pub(super) fn render_session_row(
     let (base_fill, hover_fill) = if is_selected {
         (t.brand_soft, t.brand.alpha(0.20))
     } else if is_active {
-        let active = crate::theme_kit::mix(surface, t.brand, 0.13);
+        let active = open_row_fill(surface, t);
         (active, active)
     } else {
-        (Color::TRANSPARENT, t.card)
+        (Color::TRANSPARENT, crate::ui::row_hover(t))
     };
 
+    let quiet_ink = if is_active { open_row_muted(t) } else { t.muted };
+    let draft_ink = if is_active {
+        accent_text(open_row_fill(surface, t), t)
+    } else {
+        t.brand
+    };
     let shows_dot = (priority.chat_unread(sess) || marked)
         && !is_active
         && !needs_you
@@ -1278,11 +1330,12 @@ pub(super) fn render_session_row(
     let age =
         (sess.updated_at > 0 && ref_now_ms > 0).then(|| relative_age(sess.updated_at, ref_now_ms));
     let list_w = s.sidebar_pane.width() - 16.0;
-    // Web `showAge` (`web/sessions.js:1389-1391`), and no time beside a state word on a list of
-    // 335 pt or less (`web/style.css:9168-9172`).
+    // Web `showAge` (`web/sessions.js:1389-1391`), and no time beside a state, in words or by its
+    // mark, on a list of 335 pt or less (`web/style.css:9168-9172`).
+    let stated = if details { status_word } else { status };
     let show_age = !limit
         && !has_pill
-        && (status_word.is_none()
+        && (stated.is_none()
             || (!fork
                 && background == 0
                 && list_w > 335.0
@@ -1334,16 +1387,25 @@ pub(super) fn render_session_row(
         0.0
     };
     let indent = if section_tag.contains("-kid-") { 25.5 } else { 0.0 };
-    let line_room = list_w
+    let title_room = list_w
         - indent
         - 20.0
-        - if is_multi_mode { CHECK_HIT + ROW_GAP } else { 0.0 }
-        - 16.0
+        - MARK_W
         - 2.0 * ROW_GAP
         - pill_w
         - quick_w
         - time_w
         - if shows_dot { 7.0 + SIDE_GAP } else { 0.0 };
+    let draft_w = |mark: &str| text_w(mark, DRAFT_FONT) + ROW_GAP;
+    // "Draft · 12 words" says it in 1 word where the title would get too narrow.
+    let line_draft = draft.as_deref().filter(|_| !details).map(|mark| {
+        if title_room - draft_w(mark) < TITLE_MIN {
+            "Draft"
+        } else {
+            mark
+        }
+    });
+    let line_room = title_room - line_draft.map_or(0.0, draft_w);
     let [status_on, bg_on, fork_on] = side_fits(
         line_room,
         status_word.map(|st| text_w(st.text, k.text(STATUS_FONT))),
@@ -1363,15 +1425,26 @@ pub(super) fn render_session_row(
     } else {
         500.0
     };
+    // No key on this line: a keyed one is a group, and would keep the title out of the row's
+    // accessible name.
+    let mut title_line = row().w_full().gap(ROW_GAP).items_center();
+    if let Some(draft) = line_draft {
+        // Out of the row's name, as on the web; the description says it.
+        title_line = title_line.child(
+            text(draft)
+                .key(format!("sess-draft-{section_tag}-{sess_id}"))
+                .font(DRAFT_FONT)
+                .color(draft_ink)
+                .a11y_hidden(),
+        );
+    }
     let mut text_col = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(3.0)
         .child(
-            // No key on this line: a keyed one is a group, and would keep the title out of the
-            // row's accessible name.
-            row().w_full().child(
+            title_line.child(
                 super::search::render_highlighted_title(
                     sess.display_title(),
                     &s.app.sidebar_search,
@@ -1383,14 +1456,13 @@ pub(super) fn render_session_row(
             ),
         );
 
-    // The quiet line under the title: the unsent draft's mark and the folder's name. A folder's
-    // group and a needs-you group leave the folder out, as the web does.
+    // With the details on, the quiet line under the title: the unsent draft's mark and the folder's
+    // name. A folder's group and a needs-you group leave the folder out, as the web does.
     let folder = sess.folder_basename();
-    let show_folder = section_tag != "folder" && slot != Some(Slot::Needs);
-    let draft = draft_label(s, sess, released);
-    if show_folder || draft.is_some() {
+    let show_folder = details && section_tag != "folder" && slot != Some(Slot::Needs);
+    if show_folder || (details && draft.is_some()) {
         let mut sub_row = row().w_full().gap(5.0).items_center();
-        if let Some(draft) = draft {
+        if let Some(draft) = draft.as_deref() {
             sub_row = sub_row.child(
                 text(draft)
                     .key(format!("sess-draft-{section_tag}-{sess_id}"))
@@ -1398,11 +1470,11 @@ pub(super) fn render_session_row(
                         weight: 600.0,
                         ..META_FONT
                     })
-                    .color(t.brand)
+                    .color(draft_ink)
                     .help("Unsent draft"),
             );
             if show_folder {
-                sub_row = sub_row.child(text("·").font(META_FONT).color(t.muted).a11y_hidden());
+                sub_row = sub_row.child(text("·").font(META_FONT).color(quiet_ink).a11y_hidden());
             }
         }
         if show_folder {
@@ -1414,7 +1486,7 @@ pub(super) fn render_session_row(
                 })
                 .key(format!("sess-folder-{section_tag}-{sess_id}"))
                 .font(META_FONT)
-                .color(t.muted)
+                .color(quiet_ink)
                 .truncate()
                 .fluid(),
             );
@@ -1428,14 +1500,13 @@ pub(super) fn render_session_row(
         .get(&sess_id)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let tags_row = if tags.is_empty() {
+    let tags_row = if !details || tags.is_empty() {
         None
     } else {
-        let tag_indent = 23.0 + if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 };
         let mut chip_row = row()
             .key(format!("sess-tags-{section_tag}-{sess_id}"))
             .w_full()
-            .pl(tag_indent)
+            .pl(MARK_W + ROW_GAP)
             .gap(4.0)
             .flex_wrap()
             .items_center();
@@ -1548,7 +1619,7 @@ pub(super) fn render_session_row(
         } else if st.shows_unread || mark == SessionMark::Fresh {
             t.text
         } else {
-            t.muted
+            quiet_ink
         };
         side = side.child(
             text(st.text)
@@ -1578,13 +1649,13 @@ pub(super) fn render_session_row(
             text(age)
                 .key(format!("sess-age-{section_tag}-{sess_id}"))
                 .font(META_FONT)
-                .color(t.muted),
+                .color(quiet_ink),
         );
     }
 
     // The row's buttons lie over its right side and show on hover and while one has focus (AY-03,
     // SM-02), so a row at rest gives them no room.
-    let action_fill = if is_active { base_fill } else { t.card };
+    let action_fill = if is_active { base_fill } else { hover_fill };
     let action = |key: String, w: Option<f32>| {
         let shape = el().key(key.clone());
         match w {
@@ -1661,6 +1732,12 @@ pub(super) fn render_session_row(
         path = format!("#{sess_id}");
     }
     let is_pinned = s.app.pinned_sessions.contains(&sess_id);
+    // What a row of 1 line leaves out.
+    let tag_note = if details || tags.is_empty() {
+        String::new()
+    } else {
+        format!("Tags: {}", tags.join(", "))
+    };
     let description = [
         if show_folder && (is_pinned || !state_label.is_empty()) {
             ""
@@ -1669,6 +1746,9 @@ pub(super) fn render_session_row(
         },
         state_label,
         if is_pinned { "pinned" } else { "" },
+        if draft.is_some() && !details { "unsent draft" } else { "" },
+        if details { "" } else { crumb },
+        tag_note.as_str(),
     ]
     .into_iter()
     .filter(|each| !each.is_empty())
@@ -1692,6 +1772,8 @@ pub(super) fn render_session_row(
         Some(branch.as_deref().unwrap_or(&path)),
         sess.model.as_deref(),
         is_pinned.then_some("Pinned"),
+        (!details).then_some(crumb),
+        Some(&tag_note),
     ]
     .into_iter()
     .flatten()
@@ -1699,7 +1781,9 @@ pub(super) fn render_session_row(
     .collect::<Vec<_>>()
     .join(" · ");
 
-    let main_h = if show_folder || section_tag == "folder" { 35.0 } else { 26.0 };
+    // With the details on, a folder's group keeps the room of 2 lines.
+    let two_lines = show_folder || (details && section_tag == "folder");
+    let main_h = if two_lines { 35.0 } else { LINE_H };
     let main_base = row()
         .key(format!("sess-main-{section_tag}-{sess_id}"))
         .w_full()
@@ -1763,7 +1847,7 @@ pub(super) fn render_session_row(
 
     if is_multi_mode {
         // AY-03: a named checkbox with its checked state; the 15 pt box sits in a 24 pt hit
-        // area, and Space and Return toggle it.
+        // area, and Space and Return toggle it. It takes the mark's column, so no title moves.
         let check_box = el()
             .size(15.0, 15.0)
             .center()
@@ -1775,10 +1859,10 @@ pub(super) fn render_session_row(
             } else {
                 el()
             });
-        let hit = el()
+        let hit = row()
             .key(format!("sess-chk-{section_tag}-{sess_id}"))
-            .size(CHECK_HIT, CHECK_HIT)
-            .center()
+            .size(MIN_HIT, MIN_HIT)
+            .items_center()
             .radius(t.r_row)
             .cursor(Cursor::Pointer)
             .hit()
@@ -1795,20 +1879,20 @@ pub(super) fn render_session_row(
                     select_range_to(st, sess_id, elements);
                 });
             });
-        main_row = main_row.child(checkbox);
+        main_row = main_row
+            .child(checkbox.pin(Some(0.0), Some((main_h - MIN_HIT) / 2.0), None, None))
+            .child(el().size(MARK_W, 16.0));
+    } else {
+        let state_mark =
+            row_state_mark(mark, &format!("row-working-{section_tag}-{sess_id}"), t);
+        main_row = main_row.child(if is_active {
+            state_mark.key(format!("sess-active-mark-{section_tag}-{sess_id}"))
+        } else {
+            state_mark
+        });
     }
 
-    let state_icon = if is_active && mark == SessionMark::Seen {
-        row_seen_mark(t.brand)
-    } else {
-        row_state_mark(mark, &format!("row-working-{section_tag}-{sess_id}"), t)
-    };
     main_row = main_row
-        .child(if is_active {
-            state_icon.key(format!("sess-active-mark-{section_tag}-{sess_id}"))
-        } else {
-            state_icon
-        })
         .child(text_col)
         .child(side);
     if has_pill {
@@ -1864,7 +1948,13 @@ pub(super) fn render_session_row(
 
     // AY-03: the 24 pt hit areas of the tag chips take the 5 pt gap above them and the bottom
     // padding below them, so a row with tags keeps its height (5 + 13 + 6.5 = 24 + 0.5).
-    let pad = if show_folder || section_tag == "folder" { 6.5 } else { 5.0 };
+    let pad = if two_lines {
+        6.5
+    } else if details {
+        5.0
+    } else {
+        (row_line_h(s.app.density) - LINE_H) / 2.0
+    };
     let pad_bottom = match (reviewed.is_some(), tags_row.is_some()) {
         (true, _) => 8.0,
         (false, true) => 0.5,
@@ -1904,16 +1994,6 @@ pub(super) fn render_session_row(
         .hover_fill(hover_fill)
         .hover_group()
         .child(head);
-    if rule && !is_active && !is_selected && reviewed.is_none() {
-        card = card.child(
-            el().pin(Some(10.0), None, Some(10.0), Some(0.0))
-                .h(1.0)
-                .fill(t.hair)
-                .group_opacity(1.0, 0.0)
-                .a11y_hidden(),
-        );
-    }
-
     if let Some(ask) = reviewed {
         card = card
             .on_key(|st: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
@@ -2386,8 +2466,10 @@ mod tests {
             let _ = rect_of(&rt, "sess-draft-quiet-702");
             let texts_702 = descendant_texts(&rt, "sess-row-quiet-702");
             assert!(
-                texts_702.iter().any(|t| t == "Draft · 3 words"),
-                "P-141 sb={sb_w}: untitled session with 3-word draft must show \"Draft · 3 words\", got {texts_702:?}"
+                texts_702
+                    .iter()
+                    .any(|t| t == if sb_w > 250.0 { "Draft · 3 words" } else { "Draft" }),
+                "P-141 sb={sb_w}: an untitled session's draft shows its words where they fit, got {texts_702:?}"
             );
             assert!(
                 !has_key(&rt, "sess-draft-quiet-703"),
@@ -2424,6 +2506,208 @@ mod tests {
                 "P-141: viewer must not see draft mark"
             );
         }
+    }
+
+    /// A lead with a tag and a draft, its linked child, a waiting session, and a plain one.
+    fn detail_rows(details: bool) -> DesktopState {
+        let now = 1_700_000_000_000u64;
+        let session = |id: u64, title: &str| SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/work/shop-web".into(),
+            created_at: now - 5_000,
+            updated_at: now - id,
+            ended_at: Some(now - id),
+            ..SessionListItem::default()
+        };
+        let mut st = make_selection_test_state(&[]);
+        st.app.user.role = "owner".into();
+        st.app.session_details = details;
+        let mut child = session(872, "Linked child");
+        child.linked_from = Some(pp_protocol::types::LinkRef { id: 871 });
+        let mut waits = session(873, "Waits for a person");
+        waits.waiting = true;
+        let mut gone = session(875, "In the archive");
+        gone.archived = Some(true);
+        st.app.sessions = vec![
+            session(871, "Lead session with a title that is too long for the width of the list"),
+            child,
+            waits,
+            session(874, "Pinned"),
+            gone,
+        ];
+        for id in 871..=875 {
+            st.app.seen_at.insert(id, now);
+            st.app.session_tags.insert(id, vec!["design".into(), "later".into()]);
+        }
+        st.app.pinned_sessions = vec![874];
+        st.app.expanded_families.insert(871);
+        st.set_draft_for(871, "words".into());
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn described(node: &serde_json::Value, key: &str) -> Option<String> {
+        if node["key"].as_str() == Some(key) {
+            return node["description"].as_str().map(str::to_owned);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|child| described(child, key))
+    }
+
+    fn row_keys(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key)
+            .filter(|key| key.starts_with("sess-row-"))
+            .collect()
+    }
+
+    #[test]
+    fn session_rows_are_one_line_by_default_in_each_list_and_density() {
+        use pp_state::Density;
+        for (density, want) in [
+            (Density::Comfortable, 36.0),
+            (Density::Compact, 32.4),
+            (Density::Tight, 29.4),
+        ] {
+            for (tab, search, count) in [
+                (SidebarTab::Priority, "", 4),
+                (SidebarTab::Recent, "", 4),
+                (SidebarTab::Folders, "", 4),
+                (SidebarTab::Archived, "", 1),
+                (SidebarTab::Recent, "shop", 4),
+            ] {
+                let mut st = detail_rows(DesktopState::default().app.session_details);
+                st.app.density = density;
+                st.app.sidebar_tab = tab;
+                st.app.sidebar_search = search.into();
+                let rt = run(st, (1280.0, 900.0));
+                let at = format!("{density:?} {tab:?} search={search:?}");
+                let rows = row_keys(&rt);
+                assert!(rows.len() >= count, "{at}: {rows:?}");
+                for key in rows {
+                    let height = rect_of(&rt, &key)[3];
+                    assert!((height - want).abs() < 0.1, "{at}: {key} is {height}, not {want}");
+                    let texts = descendant_texts(&rt, &key);
+                    for hidden in ["shop-web", "design", "later"] {
+                        assert!(!texts.iter().any(|t| t == hidden), "{at}: {key} shows {texts:?}");
+                    }
+                }
+                assert_no_horizontal_overflow(&rt, "sidebar-panel", &at);
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_of_one_line_keeps_the_details_in_reach() {
+        let mut st = detail_rows(false);
+        st.app.sidebar_tab = SidebarTab::Recent;
+        let mut rt = run(st, (1280.0, 900.0));
+        let main = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .find(|key| key.starts_with("sess-main-") && key.ends_with("-871"))
+            .unwrap();
+        let tag = main.trim_start_matches("sess-main-").to_string();
+        let draft = rect_of(&rt, &format!("sess-draft-{tag}"));
+        let title = rect_of(&rt, &format!("sess-title-{tag}"));
+        assert!(draft[0] + draft[2] <= title[0], "the draft's mark is before the title");
+        assert!(
+            (draft[1] + draft[3] / 2.0 - title[1] - title[3] / 2.0).abs() < 1.5,
+            "the draft's mark is on the title's line"
+        );
+        let tree: serde_json::Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
+        let said = described(&tree, &main).unwrap_or_default();
+        for part in ["/work/shop-web", "unsent draft", "Tags: design, later"] {
+            assert!(said.contains(part), "{part}: {said:?}");
+        }
+        rt.pointer_move(title[0] + 5.0, title[1] + 5.0);
+        for step in 1..=20 {
+            rt.frame(2.5 + f64::from(step) * 0.1);
+        }
+        let (tip, _) = rt.help_tooltip().expect("the row's tooltip shows on hover");
+        assert!(tip.ends_with("/work/shop-web · Tags: design, later"), "{tip}");
+
+        // The tag filter still narrows the list.
+        rt.state.app.session_tags.insert(874, vec!["other".into()]);
+        rt.state.app.tag_filter.push("other".into());
+        rt.state.app.sessions_rev += 1;
+        rt.invalidate();
+        rt.frame(6.0);
+        let rows = row_keys(&rt);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].ends_with("-874"));
+    }
+
+    #[test]
+    fn only_a_state_draws_a_mark_and_no_title_moves() {
+        let mut st = detail_rows(false);
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.app.sessions.retain(|s| [871, 873, 874].contains(&s.id));
+        st.app.pinned_sessions.clear();
+        st.set_draft_for(871, String::new());
+        let mut rt = run(st, (1280.0, 900.0));
+        let marks = |rt: &Runtime<DesktopState>, id: u64| {
+            let all = rt.elements();
+            let title = rect_of(rt, &format!("sess-title-recent-today-{id}"));
+            let row = rect_of(rt, &format!("sess-main-recent-today-{id}"));
+            all.iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.rect[0] >= row[0]
+                        && e.rect[0] + e.rect[2] <= title[0]
+                        && e.rect[1] >= row[1]
+                        && e.rect[1] < row[1] + row[3]
+                        && e.fill.a > 0.0
+                })
+                .count()
+        };
+        let title_x =
+            |rt: &Runtime<DesktopState>, id: u64| rect_of(rt, &format!("sess-title-recent-today-{id}"))[0];
+        assert_eq!((marks(&rt, 871), marks(&rt, 874)), (0, 0), "read sessions have no mark");
+        assert_eq!(marks(&rt, 873), 2, "a waiting session has its 2 bars");
+        let x = title_x(&rt, 871);
+        assert_eq!((title_x(&rt, 873), title_x(&rt, 874)), (x, x));
+        let head = descendant_text_rect(&rt, "sec-date-today", "TODAY");
+        assert!((head[0] - x).abs() < 0.6, "a title starts under its head: {} {x}", head[0]);
+
+        // The open row, and the rows while one is selected: the checkbox has the mark's place.
+        rt.state.app.active_session = Some(874);
+        rt.state.app.multi_selected.insert(871);
+        rt.state.app.sessions_rev += 1;
+        rt.invalidate();
+        rt.frame(4.0);
+        for id in [871, 873, 874] {
+            assert_eq!(title_x(&rt, id), x, "{id}");
+            let check = rect_of(&rt, &format!("sess-chk-recent-today-{id}"));
+            assert_eq!((check[2], check[3]), (24.0, 24.0));
+            assert!(check[0] + 15.0 < x, "{id}: the box is clear of the title");
+        }
+    }
+
+    #[test]
+    fn session_details_switch_works_at_once() {
+        let mut st = detail_rows(true);
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        let mut rt = run(st, (1280.0, 900.0));
+        let folder = "sess-folder-quiet-871";
+        let tags = "sess-tags-quiet-871";
+        assert!(has_key(&rt, folder) && has_key(&rt, tags));
+        assert!(rect_of(&rt, "sess-row-quiet-871")[3] > 60.0);
+        let before = crate::ui::sidebar_memo_version(&rt.state);
+        rt.state.app.session_details = false;
+        assert_ne!(crate::ui::sidebar_memo_version(&rt.state), before);
+        rt.invalidate();
+        rt.frame(3.0);
+        assert!(!has_key(&rt, folder) && !has_key(&rt, tags));
+        assert_eq!(rect_of(&rt, "sess-row-quiet-871")[3], 36.0);
     }
 
     /// X-14: Sidebar approval rows never offer Allow (only Decline + Open, or Open-only for
@@ -2613,6 +2897,7 @@ mod tests {
         let wide_st = {
             let mut st = DesktopState::new_with_demo(None, None, true);
             st.apply_scene("home");
+            st.app.session_details = true;
             st.app.sidebar_folded = false;
             st.app.sidebar_tab = SidebarTab::Priority;
             st.quiet_expanded = true;
@@ -2637,6 +2922,7 @@ mod tests {
         for (sb_w, multi_active) in [(220.0, false), (220.0, true), (320.0, false)] {
             let mut st = DesktopState::new_with_demo(None, None, true);
             st.apply_scene("home");
+            st.app.session_details = true;
             st.app.user.role = "owner".into();
             st.app.sidebar_folded = false;
             st.app.sidebar_tab = SidebarTab::Priority;
@@ -2794,7 +3080,7 @@ mod tests {
         assert_eq!(rect("sidebar-search-field")[3], 34.0);
         assert_eq!(rect("sidebar-tabs-segmented")[3], 33.0);
         assert_eq!(rect("sec-quiet-toggle")[3], 32.0);
-        assert_eq!(rect("sess-row-quiet-840")[3], 48.0);
+        assert_eq!(rect("sess-row-quiet-840")[3], 36.0);
         assert_eq!(rect("sess-title-quiet-840")[0], rect("sess-title-quiet-841")[0]);
         assert_ne!(find_el(&rt, "sess-row-quiet-840").fill, find_el(&rt, "sess-row-quiet-841").fill);
         let archive = find_el(&rt, "sidebar-tab-Archived");
@@ -2820,6 +3106,7 @@ mod tests {
     fn active_session_metadata_contrasts_with_the_raised_row() {
         let mut st = make_selection_test_state(&[(824, "working")]);
         st.app.active_session = Some(824);
+        st.app.session_details = true;
         let session = &mut st.app.sessions[0];
         session.worktree = Some(SessionWorktree {
             path: None,
@@ -3482,6 +3769,7 @@ mod a11y3_tests {
         child.cwd = "/work/parser".into();
         child.linked_from = Some(LinkRef { id: 401 });
         let mut st = base_state(vec![tagged, child, quiet_session(403, "Next row", 3_000)]);
+        st.app.session_details = true;
         st.app
             .session_tags
             .insert(401, vec!["alpha".into(), "b".into()]);

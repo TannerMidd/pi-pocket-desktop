@@ -1,7 +1,7 @@
 //! T-89: Openers are keyboard buttons (X-199) and the top-bar More menu has the T-74
 //! composer fallback when opened without focus (X-203).
 
-use pp_state::{ActiveModal, InspectorTab, RailDestination};
+use pp_state::{ActiveModal, RailDestination};
 use rune::{A11yAuditRule, Env, Key, KeyEvent, Mods, Runtime};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -63,8 +63,8 @@ impl Rig {
     #[inline(never)]
     fn chat_narrow_for_more() -> Self {
         let (mut st, rx) = chat_state();
-        st.open_inspector(InspectorTab::Changes);
-        Self::with_state((st, rx), VIEW)
+        crate::ui::topbar::turn_on_every_button(&mut st);
+        Self::with_state((st, rx), (760.0, 800.0))
     }
 
     #[inline(never)]

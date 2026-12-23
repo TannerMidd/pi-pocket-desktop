@@ -231,7 +231,7 @@ struct ListView<'p, 'a> {
 }
 
 impl ListView<'_, '_> {
-    fn row(&self, sess: &SessionListItem, tag: &str, rule: bool) -> El {
+    fn row(&self, sess: &SessionListItem, tag: &str, crumb: &str) -> El {
         let expand = tag.starts_with("recent") || tag.starts_with("folder");
         render_session_row_with_priority(
             self.s,
@@ -241,11 +241,11 @@ impl ListView<'_, '_> {
             self.by_id,
             self.ref_now_ms,
             tag,
+            crumb,
             tag.starts_with("needs"),
             tag == "archived",
             expand,
             false,
-            rule,
             self.t,
             self.k,
         )
@@ -261,9 +261,9 @@ impl ListView<'_, '_> {
         note_first: &mut impl FnMut(ConversationId, &str),
     ) -> (El, usize) {
         let shown = rows.len().min(room);
-        for (at, sess) in rows[..shown].iter().enumerate() {
+        for sess in &rows[..shown] {
             note_first(sess.id, tag);
-            list = list.child(self.row(sess, tag, at + 1 < shown));
+            list = list.child(self.row(sess, tag, ""));
         }
         (list, shown)
     }
@@ -309,12 +309,11 @@ fn render_priority_items(
         k,
         ..
     } = *view;
-    for (at, item) in items.iter().enumerate() {
-        let rule = at + 1 < items.len();
+    for item in items {
         match item {
             PriorityItem::Row { row: entry, depth: 0 } => {
                 note_first(entry.session.id, slot_tag);
-                list = list.child(view.row(entry.session, slot_tag, rule));
+                list = list.child(view.row(entry.session, slot_tag, ""));
             }
             PriorityItem::Row { row: entry, .. } => {
                 let lead = entry.lead.map_or(0, |lead| lead.id);
@@ -327,8 +326,8 @@ fn render_priority_items(
                     .pl(10.0)
                     .gap(1.0)
                     .border_sides([0.0, 0.0, 0.0, 1.5], t.hair_strong)
-                    .child(view.row(entry.session, &tag, rule));
-                if !entry.crumb.is_empty() {
+                    .child(view.row(entry.session, &tag, &entry.crumb));
+                if view.s.app.session_details && !entry.crumb.is_empty() {
                     kid = kid.child(
                         text(&entry.crumb)
                             .key(format!("sess-crumb-{tag}-{id}"))
@@ -336,7 +335,7 @@ fn render_priority_items(
                             .color(t.faint)
                             .truncate()
                             .fluid()
-                            .pl(31.0)
+                            .pl(27.0)
                             .pb(3.0),
                     );
                 }
@@ -561,7 +560,7 @@ fn render_ready_head(
                 .px(6.0)
                 .center()
                 .radius(t.r_row)
-                .hover_fill(t.card)
+                .hover_fill(crate::ui::row_hover(t))
                 .help("Mark all sessions in Ready to read as read")
                 .child(
                     text("Mark all read")
@@ -786,7 +785,7 @@ pub(super) fn render_grouped_sessions_list(
                         // L-019: the open session stays in sight while Quiet is folded, under the
                         // Quiet head, so it never reads as a row of the group above (SC-07).
                         note_first(open.id, "quiet");
-                        list_inner = list_inner.child(view.row(open, "quiet", false));
+                        list_inner = list_inner.child(view.row(open, "quiet", ""));
                     }
                 }
             }
@@ -1386,6 +1385,7 @@ mod tests {
     fn b226c_sa03_tag_row_is_plain_container_and_tag_pills_are_named_buttons() {
         let mut st = DesktopState::new_with_demo(None, None, true);
         st.apply_scene("chat");
+        st.app.session_details = true;
         st.app.sidebar_tab = SidebarTab::Priority;
         st.app.session_tags.insert(
             104,

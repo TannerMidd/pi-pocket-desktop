@@ -70,7 +70,7 @@ impl Section {
                     id: item.id.into(),
                     label: item.label.into(),
                     fixed: item.fixed,
-                    hidden: !item.fixed && group.layout(s).hidden.contains(item.id),
+                    hidden: !group.shows(s, item),
                     note: item
                         .id
                         .strip_prefix("ext:")
@@ -247,11 +247,12 @@ fn render_row(
             k,
             t,
             move |st: &mut DesktopState| {
-                let hidden = match section {
-                    Section::Composer => &mut st.app.composer_hidden,
-                    Section::Slot(group) => &mut group.layout_mut(st).hidden,
-                };
-                set_slot_shown(hidden, &id_toggle, fixed, !shown);
+                match section {
+                    Section::Composer => {
+                        set_slot_shown(&mut st.app.composer_hidden, &id_toggle, fixed, !shown);
+                    }
+                    Section::Slot(group) => group.set_shown(st, &id_toggle, !shown),
+                }
                 st.save_prefs();
             },
         );

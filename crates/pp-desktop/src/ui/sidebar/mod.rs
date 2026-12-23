@@ -25,7 +25,9 @@ pub(crate) use self::activity::{
     is_activity_page_open,
 };
 use self::activity::render_activity_page;
-#[allow(unused_imports)]
+pub(crate) use self::row::state_mark_shape;
+#[cfg(test)]
+pub(super) use self::row::{accent_text, open_row_fill, open_row_muted};
 pub(crate) use self::groups::{clear_undo_mark_read, has_undo_mark_read, undo_mark_all_read};
 use self::sessions_page::render_sessions_page;
 use self::tools_page::render_tools_page;
@@ -158,7 +160,7 @@ fn fold_button(
 ) -> El {
     let line = line
         .radius(t.r_row)
-        .hover_fill(t.card)
+        .hover_fill(crate::ui::row_hover(t))
         .cursor(Cursor::Pointer)
         .hit();
     headless::Button::new(kit_focus_ring(line, k))
@@ -183,7 +185,7 @@ pub(super) fn render_show_more_btn(
         .px(10.0)
         .center()
         .radius(t.r_row)
-        .hover_fill(t.card)
+        .hover_fill(crate::ui::row_hover(t))
         .child(
             text(label.clone())
                 .font(k.ty.small_medium)

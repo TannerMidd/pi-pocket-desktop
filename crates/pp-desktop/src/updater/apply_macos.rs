@@ -3,8 +3,9 @@
 //! `mod.rs` checked the SHA-256 of the `.dmg` before this runs. Steps (design:
 //! `evidence/UPD/macos-design.md`): make a hidden staging folder beside the bundle (the proof
 //! that the folder is writable), attach the image read-only, verify the new app (signature,
-//! bundle id, version in `Info.plist` and from `--version`), copy it with `ditto` into the staging
-//! folder, verify the copy, detach, then swap by 2 renames in the same folder. The old bundle
+//! bundle id, version in `Info.plist`), copy it with `ditto` into the staging folder, detach,
+//! verify the copy, start only the copy 1 time (`--version`: macOS checks each new place of an
+//! app, which can take minutes), then swap by 2 renames in the same folder. The old bundle
 //! stays as `.<name>.old` until the new app has started once ([`finish_pending`]). Every failure
 //! before the second rename leaves the installed app as it was.
 //!
@@ -28,6 +29,8 @@ const ATTACH_LIMIT: Duration = Duration::from_secs(300);
 const VERIFY_LIMIT: Duration = Duration::from_secs(180);
 const COPY_LIMIT: Duration = Duration::from_secs(300);
 const SHORT_LIMIT: Duration = Duration::from_secs(30);
+/// The first start of a new app waits for the malware scan of macOS, which can take minutes.
+const FIRST_START_LIMIT: Duration = Duration::from_secs(180);
 
 pub(super) const TRANSLOCATED: &str = "macOS runs this copy of the app from a temporary place. \
 Move Pi Pocket Desktop to the Applications folder, start it from there, then update.";
@@ -263,7 +266,7 @@ impl Drop for Staging {
     }
 }
 
-/// Checks the app at `app`: signature, bundle id, versions in `Info.plist` and from `--version`.
+/// Checks the files of the app at `app`: signature, bundle id, version in `Info.plist`.
 fn verify_app(tools: &Tools, app: &Path, version: &str) -> Result<(), UpdateError> {
     let flags = [
         Path::new("--verify"),
@@ -303,8 +306,13 @@ fn verify_app(tools: &Tools, app: &Path, version: &str) -> Result<(), UpdateErro
             "the new app's Info.plist is not version {version}"
         )));
     }
+    Ok(())
+}
+
+/// Starts the app at `app` 1 time: macOS lets it run, and `--version` is right.
+fn verify_start(app: &Path, version: &str) -> Result<(), UpdateError> {
     let exe = app.join("Contents").join("MacOS").join(EXE);
-    let out = run(&exe, &[Path::new("--version")], "the new app", SHORT_LIMIT)?;
+    let out = run(&exe, &[Path::new("--version")], "the new app", FIRST_START_LIMIT)?;
     if !version_line_matches(&out, version) {
         return Err(io(format!("the new app is not version {version}")));
     }
@@ -380,6 +388,8 @@ pub(super) fn install(
     )?;
     drop(mounted);
     verify_app(tools, &staged, version)?;
+    // Only the copy: the first start can take minutes, and each new place is a first start.
+    verify_start(&staged, version)?;
 
     if old.exists() {
         std::fs::remove_dir_all(&old).map_err(|e| {
@@ -705,7 +715,11 @@ mod tests {
                 &r.tools.ditto,
                 "cp -R \"$1\" \"$2\" && touch \"$2/Contents/BROKEN\"",
             );
-            assert!(matches!(r.install(), Err(UpdateError::Io(m)) if m.contains("signature")));
+            let refused = r.install();
+            assert!(
+                matches!(&refused, Err(UpdateError::Io(m)) if m.contains("signature")),
+                "{refused:?}"
+            );
             r.assert_untouched();
         }
 

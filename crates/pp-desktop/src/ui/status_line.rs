@@ -735,7 +735,10 @@ fn build_slot(
         }),
         Slot::Ask => room.and_then(|r| ask_someone_pill(r.header.id, &r.ask_someone_questions, k, t)),
         Slot::Sandbox => room.and_then(|r| sandbox_pill(s, r, k, t, form)),
-        Slot::People => room.and_then(|r| people_pill(r, k, t, form)),
+        // The chat's top bar has the same count, unless a person turned it off there.
+        Slot::People => room
+            .filter(|_| !crate::ui::layout_slots::bar_shows(s, "core:people"))
+            .and_then(|r| people_pill(r, k, t, form)),
         Slot::Perf => room.and_then(|r| {
             let (perf, sample) = format_perf_readout(r.stats.ttft_ms, r.stats.tokens_per_sec)?;
             Some(Pill::new("status-perf", t).part(Part::readout(
@@ -1733,6 +1736,8 @@ mod tests {
     fn busy_state() -> DesktopState {
         let mut st = DesktopState::new_with_demo(None, None, true);
         st.apply_scene("chat");
+        // The top bar has the count by default.
+        st.app.topbar_layout.hidden.insert("core:people".into());
         st.app.demo_mode = false;
         st.app.connection = ConnectionStatus::Connected {
             url: format!("http://{HOST}"),
@@ -1947,6 +1952,16 @@ mod tests {
         assert!(start < mid && mid < fill(&rt));
         assert_eq!(before, keys.map(|key| rect(&rt, key).unwrap()));
         check_line(&rt, "updated readouts");
+    }
+
+    #[test]
+    fn people_show_here_only_when_the_top_bar_has_no_count() {
+        let mut rt = run(busy_state(), line_only, (1400.0, 120.0));
+        assert!(rect(&rt, "status-people").is_some());
+        rt.update(|s, _| s.app.topbar_layout.hidden.clear());
+        rt.frame(2.0);
+        rt.frame(2.5);
+        assert!(rect(&rt, "status-people").is_none());
     }
 
     #[test]
@@ -3053,7 +3068,6 @@ mod tests {
     fn a11y16_check_topbar_at(
         width: f32,
         height: f32,
-        expect_wt_text: &str,
         check_keyboard: bool,
     ) {
         use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
@@ -3083,36 +3097,31 @@ mod tests {
 
         let bar = rect_of(&rt, "topbar-row-101");
         assert!(
-            (bar[3] - 52.0).abs() < 0.5,
-            "{label}: topbar height must remain 52.0 pt, got {:.1}",
+            (bar[3] - 40.0).abs() < 0.5,
+            "{label}: topbar height must remain 40.0 pt, got {:.1}",
             bar[3]
         );
 
         let els = live(&rt);
+        let key = "topbar-worktree-101";
+        let el = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{label}: missing `{key}`"));
+        assert_eq!(el.role, "button", "{label}: `{key}` must be a button");
+        assert!(el.focusable, "{label}: `{key}` must be focusable");
         assert!(
-            els.iter().any(|e| e.text.as_deref() == Some(expect_wt_text)),
-            "{label}: expected worktree text {expect_wt_text:?}"
+            el.rect[2] >= 24.0 - 0.1 && el.rect[3] >= 24.0 - 0.1,
+            "{label}: `{key}` rect {:.1}x{:.1} pt is smaller than 24x24 pt",
+            el.rect[2],
+            el.rect[3]
         );
-        for key in ["topbar-branch-101", "topbar-worktree-101"] {
-            let el = els
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap_or_else(|| panic!("{label}: missing `{key}`"));
-            assert_eq!(el.role, "button", "{label}: `{key}` must be a button");
-            assert!(el.focusable, "{label}: `{key}` must be focusable");
-            assert!(
-                el.rect[2] >= 24.0 - 0.1 && el.rect[3] >= 24.0 - 0.1,
-                "{label}: `{key}` rect {:.1}x{:.1} pt is smaller than 24x24 pt",
-                el.rect[2],
-                el.rect[3]
-            );
-            assert!(
-                el.target[2] >= 24.0 - 0.1 && el.target[3] >= 24.0 - 0.1,
-                "{label}: `{key}` hit target {:.1}x{:.1} pt is smaller than 24x24 pt",
-                el.target[2],
-                el.target[3]
-            );
-        }
+        assert!(
+            el.target[2] >= 24.0 - 0.1 && el.target[3] >= 24.0 - 0.1,
+            "{label}: `{key}` hit target {:.1}x{:.1} pt is smaller than 24x24 pt",
+            el.target[2],
+            el.target[3]
+        );
 
         let bad: Vec<_> = rt
             .a11y_audit()
@@ -3130,19 +3139,6 @@ mod tests {
 
         if check_keyboard {
             let mut clock = 3.0;
-            rt.update(|_, tx| tx.blur());
-            clock += 0.25;
-            rt.frame(clock);
-            a11y16_tab_to(&mut rt, "topbar-branch-101", &mut clock);
-            press_key_and_settle(&mut rt, Key::Enter, &mut clock);
-            assert_eq!(
-                rt.state.app.active_modal,
-                Some(ActiveModal::BranchPicker),
-                "{label}: Return on topbar-branch-101 must open BranchPicker"
-            );
-            press_key_and_settle(&mut rt, Key::Escape, &mut clock);
-            assert_eq!(rt.state.app.active_modal, None);
-
             rt.update(|_, tx| tx.blur());
             clock += 0.25;
             rt.frame(clock);
@@ -3326,8 +3322,8 @@ mod tests {
 
     #[test]
     fn a11y16_topbar_and_status_targets_24pt() {
-        a11y16_check_topbar_at(1280.0, 800.0, "worktree", true);
-        a11y16_check_topbar_at(800.0, 600.0, "wt", false);
+        a11y16_check_topbar_at(1280.0, 800.0, true);
+        a11y16_check_topbar_at(800.0, 600.0, false);
         a11y16_check_busy_status_line(1400.0);
         a11y16_check_busy_status_line(320.0);
         a11y16_check_tokens_and_offline_status_line();
@@ -3340,6 +3336,7 @@ mod tests {
         let prefs: pp_state::LocalPrefs =
             serde_json::from_str(prefs_json).expect("B3-29d test prefs JSON parses");
         st.hydrate_from_prefs(prefs);
+        st.app.topbar_layout.hidden.insert("core:people".into());
         st
     }
 

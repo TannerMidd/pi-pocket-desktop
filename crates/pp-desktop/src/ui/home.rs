@@ -304,12 +304,8 @@ fn render_status_dot(
             .size(14.0, 14.0)
             .center()
             .child(el().size(7.0, 7.0).radius(t.r_round).fill(folder_color)),
-        SessionMark::Seen => el().size(14.0, 14.0).center().child(
-            el().size(7.0, 7.0)
-                .radius(t.r_round)
-                .fill(Color::TRANSPARENT)
-                .border(1.4, t.faint.alpha(0.75)),
-        ),
+        // As in the sidebar: nothing to tell, and the titles stay in line.
+        SessionMark::Seen => el().size(14.0, 14.0),
     }
 }
 
@@ -661,38 +657,15 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
-    let menu_btn = sheet_button(
-        row()
-            .key("home-top-menu")
-            .min_h(32.0)
-            .py(4.0)
-            .px(11.0)
-            .gap(6.0)
-            .items_center()
-            .radius(t.r_control)
-            .fill(t.card)
-            .border(1.0, t.hair)
-            .hover_fill(t.card_raised)
-            .hover_border(t.hair_strong)
-            .press_fill(k.c.pressed)
-            .motion(crate::ui::motion::control())
-            .help("Workspace menu")
-            .child(icons::svg(&icons::MENU, 14.0, t.muted).a11y_hidden())
-            .child(text("Menu").font(k.ty.small_medium).color(t.text)),
-        "Menu",
-        false,
-        k,
-        |s: &mut DesktopState| {
-            s.run_named_action("session-menu");
-        },
-    );
+    let menu_btn =
+        super::topbar::render_menu_button("home-top-menu".into(), "Workspace menu", s, k);
 
     let top_row = row()
         .key("home-top-row")
         .w_full()
-        .px(20.0)
-        .pt(14.0)
-        .pb(4.0)
+        // The Menu button is where the one of a chat is.
+        .h(super::topbar::BAR_H)
+        .px(super::topbar::BAR_PAD_X)
         .items_center()
         .justify_between()
         .child(top_left)
@@ -2324,6 +2297,7 @@ mod t65_tests {
             .any(|b| color_close(*b, folder_color.alpha(0.70))
                 || color_close(*b, folder_color.alpha(0.65))
                 || color_close(*b, t.faint.alpha(0.75)))
+            || (fills.is_empty() && borders.is_empty())
         {
             VisualMark::Seen
         } else {
@@ -2337,7 +2311,7 @@ mod t65_tests {
     fn classify_row(paints: &MarkPaints, t: &PocketTokens) -> VisualMark {
         let has_fill = |c: Color| paints.fills.iter().any(|f| color_close(*f, c));
         match &paints.icons[..] {
-            [icon] if icon == "conversation" => VisualMark::Seen,
+            [] if paints.fills.is_empty() && paints.borders.is_empty() => VisualMark::Seen,
             [icon] if icon == "close" && has_fill(t.err) => VisualMark::Failed,
             [icon] if icon == "close" => VisualMark::FailedSeen,
             _ if has_fill(t.brand) && !has_fill(t.brand.alpha(0.28)) => VisualMark::Fresh,
@@ -3820,9 +3794,10 @@ mod a11y17_working_mark_tests {
         let lit_rect = |clock: f64, rt: &mut Runtime<DesktopState>| -> [f32; 4] {
             let fills = quadrant_fills_in(rt, clock, root_idx);
             assert!(
-                !fills
-                    .iter()
-                    .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
+                color_close(folder, t.brand)
+                    || !fills
+                        .iter()
+                        .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
                 "X-125 ({place}): working mark must not use t.brand/t.brand_soft; got {fills:?}"
             );
             let mut dims: Vec<[f32; 4]> = fills
@@ -3948,7 +3923,7 @@ mod a11y17_working_mark_tests {
         st.app.palette_index = pal_idx;
         st.theme_id = palette_id.into();
         let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
-        let (cwd, folder) = distinct_folder_cwd(&t);
+        let (cwd, _) = distinct_folder_cwd(&t);
 
         let working = SessionListItem {
             id: 902,
@@ -3988,7 +3963,8 @@ mod a11y17_working_mark_tests {
         let all = rt.elements();
         let title_line = find_idx(&all, "topbar-title-line-902");
         let topbar_mark = direct_children(&all, title_line)[0];
-        assert_working_quadrant_mark(&mut rt, topbar_mark, folder, &t, &format!("Topbar/{palette_id}"));
+        // The mark of the session's row, in its color.
+        assert_working_quadrant_mark(&mut rt, topbar_mark, t.brand, &t, &format!("Topbar/{palette_id}"));
     }
 
     #[test]

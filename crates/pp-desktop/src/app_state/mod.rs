@@ -36,7 +36,9 @@ mod launcher;
 mod notices;
 mod peeks;
 pub(crate) use peeks::PeekTarget;
+pub(crate) use reply_images::{is_reply_image, reply_image_key};
 mod prefs_saver;
+mod reply_images;
 mod sessions;
 pub(crate) mod setup;
 mod settings_ws;
@@ -432,6 +434,7 @@ pub struct DesktopState {
     pub image_cache: Option<ImageCache>,
     pub decoded_images: HashMap<String, Image>,
     pub svg_rasters: Box<images::SvgRasters>,
+    pub reply_images: Box<reply_images::ReplyImages>,
     pub image_requests_inflight: HashSet<String>,
     pub browser_frame_meta: HashMap<ConversationId, (u64, u32, u32)>,
     pub browser_frame_rev: u64,
@@ -986,6 +989,7 @@ impl DesktopState {
             image_cache: None,
             decoded_images: HashMap::new(),
             svg_rasters: Default::default(),
+            reply_images: Default::default(),
             image_requests_inflight: HashSet::new(),
             browser_frame_meta: HashMap::new(),
             browser_frame_rev: 0,
@@ -1492,6 +1496,7 @@ impl DesktopState {
         self.app.show_session_tabs = prefs.show_session_tabs;
         self.peeks_enabled = prefs.peeks;
         self.app.sidebar_folded = prefs.sidebar_folded;
+        self.app.session_details = prefs.session_details;
         self.app.fold_activity = prefs.fold_activity;
         self.app.motion = prefs.motion;
         self.app.tool_calls = prefs.tool_calls;
@@ -1780,6 +1785,7 @@ impl DesktopState {
             show_session_tabs: self.app.show_session_tabs,
             peeks: self.peeks_enabled,
             sidebar_folded: self.app.sidebar_folded,
+            session_details: self.app.session_details,
             fold_activity: self.app.fold_activity,
             motion: self.app.motion,
             tool_calls: self.app.tool_calls,
@@ -1972,6 +1978,7 @@ impl DesktopState {
         }
 
         changed |= self.finish_svg_rasters();
+        changed |= self.update_reply_images();
         let mut drained = Vec::new();
         if let Some(rx) = &self.event_rx {
             while let Ok(ev) = rx.try_recv() {
@@ -2099,6 +2106,8 @@ impl DesktopState {
         self.hush_ui.assistant_setup = None;
         self.overlay = None;
         self.decoded_images.clear();
+        self.svg_rasters.clear();
+        self.reset_reply_images();
         self.image_requests_inflight.clear();
         self.image_fetch_failed.clear();
         if let Ok(mut asked) = self.image_auto_requested.lock() {

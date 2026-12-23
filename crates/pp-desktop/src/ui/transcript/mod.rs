@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use pp_protocol::types::{ApprovalRequest, ClientEntry, ConversationId};
+use pp_protocol::types::{ApprovalRequest, ClientBlock, ClientEntry, ConversationId};
 use pp_state::{
     ActivityItem, ColumnWidth, Density, EARLIER_CONTEXT_ROWS, RoomState, TranscriptPart,
     TranscriptSegment, build_transcript_parts, earlier_anchor, folder_color_hex, loaded_from,
@@ -414,7 +414,7 @@ pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str
             let outside_sig = (
                 linked_sessions_sig(s, room),
                 pres_sig,
-                s.image_fetch_failed.len(),
+                (s.image_fetch_failed.len(), s.reply_images.rev),
                 room.authors.len(),
                 users_sig(s),
                 room.files.len(),
@@ -1180,7 +1180,7 @@ fn render_transcript_segments_col(
                         reply_key,
                         is_collab,
                         subagents_len,
-                        theme_key,
+                        (theme_key, entry_image_state_sig(s, conv_id, entry)),
                         arrival,
                         motion_mode,
                     ),
@@ -1848,6 +1848,13 @@ fn entry_image_state_sig(s: &DesktopState, conv_id: ConversationId, entry: &Clie
             for idx in 0..(images.unwrap_or(0) as usize) {
                 key_state(&format!("entry:{conv_id}:{id}:{idx}"));
             }
+        }
+        ClientEntry::Assistant { blocks, .. }
+            if blocks
+                .iter()
+                .any(|block| matches!(block, ClientBlock::Text { text } if text.contains("!["))) =>
+        {
+            s.reply_images.rev.hash(&mut hasher);
         }
         _ => {}
     }

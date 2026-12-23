@@ -284,13 +284,13 @@ fn foot(s: &DesktopState, steps: &[String], at: usize, k: &Kit, t: &PocketTokens
     }
     if at == 0 && !again {
         // What a new profile has on by itself is no choice of anyone.
-        let bare = s
+        let stock = s
             .app
             .server_meta
             .choices
             .as_ref()
             .is_none_or(|choices| choices.on.iter().all(|file| file == "updates.ts"));
-        let label = if bare { "Skip, keep it bare" } else { "Skip" };
+        let label = if stock { "Skip, keep stock Pi" } else { "Skip" };
         foot = foot.child(quiet_button(
             "setup-skip-all",
             label,
@@ -335,7 +335,7 @@ fn welcome(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     } else {
         (
             "Welcome to Pi Pocket",
-            ["Pi Pocket starts bare. You choose what", "it does, one feature at a time."],
+            ["Pi Pocket starts as stock Pi. You choose", "what it does, one feature at a time."],
         )
     };
     col()
@@ -853,7 +853,7 @@ fn finish(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let on: Vec<_> = rows.iter().filter(|row| row.module.enabled).collect();
     let lead = match (&modules, on.len()) {
         (None, _) => String::new(),
-        (_, 0) => "Every feature is off. Pi Pocket stays bare until you change that.".into(),
+        (_, 0) => "Every feature is off. You have stock Pi until you change that.".into(),
         (_, 1) => "1 feature is on. The rest stay off.".into(),
         (_, count) => format!("{count} features are on. The rest stay off."),
     };

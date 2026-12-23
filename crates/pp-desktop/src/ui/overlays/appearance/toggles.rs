@@ -75,6 +75,20 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
         ],
     ));
 
+    rows.push(keyed_toggle_setting_row(
+        "appearance-session-details",
+        "Session details",
+        "Show the folder and tags under each session title.",
+        s.app.session_details,
+        false,
+        k,
+        t,
+        |st: &mut DesktopState| {
+            st.app.session_details = !st.app.session_details;
+            st.save_prefs();
+        },
+    ));
+
     rows.push(keyed_segmented_setting_row(
         "appearance-motion",
         "Motion",

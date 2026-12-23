@@ -32,10 +32,14 @@
 //!   has no switch for math: the parser always finds `$…$`. Off, this builder sets per-document
 //!   renderers that return `None`, so inline math stays its source text and a `math`/`latex`
 //!   fence stays a code block.
+//! - Images show through the server, and open large on a click (`pictures.rs`).
 //! - `[src: e#N, e#M (clipped)]` citations become `e#N` links (P-107) when
 //!   [`MdCtx::citations`] is on [`web/transcript-entries.js` `linkCompactionCitations`].
 
 mod diff;
+mod pictures;
+
+pub(crate) use pictures::image_files;
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -213,6 +217,7 @@ pub struct MdCtx {
     look: CodeLook,
     diff_layout: pp_state::DiffLayout,
     code_state: CodeBarState,
+    pictures: Option<pictures::Pictures>,
 }
 
 impl MdCtx {
@@ -264,6 +269,7 @@ impl MdCtx {
             },
             diff_layout: pp_state::DiffLayout::default(),
             code_state: CodeBarState::default(),
+            pictures: None,
         }
     }
 
@@ -1283,6 +1289,11 @@ impl BoxedMd {
     }
 
     #[inline(never)]
+    fn pictures(self, pictures: &pictures::Pictures, k: &Kit) -> Self {
+        Self(Box::new(pictures.add_to(*self.0, k)))
+    }
+
+    #[inline(never)]
     fn code_frame_key(self, code_key: (CodeLook, u64)) -> Self {
         #[cfg(test)]
         record_probe_sp();
@@ -1456,6 +1467,7 @@ pub fn reply_md<'a>(
     k: &Kit,
 ) -> PocketMd<'a> {
     let mut ctx = md_ctx(s, conv, k);
+    ctx.pictures = pictures::pictures(src, s, conv);
     if conv.is_some() {
         let body = crate::theme_kit::conversation_font(s, k);
         ctx.look.code_font = crate::theme_kit::conversation_code_font(body, k);
@@ -1549,6 +1561,9 @@ impl<'a> PocketMd<'a> {
             has_table,
         );
         let mut md = pocket_markdown_boxed(self.src, &ctx);
+        if let Some(pictures) = &ctx.pictures {
+            md = md.pictures(pictures, k);
+        }
         if has_diff {
             md = md.diff_frame(&ctx, width.unwrap_or_default(), k);
         }

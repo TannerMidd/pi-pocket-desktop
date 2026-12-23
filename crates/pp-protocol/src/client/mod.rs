@@ -33,6 +33,9 @@ pub const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// The largest download body that the client reads into memory (X-237).
 pub const MAX_DOWNLOAD_BODY_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
+/// The largest image of a reply: the limit of the server for an image.
+pub const MAX_REPLY_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+
 /// The largest error answer that the client reads for its message.
 const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
 

@@ -277,7 +277,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
     row()
         .key("session-tabs")
         .w_full()
-        .h(34.0)
+        .h(TABS_H)
         .px(10.0)
         .gap(6.0)
         .items_center()
@@ -285,15 +285,6 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(strip)
         .child(new_tab_btn)
-}
-
-/// A count or mark on a top bar button: text and its colours (text, fill, border).
-#[derive(Clone)]
-struct Badge {
-    text: String,
-    fg: Color,
-    bg: Color,
-    border: Color,
 }
 
 /// One icon button of the top bar.
@@ -304,7 +295,8 @@ struct IconButton {
     name: String,
     tooltip: String,
     active: bool,
-    badge: Option<Badge>,
+    /// A count, in quiet text beside the icon.
+    count: Option<String>,
     dot: Option<Color>,
 }
 
@@ -314,23 +306,17 @@ fn text_w(s: &str, size: f32, mono: bool) -> f32 {
     s.chars().count() as f32 * size * if mono { 0.64 } else { 0.6 }
 }
 
-fn badge_w(text: &str) -> f32 {
-    (9.0 + text_w(text, 9.5, true)).max(16.0)
-}
-
 impl IconButton {
     fn width(&self) -> f32 {
-        if self.badge.is_none() && self.dot.is_none() {
+        if self.count.is_none() && self.dot.is_none() {
             return ICON_BTN_W;
         }
-        let mut w = 14.0 + 15.0;
-        if self.dot.is_some() {
-            w += 4.5 + 6.0;
-        }
-        if let Some(b) = &self.badge {
-            w += 4.5 + badge_w(&b.text);
-        }
-        w.max(34.0)
+        let dot = self.dot.map_or(0.0, |_| EXTRA_GAP + 6.0);
+        let count = self
+            .count
+            .as_deref()
+            .map_or(0.0, |n| EXTRA_GAP + text_w(n, 11.5, false));
+        2.0 * EXTRA_PAD_X + ICON + dot + count
     }
 
     fn render<M>(
@@ -339,36 +325,24 @@ impl IconButton {
         t: &PocketTokens,
         on_click: impl IntoPressHandler<M>,
     ) -> El {
-        let (fill, border, fg, hover) = if self.active {
-            (
-                t.brand_soft,
-                t.brand.alpha(0.38),
-                t.brand,
-                t.brand.alpha(0.22),
-            )
-        } else {
-            (
-                Color::TRANSPARENT,
-                Color::TRANSPARENT,
-                t.muted,
-                t.card_raised,
-            )
-        };
-
-        let has_extra = self.badge.is_some() || self.dot.is_some();
+        let fg = if self.active { t.text } else { t.muted };
+        let has_extra = self.count.is_some() || self.dot.is_some();
         let mut btn = row()
             .key(self.key)
-            .h(28.0)
-            .min_w(if has_extra { 34.0 } else { ICON_BTN_W })
-            .px(if has_extra { 7.0 } else { 0.0 })
-            .gap(4.5)
+            .h(ICON_BTN_W)
+            .min_w(ICON_BTN_W)
+            .px(if has_extra { EXTRA_PAD_X } else { 0.0 })
+            .gap(EXTRA_GAP)
             .center()
             .radius(t.r_control)
-            .fill(fill)
-            .border(1.0, border)
-            .hover_fill(hover)
+            .fill(if self.active {
+                t.card_raised
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(t.card_raised)
             .help(self.tooltip)
-            .child(icons::svg(self.glyph, 15.0, fg).a11y_hidden());
+            .child(icons::svg(self.glyph, ICON, fg).a11y_hidden());
 
         if let Some(dot_color) = self.dot {
             btn = btn.child(
@@ -378,22 +352,12 @@ impl IconButton {
                     .a11y_hidden(),
             );
         }
-
-        if let Some(b) = self.badge {
+        if let Some(count) = self.count {
             btn = btn.child(
-                el().min_w(16.0)
-                    .h(16.0)
-                    .px(4.5)
-                    .center()
-                    .radius(t.r_pill)
-                    .fill(b.bg)
-                    .border(1.0, b.border)
-                    .a11y_hidden()
-                    .child(
-                        text(b.text)
-                            .font(TextStyle::new(9.5, 620.0).mono().lh(11.0))
-                            .color(b.fg),
-                    ),
+                text(count)
+                    .font(TextStyle::new(11.5, 520.0).lh(14.0))
+                    .color(fg)
+                    .a11y_hidden(),
             );
         }
 
@@ -438,60 +402,20 @@ pub(crate) fn room_status_mark(s: &DesktopState, room: &RoomState) -> SessionMar
     }
 }
 
-fn room_status_dot(
-    s: &DesktopState,
-    room: &RoomState,
-    folder_color: Color,
-    t: &PocketTokens,
-) -> El {
-    match room_status_mark(s, room) {
-        SessionMark::Waiting => el()
-            .size(14.0, 14.0)
-            .radius(t.r_round)
-            .fill(t.warn_soft)
-            .border(1.0, t.warn.alpha(0.55))
-            .center()
-            .child(el().size(6.0, 6.0).radius(t.r_round).fill(t.warn)),
-        SessionMark::Limited => el().size(14.0, 14.0).center().child(
-            el().size(8.0, 8.0)
-                .radius(t.r_round)
-                .fill(Color::TRANSPARENT)
-                .border(1.4, t.warn)
-                .center()
-                .child(el().size(2.5, 2.5).radius(t.r_round).fill(t.warn)),
-        ),
-        // OWN-1c: the web's working square (`web/style.css:8823-8859`), in the folder's colour, as the web
-        // `.state-mark.working` (`currentColor`, X-125).
-        SessionMark::Working => el().size(14.0, 14.0).center().child(working_mark(
-            WorkingKind::Quadrant,
-            10.0,
-            folder_color,
-            &format!("topbar-working-{}", room.header.id),
-            t,
-        )),
-        SessionMark::Failed => el()
-            .size(14.0, 14.0)
-            .radius(t.r_round)
-            .fill(t.err_soft)
-            .border(1.0, t.err.alpha(0.55))
-            .center()
-            .child(el().size(6.0, 6.0).radius(t.r_round).fill(t.err)),
-        SessionMark::FailedSeen => el().size(14.0, 14.0).center().child(
-            el().size(7.5, 7.5)
-                .radius(t.r_round)
-                .fill(Color::TRANSPARENT)
-                .border(1.4, t.err.alpha(0.65)),
-        ),
-        SessionMark::Fresh => el()
-            .size(14.0, 14.0)
-            .center()
-            .child(el().size(7.0, 7.0).radius(t.r_round).fill(folder_color)),
-        SessionMark::Seen => el()
-            .size(8.0, 8.0)
-            .radius(t.r_round)
-            .fill(Color::TRANSPARENT)
-            .border(1.5, t.muted.alpha(0.65)),
+/// The mark before the title: the one of the session's row, and none when the session is quiet.
+fn title_mark(s: &DesktopState, room: &RoomState, t: &PocketTokens) -> Option<El> {
+    let mark = room_status_mark(s, room);
+    if mark == SessionMark::Seen {
+        return None;
     }
+    let key = format!("topbar-working-{}", room.header.id);
+    Some(
+        el().size(14.0, 14.0)
+            .center()
+            .role("img")
+            .label(mark.label())
+            .child(super::sidebar::state_mark_shape(mark, &key, t.pane, t)),
+    )
 }
 
 /// Counts actively running or waiting subagents in a room (matching Pi Pocket Web's
@@ -511,19 +435,34 @@ fn active_room_subagent_counts(room: &RoomState) -> (usize, usize) {
     (active, waiting)
 }
 
+/// Height of the bar. A thin line under it, or under the linked sessions, ends the chat's head.
+pub(super) const BAR_H: f32 = 40.0;
+/// Height of the session tabs above the bar.
+pub(super) const TABS_H: f32 = 34.0;
 /// Side padding of the bar.
-const BAR_PAD_X: f32 = 14.0;
-/// Gap between the title column and the buttons.
-const BAR_GAP: f32 = 10.0;
+pub(super) const BAR_PAD_X: f32 = 14.0;
+/// Padding inside the title button: with [`BAR_PAD_X`], where the texts of the head start.
+const TITLE_PAD_X: f32 = 3.0;
+/// Gap between the title column and the buttons. A title of any length leaves it free, to move
+/// the window.
+const BAR_GAP: f32 = 24.0;
+/// Gap between two parts of the title column.
+const LEFT_GAP: f32 = 7.0;
+/// The state mark, from the bar's padding on.
+const MARK_W: f32 = 14.0 + TITLE_PAD_X;
 /// Gap between two buttons.
-const RIGHT_GAP: f32 = 3.0;
+const RIGHT_GAP: f32 = 4.0;
 /// Room the title column keeps before a button leaves the bar (web: `.title` is
 /// `flex: 1 1 120px; min-width: 68px`, and the buttons go first).
 const LEFT_MIN: f32 = 150.0;
+/// The same with the parent link and the model of a subagent after the title.
+const SUBAGENT_LEFT_MIN: f32 = 230.0;
 /// A plain icon button.
 const ICON_BTN_W: f32 = 28.0;
-/// Under this bar width the subtitle uses its short forms ("wt").
-const COMPACT_BAR_W: f32 = 640.0;
+const ICON: f32 = 15.0;
+/// Side padding and gap of a button that also shows a count or a dot.
+const EXTRA_PAD_X: f32 = 7.0;
+const EXTRA_GAP: f32 = 4.5;
 
 /// A button of the top bar that can move into the "More" menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -567,39 +506,20 @@ impl Slot {
     }
 }
 
-/// How the Changes button shows itself: the full pill, the pill with the count only, or an
-/// icon with a count badge (web: `.changes-files` goes under 557 px).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChangesLook {
-    Full,
-    Count,
-    Icon,
-}
-
-/// One step that makes the buttons narrower, in order.
-#[derive(Clone, Copy)]
-enum Step {
-    Changes(ChangesLook),
-    Hide(Slot),
-}
-
-/// The order in which the bar gives up room. The title keeps a minimum first; `Menu` never
-/// goes. The web keeps only the buttons with something to say and moves the rest into its
-/// menu: tags, Find and the panel toggles go first, the counts last.
-const STEPS: &[Step] = &[
-    Step::Changes(ChangesLook::Count),
-    Step::Hide(Slot::Tags),
-    Step::Hide(Slot::Find),
-    Step::Hide(Slot::Peeks),
-    Step::Hide(Slot::Files),
-    Step::Hide(Slot::Browser),
-    Step::Hide(Slot::Design),
-    Step::Hide(Slot::Artifacts),
-    Step::Hide(Slot::Agy),
-    Step::Changes(ChangesLook::Icon),
-    Step::Hide(Slot::People),
-    Step::Hide(Slot::Subagents),
-    Step::Hide(Slot::Changes),
+/// The order in which the buttons leave the bar. The title keeps a minimum first; `Menu` never
+/// goes. What a person turned on goes before what is always there.
+const LEAVE_ORDER: &[Slot] = &[
+    Slot::Tags,
+    Slot::Peeks,
+    Slot::Browser,
+    Slot::Design,
+    Slot::Artifacts,
+    Slot::Agy,
+    Slot::Files,
+    Slot::Find,
+    Slot::Subagents,
+    Slot::Changes,
+    Slot::People,
 ];
 
 /// Which buttons the bar shows and which go into the "More" menu.
@@ -607,78 +527,33 @@ const STEPS: &[Step] = &[
 struct Fit {
     shown: Vec<Slot>,
     hidden: Vec<Slot>,
-    changes: ChangesLook,
-}
-
-/// Width of the Changes button in each [`ChangesLook`].
-#[derive(Clone, Copy, Debug)]
-struct ChangesWidths {
-    full: f32,
-    count: f32,
-    icon: f32,
-}
-
-impl ChangesWidths {
-    fn get(self, look: ChangesLook) -> f32 {
-        match look {
-            ChangesLook::Full => self.full,
-            ChangesLook::Count => self.count,
-            ChangesLook::Icon => self.icon,
-        }
-    }
+    /// Width of the buttons that show, with `Menu` and "More".
+    width: f32,
 }
 
 /// Fits the buttons (`items`, in display order, with their widths) and `Menu` (`menu_w`) next
 /// to the title in a bar `bar_w` wide. With no width yet (the first layout), all buttons show.
-fn fit_buttons(
-    bar_w: Option<f32>,
-    items: &[(Slot, f32)],
-    changes: ChangesWidths,
-    menu_w: f32,
-) -> Fit {
-    let mut fit = Fit {
-        shown: items.iter().map(|(slot, _)| *slot).collect(),
-        hidden: Vec::new(),
-        changes: ChangesLook::Full,
-    };
-    let Some(bar_w) = bar_w else {
-        return fit;
-    };
-    let budget = bar_w - 2.0 * BAR_PAD_X - BAR_GAP - LEFT_MIN;
-    let need = |fit: &Fit| -> f32 {
-        let mut w = menu_w;
-        for (slot, item_w) in items {
-            if fit.shown.contains(slot) {
-                let item_w = if *slot == Slot::Changes {
-                    changes.get(fit.changes)
-                } else {
-                    *item_w
-                };
-                w += item_w + RIGHT_GAP;
-            }
-        }
-        if !fit.hidden.is_empty() {
-            w += ICON_BTN_W + RIGHT_GAP;
-        }
-        w
-    };
-    for step in STEPS {
-        if need(&fit) <= budget {
+fn fit_buttons(bar_w: Option<f32>, items: &[(Slot, f32)], left_min: f32, menu_w: f32) -> Fit {
+    let budget = bar_w.map_or(f32::INFINITY, |w| w - 2.0 * BAR_PAD_X - BAR_GAP - left_min);
+    let mut width = menu_w + items.iter().map(|(_, w)| w + RIGHT_GAP).sum::<f32>();
+    let mut gone = Vec::new();
+    for slot in LEAVE_ORDER {
+        if width <= budget {
             break;
         }
-        match *step {
-            Step::Changes(look) => fit.changes = look,
-            Step::Hide(slot) => {
-                if let Some(pos) = fit.shown.iter().position(|s| *s == slot) {
-                    fit.shown.remove(pos);
-                    fit.hidden.push(slot);
-                }
+        if let Some((_, w)) = items.iter().find(|(s, _)| s == slot) {
+            if gone.is_empty() {
+                width += ICON_BTN_W + RIGHT_GAP;
             }
+            width -= w + RIGHT_GAP;
+            gone.push(*slot);
         }
     }
-    fit.hidden
-        .sort_by_key(|slot| items.iter().position(|(s, _)| s == slot));
-    fit
+    let (hidden, shown) = items
+        .iter()
+        .map(|(slot, _)| *slot)
+        .partition(|slot| gone.contains(slot));
+    Fit { shown, hidden, width }
 }
 
 /// Open state and anchor key of the top bar's "More" overflow menu (X-26).
@@ -833,6 +708,22 @@ fn render_more_menu(
     super::motion::menu(menu, -5.0)
 }
 
+/// The Menu button, the same in a chat and on Home.
+pub(super) fn render_menu_button(key: String, tooltip: &str, s: &DesktopState, k: &Kit) -> El {
+    IconButton {
+        key,
+        glyph: &icons::MENU,
+        name: "Menu".into(),
+        tooltip: tooltip.into(),
+        active: s.app.active_modal == Some(pp_state::ActiveModal::SessionMenu),
+        count: None,
+        dot: None,
+    }
+    .render(k, &k.ext::<PocketTokens>(), |s: &mut DesktopState| {
+        s.run_named_action("session-menu")
+    })
+}
+
 /// Renders the compact conversation header topbar for the active room.
 ///
 /// The bar reads its own width and fits its buttons by priority (web: `web/app.js` `Topbar`
@@ -845,13 +736,11 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     // the width of an inner row. That row is as wide as the pane, whatever it holds.
     let row_key = format!("topbar-row-{room_id}");
     let bar_w = rune::memo::layout_with(&row_key, |r| (r[2] / 4.0).floor()).map(|q| q * 4.0);
-    let compact = bar_w.is_some_and(|w| w < COMPACT_BAR_W);
     let cwd = if !room.header.cwd.is_empty() {
         room.header.cwd.as_str()
     } else {
         room.agent.cwd.as_str()
     };
-    let folder_color = color_u32(folder_color_hex(cwd));
     let folder_name = cwd_basename(cwd);
     let is_missing = room.missing.is_some();
     let is_subagent = !is_missing && (room.header.kind == "subagent" || room.header.parent.is_some());
@@ -866,7 +755,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         el().key(format!("topbar-title-btn-{room_id}"))
             .shrink()
             .min_w(0.0)
-            .px(3.0)
+            .px(TITLE_PAD_X)
             .py(3.5)
             .child(
                 text(title)
@@ -881,7 +770,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             el().key(format!("topbar-title-btn-{room_id}"))
                 .shrink()
                 .min_w(0.0)
-                .px(3.0)
+                .px(TITLE_PAD_X)
                 .py(3.5)
                 .radius(t.r_row)
                 .hover_fill(t.card)
@@ -907,34 +796,26 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
     let mut title_line = row()
         .key(format!("topbar-title-line-{room_id}"))
-        .w_full()
+        .grow(1.0)
+        .shrink()
         .min_w(0.0)
-        .gap(7.0)
-        .items_center()
-        .child(room_status_dot(s, room, folder_color, &t))
-        .child(title_el);
+        .clip_x()
+        .gap(LEFT_GAP)
+        .items_center();
+    let mark = title_mark(s, room, &t);
+    let has_mark = mark.is_some();
+    if let Some(mark) = mark {
+        // The mark starts where the title of a quiet session starts.
+        title_line = title_line.child(row().pl(TITLE_PAD_X).child(mark));
+    }
+    title_line = title_line.child(title_el);
 
-    if room.plan.as_ref().is_some_and(|p| p.on) && s.app.feature_on("plan") {
-        // X-324: keep the compact visual Plan pill inside a 24 pt hit box so the 52 pt bar
-        // keeps its height while meeting the 24x24 pt target minimum.
-        let chip = el()
-            .px(6.0)
-            .py(1.5)
-            .center()
-            .radius(t.r_pill)
-            .fill(t.warn_soft)
-            .border(1.0, t.warn.alpha(0.42))
-            .group_fill(t.warn.alpha(0.22))
-            .child(text("Plan").font(k.ty.small_medium).color(t.warn));
+    let plan_on = room.plan.as_ref().is_some_and(|p| p.on) && s.app.feature_on("plan");
+    if plan_on {
         title_line = title_line.child(crate::ui::sheets_settings::widgets::sheet_button(
-            el().key(format!("topbar-plan-{room_id}"))
-                .min_w(24.0)
-                .h(24.0)
-                .center()
-                .radius(t.r_pill)
-                .hover_group()
+            quiet_button(format!("topbar-plan-{room_id}"), &t)
                 .help("Plan mode active — click to toggle")
-                .child(chip),
+                .child(text("Plan").font(k.ty.small_medium).color(t.warn)),
             "Plan mode on: turn it off",
             false,
             k,
@@ -943,269 +824,6 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             },
         ));
     }
-
-    // Subtitle line: Subagent parent jump + model pill, OR folder + git branch + worktree.
-    // As on the web, the parent link gives up the room first (down to 72 pt, with an
-    // ellipsis), then the model pill (at most 160 pt, down to 44 pt); the branch gives up room
-    // before the folder.
-    let mut sub_line = row()
-        .key(format!("topbar-sub-line-{room_id}"))
-        .w_full()
-        .min_w(0.0)
-        .clip_x()
-        .gap(6.0)
-        .items_center();
-
-    if is_subagent {
-        let parent_info = room
-            .header
-            .parent
-            .as_ref()
-            .map(|p| {
-                let title = if p.title.trim().is_empty() {
-                    s.app
-                        .session_by_id(p.id)
-                        .map(|x| x.display_title().to_string())
-                        .unwrap_or_else(|| format!("Session #{}", p.id))
-                } else {
-                    p.title.clone()
-                };
-                (p.id, title)
-            })
-            .or_else(|| {
-                let fam = FamilyIndex::build(&s.app.sessions);
-                fam.parent_of(room_id).map(|pid| {
-                    let title = s
-                        .app
-                        .session_by_id(pid)
-                        .map(|x| x.display_title().to_string())
-                        .unwrap_or_else(|| format!("Session #{pid}"));
-                    (pid, title)
-                })
-            });
-
-        if let Some((pid, ptitle)) = parent_info {
-            let link_text = format!("subagent of {ptitle}");
-            let label = format!("{link_text}: go back to it");
-            // X-324: keep the 20 pt visual link inside a 24 pt hit box so the 52 pt bar keeps
-            // its look while meeting the 24x24 pt target minimum.
-            let chip = row()
-                .h(20.0)
-                .px(5.0)
-                .items_center()
-                .shrink()
-                .min_w(0.0)
-                .radius(t.r_row)
-                .fill(Color::TRANSPARENT)
-                .group_fill(t.card_raised)
-                .child(
-                    text(link_text)
-                        .font(TextStyle::new(11.5, 450.0).lh(15.0))
-                        .color(t.muted)
-                        .truncate()
-                        .fluid(),
-                );
-            sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
-                row()
-                    .key(format!("topbar-subagent-parent-{pid}"))
-                    .shrink_by(1000.0)
-                    .min_w(72.0)
-                    .h(24.0)
-                    .items_center()
-                    .radius(t.r_row)
-                    .hover_group()
-                    .help(format!("Back to {ptitle}"))
-                    .child(chip),
-                label,
-                false,
-                k,
-                move |s: &mut DesktopState| {
-                    s.switch_to_session(pid);
-                },
-            ));
-        } else {
-            sub_line = sub_line.child(
-                text("subagent of ?")
-                    .key(format!("topbar-subagent-parent-unknown-{room_id}"))
-                    .font(TextStyle::new(11.5, 450.0).lh(15.0))
-                    .color(t.muted)
-                    .truncate()
-                    .shrink()
-                    .min_w(0.0),
-            );
-        }
-
-        let model_label = room
-            .agent
-            .model_name
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-            .or_else(|| {
-                room.agent
-                    .model
-                    .as_ref()
-                    .map(|m| m.model_id.as_str())
-                    .filter(|m| !m.is_empty())
-            })
-            .unwrap_or("Select model");
-
-        // X-324: keep the 21 pt visual pill inside a 24 pt hit box so the 52 pt bar keeps its
-        // look while meeting the 24x24 pt target minimum.
-        let model_chip = row()
-            .h(21.0)
-            .px(7.0)
-            .gap(4.0)
-            .items_center()
-            .shrink()
-            .min_w(44.0)
-            .max_w(160.0)
-            .radius(t.r_pill)
-            .fill(t.card)
-            .border(1.0, t.hair)
-            .group_fill(t.card_raised)
-            .child(
-                text(model_label)
-                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
-                    .color(t.muted)
-                    .truncate()
-                    .fluid(),
-            );
-        sub_line = sub_line.child(crate::ui::overlays::QuickAnchor::Subagent(room_id).trigger(
-            row()
-                .shrink()
-                .min_w(44.0)
-                .max_w(160.0)
-                .h(24.0)
-                .items_center()
-                .radius(t.r_pill)
-                .hover_group()
-                .help(format!("Change subagent model (Compare: {})", icons::mod_chord("M")))
-                .child(model_chip),
-            format!("{model_label}: change the subagent model"),
-            k,
-        ));
-    } else {
-        if !folder_name.is_empty() {
-            sub_line = sub_line.child(
-                row()
-                    .key(format!("topbar-folder-{room_id}"))
-                    .gap(4.5)
-                    .items_center()
-                    .shrink()
-                    .min_w(40.0)
-                    .help(cwd.to_string())
-                    .child(el().size(6.0, 6.0).radius(2.0).fill(folder_color))
-                    .child(
-                        text(folder_name)
-                            .font(TextStyle::new(11.0, 480.0).lh(14.0))
-                            .color(t.muted)
-                            .truncate()
-                            .fluid(),
-                    ),
-            );
-        }
-
-        let branch_label = room
-            .branch
-            .as_ref()
-            .map(|b| b.label())
-            .or_else(|| room.header.worktree.as_ref().map(|w| w.branch.as_str()));
-
-        if let Some(branch) = branch_label
-            && !branch.is_empty()
-        {
-            // AY-16: keep the 19 pt visual chip inside a 24 pt hit box so the 52 pt bar
-            // keeps its look while meeting the 24x24 pt target minimum.
-            let chip = row()
-                .h(19.0)
-                .px(6.5)
-                .gap(4.0)
-                .items_center()
-                .shrink()
-                .min_w(44.0)
-                .radius(t.r_pill)
-                .fill(t.card)
-                .border(1.0, t.hair)
-                .group_fill(t.card_raised)
-                .child(icons::svg(&icons::BRANCH, 12.0, t.muted).a11y_hidden())
-                .child(
-                    text(branch)
-                        .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
-                        .color(t.muted)
-                        .truncate()
-                        .fluid(),
-                );
-            sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
-                row()
-                    .key(format!("topbar-branch-{room_id}"))
-                    .h(24.0)
-                    .items_center()
-                    .shrink_by(2.0)
-                    .min_w(44.0)
-                    .radius(t.r_pill)
-                    .hover_group()
-                    .help(format!("{branch}\nSwitch Git branch"))
-                    .child(chip),
-                format!("{branch}: switch the Git branch"),
-                false,
-                k,
-                |s: &mut DesktopState| {
-                    s.run_named_action("branch-picker");
-                },
-            ));
-        }
-
-        if room.header.worktree.is_some() {
-            let cwd_owned = cwd.to_string();
-            let wt_label = if compact { "wt" } else { "worktree" };
-            // AY-16: keep the 19 pt visual chip inside a 24 pt hit box so the 52 pt bar
-            // keeps its look while meeting the 24x24 pt target minimum.
-            let chip = el()
-                .h(19.0)
-                .px(6.0)
-                .center()
-                .radius(t.r_pill)
-                .fill(t.ok_soft)
-                .border(1.0, t.ok.alpha(0.38))
-                .group_fill(t.ok.alpha(0.22))
-                .child(
-                    text(wt_label)
-                        .font(TextStyle::new(10.0, 560.0).lh(12.0))
-                        .color(t.ok),
-                );
-            sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
-                el().key(format!("topbar-worktree-{room_id}"))
-                    .min_w(24.0)
-                    .h(24.0)
-                    .center()
-                    .radius(t.r_pill)
-                    .hover_group()
-                    .help("Inspect Git worktree")
-                    .child(chip),
-                format!("{wt_label}: inspect the Git worktree"),
-                false,
-                k,
-                move |s: &mut DesktopState| {
-                    s.send_command(BackendCommand::LoadWorktreePreview {
-                        conv_id: Some(room_id),
-                        cwd: Some(cwd_owned.clone()),
-                    });
-                    s.open_overlay(Overlay::Worktree);
-                },
-            ));
-        }
-    }
-
-    let left = col()
-        .key(format!("topbar-left-{room_id}"))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .clip_x()
-        .gap(1.0)
-        .justify_center()
-        .child(title_line)
-        .child(sub_line);
 
     // ── Right cluster: each button, its width, and its row in the "More" menu ──
 
@@ -1248,37 +866,8 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         name: changes_name,
         tooltip: "Toggle Changes & Diff inspector (Alt+E)".into(),
         active: changes_active,
-        badge: (changed_count > 0).then(|| Badge {
-            text: count_text.clone(),
-            fg: t.muted,
-            bg: t.well,
-            border: t.hair,
-        }),
+        count: (changed_count > 0).then(|| count_text.clone()),
         dot: None,
-    };
-    let changes_widths = if changed_count > 0 {
-        let adds = if total_add > 0 {
-            5.5 + text_w(&add_text, 11.0, true)
-        } else {
-            0.0
-        };
-        let dels = if total_del > 0 {
-            5.5 + text_w(&del_text, 11.0, true)
-        } else {
-            0.0
-        };
-        let frame = 18.0 + 14.0 + 5.5;
-        ChangesWidths {
-            full: frame + text_w(&files_word, 11.0, false) + adds + dels,
-            count: frame + text_w(&count_text, 11.0, true) + adds,
-            icon: changes_btn.width(),
-        }
-    } else {
-        ChangesWidths {
-            full: ICON_BTN_W,
-            count: ICON_BTN_W,
-            icon: ICON_BTN_W,
-        }
     };
     more_rows.push(MoreRow {
         slot: Slot::Changes,
@@ -1311,7 +900,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 },
                 tooltip: "Toggle Live Browser preview (Alt+B)".into(),
                 active,
-                badge: None,
+                count: None,
                 dot: browser_open.then_some(t.ok),
             },
         ));
@@ -1343,12 +932,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 },
                 tooltip: "Toggle Design Studio (/design-open)".into(),
                 active,
-                badge: count.clone().map(|text| Badge {
-                    text,
-                    fg: t.muted,
-                    bg: t.well,
-                    border: t.hair,
-                }),
+                count: count.clone(),
                 dot: None,
             },
         ));
@@ -1380,15 +964,13 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             IconButton {
                 key: format!("topbar-agy-{room_id}"),
                 glyph: &icons::PULSE,
-                name: "Antigravity runs".into(),
+                name: match &count {
+                    Some(n) => format!("{n} working: Antigravity runs"),
+                    None => "Antigravity runs".into(),
+                },
                 tooltip: "View Antigravity runs".into(),
                 active: false,
-                badge: count.clone().map(|text| Badge {
-                    text,
-                    fg: t.brand_fill_ink,
-                    bg: t.brand_fill,
-                    border: t.brand_fill,
-                }),
+                count: count.clone(),
                 dot: None,
             },
         ));
@@ -1411,7 +993,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             name: "Files".into(),
             tooltip: "Toggle Workspace Files inspector".into(),
             active: files_active,
-            badge: None,
+            count: None,
             dot: None,
         },
     ));
@@ -1434,7 +1016,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 name: "Session peeks".into(),
                 tooltip: "Toggle Live Session Peeks (Alt+P)".into(),
                 active: peeks_active,
-                badge: None,
+                count: None,
                 dot: None,
             },
         ));
@@ -1454,11 +1036,28 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .get(&room_id)
         .copied()
         .unwrap_or(waiting_subagents > 0);
-    let subagents_w = if active_subagents > 0 {
-        let mut w = 16.0 + 14.0 + 5.0 + text_w(&active_subagents.to_string(), 11.0, true);
+    if active_subagents > 0 {
+        let mut name = format!("{active_subagents} subagents running");
         if waiting_subagents > 0 {
-            w += 5.0 + badge_w(&format!("!{waiting_subagents}"));
+            name.push_str(&format!(", {waiting_subagents} waiting"));
         }
+        name.push_str(if subagents_bar_open {
+            ": hide the subagents bar"
+        } else {
+            ": show the subagents bar"
+        });
+        buttons.push((
+            Slot::Subagents,
+            IconButton {
+                key: format!("topbar-subagents-live-{room_id}"),
+                glyph: &icons::CPU,
+                name,
+                tooltip: "Toggle active subagents bar".into(),
+                active: subagents_bar_open,
+                count: Some(active_subagents.to_string()),
+                dot: (waiting_subagents > 0).then_some(t.warn),
+            },
+        ));
         more_rows.push(MoreRow {
             slot: Slot::Subagents,
             glyph: &icons::CPU,
@@ -1470,10 +1069,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             }),
             active: subagents_bar_open,
         });
-        Some(w)
-    } else {
-        None
-    };
+    }
 
     // 6. Tags
     let session_tags_count = s.app.session_tags.get(&room_id).map_or(0, Vec::len);
@@ -1490,12 +1086,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             },
             tooltip: format!("Edit session tags ({session_tags_count})"),
             active: tags_active,
-            badge: tags_count.clone().map(|text| Badge {
-                text,
-                fg: t.muted,
-                bg: t.well,
-                border: t.hair,
-            }),
+            count: tags_count.clone(),
             dot: None,
         },
     ));
@@ -1517,7 +1108,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             name: "Find in session".into(),
             tooltip: format!("Find in session ({})", icons::mod_chord("F")),
             active: find_active,
-            badge: None,
+            count: None,
             dot: None,
         },
     ));
@@ -1535,15 +1126,13 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         IconButton {
             key: format!("topbar-artifacts-{room_id}"),
             glyph: &icons::ARTIFACT,
-            name: "Artifacts".into(),
+            name: match &count {
+                Some(n) => format!("{n}: Artifacts"),
+                None => "Artifacts".into(),
+            },
             tooltip: "View artifacts".into(),
             active: false,
-            badge: count.clone().map(|text| Badge {
-                text,
-                fg: t.muted,
-                bg: t.well,
-                border: t.hair,
-            }),
+            count: count.clone(),
             dot: None,
         },
     ));
@@ -1555,7 +1144,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         active: false,
     });
 
-    // 8. People / Chat (subtle count pill; coral highlight only when unread)
+    // 8. People / Chat: only while others are there, or with a chat message that is not read.
     let online_count = if !room.presence.is_empty() {
         room.presence.len()
     } else if !room.viewers.is_empty() {
@@ -1570,63 +1159,45 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .and_then(|x| x.chat_at)
         .is_some_and(|c| c > seen);
     let people_active = s.app.inspector == InspectorTab::People;
-    let people_badge = (online_count > 0).then(|| {
-        if chat_unread {
-            Badge {
-                text: online_count.to_string(),
-                fg: t.brand_fill_ink,
-                bg: t.brand_fill,
-                border: t.brand_fill.alpha(0.6),
-            }
+    if online_count > 1 || chat_unread {
+        let mut people_name = if online_count > 0 {
+            format!("{online_count} here: people, chat and notes")
         } else {
-            Badge {
-                text: online_count.to_string(),
-                fg: t.muted,
-                bg: t.well,
-                border: t.hair,
-            }
+            "People, chat and notes".to_string()
+        };
+        if chat_unread {
+            people_name.push_str(", new chat");
         }
-    });
-    let mut people_name = if online_count > 0 {
-        format!("{online_count} here: people, chat and notes")
-    } else {
-        "People, chat and notes".to_string()
-    };
-    if chat_unread {
-        people_name.push_str(", new chat");
-    }
-    buttons.push((
-        Slot::People,
-        IconButton {
-            key: format!("topbar-people-{room_id}"),
+        buttons.push((
+            Slot::People,
+            IconButton {
+                key: format!("topbar-people-{room_id}"),
+                glyph: &icons::USERS,
+                name: people_name,
+                tooltip: "Toggle People, Side Chat & Notes inspector".into(),
+                active: people_active,
+                count: (online_count > 1).then(|| online_count.to_string()),
+                dot: chat_unread.then_some(t.brand),
+            },
+        ));
+        more_rows.push(MoreRow {
+            slot: Slot::People,
             glyph: &icons::USERS,
-            name: people_name,
-            tooltip: "Toggle People, Side Chat & Notes inspector".into(),
+            name: "People, chat and notes".into(),
+            note: match (online_count, chat_unread) {
+                (0, true) => Some("new chat".into()),
+                (0, false) => None,
+                (n, true) => Some(format!("{n} · new chat")),
+                (n, false) => Some(n.to_string()),
+            },
             active: people_active,
-            badge: people_badge,
-            dot: (chat_unread && online_count == 0).then_some(t.brand),
-        },
-    ));
-    more_rows.push(MoreRow {
-        slot: Slot::People,
-        glyph: &icons::USERS,
-        name: "People, chat and notes".into(),
-        note: match (online_count, chat_unread) {
-            (0, true) => Some("new chat".into()),
-            (0, false) => None,
-            (n, true) => Some(format!("{n} · new chat")),
-            (n, false) => Some(n.to_string()),
-        },
-        active: people_active,
-    });
+        });
+    }
 
     // Resolve preferences before measuring. Hidden actions must never reappear in More.
     let items: Vec<_> = super::layout_slots::Group::Topbar
         .visible(s)
         .filter_map(|item| {
-            if item.id == Slot::Subagents.layout_id() {
-                return subagents_w.map(|w| (Slot::Subagents, w));
-            }
             buttons
                 .iter()
                 .find(|(slot, _)| slot.layout_id() == item.id)
@@ -1635,62 +1206,169 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .collect();
 
     let pip_board = s.is_pip_board_open();
-    let menu_w = 16.0
-        + 15.0
-        + 5.0
-        + text_w("Menu", 13.0, false)
-        + if pip_board { 28.0 + RIGHT_GAP } else { 0.0 };
-    let fit = fit_buttons(bar_w, &items, changes_widths, menu_w);
+    let menu_w = ICON_BTN_W + if pip_board { ICON_BTN_W + RIGHT_GAP } else { 0.0 };
+    let left_min = if is_subagent {
+        SUBAGENT_LEFT_MIN
+    } else if room.header.worktree.is_some() {
+        LEFT_MIN + LEFT_GAP + 24.0
+    } else {
+        LEFT_MIN
+    } + if has_mark { MARK_W + LEFT_GAP } else { 0.0 };
+    let fit = fit_buttons(bar_w, &items, left_min, menu_w);
+
+    // After the title, in quiet text: the parent link and the model of a subagent, or the folder
+    // and the worktree. The parent link gives up its room first (down to 72 pt).
+    if is_subagent {
+        let parent_info = room
+            .header
+            .parent
+            .as_ref()
+            .map(|p| {
+                let title = if p.title.trim().is_empty() {
+                    s.app
+                        .session_by_id(p.id)
+                        .map(|x| x.display_title().to_string())
+                        .unwrap_or_else(|| format!("Session #{}", p.id))
+                } else {
+                    p.title.clone()
+                };
+                (p.id, title)
+            })
+            .or_else(|| {
+                let fam = FamilyIndex::build(&s.app.sessions);
+                fam.parent_of(room_id).map(|pid| {
+                    let title = s
+                        .app
+                        .session_by_id(pid)
+                        .map(|x| x.display_title().to_string())
+                        .unwrap_or_else(|| format!("Session #{pid}"));
+                    (pid, title)
+                })
+            });
+
+        if let Some((pid, ptitle)) = parent_info {
+            let link_text = format!("subagent of {ptitle}");
+            let label = format!("{link_text}: go back to it");
+            title_line = title_line.child(crate::ui::sheets_settings::widgets::sheet_button(
+                quiet_button(format!("topbar-subagent-parent-{pid}"), &t)
+                    .shrink_by(20_000.0)
+                    .min_w(72.0)
+                    .help(format!("Back to {ptitle}"))
+                    .child(quiet_text(&link_text, &t)),
+                label,
+                false,
+                k,
+                move |s: &mut DesktopState| {
+                    s.switch_to_session(pid);
+                },
+            ));
+        } else {
+            title_line = title_line.child(
+                quiet_text("subagent of ?", &t)
+                    .key(format!("topbar-subagent-parent-unknown-{room_id}")),
+            );
+        }
+
+        let model_label = room
+            .agent
+            .model_name
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                room.agent
+                    .model
+                    .as_ref()
+                    .map(|m| m.model_id.as_str())
+                    .filter(|m| !m.is_empty())
+            })
+            .unwrap_or("Select model");
+
+        title_line = title_line.child(crate::ui::overlays::QuickAnchor::Subagent(room_id).trigger(
+            quiet_button(String::new(), &t)
+                .shrink_by(30.0)
+                .min_w(44.0)
+                .max_w(160.0)
+                .help(format!("Change subagent model (Compare: {})", icons::mod_chord("M")))
+                .child(quiet_text(model_label, &t)),
+            format!("{model_label}: change the subagent model"),
+            k,
+        ));
+    } else {
+        // The title takes its room first, then the branch of a worktree, then the folder.
+        let title_w = TITLE_PAD_X * 2.0
+            + text_w(title, 13.5, false)
+            + if has_mark { MARK_W + LEFT_GAP } else { 0.0 }
+            + if plan_on { 40.0 + LEFT_GAP } else { 0.0 };
+        let mut spare = bar_w.map_or(0.0, |w| {
+            w - 2.0 * BAR_PAD_X - BAR_GAP - fit.width - title_w
+        });
+        let worktree = room.header.worktree.as_ref().map(|w| {
+            room.branch
+                .as_ref()
+                .map(|b| b.label())
+                .filter(|b| !b.is_empty())
+                .unwrap_or(w.branch.as_str())
+        });
+        let branch_w = |b: &str| {
+            LEFT_GAP + 2.0 * QUIET_PAD_X + 12.0 + 4.0 + text_w(b, 11.5, false).min(BRANCH_MAX_W)
+        };
+        let branch_text = worktree.filter(|b| !b.is_empty() && branch_w(b) <= spare);
+        spare -= match (worktree, branch_text) {
+            (_, Some(b)) => branch_w(b),
+            (Some(_), None) => LEFT_GAP + 24.0,
+            (None, None) => 0.0,
+        };
+
+        if !folder_name.is_empty() && LEFT_GAP + text_w(folder_name, 11.5, false) <= spare {
+            title_line = title_line.child(
+                el().key(format!("topbar-folder-{room_id}"))
+                    .help(match room.branch.as_ref().map(|b| b.label()) {
+                        Some(branch) if !branch.is_empty() => format!("{cwd}\nBranch: {branch}"),
+                        _ => cwd.to_string(),
+                    })
+                    .child(quiet_text(folder_name, &t)),
+            );
+        }
+
+        if let Some(branch) = worktree {
+            let cwd_owned = cwd.to_string();
+            let name = if branch.is_empty() { "Worktree" } else { branch };
+            title_line = title_line.child(crate::ui::sheets_settings::widgets::sheet_button(
+                quiet_button(format!("topbar-worktree-{room_id}"), &t)
+                    .gap(4.0)
+                    .help(format!("Git worktree: {name}"))
+                    .child(icons::svg(&icons::BRANCH, 12.0, t.muted).a11y_hidden())
+                    .children(
+                        branch_text.map(|b| el().max_w(BRANCH_MAX_W).child(quiet_text(b, &t))),
+                    ),
+                format!("{name}: inspect the Git worktree"),
+                false,
+                k,
+                move |s: &mut DesktopState| {
+                    s.send_command(BackendCommand::LoadWorktreePreview {
+                        conv_id: Some(room_id),
+                        cwd: Some(cwd_owned.clone()),
+                    });
+                    s.open_overlay(Overlay::Worktree);
+                },
+            ));
+        }
+    }
 
     let mut right = row()
         .key(format!("topbar-right-{room_id}"))
         .gap(RIGHT_GAP)
         .items_center();
 
-    for (slot, _) in &items {
-        if !fit.shown.contains(slot) {
-            continue;
-        }
-        let slot = *slot;
-        let node = match slot {
-            Slot::Changes if changed_count > 0 && fit.changes != ChangesLook::Icon => {
-                let pos = buttons
-                    .iter()
-                    .position(|(s, _)| *s == Slot::Changes)
-                    .expect("Changes is always a button");
-                let btn = buttons.remove(pos).1;
-                render_changes_pill(
-                    btn,
-                    fit.changes,
-                    &files_word,
-                    (total_add > 0).then_some(add_text.as_str()),
-                    (total_del > 0 && fit.changes == ChangesLook::Full)
-                        .then_some(del_text.as_str()),
-                    k,
-                    &t,
-                    room_id,
-                )
-            }
-            Slot::Subagents => render_subagents_pill(
-                room_id,
-                active_subagents,
-                waiting_subagents,
-                subagents_bar_open,
-                k,
-                &t,
-            ),
-            _ => {
-                let pos = buttons
-                    .iter()
-                    .position(|(s, _)| *s == slot)
-                    .expect("every slot but Subagents is a button");
-                let btn = buttons.remove(pos).1;
-                btn.render(k, &t, move |s: &mut DesktopState| {
-                    press_slot(s, slot, room_id)
-                })
-            }
-        };
-        right = right.child(node);
+    for slot in fit.shown.iter().copied() {
+        let pos = buttons
+            .iter()
+            .position(|(s, _)| *s == slot)
+            .expect("the fit holds buttons only");
+        let btn = buttons.swap_remove(pos).1;
+        right = right.child(btn.render(k, &t, move |s: &mut DesktopState| {
+            press_slot(s, slot, room_id)
+        }));
     }
 
     // The "More" button and its menu hold the buttons that do not fit.
@@ -1724,7 +1402,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 name: "More session tools".into(),
                 tooltip: format!("More: {}", names.join(", ")),
                 active: more_open,
-                badge: None,
+                count: None,
                 dot: attention.then_some(if waiting_subagents > 0 { t.warn } else { t.brand }),
             }
             .render(k, &t, move |s: &mut DesktopState| {
@@ -1757,23 +1435,11 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     }
 
     // Menu: always the last button, always in the bar.
-    let menu_btn = crate::ui::sheets_settings::widgets::sheet_button(
-        row()
-            .key(format!("topbar-menu-{room_id}"))
-            .h(28.0)
-            .px(8.0)
-            .gap(5.0)
-            .center()
-            .radius(t.r_control)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(t.card_raised)
-            .help("Session & App Menu (Settings, Extensions, Memory, Schedules, Providers)")
-            .child(icons::svg(&icons::MENU, 15.0, t.muted).a11y_hidden())
-            .child(text("Menu").font(k.ty.small_medium).color(t.text)),
-        "Menu",
-        false,
+    let menu_btn = render_menu_button(
+        format!("topbar-menu-{room_id}"),
+        "Menu: actions of this session and of the app",
+        s,
         k,
-        |s: &mut DesktopState| s.run_named_action("session-menu"),
     );
 
     right = right.child(menu_btn);
@@ -1802,13 +1468,11 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     let mut bar = row()
         .key(row_key)
         .w_full()
-        .h(52.0)
+        .h(BAR_H)
         .px(BAR_PAD_X)
         .gap(BAR_GAP)
         .items_center()
-        .fill(t.pane)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(left)
+        .child(title_line)
         .child(right);
     if let Some(menu) = more_menu {
         bar = bar.child(menu);
@@ -1819,160 +1483,28 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .child(bar)
 }
 
-/// The Changes pill with the diff size: the file count in words ([`ChangesLook::Full`]) or
-/// as a number ([`ChangesLook::Count`]).
-#[allow(clippy::too_many_arguments)]
-fn render_changes_pill(
-    btn: IconButton,
-    look: ChangesLook,
-    files_word: &str,
-    add: Option<&str>,
-    del: Option<&str>,
-    k: &Kit,
-    t: &PocketTokens,
-    room_id: ConversationId,
-) -> El {
-    let active = btn.active;
-    let count = btn.badge.as_ref().map(|b| b.text.clone()).unwrap_or_default();
-    let mut pill = row()
-        .key(btn.key)
-        .h(28.0)
-        .px(9.0)
-        .gap(5.5)
+const QUIET_PAD_X: f32 = 4.0;
+const BRANCH_MAX_W: f32 = 180.0;
+
+/// A text button after the title: no surface until the pointer is on it.
+fn quiet_button(key: String, t: &PocketTokens) -> El {
+    let button = row()
+        .h(24.0)
+        .min_w(24.0)
+        .px(QUIET_PAD_X)
         .items_center()
-        .radius(t.r_control)
-        .fill(if active { t.brand_soft } else { t.card })
-        .border(1.0, if active { t.brand.alpha(0.38) } else { t.hair })
-        .hover_fill(if active {
-            t.brand.alpha(0.22)
-        } else {
-            t.card_raised
-        })
-        .help(btn.tooltip)
-        .child(
-            icons::svg(
-                &icons::DIFF,
-                14.0,
-                if active { t.brand } else { t.muted },
-            )
-            .a11y_hidden(),
-        );
-
-    pill = pill.child(if look == ChangesLook::Full {
-        text(files_word.to_string())
-            .font(TextStyle::new(11.0, 520.0).lh(14.0))
-            .color(if active { t.brand } else { t.text })
-    } else {
-        text(count)
-            .font(TextStyle::new(11.0, 560.0).mono().lh(14.0))
-            .color(if active { t.brand } else { t.text })
-    });
-
-    if let Some(add) = add {
-        pill = pill.child(
-            text(add.to_string())
-                .font(TextStyle::new(11.0, 560.0).mono().lh(14.0))
-                .color(t.ok)
-                .a11y_hidden(),
-        );
-    }
-    if let Some(del) = del {
-        pill = pill.child(
-            text(del.to_string())
-                .font(TextStyle::new(11.0, 560.0).mono().lh(14.0))
-                .color(t.err)
-                .a11y_hidden(),
-        );
-    }
-
-    crate::ui::sheets_settings::widgets::sheet_button(
-        pill,
-        btn.name,
-        false,
-        k,
-        move |s: &mut DesktopState| press_slot(s, Slot::Changes, room_id),
-    )
+        .justify_center()
+        .radius(t.r_row)
+        .hover_fill(t.card_raised);
+    if key.is_empty() { button } else { button.key(key) }
 }
 
-/// The live subagents pill: how many run, and how many wait for an answer.
-fn render_subagents_pill(
-    room_id: ConversationId,
-    active: usize,
-    waiting: usize,
-    bar_open: bool,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    let accent = if waiting > 0 { t.warn } else { t.brand };
-    let mut name = format!("{active} subagents running");
-    if waiting > 0 {
-        name.push_str(&format!(", {waiting} waiting"));
-    }
-    name.push_str(if bar_open {
-        ": hide the subagents bar"
-    } else {
-        ": show the subagents bar"
-    });
-
-    let mut pill = row()
-        .key(format!("topbar-subagents-live-{room_id}"))
-        .h(28.0)
-        .px(8.0)
-        .gap(5.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(if bar_open {
-            t.brand_soft
-        } else if waiting > 0 {
-            t.warn_soft
-        } else {
-            t.card
-        })
-        .border(
-            1.0,
-            if waiting > 0 {
-                t.warn.alpha(0.45)
-            } else {
-                t.brand.alpha(0.38)
-            },
-        )
-        .hover_fill(if waiting > 0 {
-            t.warn.alpha(0.20)
-        } else {
-            t.brand.alpha(0.20)
-        })
-        .help("Toggle active subagents bar")
-        .child(icons::svg(&icons::CPU, 14.0, accent).a11y_hidden())
-        .child(
-            text(active.to_string())
-                .font(TextStyle::new(11.0, 620.0).mono().lh(13.0))
-                .color(t.text),
-        );
-
-    if waiting > 0 {
-        pill = pill.child(
-            el().min_w(16.0)
-                .h(16.0)
-                .px(4.5)
-                .center()
-                .radius(t.r_pill)
-                .fill(t.warn)
-                .a11y_hidden()
-                .child(
-                    text(format!("!{waiting}"))
-                        .font(TextStyle::new(9.5, 700.0).mono().lh(11.0))
-                        .color(t.ink_on(t.warn)),
-                ),
-        );
-    }
-
-    crate::ui::sheets_settings::widgets::sheet_button(
-        pill,
-        name,
-        false,
-        k,
-        move |s: &mut DesktopState| press_slot(s, Slot::Subagents, room_id),
-    )
+fn quiet_text(label: &str, t: &PocketTokens) -> El {
+    text(label)
+        .font(TextStyle::new(11.5, 450.0).lh(15.0))
+        .color(t.muted)
+        .truncate()
+        .fluid()
 }
 
 /// Renders the slim linked sessions & subagents shortcut bar directly below Topbar.
@@ -1986,10 +1518,11 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
         .nodes
         .get(&room_id)
         .map_or(children.len(), |n| n.end.saturating_sub(n.start + 1));
-    let has_children = total_kids > 0;
+    // Not again when the team bar above the message box shows each of them, with its state.
+    let has_children = total_kids > super::boards::team_bar_links(s, room);
     let subagent_count = room.subagents.len();
 
-    if lead_id.is_none() && total_kids == 0 {
+    if lead_id.is_none() && !has_children {
         return el();
     }
 
@@ -2001,12 +1534,11 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
     let mut bar = row()
         .key(format!("linked-sessions-bar-{room_id}"))
         .w_full()
-        .px(18.0)
-        .py(6.0)
+        // The icons of its buttons start where the title starts.
+        .px(BAR_PAD_X + TITLE_PAD_X - 7.0)
+        .pb(6.0)
         .gap(8.0)
-        .items_center()
-        .fill(t.panel.alpha(0.55))
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+        .items_center();
 
     if let Some(pid) = lead_id {
         let lead_sess = s.app.session_by_id(pid);
@@ -2167,8 +1699,6 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
             .gap(5.0)
             .items_center()
             .radius(t.r_pill)
-            .fill(t.card.alpha(0.70))
-            .border(1.0, t.hair)
             .hover_fill(t.card_raised)
             .help("Open workspace-wide Subagents Board")
             .child(icons::svg(&icons::LAYERS, 12.5, t.muted).a11y_hidden())
@@ -2211,6 +1741,14 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
     }
 
     bar
+}
+
+/// Turns on each button that is off by default, as Appearance does.
+#[cfg(test)]
+pub(crate) fn turn_on_every_button(s: &mut DesktopState) {
+    for id in LEAVE_ORDER.iter().map(|slot| slot.layout_id()) {
+        super::layout_slots::Group::Topbar.set_shown(s, id, true);
+    }
 }
 
 #[cfg(test)]
@@ -2262,22 +1800,16 @@ mod tests {
 
     // ── L-005: the top bar fits its width by priority ──
 
-    const WIDE: ChangesWidths = ChangesWidths {
-        full: 190.0,
-        count: 80.0,
-        icon: 50.0,
-    };
-
     fn all_items() -> Vec<(Slot, f32)> {
         vec![
-            (Slot::Changes, 190.0),
+            (Slot::Subagents, 50.0),
+            (Slot::Peeks, 28.0),
             (Slot::Browser, 40.0),
             (Slot::Design, 50.0),
-            (Slot::Files, 28.0),
-            (Slot::Peeks, 28.0),
-            (Slot::Subagents, 60.0),
             (Slot::Tags, 50.0),
             (Slot::Find, 28.0),
+            (Slot::Files, 28.0),
+            (Slot::Changes, 50.0),
             (Slot::People, 50.0),
         ]
     }
@@ -2286,9 +1818,8 @@ mod tests {
     fn fit_shows_every_button_before_the_first_layout_and_in_a_wide_bar() {
         let items = all_items();
         for bar_w in [None, Some(1600.0)] {
-            let fit = fit_buttons(bar_w, &items, WIDE, 66.0);
+            let fit = fit_buttons(bar_w, &items, LEFT_MIN, ICON_BTN_W);
             assert!(fit.hidden.is_empty(), "{bar_w:?}: {fit:?}");
-            assert_eq!(fit.changes, ChangesLook::Full);
             assert_eq!(fit.shown.len(), items.len());
         }
     }
@@ -2297,26 +1828,22 @@ mod tests {
     fn fit_gives_up_room_in_priority_order_and_keeps_the_title_minimum() {
         let items = all_items();
         let mut last_hidden = 0;
-        for bar_w in (300..=1600).rev().step_by(20) {
+        for bar_w in (240..=1600).rev().step_by(20) {
             let bar_w = bar_w as f32;
-            let fit = fit_buttons(Some(bar_w), &items, WIDE, 66.0);
-            // The order of the steps: what goes once stays gone in every narrower bar.
+            let fit = fit_buttons(Some(bar_w), &items, LEFT_MIN, ICON_BTN_W);
+            // What goes once stays gone in every narrower bar.
             assert!(fit.hidden.len() >= last_hidden, "{bar_w}: {fit:?}");
             last_hidden = fit.hidden.len();
-            let mut used = 66.0;
+            let mut used = ICON_BTN_W;
             for (slot, w) in &items {
                 if fit.shown.contains(slot) {
-                    used += RIGHT_GAP
-                        + if *slot == Slot::Changes {
-                            WIDE.get(fit.changes)
-                        } else {
-                            *w
-                        };
+                    used += RIGHT_GAP + w;
                 }
             }
             if !fit.hidden.is_empty() {
                 used += RIGHT_GAP + ICON_BTN_W;
             }
+            assert!((used - fit.width).abs() < 0.1, "{bar_w}: {used} {fit:?}");
             let left = bar_w - 2.0 * BAR_PAD_X - BAR_GAP - used;
             if !fit.shown.is_empty() {
                 assert!(left >= LEFT_MIN, "{bar_w}: title gets {left} pt: {fit:?}");
@@ -2330,21 +1857,21 @@ mod tests {
             assert!(order.windows(2).all(|w| w[0] < w[1]), "{fit:?}");
         }
 
-        let fit = fit_buttons(Some(800.0), &items, WIDE, 66.0);
-        assert_eq!(fit.changes, ChangesLook::Count, "the file count goes first");
-        let fit = fit_buttons(Some(640.0), &items, WIDE, 66.0);
-        assert!(fit.hidden.contains(&Slot::Tags) && fit.hidden.contains(&Slot::Find));
+        // What a person turned on goes before what is always there.
+        let fit = fit_buttons(Some(420.0), &items, LEFT_MIN, ICON_BTN_W);
+        assert!(fit.hidden.contains(&Slot::Tags) && fit.hidden.contains(&Slot::Design));
         assert!(fit.shown.contains(&Slot::Changes) && fit.shown.contains(&Slot::People));
-        let fit = fit_buttons(Some(300.0), &items, WIDE, 66.0);
+        let fit = fit_buttons(Some(240.0), &items, LEFT_MIN, ICON_BTN_W);
         assert!(fit.shown.is_empty(), "{fit:?}");
         assert_eq!(fit.hidden.len(), items.len());
     }
 
     /// The chat demo room with a long title, changes, a browser, designs, tags, people and
-    /// two live subagents: every button of the bar wants room.
+    /// two live subagents, and every button turned on: each one wants room.
     fn busy_state() -> DesktopState {
         let mut st = DesktopState::new_with_demo(None, None, true);
         st.apply_scene("chat");
+        turn_on_every_button(&mut st);
         st.app.session_tags.insert(
             101,
             vec!["polish".into(), "ui-bug".into(), "high-priority".into()],
@@ -2435,7 +1962,7 @@ mod tests {
                 assert!(inside(menu, bar), "{label} {width}: Menu {menu:?} bar {bar:?}");
                 assert!(inside(title, bar), "{label} {width}: title {title:?} bar {bar:?}");
                 assert!(
-                    title[2] >= 100.0,
+                    title[2] >= if label == "subagent" && width < 400.0 { 80.0 } else { 96.0 },
                     "{label} {width}: the title keeps room, got {title:?}"
                 );
                 assert!(
@@ -2456,12 +1983,10 @@ mod tests {
                         );
                     }
                 } else {
-                    let branch_or_folder = ["topbar-branch-101", "topbar-folder-101"]
-                        .into_iter()
-                        .find(|k| has(&rt, k))
-                        .expect("the subtitle shows the folder or the branch");
-                    let r = rect_of(&rt, branch_or_folder);
-                    assert!(r[2] >= 40.0, "{width}: {branch_or_folder} {r:?}");
+                    assert!(
+                        !has(&rt, "topbar-folder-101"),
+                        "{width}: the folder gives its room to a long title"
+                    );
                 }
                 assert_no_horizontal_overflow(&rt, "topbar-", &format!("{label} at {width}"));
                 let hidden = !has(&rt, "topbar-tags-101");
@@ -2510,6 +2035,8 @@ mod tests {
     fn layout_slots_topbar_custom_order_and_visibility_reach_more() {
         for width in [1600.0, 360.0] {
             let mut st = busy_state();
+            // An order saved before some buttons were off by default keeps those buttons.
+            st.app.topbar_layout.shown = None;
             st.app.topbar_layout.order =
                 ["desktop:find", "core:menu", "core:files", "desktop:find"]
                     .map(str::to_string)
@@ -2534,10 +2061,63 @@ mod tests {
         }
     }
 
+    /// What the bar shows with nothing chosen in Appearance.
+    #[test]
+    fn a_quiet_session_shows_only_the_title_the_folder_and_the_icons_of_a_chat() {
+        let mut st = busy_state();
+        st.app.topbar_layout = Default::default();
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.header.title = "Short title".into();
+        room.header.worktree = None;
+        room.viewers = vec!["Owner".into()];
+        room.presence.clear();
+        room.changes = None;
+        room.subagents.clear();
+        room.live = Default::default();
+        room.approvals.clear();
+        let rt = bar_runtime(st, 900.0);
+        let bar = rect_of(&rt, "topbar-row-101");
+        assert_eq!(bar[3], BAR_H);
+        let shown: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.role == "button")
+            .filter_map(|e| e.key)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "topbar-title-btn-101",
+                "topbar-find-101",
+                "topbar-files-101",
+                "topbar-changes-101",
+                "topbar-menu-101"
+            ]
+        );
+        let title = rect_of(&rt, "topbar-title-btn-101");
+        let folder = rect_of(&rt, "topbar-folder-101");
+        assert!(folder[0] >= title[0] + title[2], "{title:?} {folder:?}");
+        assert!(folder[1] >= bar[1] && folder[1] + folder[3] <= bar[1] + bar[3]);
+
+        // The folder is the first thing to go.
+        let narrow = bar_runtime(
+            {
+                let mut st = busy_state();
+                st.app.topbar_layout = Default::default();
+                st
+            },
+            460.0,
+        );
+        assert!(!has(&narrow, "topbar-folder-101"));
+        for key in ["topbar-find-101", "topbar-changes-101", "topbar-people-101"] {
+            assert!(has(&narrow, key), "{key} stays at 460 pt");
+        }
+    }
+
     #[test]
     fn hidden_buttons_open_from_the_more_menu() {
-        let mut rt = bar_runtime(busy_state(), 480.0);
-        assert!(!has(&rt, "topbar-files-101"), "Files must move into More at 480 pt");
+        let mut rt = bar_runtime(busy_state(), 360.0);
+        assert!(!has(&rt, "topbar-files-101"), "Files must move into More at 360 pt");
         rt.click("topbar-more-101");
         for step in 4..8 {
             rt.frame(step as f64 * 0.5);
@@ -2841,6 +2421,8 @@ mod t101_tests {
 
     fn rich_session_state() -> DesktopState {
         let mut st = connected_chat_state();
+        st.app.topbar_layout.shown =
+            Some(["core:subagents", "ext:session-tags:edit"].map(str::to_string).into());
         st.app
             .session_tags
             .insert(101, vec!["polish".into(), "a11y".into()]);
@@ -2934,8 +2516,11 @@ mod t101_tests {
         let table: &[(&str, &str, &str)] = &[
             ("topbar-title-btn-101", "button", "Topbar Keyboard Audit: session actions"),
             ("topbar-plan-101", "button", "Plan mode on: turn it off"),
-            ("topbar-branch-101", "button", "feat/topbar-a11y: switch the Git branch"),
-            ("topbar-worktree-101", "button", "worktree: inspect the Git worktree"),
+            (
+                "topbar-worktree-101",
+                "button",
+                "feat/topbar-a11y: inspect the Git worktree",
+            ),
             ("topbar-changes-101", "button", "2 files changed +42 -4: Changes panel"),
             (
                 "topbar-subagents-live-101",
@@ -3290,8 +2875,8 @@ mod t101_tests {
             "X-240: seen failed dot must not paint solid error fill; fills={fills:?} borders={borders:?}"
         );
         assert!(
-            borders.iter().any(|c| color_close(*c, t.err.alpha(0.65))),
-            "X-240: seen failed dot must paint hollow FailedSeen border; fills={fills:?} borders={borders:?}"
+            borders.is_empty(),
+            "X-240: a seen failed run is the cross alone, as in its row; borders={borders:?}"
         );
 
         // 4. Unseen failed run: solid red Failed dot.
@@ -3820,7 +3405,20 @@ mod t118_tests {
             ..Default::default()
         });
 
+        // The team bar shows the 2 workers, so this bar does not count them again.
         let mut rt = root_runtime(st, (1440.0, 900.0));
+        assert!(live(&rt, "linked-lead-btn-500").is_some());
+        assert!(live(&rt, "linked-kids-btn-101").is_none());
+        // After Clear in the team bar, it does.
+        rt.update(|s, _| {
+            s.app.work_cleared_at.insert(101, u64::MAX);
+            for sess in &mut s.app.sessions {
+                sess.waiting &= sess.id != 501;
+            }
+            s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+        });
+        rt.frame(2.0);
+        rt.frame(2.5);
         let audit = audit_issues_for_prefix(&rt, "linked-");
         assert!(
             audit.is_empty(),
@@ -3856,7 +3454,7 @@ mod t118_tests {
             );
         }
 
-        let mut clock = 2.0;
+        let mut clock = 3.0;
         for &(key, _) in table {
             rt.update(|_, tx| tx.blur());
             clock += 0.25;
@@ -3951,8 +3549,8 @@ mod t118_tests {
         let rt = root_runtime(st, size);
         let bar_rect = rect_of(&rt, "topbar-row-101");
         assert!(
-            (bar_rect[3] - 52.0).abs() < 0.5,
-            "X-324 ({label}): topbar height must stay 52 pt, got {bar_rect:?}"
+            (bar_rect[3] - BAR_H).abs() < 0.5,
+            "X-324 ({label}): topbar height must stay {BAR_H} pt, got {bar_rect:?}"
         );
 
         for key in [
@@ -4003,8 +3601,8 @@ mod t118_tests {
     fn check_x28_topbar_more_menu_opens_instantly() {
         let mut st = connected_chat_state();
         st.app.motion = pp_state::MotionPref::Reduced;
-        st.open_inspector(InspectorTab::Changes);
-        let mut rt = root_runtime(st, (900.0, 800.0));
+        turn_on_every_button(&mut st);
+        let mut rt = root_runtime(st, (760.0, 800.0));
         assert!(
             live(&rt, "topbar-more-101").is_some(),
             "narrow bar must show More button"
@@ -4082,8 +3680,8 @@ mod t118_tests {
     fn more_menu_fades_from_anchor_with_full_motion() {
         let mut st = connected_chat_state();
         st.app.motion = pp_state::MotionPref::Full;
-        st.open_inspector(InspectorTab::Changes);
-        let mut rt = root_runtime(st, (900.0, 800.0));
+        turn_on_every_button(&mut st);
+        let mut rt = root_runtime(st, (760.0, 800.0));
         rt.click("topbar-more-101");
         rt.frame(0.04);
         let menu = live(&rt, "topbar-more-menu-101").unwrap();

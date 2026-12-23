@@ -655,6 +655,22 @@ impl PocketClient {
             .await
     }
 
+    /// GET `/api/c/:id/file?path=...` for an image in a reply: at most
+    /// [`super::MAX_REPLY_IMAGE_BYTES`], and with a total time limit, so that a file that stops
+    /// does not hold up the others.
+    pub async fn fetch_session_image(
+        &self,
+        conv_id: ConversationId,
+        path: &str,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        let url = self.build_url(&format!("/api/c/{conv_id}/file"), &[("path", path)])?;
+        let limit = super::RequestLimit::Normal;
+        let resp = self
+            .send_limited_request(super::Method::GET, url, true, false, None, limit)
+            .await?;
+        super::read_body_capped(resp, super::MAX_REPLY_IMAGE_BYTES).await
+    }
+
     /// GET `/a/:convId/:artifactId/:version`
     pub async fn get_artifact_content(
         &self,
@@ -1285,6 +1301,49 @@ mod tests {
             String::from_utf8_lossy(&buf[..n]).to_string()
         });
         (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn an_image_of_a_reply_has_a_size_limit_and_a_time_limit() {
+        use tokio::io::AsyncReadExt;
+
+        // A length above the limit is refused before the body.
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 26214401\r\nConnection: close\r\n\r\nDATA";
+        let (base, _server) = spawn_raw_once(head.to_vec()).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let err = client.fetch_session_image(3, "big.png").await.expect_err("25 MiB + 1");
+        assert!(matches!(err, ProtocolError::TooLarge { limit: 26_214_400 }), "{err:?}");
+
+        // Without a length, the reading stops at the limit.
+        let mut body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for _ in 0..26 {
+            body.extend_from_slice(b"100000\r\n");
+            body.extend(std::iter::repeat_n(b'x', 1024 * 1024));
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"0\r\n\r\n");
+        let (base, _server) = spawn_raw_once(body).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let err = client.fetch_session_image(3, "big.png").await.expect_err("26 MiB");
+        assert!(matches!(err, ProtocolError::TooLarge { .. }), "{err:?}");
+
+        // A server that starts the answer and then stops does not hold the image for ever.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let head = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nDATA";
+            tokio::io::AsyncWriteExt::write_all(&mut sock, head).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(super::super::REQUEST_TIMEOUT.as_secs(), 60);
+        let client = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_request_timeout(std::time::Duration::from_millis(100));
+        assert!(client.fetch_session_image(3, "slow.png").await.is_err());
+        server.abort();
     }
 
     #[tokio::test]

@@ -6,6 +6,7 @@ use crate::ext_ui::slots::{ExtMenuItem, app_menu_items, run_ext_menu_action, ses
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::boards::can_steer;
 use crate::ui::icons;
+use crate::ui::layout_slots::bar_shows;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{
     badge_pill, kit_focus_ring, secondary_btn, sheet_button, sheet_toggle,
@@ -196,6 +197,8 @@ impl MenuRowSpec {
 struct RowNav {
     next: String,
     prev: String,
+    /// The other tool on the same line of the 2-column grid.
+    beside: Option<(Key, String)>,
     first: String,
     last: String,
 }
@@ -244,13 +247,31 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
         });
     }
 
-    for place in crate::ui::layout_slots::places(s) {
+    if !access.collab {
+        // With others there, Places has the chat, on the same panel.
+        push_act(
+            &mut rows,
+            "chat-people",
+            "People and notes".to_string(),
+            "People here, side chat and notes",
+        );
+    }
+    let branch = s.app.active_room().and_then(|r| r.branch.as_ref()).map(|b| b.label());
+    for place in crate::ui::layout_slots::menu_places(s) {
         let label = match place.action {
             "find" => "Find in session".to_string(),
             "launcher" => "Command palette".to_string(),
             _ => place.item.label.to_string(),
         };
-        push_act(&mut rows, place.action, label, place.description);
+        match branch.filter(|b| place.action == "branch-picker" && !b.is_empty()) {
+            Some(branch) => push_act(
+                &mut rows,
+                place.action,
+                label,
+                &format!("On {branch} · switch Git branch"),
+            ),
+            None => push_act(&mut rows, place.action, label, place.description),
+        }
     }
     push_act(
         &mut rows,
@@ -603,8 +624,9 @@ impl MenuRowSpec {
             } => {
                 let aliases = match *action_id {
                     "toggle-files" | "toggle-changes" | "toggle-browser" | "session-artifacts"
-                    | "chat-people" | "find" | "launcher" | "branch-picker" | "toggle-pip"
+                    | "find" | "launcher" | "branch-picker" | "toggle-pip"
                     | "toggle-peeks" | "design" => "places",
+                    "chat-people" => "places people chat notes",
                     "settings" => "auto-compact",
                     _ => "",
                 };
@@ -635,8 +657,49 @@ impl MenuRowSpec {
     }
 }
 
+/// The tools of the open session that the chat's top bar does not show, with a short label. They
+/// are the first thing in the Menu, 2 on a line.
+fn session_tool_label(action_id: &str) -> Option<&'static str> {
+    Some(match action_id {
+        "toggle-files" => "Files",
+        "toggle-changes" => "Changes",
+        "find" => "Find",
+        "chat-people" => "People",
+        "edit-tags" => "Tags",
+        "session-artifacts" => "Artifacts",
+        "branch-picker" => "Branch",
+        "toggle-peeks" => "Peeks",
+        "toggle-browser" => "Browser",
+        "design" => "Design",
+        "agy-runs" => "Antigravity",
+        _ => return None,
+    })
+}
+
+fn session_tools(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
+    let mut rows = build_session_rows(s, access);
+    rows.retain(|row| {
+        let MenuRowSpec::Action { action_id, .. } = row else {
+            return false;
+        };
+        // The bar has these 3, unless the person turned them off there.
+        let in_bar = match *action_id {
+            "toggle-files" => bar_shows(s, "core:files"),
+            "toggle-changes" => bar_shows(s, "core:changes"),
+            "find" => bar_shows(s, "desktop:find"),
+            _ => false,
+        };
+        session_tool_label(action_id).is_some() && !in_bar
+    });
+    rows
+}
+
 fn menu_rows(s: &DesktopState, access: &MenuAccess, query: &str) -> Vec<MenuRowSpec> {
-    let mut rows = Vec::new();
+    let mut rows = if query.is_empty() {
+        session_tools(s, access)
+    } else {
+        Vec::new()
+    };
     if access.can_start {
         rows.push(MenuRowSpec::action(
             "new-session",
@@ -740,9 +803,40 @@ pub(super) fn push_session_menu(
     let specs = menu_rows(s, &access, query);
     let mut keys: Vec<_> = specs.iter().map(MenuRowSpec::key).collect();
     keys.push("session-menu-updates".into());
+    // The tools at the top are a grid of 2 columns: Up and Down go by line, Left and Right in it.
+    let tools = specs
+        .iter()
+        .take_while(|spec| {
+            query.is_empty()
+                && matches!(spec, MenuRowSpec::Action { action_id, .. } if session_tool_label(action_id).is_some())
+        })
+        .count();
     let nav = |index: usize| RowNav {
-        next: keys[(index + 1) % keys.len()].clone(),
-        prev: keys[(index + keys.len() - 1) % keys.len()].clone(),
+        next: keys[if index < tools {
+            // From the last line to the first row under the grid.
+            (index + 2).min(tools)
+        } else {
+            (index + 1) % keys.len()
+        }]
+        .clone(),
+        prev: keys[if index >= 2 && index < tools {
+            index - 2
+        } else if index < tools {
+            keys.len() - 1
+        } else {
+            (index + keys.len() - 1) % keys.len()
+        }]
+        .clone(),
+        beside: (index < tools)
+            .then(|| {
+                if index.is_multiple_of(2) {
+                    (Key::Right, index + 1)
+                } else {
+                    (Key::Left, index - 1)
+                }
+            })
+            .filter(|(_, at)| *at < tools)
+            .map(|(key, at)| (key, keys[at].clone())),
         first: keys[0].clone(),
         last: "session-menu-updates".into(),
     };
@@ -827,6 +921,8 @@ pub(super) fn push_session_menu(
             ),
             RowNav {
                 next: keys[0].clone(),
+                prev: "session-menu-updates".into(),
+                beside: None,
                 ..nav(0)
             },
         ));
@@ -891,7 +987,24 @@ pub(super) fn push_session_menu(
                 .child(text("No matching actions").font(k.ty.ui).color(t.muted)),
         );
     }
-    for (index, spec) in specs.iter().enumerate() {
+    if tools > 0 {
+        let mut grid = col().key("session-menu-tools").w_full().pb(6.0);
+        for (line, pair) in specs[..tools].chunks(2).enumerate() {
+            let mut cells = row().w_full();
+            for (at, spec) in pair.iter().enumerate() {
+                cells = cells.child(
+                    el().w_frac(0.5)
+                        .min_w(0.0)
+                        .child(render_menu_row(spec, true, nav(line * 2 + at), k, t)),
+                );
+            }
+            grid = grid.child(cells);
+        }
+        scroll_inner = scroll_inner
+            .child(grid)
+            .child(el().w_full().h(1.0).fill(t.hair));
+    }
+    for (index, spec) in specs.iter().enumerate().skip(tools) {
         if query.is_empty()
             && matches!(
                 spec,
@@ -903,7 +1016,7 @@ pub(super) fn push_session_menu(
         {
             scroll_inner = scroll_inner.child(el().w_full().h(1.0).fill(t.hair));
         }
-        scroll_inner = scroll_inner.child(render_menu_row(spec, nav(index), k, t));
+        scroll_inner = scroll_inner.child(render_menu_row(spec, false, nav(index), k, t));
     }
     let panel = col().key("session-menu-panel");
     let menu = if s.workspace_board.is_some() {
@@ -941,7 +1054,7 @@ pub(super) fn push_session_menu(
                 .key("session-menu-scroll")
                 .w_full()
                 .min_h(0.0)
-                .max_h((window_height - 188.0).clamp(56.0, 310.0))
+                .max_h((window_height - 188.0).clamp(56.0, 500.0))
                 .scroll(ScrollSpec::default())
                 .child(scroll_inner)
                 .pocket_scroll_bar(k),
@@ -980,6 +1093,11 @@ fn attach_row_nav(el: El, nav: RowNav) -> El {
     el.chain_on_key(move |_st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
         if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd {
             return false;
+        }
+        if let Some((_, beside)) = nav.beside.as_ref().filter(|(key, _)| *key == ev.key) {
+            tx.focus(beside.clone(), true);
+            tx.scroll_into_view_in("session-menu-scroll", beside.clone());
+            return true;
         }
         match ev.key {
             Key::Down => {
@@ -1037,7 +1155,14 @@ fn menu_row_content(
         .child(trailing)
 }
 
-fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -> El {
+/// `tool`: a cell of the session tools, with its short label.
+fn render_menu_row(
+    spec: &MenuRowSpec,
+    tool: bool,
+    nav: RowNav,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let row_el = match spec {
         MenuRowSpec::Action {
             action_id,
@@ -1045,6 +1170,7 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
             desc,
         } => {
             let id = *action_id;
+            let label = session_tool_label(id).filter(|_| tool).unwrap_or(label);
             let shortcut = match id {
                 "find" => Some("F"),
                 "launcher" => Some("K"),
@@ -1058,7 +1184,7 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
                 .key(spec.key());
             let name = match shortcut {
                 Some(key) => format!("{label} ({})", icons::mod_chord(key)),
-                None => label.clone(),
+                None => label.to_string(),
             };
             sheet_button(content, name, false, k, move |st: &mut DesktopState| {
                 st.app.active_modal = None;
@@ -1342,7 +1468,7 @@ mod b223c_tests {
             let (st, _rx) = menu_state("owner", true);
             let rt = run(st, view);
             let panel = find_el(&rt, "session-menu-panel").rect;
-            assert!(panel[2] <= 320.0 && panel[3] <= 425.0, "{panel:?}");
+            assert!(panel[2] <= 320.0 && panel[3] <= 620.0, "{panel:?}");
             assert!(panel[0] >= view.0 - 380.0, "{panel:?}");
             assert!(panel[1] + panel[3] <= view.1, "{panel:?}");
             let keys: Vec<_> = rt
@@ -1357,6 +1483,13 @@ mod b223c_tests {
             assert_eq!(
                 keys,
                 [
+                    "smenu-act-toggle-browser",
+                    "smenu-act-session-artifacts",
+                    "smenu-act-chat-people",
+                    "smenu-act-branch-picker",
+                    "smenu-act-toggle-peeks",
+                    "smenu-act-edit-tags",
+                    "smenu-act-agy-runs",
                     "smenu-act-new-session",
                     "smenu-act-home",
                     "smenu-act-launcher",
@@ -1424,7 +1557,7 @@ mod b223c_tests {
             assert!(desc.contains("Pi Pocket Desktop"));
             assert_eq!(desc.contains("server"), role == "owner");
             let mut clock = 2.0;
-            for _ in 0..10 {
+            for _ in 0..20 {
                 if rt.presented_focus_key() == Some("session-menu-updates") {
                     break;
                 }
@@ -1736,16 +1869,18 @@ mod b223c_tests {
         key_press(&mut rt, Key::Down, &mut clock);
         assert_eq!(
             rt.presented_focus_key(),
-            Some(row_keys[1].as_str()),
-            "X-159: Down arrow must move focus to next menu row"
+            Some(row_keys[2].as_str()),
+            "X-159: Down arrow must move focus to the next line of the 2-column tools"
         );
 
-        key_press(&mut rt, Key::Down, &mut clock);
+        key_press(&mut rt, Key::Right, &mut clock);
         assert_eq!(
             rt.presented_focus_key(),
-            Some(row_keys[2].as_str()),
-            "X-159: second Down arrow must move focus to row 2"
+            Some(row_keys[3].as_str()),
+            "X-159: Right must move focus to the tool beside it"
         );
+        key_press(&mut rt, Key::Right, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some(row_keys[3].as_str()));
 
         key_press(&mut rt, Key::Up, &mut clock);
         assert_eq!(
@@ -1753,6 +1888,8 @@ mod b223c_tests {
             Some(row_keys[1].as_str()),
             "X-159: Up arrow must move focus back to row 1"
         );
+        key_press(&mut rt, Key::Left, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some(row_keys[0].as_str()));
 
         key_press(&mut rt, Key::End, &mut clock);
         assert_eq!(
@@ -1781,6 +1918,34 @@ mod b223c_tests {
             Some(opener_key.as_str()),
             "X-159: Escape must return focus to the opener `{opener_key}`"
         );
+    }
+
+    #[test]
+    fn a_tool_that_is_not_in_the_bar_is_in_the_menu() {
+        let (mut st, _rx) = menu_state("owner", true);
+        st.app.places_layout.hidden.insert("core:changes".into());
+        assert!(!has_key(&run(st, VIEW), "smenu-act-toggle-changes"));
+        let (mut st, _rx) = menu_state("owner", true);
+        st.app.places_layout.hidden.insert("core:changes".into());
+        st.app.topbar_layout.hidden.insert("core:changes".into());
+        assert!(has_key(&run(st, VIEW), "smenu-act-toggle-changes"));
+    }
+
+    #[test]
+    fn search_finds_people_by_each_word_and_the_branch_row_names_the_branch() {
+        for query in ["people", "chat", "notes"] {
+            let (mut st, _rx) = menu_state("owner", true);
+            super::filter_menu(&mut st, query);
+            assert!(has_key(&run(st, VIEW), "smenu-act-chat-people"), "{query}");
+        }
+        let (st, _rx) = menu_state("owner", true);
+        let branch = st.app.active_room().unwrap().branch.as_ref().unwrap().label().to_string();
+        let rows = super::menu_rows(&st, &super::MenuAccess::from_state(&st), "branch");
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            super::MenuRowSpec::Action { action_id: "branch-picker", desc, .. }
+                if desc.contains(&branch)
+        )));
     }
 
     #[test]

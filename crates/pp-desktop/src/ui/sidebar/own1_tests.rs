@@ -310,7 +310,7 @@ fn own1b_idle_with_background_says_working_until_the_work_ends() {
     assert!(!has_key(&rt, "sess-status-ready-900"), "the count of commands shows the work");
     assert_eq!(
         description_of(&rt, "sess-main-ready-900").as_deref(),
-        Some("Running commands in the background")
+        Some("/work/pi-pocket, Running commands in the background")
     );
     assert_eq!(text_of(&rt, "sess-bg-count-ready-900"), "20");
     assert!(!has_key(&rt, "sess-unread-dot-ready-900"), "the lead works; no unread dot");
@@ -332,11 +332,14 @@ fn own1b_lead_of_working_links_says_its_linked_sessions_are_working() {
     assert!(!has_key(&rt, "sess-status-ready-900"), "the mark says Working");
     assert_eq!(
         description_of(&rt, "sess-main-ready-900").as_deref(),
-        Some("Its linked sessions are working")
+        Some("/work/pi-pocket, Its linked sessions are working")
     );
     // In the Working group the group says it (web: no status word there).
     assert!(!has_key(&rt, "sess-status-working-kid-900-901"));
-    assert_eq!(description_of(&rt, "sess-main-working-kid-900-901").as_deref(), Some("Working"));
+    assert_eq!(
+        description_of(&rt, "sess-main-working-kid-900-901").as_deref(),
+        Some("/work/pi-pocket, Working")
+    );
 }
 
 /// OWN-1b (web `:1453-1466`): a session with working subagents shows their count on a fork chip.
@@ -644,7 +647,7 @@ fn own1d_cb01_busy_rows_fit_the_narrow_sidebar() {
         assert_eq!(shown("ready-kid-181", 182), kid, "{width}: child row");
         assert_eq!(
             description_of(&rt, "sess-main-ready-kid-181-182").as_deref(),
-            Some("Working"),
+            Some("/work/pi-pocket, Working"),
             "{width}: the state is still said"
         );
     }

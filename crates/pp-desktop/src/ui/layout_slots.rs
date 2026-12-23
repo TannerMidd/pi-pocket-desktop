@@ -17,6 +17,8 @@ pub(super) struct Item {
     pub id: &'static str,
     pub label: &'static str,
     pub fixed: bool,
+    /// Off until a person turns it on in Appearance. Its action stays in the Menu.
+    pub extra: bool,
 }
 
 const fn item(id: &'static str, label: &'static str) -> Item {
@@ -24,6 +26,16 @@ const fn item(id: &'static str, label: &'static str) -> Item {
         id,
         label,
         fixed: false,
+        extra: false,
+    }
+}
+
+const fn extra(id: &'static str, label: &'static str) -> Item {
+    Item {
+        id,
+        label,
+        fixed: false,
+        extra: true,
     }
 }
 
@@ -32,6 +44,7 @@ const fn fixed(id: &'static str, label: &'static str) -> Item {
         id,
         label,
         fixed: true,
+        extra: false,
     }
 }
 
@@ -40,17 +53,17 @@ impl Group {
     // for a while never changes the order.
     fn defaults(self) -> &'static [Item] {
         const TOPBAR: &[Item] = &[
-            item("core:subagents", "Subagents working"),
-            item("core:changes", "Changes"),
-            item("core:peeks", "Peek tiles"),
-            item("core:files", "Files"),
-            item("core:browser", "Browser"),
-            item("ext:design:design", "Design Studio"),
-            item("ext:antigravity:runs", "Antigravity runs"),
-            item("ext:session-tags:edit", "Edit tags"),
+            extra("core:subagents", "Subagents working"),
+            extra("core:peeks", "Peek tiles"),
+            extra("core:browser", "Browser"),
+            extra("ext:design:design", "Design Studio"),
+            extra("ext:antigravity:runs", "Antigravity runs"),
+            extra("ext:session-tags:edit", "Edit tags"),
+            extra("core:artifacts", "Artifacts"),
             item("desktop:find", "Find"),
-            item("core:artifacts", "Artifacts"),
-            item("core:people", "People"),
+            item("core:files", "Files"),
+            item("core:changes", "Changes"),
+            item("core:people", "People, when others are there"),
             fixed("core:menu", "Menu"),
             fixed("core:pip-close", "Close PiP"),
         ];
@@ -125,13 +138,57 @@ impl Group {
         })
     }
 
+    /// Whether a person sees the item. A saved order from before some items were off by default
+    /// was a choice for the bar of that time: it keeps every item that is not hidden.
+    pub fn shows(self, s: &DesktopState, item: Item) -> bool {
+        let layout = self.layout(s);
+        if item.fixed {
+            return true;
+        }
+        match &layout.shown {
+            Some(shown) if item.extra => shown.contains(item.id),
+            None if item.extra && layout.order.is_empty() => false,
+            _ => !layout.hidden.contains(item.id),
+        }
+    }
+
     pub fn visible(self, s: &DesktopState) -> impl Iterator<Item = Item> + '_ {
-        let hidden = &self.layout(s).hidden;
-        self.listed(s)
-            .filter(move |i| i.fixed || !hidden.contains(i.id))
+        self.listed(s).filter(move |i| self.shows(s, *i))
+    }
+
+    /// Writes down which of the items that are off by default show now, before a change.
+    fn keep_extras(self, s: &mut DesktopState) {
+        if self.layout(s).shown.is_some() || !self.defaults().iter().any(|i| i.extra) {
+            return;
+        }
+        let shown = self
+            .defaults()
+            .iter()
+            .filter(|i| i.extra && self.shows(s, **i))
+            .map(|i| i.id.to_owned())
+            .collect();
+        self.layout_mut(s).shown = Some(shown);
+    }
+
+    pub fn set_shown(self, s: &mut DesktopState, id: &str, on: bool) {
+        let Some(item) = self.defaults().iter().find(|i| i.id == id && !i.fixed) else {
+            return;
+        };
+        self.keep_extras(s);
+        let layout = self.layout_mut(s);
+        let (set, add) = match &mut layout.shown {
+            Some(shown) if item.extra => (shown, on),
+            _ => (&mut layout.hidden, !on),
+        };
+        if add {
+            set.insert(id.to_owned());
+        } else {
+            set.remove(id);
+        }
     }
 
     pub fn move_by(self, s: &mut DesktopState, id: &str, delta: isize) {
+        self.keep_extras(s);
         let mut ids: Vec<_> = self
             .arranged(s)
             .into_iter()
@@ -168,8 +225,35 @@ pub(super) struct Place {
     pub description: &'static str,
 }
 
+/// Whether the chat's top bar has the item, as far as the person's choice goes.
+pub(super) fn bar_shows(s: &DesktopState, id: &str) -> bool {
+    Group::Topbar.visible(s).any(|item| item.id == id)
+}
+
+/// The Places of the session menu: also those that a person turned off in Places, when the top
+/// bar does not have them. Each tool stays in reach in 1 of the 2.
+pub(super) fn menu_places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
+    places_of(s, |s, item| {
+        Group::Places.shows(s, item)
+            || match item.id {
+                "core:launcher" | "core:pip" => false,
+                // They have no button of their own that always shows.
+                "core:branch" | "core:chat" => true,
+                "core:find" => !bar_shows(s, "desktop:find"),
+                id => !bar_shows(s, id),
+            }
+    })
+}
+
 /// Tools and the session menu are two views of the same Places, not the independent rail pins.
 pub(super) fn places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
+    places_of(s, |s, item| Group::Places.shows(s, item))
+}
+
+fn places_of(
+    s: &DesktopState,
+    show: impl Fn(&DesktopState, Item) -> bool,
+) -> impl Iterator<Item = Place> {
     let room = s.app.active_room();
     let workspace = can_steer(s)
         && s.app
@@ -177,7 +261,7 @@ pub(super) fn places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
             .is_some_and(|id| !is_worktree_released(s, id));
     let files = workspace
         && room.is_none_or(|r| !r.header.cwd.contains("://") && !r.agent.cwd.contains("://"));
-    Group::Places.visible(s).filter_map(move |item| {
+    Group::Places.listed(s).filter(move |item| show(s, *item)).filter_map(move |item| {
         let (action, description) = match item.id {
             "core:files" if files => ("toggle-files", "Browse workspace files"),
             "core:changes" if files => ("toggle-changes", "Inspect modified files and patches"),

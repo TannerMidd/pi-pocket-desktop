@@ -10,6 +10,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::overlays::checkbox_box;
 use crate::ui::sheets_settings::widgets::sheet_toggle;
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::updater::{AppUpdateState, CURRENT_VERSION, RELEASES_PAGE_URL};
 
 fn focus_ring(el: El, k: &Kit) -> El {
@@ -142,6 +143,9 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
                         .truncate(),
                 ),
             )
+            .children(u.installing.then(|| {
+                working_mark(WorkingKind::Spinner, 12.0, t.brand, "app-update-working", t)
+            }))
             .child(
                 el().key("app-update-status").fluid().child(
                     text(status_words(u))
@@ -158,6 +162,11 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
             words.push_str(&format!(" The log is in {}.", log.display()));
         }
         card = card.child(line(words, t.err, k).key("app-update-last-result"));
+    }
+
+    if u.installing && cfg!(target_os = "macos") {
+        let words = "macOS checks the new app. This can take a few minutes.";
+        card = card.child(line(words, t.muted, k).key("app-update-installing"));
     }
 
     if let Some((done, total)) = u.progress {

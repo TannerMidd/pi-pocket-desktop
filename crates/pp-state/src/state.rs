@@ -680,6 +680,8 @@ pub struct AppState {
     pub density: Density,
     pub column_width: ColumnWidth,
     pub thinking_mode: ThinkingMode,
+    /// Show the folder and the tags under each session's title in the sidebar.
+    pub session_details: bool,
     pub fold_activity: bool,
     pub font_size: f32,
 
@@ -974,6 +976,7 @@ impl Default for AppState {
             density: Density::Comfortable,
             column_width: ColumnWidth::Comfortable,
             thinking_mode: ThinkingMode::Folded,
+            session_details: false,
             fold_activity: true,
             font_size: crate::DEFAULT_TEXT_SIZE,
 

@@ -240,6 +240,13 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
     ));
     out.push(SearchEntry::new(
         SettingsSection::Appearance,
+        "Session details",
+        "Show the folder and tags under each session title.",
+        "session details sidebar folder tags rows",
+        "appearance-session-details",
+    ));
+    out.push(SearchEntry::new(
+        SettingsSection::Appearance,
         "Thinking",
         "Show or fold assistant thinking blocks.",
         "thinking reasoning folded open off",

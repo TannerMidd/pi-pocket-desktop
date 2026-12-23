@@ -142,6 +142,7 @@ pub(super) fn topbar_version(s: &DesktopState, room: &RoomState, rid: Conversati
     (room.presence.len(), room.viewers.len(), room.clients).hash(&mut h);
     s.app.seen_at.get(&rid).hash(&mut h);
     s.topbar_more_menu.hash(&mut h);
+    (s.app.active_modal == Some(pp_state::ActiveModal::SessionMenu)).hash(&mut h);
     super::server_compat::feature_mask(s).hash(&mut h);
     h.finish()
 }
@@ -200,6 +201,7 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
     s.app.demo_mode.hash(&mut h);
     s.app.status_order.hash(&mut h);
     s.app.status_hidden.hash(&mut h);
+    s.app.topbar_layout.hash(&mut h);
     super::server_compat::feature_mask(s).hash(&mut h);
     (s.app.guard.enabled, s.app.guard.ready, s.app.guard.available).hash(&mut h);
     features_on(s, &mut h);
