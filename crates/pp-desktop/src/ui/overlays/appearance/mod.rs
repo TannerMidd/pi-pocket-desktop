@@ -170,7 +170,7 @@ pub(crate) fn render_appearance_pane(s: &DesktopState, k: &Kit, t: &PocketTokens
 
     let palette_grid = render_palette_grid(s, is_desktop_theme, desktop_name, k, t);
     let mut layout_controls = render_layout_controls(s, k, t);
-    let more_layout_controls = layout_controls.split_off(4);
+    let more_layout_controls = layout_controls.split_off(5);
     let mut conversation_controls = render_conversation_controls(s, k, t);
     let conversation_extras = conversation_controls.split_off(3);
     let mut quote_controls = render_quote_controls(s, k, t);
@@ -786,6 +786,37 @@ mod t80_tests {
             texts.iter().any(|t| t == "Cat · Pocket look"),
             "X-197: Appearance subtitle must name the active server palette (`Cat · Pocket look`), got: {texts:?}"
         );
+    }
+
+    #[test]
+    fn session_details_switch_is_off_until_a_person_turns_it_on_and_is_saved() {
+        let key = "appearance-session-details";
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        // Tall, so the switch is in view without a scroll.
+        let size = (1280.0, 3000.0);
+        let mut rt = Runtime::new(st, crate::ui::render_root, size, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        assert!(!rt.state.app.session_details, "off by default");
+        let shows = |rt: &Runtime<DesktopState>, words: &str| {
+            rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
+        };
+        assert!(shows(&rt, "Session details"));
+        assert!(shows(&rt, "Show the folder and tags under each session title."));
+
+        for (clock, want) in [(4.0, true), (6.0, false), (8.0, true)] {
+            rt.click(key);
+            rt.frame(clock);
+            assert_eq!(rt.state.app.session_details, want);
+            let saved = serde_json::to_vec(&rt.state.to_local_prefs()).unwrap();
+            let mut restarted = DesktopState::default();
+            restarted.hydrate_from_prefs(serde_json::from_slice(&saved).unwrap());
+            assert_eq!(restarted.app.session_details, want, "kept after a restart");
+        }
     }
 
     #[test]

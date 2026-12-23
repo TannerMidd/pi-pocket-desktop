@@ -1028,6 +1028,9 @@ pub struct LocalPrefs {
     /// Fold the session sidebar down to the places rail (`web/theme.js` `sidebar`, P-054).
     #[serde(default)]
     pub sidebar_folded: bool,
+    /// Show the folder and the tags under each session's title in the sidebar.
+    #[serde(default)]
+    pub session_details: bool,
     /// Keep activity groups collapsed by default (`web/theme.js` `foldActivity`, P-054).
     #[serde(default = "default_true")]
     pub fold_activity: bool,
@@ -1218,6 +1221,7 @@ impl Default for LocalPrefs {
             show_session_tabs: false,
             peeks: false,
             sidebar_folded: false,
+            session_details: false,
             fold_activity: true,
             motion: MotionPref::default(),
             tool_calls: ToolCallsPref::default(),
@@ -2497,6 +2501,7 @@ mod tests {
         assert!(!defaults.wallpaper);
         assert!(!defaults.show_session_tabs);
         assert!(!defaults.sidebar_folded);
+        assert!(!defaults.session_details);
         assert!(defaults.fold_activity);
         assert_eq!(defaults.motion, MotionPref::Auto);
         assert_eq!(defaults.tool_calls, ToolCallsPref::StayOpen);
@@ -2511,6 +2516,7 @@ mod tests {
         assert!(!from_old.show_session_tabs);
         assert!(!from_old.peeks);
         assert!(!from_old.sidebar_folded);
+        assert!(!from_old.session_details);
         assert!(from_old.fold_activity);
         assert_eq!(from_old.motion, MotionPref::Auto);
         assert_eq!(from_old.tool_calls, ToolCallsPref::StayOpen);
@@ -2524,6 +2530,7 @@ mod tests {
             show_session_tabs: true,
             peeks: true,
             sidebar_folded: true,
+            session_details: true,
             fold_activity: false,
             motion: MotionPref::Reduced,
             tool_calls: ToolCallsPref::OnlyWhenFinished,
@@ -2538,6 +2545,7 @@ mod tests {
         assert!(loaded.show_session_tabs);
         assert!(loaded.peeks);
         assert!(loaded.sidebar_folded);
+        assert!(loaded.session_details);
         assert!(!loaded.fold_activity);
         assert_eq!(loaded.motion, MotionPref::Reduced);
         assert_eq!(loaded.tool_calls, ToolCallsPref::OnlyWhenFinished);

@@ -317,6 +317,7 @@ fn t72_x168_measure_state_sizes() {
             density,
             column_width,
             thinking_mode,
+            session_details,
             fold_activity,
             font_size,
             launcher_open,

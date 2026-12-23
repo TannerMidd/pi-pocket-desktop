@@ -864,6 +864,7 @@ fn t05_tagged_sidebar_state(
 
     let mut st = DesktopState::new_with_demo(None, None, true);
     st.apply_scene("home");
+    st.app.session_details = true;
     st.app.sidebar_folded = false;
     st.app.sidebar_tab = SidebarTab::Priority;
     st.sidebar_pane.set_width(sidebar_width);

@@ -1492,6 +1492,7 @@ impl DesktopState {
         self.app.show_session_tabs = prefs.show_session_tabs;
         self.peeks_enabled = prefs.peeks;
         self.app.sidebar_folded = prefs.sidebar_folded;
+        self.app.session_details = prefs.session_details;
         self.app.fold_activity = prefs.fold_activity;
         self.app.motion = prefs.motion;
         self.app.tool_calls = prefs.tool_calls;
@@ -1780,6 +1781,7 @@ impl DesktopState {
             show_session_tabs: self.app.show_session_tabs,
             peeks: self.peeks_enabled,
             sidebar_folded: self.app.sidebar_folded,
+            session_details: self.app.session_details,
             fold_activity: self.app.fold_activity,
             motion: self.app.motion,
             tool_calls: self.app.tool_calls,

@@ -509,7 +509,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
     let subagents_subtitle = if subagents_active > 0 {
         format!("{subagents_active} active across workspace")
     } else {
-        "Monitor, steer & dismiss subagents".to_string()
+        String::new()
     };
     let running_subtitle = running_board_subtitle(s.app.running_board.as_ref());
 
@@ -562,13 +562,13 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                                 })
                                 .truncate(),
                         )
-                        .child(
+                        .children((subagents_active > 0).then(|| {
                             text(subagents_subtitle.as_str())
                                 .font(TextStyle::new(11.0, 420.0).lh(14.5))
                                 .color(t.muted)
                                 .truncate()
-                                .a11y_hidden(),
-                        ),
+                                .a11y_hidden()
+                        })),
                 )
                 .child(
                     icons::svg(

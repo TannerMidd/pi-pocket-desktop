@@ -769,16 +769,6 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                                         ),
                                 ),
                         )
-                        .child(
-                            text(format!(
-                                "{} team members · {} models",
-                                s.app.users.len(),
-                                s.app.models.len()
-                            ))
-                            .font(k.ty.small)
-                            .color(t.muted)
-                            .truncate(),
-                        ),
                 ),
         )
         .child(photo_actions)
