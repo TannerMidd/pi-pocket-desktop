@@ -43,15 +43,22 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 use inspector::peeks;
 
+/// The session list's surface. In the dark themes it is one calm step under the chat (web
+/// `--panel` takes 26% black, which reads as a hole beside the chat).
 fn sidebar_surface(t: &PocketTokens) -> rune::Color {
-    if t.is_light || t.is_lantern { t.panel } else { t.desk }
+    if t.is_light || t.is_lantern {
+        t.panel
+    } else {
+        crate::theme_kit::mix(t.pane, rune::Color::BLACK, 0.06)
+    }
 }
 
+/// The rail's surface: one more step under [`sidebar_surface`] (web `--desk`: 52% black).
 fn rail_surface(t: &PocketTokens) -> rune::Color {
     if t.is_light || t.is_lantern {
         t.rail
     } else {
-        crate::theme_kit::mix(t.desk, rune::Color::BLACK, 0.20)
+        crate::theme_kit::mix(t.pane, rune::Color::BLACK, 0.13)
     }
 }
 
@@ -1101,6 +1108,37 @@ fn render_resize_guide_overlay_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_sidebars_stay_close_to_the_chat_and_keep_their_contrast() {
+        use crate::theme_kit::{contrast_ratio, relative_luminance};
+        for pal in pp_state::PALETTES.iter().filter(|pal| !pal.is_light) {
+            let mut st = DesktopState::default();
+            st.app.look = pp_state::ThemeLook::Pocket;
+            st.select_theme_id(pal.id);
+            let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+            let (list, rail) = (sidebar_surface(&t), rail_surface(&t));
+            let light = relative_luminance;
+            assert!(light(rail) <= light(list) && light(list) <= light(t.pane), "{}", pal.id);
+            assert!(contrast_ratio(list, t.pane) < 1.12, "{}: the list is a hole", pal.id);
+            assert!(contrast_ratio(rail, t.pane) < 1.25, "{}: the rail is a hole", pal.id);
+
+            let selected = sidebar::open_row_fill(list, &t);
+            for (at, fill) in [("rail", rail), ("list", list), ("hover", t.card), ("open", selected)] {
+                let time = if at == "open" { sidebar::open_row_muted(&t) } else { t.muted };
+                for (what, ink) in [("title", t.body), ("time", time)] {
+                    let ratio = contrast_ratio(ink, fill);
+                    assert!(ratio >= 4.5, "{} {at} {what}: {ratio:.2}", pal.id);
+                }
+                for (what, ink) in [("brand", t.brand), ("warn", t.warn), ("err", t.err)] {
+                    let ratio = contrast_ratio(ink, fill);
+                    assert!(ratio >= 3.0, "{} {at} {what} mark: {ratio:.2}", pal.id);
+                }
+            }
+            let shows = contrast_ratio(selected, list);
+            assert!(shows >= 1.12, "{}: the open row does not show: {shows:.3}", pal.id);
+        }
+    }
 
     #[test]
     fn ghost_resize_drag_defers_pane_mutation_until_release() {

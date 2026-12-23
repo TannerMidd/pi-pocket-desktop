@@ -623,6 +623,21 @@ fn row_state_mark(mark: SessionMark, key: &str, t: &PocketTokens) -> El {
     el().size(MARK_W, 16.0).center().child(shape)
 }
 
+/// The open row's fill: the list's surface with some accent. An accent as dark as the surface
+/// (a black palette with a grey accent) does not show, so the text's color takes its place.
+pub(crate) fn open_row_fill(surface: Color, t: &PocketTokens) -> Color {
+    let fill = crate::theme_kit::mix(surface, t.brand, 0.13);
+    if t.is_light || crate::theme_kit::contrast_ratio(fill, surface) >= 1.12 {
+        return fill;
+    }
+    crate::theme_kit::mix(surface, t.text, 0.22)
+}
+
+/// Quiet text on the open row, whose fill is lighter than the list (web `--mute` + 12%).
+pub(crate) fn open_row_muted(t: &PocketTokens) -> Color {
+    crate::theme_kit::mix(t.muted, t.body, 0.5)
+}
+
 /// An icon with its count on a row's right side (web `session-fork`, `session-background`).
 fn count_chip(
     key: String,
@@ -1283,12 +1298,13 @@ pub(super) fn render_session_row(
     let (base_fill, hover_fill) = if is_selected {
         (t.brand_soft, t.brand.alpha(0.20))
     } else if is_active {
-        let active = crate::theme_kit::mix(surface, t.brand, 0.13);
+        let active = open_row_fill(surface, t);
         (active, active)
     } else {
         (Color::TRANSPARENT, t.card)
     };
 
+    let quiet_ink = if is_active { open_row_muted(t) } else { t.muted };
     let shows_dot = (priority.chat_unread(sess) || marked)
         && !is_active
         && !needs_you
@@ -1434,7 +1450,7 @@ pub(super) fn render_session_row(
                     .help("Unsent draft"),
             );
             if show_folder {
-                sub_row = sub_row.child(text("·").font(META_FONT).color(t.muted).a11y_hidden());
+                sub_row = sub_row.child(text("·").font(META_FONT).color(quiet_ink).a11y_hidden());
             }
         }
         if show_folder {
@@ -1446,7 +1462,7 @@ pub(super) fn render_session_row(
                 })
                 .key(format!("sess-folder-{section_tag}-{sess_id}"))
                 .font(META_FONT)
-                .color(t.muted)
+                .color(quiet_ink)
                 .truncate()
                 .fluid(),
             );
@@ -1579,7 +1595,7 @@ pub(super) fn render_session_row(
         } else if st.shows_unread || mark == SessionMark::Fresh {
             t.text
         } else {
-            t.muted
+            quiet_ink
         };
         side = side.child(
             text(st.text)
@@ -1609,7 +1625,7 @@ pub(super) fn render_session_row(
             text(age)
                 .key(format!("sess-age-{section_tag}-{sess_id}"))
                 .font(META_FONT)
-                .color(t.muted),
+                .color(quiet_ink),
         );
     }
 

@@ -26,6 +26,8 @@ pub(crate) use self::activity::{
 };
 use self::activity::render_activity_page;
 #[allow(unused_imports)]
+#[cfg(test)]
+pub(super) use self::row::{open_row_fill, open_row_muted};
 pub(crate) use self::groups::{clear_undo_mark_read, has_undo_mark_read, undo_mark_all_read};
 use self::sessions_page::render_sessions_page;
 use self::tools_page::render_tools_page;
