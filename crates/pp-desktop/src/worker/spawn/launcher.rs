@@ -623,8 +623,9 @@ pub(super) async fn try_spawn_and_wait(
 
         if let Ok(Some(status)) = child.try_wait() {
             let msg = format!(
-                "Pi Pocket server ({}, {mode_label}) exited before becoming ready ({status})",
-                source.label()
+                "Pi Pocket server ({}, {mode_label}) exited before becoming ready ({status}){}",
+                source.label(),
+                damaged_config_hint(data_dir)
             );
             warn!("{msg}");
             emit_notice("error", msg.clone());
@@ -643,11 +644,36 @@ pub(super) async fn try_spawn_and_wait(
     None
 }
 
+/// Why the server did not start, when its `config.json` is there and is no JSON.
+fn damaged_config_hint(data_dir: &Path) -> String {
+    let config = data_dir.join("config.json");
+    let damaged = std::fs::read(&config)
+        .is_ok_and(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
+    if damaged {
+        format!(". This file is damaged: {}", config.display())
+    } else {
+        String::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_start_error_names_only_a_damaged_config() {
+        let dir = std::env::temp_dir().join(format!("ppd-config-hint-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(damaged_config_hint(&dir), "");
+        let config = dir.join("config.json");
+        std::fs::write(&config, r#"{"version":1}"#).unwrap();
+        assert_eq!(damaged_config_hint(&dir), "");
+        std::fs::write(&config, r#"{"version":1,"#).unwrap();
+        assert!(damaged_config_hint(&dir).contains("config.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn status_with_latest(version: Option<&str>) -> UpdatesStatus {
         UpdatesStatus {
