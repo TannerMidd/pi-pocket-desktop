@@ -418,8 +418,9 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
 
 /// The smallest hit area of a row control (WCAG 2.5.8, AY-03).
 const MIN_HIT: f32 = 24.0;
-/// The hit area of a select checkbox: its width sets the tag row indent in select mode.
-const CHECK_HIT: f32 = MIN_HIT;
+/// The column of the state mark: the title starts under the name in its group's head, so a row
+/// with no mark does not look indented.
+const MARK_W: f32 = 12.0;
 
 fn row_action_button(
     content: El,
@@ -586,15 +587,9 @@ fn subagents_tip(sess: &SessionListItem) -> String {
     format!("{} subagent{}", shown.join(" · "), if total == 1 { "" } else { "s" })
 }
 
-/// The bubble of a session that has nothing new (web `.state-mark.seen`).
-fn row_seen_mark(color: Color) -> El {
-    icons::svg(&icons::CONVERSATION, 15.0, color)
-        .size(16.0, 16.0)
-        .a11y_hidden()
-}
-
 /// The state mark at the start of a row (web `state-mark`, as the Pocket theme draws it): a 10 pt
-/// shape in the state's own color. The one place a row draws it.
+/// shape in the state's own color. The one place a row draws it. A session that is read has
+/// nothing to tell: its column stays empty.
 fn row_state_mark(mark: SessionMark, key: &str, t: &PocketTokens) -> El {
     let square = |fill: Color| el().size(10.0, 10.0).radius(MARK_RADIUS).fill(fill);
     let shape = match mark {
@@ -623,9 +618,9 @@ fn row_state_mark(mark: SessionMark, key: &str, t: &PocketTokens) -> El {
         )),
         SessionMark::FailedSeen => icons::svg(&icons::CLOSE, 20.0, t.err),
         SessionMark::Fresh => square(t.brand),
-        SessionMark::Seen => return row_seen_mark(t.muted),
+        SessionMark::Seen => el(),
     };
-    el().size(16.0, 16.0).center().child(shape)
+    el().size(MARK_W, 16.0).center().child(shape)
 }
 
 /// An icon with its count on a row's right side (web `session-fork`, `session-background`).
@@ -855,7 +850,7 @@ pub(super) fn render_family_more_row(
         .key(format!("sess-fam-more-{section_tag}-{lead_id}"))
         .w_full()
         .min_h(MIN_HIT)
-        .pl(29.0)
+        .pl(25.0)
         .pr(10.0)
         .items_center()
         .radius(t.r_row)
@@ -1265,8 +1260,8 @@ pub(super) fn render_session_row(
     };
     let state_label = status.map_or_else(|| priority.mark_label(sess), |st| st.label());
     // The mark or the command count says Working (web `.session-status.indicated`); the row's
-    // description keeps the word.
-    let status_word = status.filter(|st| !st.indicated);
+    // description keeps the word. While rows are selected, the checkbox has the mark's place.
+    let status_word = status.filter(|st| !st.indicated || is_multi_mode);
     let live = live_subagents(sess);
     let failed_agents = failing_count(sess);
     let agents_said = failed_agents > 0
@@ -1361,8 +1356,7 @@ pub(super) fn render_session_row(
     let line_room = list_w
         - indent
         - 20.0
-        - if is_multi_mode { CHECK_HIT + ROW_GAP } else { 0.0 }
-        - 16.0
+        - MARK_W
         - 2.0 * ROW_GAP
         - pill_w
         - quick_w
@@ -1469,11 +1463,10 @@ pub(super) fn render_session_row(
     let tags_row = if !details || tags.is_empty() {
         None
     } else {
-        let tag_indent = 23.0 + if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 };
         let mut chip_row = row()
             .key(format!("sess-tags-{section_tag}-{sess_id}"))
             .w_full()
-            .pl(tag_indent)
+            .pl(MARK_W + ROW_GAP)
             .gap(4.0)
             .flex_wrap()
             .items_center();
@@ -1814,7 +1807,7 @@ pub(super) fn render_session_row(
 
     if is_multi_mode {
         // AY-03: a named checkbox with its checked state; the 15 pt box sits in a 24 pt hit
-        // area, and Space and Return toggle it.
+        // area, and Space and Return toggle it. It takes the mark's column, so no title moves.
         let check_box = el()
             .size(15.0, 15.0)
             .center()
@@ -1826,10 +1819,10 @@ pub(super) fn render_session_row(
             } else {
                 el()
             });
-        let hit = el()
+        let hit = row()
             .key(format!("sess-chk-{section_tag}-{sess_id}"))
-            .size(CHECK_HIT, CHECK_HIT)
-            .center()
+            .size(MIN_HIT, MIN_HIT)
+            .items_center()
             .radius(t.r_row)
             .cursor(Cursor::Pointer)
             .hit()
@@ -1846,20 +1839,20 @@ pub(super) fn render_session_row(
                     select_range_to(st, sess_id, elements);
                 });
             });
-        main_row = main_row.child(checkbox);
+        main_row = main_row
+            .child(checkbox.pin(Some(0.0), Some((main_h - MIN_HIT) / 2.0), None, None))
+            .child(el().size(MARK_W, 16.0));
+    } else {
+        let state_mark =
+            row_state_mark(mark, &format!("row-working-{section_tag}-{sess_id}"), t);
+        main_row = main_row.child(if is_active {
+            state_mark.key(format!("sess-active-mark-{section_tag}-{sess_id}"))
+        } else {
+            state_mark
+        });
     }
 
-    let state_icon = if is_active && mark == SessionMark::Seen {
-        row_seen_mark(t.brand)
-    } else {
-        row_state_mark(mark, &format!("row-working-{section_tag}-{sess_id}"), t)
-    };
     main_row = main_row
-        .child(if is_active {
-            state_icon.key(format!("sess-active-mark-{section_tag}-{sess_id}"))
-        } else {
-            state_icon
-        })
         .child(text_col)
         .child(side);
     if has_pill {
@@ -2618,6 +2611,52 @@ mod tests {
         let rows = row_keys(&rt);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows[0].ends_with("-874"));
+    }
+
+    #[test]
+    fn only_a_state_draws_a_mark_and_no_title_moves() {
+        let mut st = detail_rows(false);
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.app.sessions.retain(|s| [871, 873, 874].contains(&s.id));
+        st.app.pinned_sessions.clear();
+        st.set_draft_for(871, String::new());
+        let mut rt = run(st, (1280.0, 900.0));
+        let marks = |rt: &Runtime<DesktopState>, id: u64| {
+            let all = rt.elements();
+            let title = rect_of(rt, &format!("sess-title-recent-today-{id}"));
+            let row = rect_of(rt, &format!("sess-main-recent-today-{id}"));
+            all.iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.rect[0] >= row[0]
+                        && e.rect[0] + e.rect[2] <= title[0]
+                        && e.rect[1] >= row[1]
+                        && e.rect[1] < row[1] + row[3]
+                        && e.fill.a > 0.0
+                })
+                .count()
+        };
+        let title_x =
+            |rt: &Runtime<DesktopState>, id: u64| rect_of(rt, &format!("sess-title-recent-today-{id}"))[0];
+        assert_eq!((marks(&rt, 871), marks(&rt, 874)), (0, 0), "read sessions have no mark");
+        assert_eq!(marks(&rt, 873), 2, "a waiting session has its 2 bars");
+        let x = title_x(&rt, 871);
+        assert_eq!((title_x(&rt, 873), title_x(&rt, 874)), (x, x));
+        let head = descendant_text_rect(&rt, "sec-date-today", "TODAY");
+        assert!((head[0] - x).abs() < 0.6, "a title starts under its head: {} {x}", head[0]);
+
+        // The open row, and the rows while one is selected: the checkbox has the mark's place.
+        rt.state.app.active_session = Some(874);
+        rt.state.app.multi_selected.insert(871);
+        rt.state.app.sessions_rev += 1;
+        rt.invalidate();
+        rt.frame(4.0);
+        for id in [871, 873, 874] {
+            assert_eq!(title_x(&rt, id), x, "{id}");
+            let check = rect_of(&rt, &format!("sess-chk-recent-today-{id}"));
+            assert_eq!((check[2], check[3]), (24.0, 24.0));
+            assert!(check[0] + 15.0 < x, "{id}: the box is clear of the title");
+        }
     }
 
     #[test]

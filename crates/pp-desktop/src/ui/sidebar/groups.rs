@@ -337,7 +337,7 @@ fn render_priority_items(
                             .color(t.faint)
                             .truncate()
                             .fluid()
-                            .pl(31.0)
+                            .pl(27.0)
                             .pb(3.0),
                     );
                 }

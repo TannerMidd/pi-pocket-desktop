@@ -2337,7 +2337,7 @@ mod t65_tests {
     fn classify_row(paints: &MarkPaints, t: &PocketTokens) -> VisualMark {
         let has_fill = |c: Color| paints.fills.iter().any(|f| color_close(*f, c));
         match &paints.icons[..] {
-            [icon] if icon == "conversation" => VisualMark::Seen,
+            [] if paints.fills.is_empty() && paints.borders.is_empty() => VisualMark::Seen,
             [icon] if icon == "close" && has_fill(t.err) => VisualMark::Failed,
             [icon] if icon == "close" => VisualMark::FailedSeen,
             _ if has_fill(t.brand) && !has_fill(t.brand.alpha(0.28)) => VisualMark::Fresh,
