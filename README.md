@@ -88,7 +88,7 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Current pre-release: [v0.1.0-alpha.11](https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.1.0-alpha.11).
+Current pre-release: [v0.1.0-alpha.12](https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.1.0-alpha.11).
 
 Linux x86_64 is tested live. An isolated test showed an in-app update from the published `v0.1.0-alpha.2` AppImage to `v0.1.0-alpha.3` on Linux. One person ran `v0.1.0-alpha.2` on a Windows 10 work PC: it installed, drew its window, connected to a remote server, and streamed. The macOS and Windows builds pass their tests on CI. Not tested: the Windows taskbar icon (alpha.3 adds one), the macOS `.dmg`, updates on Windows and macOS, Smart App Control, real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 
