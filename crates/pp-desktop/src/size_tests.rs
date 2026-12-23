@@ -63,6 +63,7 @@ fn t72_x168_measure_state_sizes() {
             image_cache,
             decoded_images,
             svg_rasters,
+            reply_images,
             image_requests_inflight,
             browser_frame_meta,
             browser_frame_rev,

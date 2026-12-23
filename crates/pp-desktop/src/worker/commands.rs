@@ -474,6 +474,11 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         path: String,
     },
+    /// The file of an image in a reply (`![alt](path)`).
+    FetchReplyImage {
+        conv_id: ConversationId,
+        path: String,
+    },
     /// Downloads a session file from the server and writes it to `dest` (P-204).
     DownloadSessionFile {
         conv_id: ConversationId,
@@ -1216,6 +1221,7 @@ impl BackendCommand {
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──
             Self::FetchFileImage { .. }
+            | Self::FetchReplyImage { .. }
             | Self::StartBrowserFrames { .. }
             | Self::StopBrowserFrames => true,
             Self::SendBrowserInput { .. }

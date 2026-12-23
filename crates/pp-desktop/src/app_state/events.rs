@@ -892,6 +892,9 @@ impl DesktopState {
             // ── lane: transcript.view ─────────────────────────────────────────
             //    transcript.view: add new items at the end of this lane.
             // ── end of transcript.view lane header ──
+            BackendEvent::ImageBytesReady { key, bytes } if super::is_reply_image(&key) => {
+                self.cache_reply_image(key, bytes);
+            }
             BackendEvent::ImageBytesReady { key, bytes } => {
                 let is_file = key.starts_with("file:");
                 let file_key = is_file.then(|| key.clone());

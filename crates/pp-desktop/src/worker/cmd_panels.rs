@@ -58,6 +58,19 @@ pub(super) async fn handle(
                 }
             }
         }
+        BackendCommand::FetchReplyImage { conv_id, path } => {
+            // A reply can have many images, each up to 25 MB: not all in memory at the same time.
+            static ROOM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+            let _turn = ROOM.acquire().await;
+            let key = crate::app_state::reply_image_key(conv_id, &path);
+            match client.fetch_session_file_bytes(conv_id, &path).await {
+                Ok(bytes) => emit(BackendEvent::ImageBytesReady { key, bytes }),
+                Err(err) => {
+                    warn!("The image {key} did not come: {err}");
+                    emit(BackendEvent::ImageFetchFailed { key });
+                }
+            }
+        }
         BackendCommand::DownloadSessionFile {
             conv_id,
             path,

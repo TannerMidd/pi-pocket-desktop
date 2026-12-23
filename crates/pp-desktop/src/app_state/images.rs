@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pp_protocol::types::{ClientEntry, ConversationId};
 use rune::task::Reply;
-use rune::{ImageCache, SvgRasterOptions, Waker};
+use rune::{Image, ImageCache, SvgRasterOptions, Waker};
 
 use crate::worker::BackendCommand;
 
@@ -283,6 +283,11 @@ impl DesktopState {
             .image_cache
             .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
         let img = cache.load(bytes);
+        self.put_image(key, img);
+    }
+
+    /// Shows `img` under `key`, in place of what was there.
+    pub(super) fn put_image(&mut self, key: String, img: Image) {
         self.decoded_images.insert(key.clone(), img);
         self.svg_rasters.drawn.remove(&key);
         self.svg_rasters.intrinsic_sizes.remove(&key);
@@ -309,6 +314,10 @@ impl DesktopState {
     /// Bumps transcript revision counters for the room/entry owning `key` so memoized transcript
     /// rows re-render immediately when an image finishes loading or fails.
     fn bump_image_memo_revs(&mut self, key: &str) {
+        if super::is_reply_image(key) {
+            self.reply_images.rev = self.reply_images.rev.wrapping_add(1);
+            return;
+        }
         if let Some(rest) = key.strip_prefix("entry:") {
             let mut parts = rest.split(':');
             if let (Some(cid_s), Some(eid_s)) = (parts.next(), parts.next())

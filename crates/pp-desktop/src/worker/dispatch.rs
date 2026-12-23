@@ -340,6 +340,7 @@ async fn handle_command(
         BackendCommand::StartBrowserFrames { .. } | BackendCommand::StopBrowserFrames => {}
         cmd @ (BackendCommand::SendBrowserInput { .. }
         | BackendCommand::FetchFileImage { .. }
+        | BackendCommand::FetchReplyImage { .. }
         | BackendCommand::DownloadSessionFile { .. }
         | BackendCommand::RevealSessionPath { .. }) => {
             cmd_panels::handle(client, emit, emit_srv, cmd).await?;
