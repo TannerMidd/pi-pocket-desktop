@@ -8,9 +8,8 @@ NODE_VERSION="26.15.1"
 NODE_SHA256_LINUX_X64="382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
 NODE_SHA256_LINUX_ARM64="47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
 
-# The Pi Pocket server release this app is tested with. It must equal TESTED_SERVER_VERSION in
-# crates/pp-protocol/src/compat.rs (a unit test checks it). Never install pi-pocket at "latest".
-PI_POCKET_SERVER_VERSION="0.36.7"
+# The Pi Pocket server release this app is tested with. Never install pi-pocket at "latest".
+PI_POCKET_SERVER_VERSION="$(cat "$REPO_ROOT/SERVER_VERSION")"
 PI_POCKET_SERVER_SPEC="pi-pocket@$PI_POCKET_SERVER_VERSION"
 LOCAL_SERVER="${PI_POCKET_REPO:-}"
 FORCE_NPM=0
@@ -26,7 +25,7 @@ Usage: bundle.sh [OPTIONS]
 
 Build the release binary and package a self-contained Pi Pocket Desktop release
 archive including pinned Node.js v26.15.1 + the tested Pi Pocket server release
-(PI_POCKET_SERVER_VERSION in this script) into dist/pi-pocket-desktop-linux-<arch>.tar.gz.
+(the version in SERVER_VERSION) into dist/pi-pocket-desktop-linux-<arch>.tar.gz.
 
 Options:
   --arch <arch>          Target architecture (x86_64|aarch64|x64|arm64; default: host uname -m)
@@ -167,6 +166,7 @@ mkdir -p "$STAGE_DIR/server" "$STAGE_DIR/assets" "$NPM_CACHE_DIR"
 install -Dm755 "$BIN_SRC" "$STAGE_DIR/pi-pocket-desktop"
 install -Dm644 "$REPO_ROOT/assets/pi-pocket-desktop.svg" "$STAGE_DIR/assets/pi-pocket-desktop.svg"
 install -Dm755 "$REPO_ROOT/scripts/install.sh" "$STAGE_DIR/install.sh"
+install -Dm644 "$REPO_ROOT/SERVER_VERSION" "$STAGE_DIR/SERVER_VERSION"
 # The app's licence and the licences of what it ships (scripts/notices.sh); Node.js keeps
 # node/LICENSE and each npm package of the server keeps its own licence file.
 install -Dm644 "$REPO_ROOT/LICENSE" "$STAGE_DIR/LICENSE"

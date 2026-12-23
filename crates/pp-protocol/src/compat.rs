@@ -15,33 +15,55 @@ use std::sync::OnceLock;
 // ── Server version ──────────────────────────────────────────────────────────────────────────────
 
 /// The server release that this app was tested with. Managed installs and release bundles install
-/// exactly this version (never `@latest`). `scripts/bundle.sh` and `scripts/install.sh` carry the
-/// same value; a unit test keeps them in sync.
-pub const TESTED_SERVER_VERSION: &str = "0.36.7";
+/// exactly this version (never `@latest`). `SERVER_VERSION` in the repository root is the one place
+/// that names it: the scripts and the release workflow read the same file.
+pub const TESTED_SERVER_VERSION: &str = include_str!("../../../SERVER_VERSION").trim_ascii();
 
 /// The server versions this app accepts without a warning.
 ///
-/// Policy switch: this is the ONLY value to change. An exact pin is `"=0.36.1"`; the default is
-/// the minor range of the tested release (patch releases of the same minor keep the wire format).
+/// An exact pin is `"=0.36.1"`. The range covers each minor release that the app was checked
+/// against (patch releases of the same minor keep the wire format).
 /// Syntax: comparators (`=`, `>=`, `>`, `<=`, `<`, or a bare version for `=`) separated by commas
 /// or spaces; all of them must match.
-pub const SUPPORTED_SERVER_RANGE: &str = ">=0.36.1, <0.37.0";
+pub const SUPPORTED_SERVER_RANGE: &str = ">=0.36.1, <0.38.0";
+
+/// The pre-releases this app accepts without a warning. A range has none of its own (npm's rule).
+const SUPPORTED_BETA_RANGE: &str = ">=0.37.0-beta.1, <0.37.0";
 
 /// The npm package name of the Pi Pocket server.
 pub const SERVER_NPM_PACKAGE: &str = "pi-pocket";
 
-/// The npm spec that installs the tested server release, for example `pi-pocket@0.36.7`.
+/// The npm spec that installs the tested server release, for example `pi-pocket@0.37.0`.
 pub fn server_install_spec() -> String {
     format!("{SERVER_NPM_PACKAGE}@{TESTED_SERVER_VERSION}")
 }
 
 /// The npm spec that updates the server to the newest release inside the supported range, for
-/// example `pi-pocket@>=0.36.1 <0.37.0`. Pass it to npm as one argument.
-pub fn server_update_spec() -> String {
-    format!("{SERVER_NPM_PACKAGE}@{}", supported_range().npm_range())
+/// example `pi-pocket@>=0.37.0 <0.38.0`. Pass it to npm as one argument.
+///
+/// It never goes below the tested version or `floors` (the installed version, and what the profile
+/// needs). `None`: a floor is above the range, so no supported release is an update.
+pub fn server_update_spec(floors: impl IntoIterator<Item = Version>) -> Option<String> {
+    let tested: Version = TESTED_SERVER_VERSION.parse().ok()?;
+    let floor = floors.into_iter().fold(tested, Version::max);
+    let mut range = supported_range().clone();
+    for part in &mut range.comparators {
+        match part.op {
+            Op::Ge if floor > part.version => part.version = floor.clone(),
+            Op::Lt if floor >= part.version => return None,
+            _ => {}
+        }
+    }
+    Some(format!("{SERVER_NPM_PACKAGE}@{}", range.npm_range()))
 }
 
-/// The git tag of the tested server release in the Pi Pocket repository, for example `v0.36.7`.
+/// Whether `version` is newer than the server release that this app installs.
+pub fn is_newer_than_tested(version: &str) -> bool {
+    let parse = |version: &str| version.parse::<Version>().ok();
+    parse(version) > parse(TESTED_SERVER_VERSION)
+}
+
+/// The git tag of the tested server release in the Pi Pocket repository, for example `v0.37.0`.
 pub fn server_git_tag() -> String {
     format!("v{TESTED_SERVER_VERSION}")
 }
@@ -53,6 +75,16 @@ pub fn supported_range() -> &'static VersionRange {
         SUPPORTED_SERVER_RANGE
             .parse()
             .expect("SUPPORTED_SERVER_RANGE must be a valid version range")
+    })
+}
+
+/// The parsed [`SUPPORTED_BETA_RANGE`].
+fn supported_betas() -> &'static VersionRange {
+    static RANGE: OnceLock<VersionRange> = OnceLock::new();
+    RANGE.get_or_init(|| {
+        SUPPORTED_BETA_RANGE
+            .parse()
+            .expect("SUPPORTED_BETA_RANGE must be a valid version range")
     })
 }
 
@@ -71,7 +103,12 @@ pub fn is_server_version_supported(version: &str) -> bool {
 
 /// Classifies the version that a server reports (`server.pocketVersion` of `GET /api/me`).
 pub fn check_server_version(reported: Option<&str>) -> ServerCompat {
-    check_server_version_in(supported_range(), reported)
+    match check_server_version_in(supported_range(), reported) {
+        ServerCompat::Newer { version } if supported_betas().matches(&version) => {
+            ServerCompat::Supported { version }
+        }
+        other => other,
+    }
 }
 
 /// As [`check_server_version`], against any range.
@@ -400,7 +437,7 @@ impl VersionRange {
     }
 
     /// A short human label: `0.36.1` for an exact pin, `0.36.x` for a whole minor line,
-    /// `0.36.1 to 0.36.x` for a minor line from a patch, else the npm range.
+    /// `0.36.1 to 0.37.x` for minor lines from a patch, else the npm range.
     pub fn label(&self) -> String {
         match self.comparators.as_slice() {
             [only] if only.op == Op::Eq => only.version.to_string(),
@@ -408,11 +445,11 @@ impl VersionRange {
                 if low.op == Op::Ge
                     && high.op == Op::Lt
                     && !low.version.is_prerelease()
-                    && high.version
-                        == Version::new(low.version.major, low.version.minor + 1, 0) =>
+                    && low.version.minor < high.version.minor
+                    && high.version == Version::new(low.version.major, high.version.minor, 0) =>
             {
-                let line = format!("{}.{}.x", low.version.major, low.version.minor);
-                if low.version.patch == 0 {
+                let line = format!("{}.{}.x", high.version.major, high.version.minor - 1);
+                if low.version.patch == 0 && low.version.minor + 1 == high.version.minor {
                     line
                 } else {
                     format!("{} to {line}", low.version)
@@ -711,28 +748,21 @@ mod tests {
     fn range_labels_and_npm_syntax() {
         assert_eq!(r(">=0.36.0, <0.37.0").label(), "0.36.x");
         assert_eq!(r(">=0.36.1, <0.37.0").label(), "0.36.1 to 0.36.x");
+        assert_eq!(r(">=0.36.1, <0.38.0").label(), "0.36.1 to 0.37.x");
+        assert_eq!(r(">=0.36.0, <0.38.0").label(), "0.36.0 to 0.37.x");
         assert_eq!(r(">=0.36.1, <1.0.0").label(), ">=0.36.1 <1.0.0");
         assert_eq!(r(">=0.36.1, <0.37.0").npm_range(), ">=0.36.1 <0.37.0");
     }
 
     #[test]
     fn supported_constants_are_consistent() {
-        let tested = v(TESTED_SERVER_VERSION);
-        assert!(
-            !tested.is_prerelease(),
-            "the tested server must be a release"
-        );
-        assert!(
-            supported_range().matches(&tested),
-            "TESTED_SERVER_VERSION must be inside SUPPORTED_SERVER_RANGE"
-        );
+        assert_eq!(v(TESTED_SERVER_VERSION).to_string(), TESTED_SERVER_VERSION);
         assert!(is_server_version_supported(TESTED_SERVER_VERSION));
         assert_eq!(
             server_install_spec(),
             format!("pi-pocket@{TESTED_SERVER_VERSION}")
         );
         assert_eq!(server_git_tag(), format!("v{TESTED_SERVER_VERSION}"));
-        assert!(server_update_spec().starts_with("pi-pocket@"));
         assert!(!server_install_spec().contains("latest"));
     }
 
@@ -773,29 +803,37 @@ mod tests {
 
     #[test]
     fn server_pin_keeps_compatible_patch_releases() {
-        assert_eq!(server_update_spec(), "pi-pocket@>=0.36.1 <0.37.0");
-        for version in ["0.36.1", "0.36.4", "0.36.7", "0.36.99"] {
+        let spec = |floor: &str| server_update_spec([floor.parse().unwrap()]);
+        let tested = format!("pi-pocket@>={TESTED_SERVER_VERSION} <0.38.0");
+        assert_eq!(server_update_spec([]), Some(tested.clone()));
+        assert_eq!(spec("0.36.1"), Some(tested), "never below the tested version");
+        assert_eq!(
+            spec("0.37.0-beta.2").as_deref(),
+            Some("pi-pocket@>=0.37.0-beta.2 <0.38.0"),
+            "a beta never goes back to the stable release before it"
+        );
+        assert_eq!(spec("0.38.0"), None);
+        for version in ["0.36.1", "0.36.7", "0.36.99", "0.37.0-beta.2", "0.37.0", "0.37.4"] {
             let status = check_server_version(Some(version));
             assert_eq!(status.warning(), None, "{version}");
         }
-        for version in ["0.36.0", "0.36.8-beta.1", "0.37.0"] {
+        for version in ["0.36.0", "0.36.8-beta.1", "0.37.1-beta.1", "0.38.0-beta.1", "0.38.0"] {
             assert!(!is_server_version_supported(version), "{version}");
         }
     }
 
     #[test]
-    fn scripts_pin_the_tested_server_version() {
-        let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
-        let pin = format!("PI_POCKET_SERVER_VERSION=\"{TESTED_SERVER_VERSION}\"");
-        for name in ["bundle.sh", "install.sh"] {
-            let text = std::fs::read_to_string(scripts.join(name)).unwrap();
+    fn scripts_read_the_tested_server_version() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for name in [
+            "scripts/bundle.sh",
+            "scripts/install.sh",
+            ".github/workflows/release.yml",
+        ] {
+            let text = std::fs::read_to_string(root.join(name)).unwrap();
             assert!(
-                text.lines().any(|l| l.trim() == pin),
-                "scripts/{name} must contain the line {pin}"
-            );
-            assert!(
-                !text.contains("pi-pocket@latest"),
-                "scripts/{name} must not install pi-pocket@latest"
+                text.contains("SERVER_VERSION\")") && !text.contains("pi-pocket@latest"),
+                "{name} must install the version in SERVER_VERSION"
             );
         }
     }

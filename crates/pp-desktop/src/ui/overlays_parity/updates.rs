@@ -835,7 +835,6 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         if out_of_range {
             let target = target_version(st).unwrap_or("unknown");
             let range_label = compat::supported_label();
-            let spec = compat::server_update_spec();
             body = body.child(
                 col()
                     .key("updates-out-of-range-card")
@@ -863,7 +862,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                     )
                     .child(
                         text(format!(
-                            "Applying v{target} directly would cause the next launch to downgrade or lose protocol compatibility. Update Pi Pocket Desktop to use v{target}, or click \"Update server\" below to install the newest supported release ({spec}) into the managed folder."
+                            "Applying v{target} directly would cause the next launch to downgrade or lose protocol compatibility. Update Pi Pocket Desktop to use v{target}, or click \"Update server\" below to install the newest supported release into the managed folder."
                         ))
                         .font(k.ty.small)
                         .color(t.text)
@@ -1332,8 +1331,8 @@ mod tests {
             install_kind: "npm-global".into(),
             available: true,
             latest: Some(json!({
-                "version": "0.37.0",
-                "name": "Pi Pocket 0.37.0",
+                "version": "0.38.0",
+                "name": "Pi Pocket 0.38.0",
                 "notes": "Major protocol update.",
                 "warning": false,
             })),

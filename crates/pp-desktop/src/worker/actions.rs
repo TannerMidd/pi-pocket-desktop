@@ -384,8 +384,8 @@ pub(super) async fn handle_action(
             }
         },
         AppAction::InstallGuardModel => {
-            let resp = client.install_guard_model().await?;
-            emit(ServerEvent::ExtensionsLoaded(resp));
+            client.install_guard_model().await?;
+            emit(ServerEvent::ExtensionsChanged);
         }
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.
@@ -757,17 +757,13 @@ pub(super) async fn handle_action(
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
-        AppAction::LoadExtensions => {
-            let resp = client.get_extensions().await?;
-            emit(ServerEvent::ExtensionsLoaded(resp));
-        }
         AppAction::SetExtensionEnabled { file, enabled } => {
-            let resp = client.set_extension_enabled(&file, enabled).await?;
-            emit(ServerEvent::ExtensionsLoaded(resp));
+            client.set_extension_enabled(&file, enabled).await?;
+            emit(ServerEvent::ExtensionsChanged);
         }
         AppAction::ReloadExtension(file) => {
-            let resp = client.reload_extension(&file).await?;
-            emit(ServerEvent::ExtensionsLoaded(resp));
+            client.reload_extension(&file).await?;
+            emit(ServerEvent::ExtensionsChanged);
         }
         AppAction::LoadExtensionSettings(slug) => {
             let schema = client.get_extension_settings(&slug).await?;
@@ -823,11 +819,9 @@ pub(super) async fn handle_action(
         } => {
             let _ = client.gallery_install(&name, &pin).await?;
             if let Some(file) = enable_file {
-                let resp = client.set_extension_enabled(&file, true).await?;
-                emit(ServerEvent::ExtensionsLoaded(resp));
-            } else if let Ok(resp) = client.get_extensions().await {
-                emit(ServerEvent::ExtensionsLoaded(resp));
+                client.set_extension_enabled(&file, true).await?;
             }
+            emit(ServerEvent::ExtensionsChanged);
             if let Ok(index) = client.gallery_index(false).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
             }
@@ -841,9 +835,7 @@ pub(super) async fn handle_action(
         }
         AppAction::GalleryApplyUpdate { name, pin, enabled } => {
             let _ = client.gallery_update_apply(&name, &pin, enabled).await?;
-            if let Ok(resp) = client.get_extensions().await {
-                emit(ServerEvent::ExtensionsLoaded(resp));
-            }
+            emit(ServerEvent::ExtensionsChanged);
             if let Ok(index) = client.gallery_index(true).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
             }
@@ -853,9 +845,7 @@ pub(super) async fn handle_action(
         }
         AppAction::GalleryUninstall(name) => {
             client.gallery_uninstall(&name).await?;
-            if let Ok(resp) = client.get_extensions().await {
-                emit(ServerEvent::ExtensionsLoaded(resp));
-            }
+            emit(ServerEvent::ExtensionsChanged);
             if let Ok(index) = client.gallery_index(false).await {
                 emit(ServerEvent::GalleryIndexLoaded(index));
             }

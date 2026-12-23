@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "pp-desktop"
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.12"
 dependencies = [
  "base64 0.22.1",
  "dirs",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "pp-protocol"
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.12"
 dependencies = [
  "dirs",
  "futures-util",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "pp-state"
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.12"
 dependencies = [
  "pp-protocol",
  "serde",

@@ -3,7 +3,7 @@ use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, assistant_enabled};
 use crate::assistant_shortcut::{host_key_platform, shortcut_chords};
-use crate::keys::{SHORTCUT_TABLE, ShortcutGroup, format_shortcut_keys};
+use crate::keys::{SHORTCUT_TABLE, ShortcutGroup, ShortcutId, format_shortcut_keys};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
@@ -81,7 +81,14 @@ pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
             .gap(8.0)
             .child(text(group.label()).font(k.ty.body_medium).color(t.text));
 
-        for entry in SHORTCUT_TABLE.iter().filter(|e| e.group == group) {
+        for entry in SHORTCUT_TABLE.iter().filter(|e| {
+            e.group == group
+                && s.app.action_available(match e.id {
+                    ShortcutId::AltBrowser => "toggle-browser",
+                    ShortcutId::AltPip => "toggle-pip",
+                    _ => "",
+                })
+        }) {
             section = section.child(
                 row()
                     .key(format!("shortcut-row-{}", entry.key_id))

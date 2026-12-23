@@ -65,6 +65,7 @@ lucide!(PLUS, "plus", "M12 5v14M5 12h14");
 lucide!(HOME, "home", "M3 11l9-7 9 7M5 10v10h14V10");
 lucide!(SIDEBAR, "sidebar", "M4 4h16v16H4zM9 4v16");
 lucide!(SPLIT, "split", "M3 5h18v14H3zM12 5v14");
+lucide!(WIDGET, "widget", "M4 7h4.6a2.4 2.4 0 114.8 0H18v4.6a2.4 2.4 0 110 4.8V21H4z");
 lucide!(GRID, "grid", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z");
 lucide!(TILES, "tiles", "M3 5h12v14H3zM17 5h4v6h-4zM17 13h4v6h-4z");
 lucide!(LAYERS, "layers", "M12 3l9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5");
@@ -87,6 +88,9 @@ lucide!(DIFF, "diff", "M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8zM14 
 lucide!(FORK, "fork", "M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9a9 9 0 01-9 9");
 lucide!(BRANCH, "branch", "M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9a9 9 0 01-9 9");
 lucide!(GLOBE, "globe", "M12 21a9 9 0 100-18 9 9 0 000 18zM3.5 9h17M3.5 15h17M12 3a14 14 0 010 18M12 3a14 14 0 000 18");
+// The web's own shapes: a session with nothing new, and linked sessions (`web/sessions.js` `LINK_ICON`).
+lucide!(CONVERSATION, "conversation", "M7.5 3h9a5.25 5.25 0 015.25 5.25v4.5A5.25 5.25 0 0116.5 18h-6l-5.25 3.75v-4.26a5.25 5.25 0 01-3-4.74v-4.5A5.25 5.25 0 017.5 3z");
+lucide!(LINKED, "linked", "M9.7 14.3l4.6-4.6M9.2 10.1l-2.1 2.1a3.8 3.8 0 005.4 5.4l2.1-2.1M14.8 13.9l2.1-2.1a3.8 3.8 0 00-5.4-5.4L9.4 8.5");
 lucide!(TERMINAL, "terminal", "M4 5h16v14H4zM8 10l2 2-2 2M12 14h4");
 lucide!(ARTIFACT, "artifact", "M4 5h16v14H4zM4 9h16M8 5v4");
 lucide!(PULSE, "pulse", "M3 12h4l2-6 4 12 2-6h6");

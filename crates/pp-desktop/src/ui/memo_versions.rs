@@ -8,16 +8,22 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use pp_protocol::types::ConversationId;
-use pp_state::{InspectorTab, RoomState};
+use pp_state::RoomState;
 
 use crate::app_state::{DesktopState, Overlay};
 
-fn has_extension(s: &DesktopState, slug: &str) -> bool {
-    s.app.server_meta.extensions.iter().any(|e| {
-        e.strip_suffix(".ts")
-            .unwrap_or(e)
-            .eq_ignore_ascii_case(slug)
-    })
+/// Which features are on (`pp_state::features`): the controls of a bar come and go with them.
+pub(super) fn features_on(s: &DesktopState, h: &mut DefaultHasher) {
+    s.app.server_meta.extensions.hash(h);
+    s.app.server_meta.choices.hash(h);
+    s.app.server_meta.pip.hash(h);
+    s.app.server_meta.pocket_version.hash(h);
+    for module in &s.app.server_meta.ui {
+        module.module.hash(h);
+    }
+    for action in ["agy-runs", "session-artifacts", "subagents-board", "background"] {
+        s.app.action_available(action).hash(h);
+    }
 }
 
 /// Hashes the entries of a map or set in an order that does not depend on the iteration order.
@@ -120,9 +126,7 @@ pub(super) fn topbar_version(s: &DesktopState, room: &RoomState, rid: Conversati
             })
         })
         .hash(&mut h);
-    for slug in ["pocket-browser", "pocket-design", "design", "session-tags"] {
-        has_extension(s, slug).hash(&mut h);
-    }
+    features_on(s, &mut h);
     room.browser
         .as_ref()
         .map(|b| (b.available, b.open))
@@ -163,21 +167,22 @@ pub(super) fn rail_version(s: &DesktopState) -> u64 {
         Some(crate::app_state::WorkspaceBoard::Subagents)
     )
     .hash(&mut h);
-    (s.app.inspector == InspectorTab::Design).hash(&mut h);
     (s.app.inspector as u8).hash(&mut h);
     s.rail_pins.hash(&mut h);
-    matches!(
-        s.app.active_modal,
-        Some(pp_state::ActiveModal::Extensions) | Some(pp_state::ActiveModal::Artifacts)
-    )
+    [
+        pp_state::ActiveModal::Extensions,
+        pp_state::ActiveModal::Artifacts,
+        pp_state::ActiveModal::Widgets,
+    ]
+    .map(|modal| s.app.active_modal == Some(modal))
     .hash(&mut h);
-    design_count(s, s.app.active_session).hash(&mut h);
     if s.app.sidebar_folded {
         // The folded rail lists the first sessions in shortcut order with their unread dots.
         unordered(s.app.seen_at.iter()).hash(&mut h);
         s.app.pinned_sessions.hash(&mut h);
     }
     super::server_compat::feature_mask(s).hash(&mut h);
+    features_on(s, &mut h);
     h.finish()
 }
 
@@ -197,6 +202,7 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
     s.app.status_hidden.hash(&mut h);
     super::server_compat::feature_mask(s).hash(&mut h);
     (s.app.guard.enabled, s.app.guard.ready, s.app.guard.available).hash(&mut h);
+    features_on(s, &mut h);
     if let Some(snap) = &s.app.usage_snapshot {
         snap.at.hash(&mut h);
         (super::usage_view::usage_server_now_ms(s, snap) / 60_000).hash(&mut h);

@@ -18,7 +18,9 @@ use self::layout_items::Section;
 
 pub(crate) use self::palettes::launcher_swatch;
 use self::palettes::render_palette_grid;
+pub(crate) use self::palettes::render_setup_palettes;
 pub(crate) use self::themes::ThemeUiState;
+pub(crate) use self::toggles::apply_text_size;
 use self::toggles::{render_conversation_controls, render_layout_controls, render_quote_controls};
 use super::widgets::badge_pill;
 

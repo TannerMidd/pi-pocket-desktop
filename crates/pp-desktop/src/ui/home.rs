@@ -2233,7 +2233,8 @@ mod t65_tests {
     struct MarkPaints {
         fills: Vec<Color>,
         borders: Vec<Color>,
-        chat_tint: Option<Color>,
+        /// The icons in it, by name.
+        icons: Vec<String>,
     }
 
     struct OpenSidebarMarks {
@@ -2259,22 +2260,14 @@ mod t65_tests {
         let snap = rt.frame_snapshot(2.0);
         let mut fills = Vec::new();
         let mut borders = Vec::new();
-        let mut chat_tint = None;
+        let mut icons = Vec::new();
         for cmd in &snap.snapshot.commands {
             match cmd {
                 PaintCommand::Icon {
                     element_index: Some(idx),
                     name,
-                    tint,
-                    rect,
                     ..
-                } if *idx == root_idx
-                    && name == crate::ui::icons::CHAT.name
-                    && rect[2] > 0.0
-                    && rect[3] > 0.0 =>
-                {
-                    chat_tint = *tint;
-                }
+                } if is_descendant_of(&all, *idx, root_idx) => icons.push(name.to_string()),
                 PaintCommand::Fill {
                     element_index: Some(idx),
                     color,
@@ -2302,15 +2295,11 @@ mod t65_tests {
                 _ => {}
             }
         }
-        MarkPaints { fills, borders, chat_tint }
+        MarkPaints { fills, borders, icons }
     }
 
-    fn classify_mark(
-        fills: &[Color],
-        borders: &[Color],
-        folder_color: Color,
-        t: &PocketTokens,
-    ) -> VisualMark {
+    fn classify_mark(paints: &MarkPaints, folder_color: Color, t: &PocketTokens) -> VisualMark {
+        let MarkPaints { fills, borders, .. } = paints;
         let has_fill = |c: Color| fills.iter().any(|f| color_close(*f, c));
         let has_border = |c: Color| borders.iter().any(|b| color_close(*b, c));
 
@@ -2341,6 +2330,18 @@ mod t65_tests {
             panic!(
                 "unrecognized mark paints: fills={fills:?} borders={borders:?} folder={folder_color:?}"
             );
+        }
+    }
+
+    /// The sidebar's row draws the web's marks: a shape for each state, in the state's color.
+    fn classify_row(paints: &MarkPaints, t: &PocketTokens) -> VisualMark {
+        let has_fill = |c: Color| paints.fills.iter().any(|f| color_close(*f, c));
+        match &paints.icons[..] {
+            [icon] if icon == "conversation" => VisualMark::Seen,
+            [icon] if icon == "close" && has_fill(t.err) => VisualMark::Failed,
+            [icon] if icon == "close" => VisualMark::FailedSeen,
+            _ if has_fill(t.brand) && !has_fill(t.brand.alpha(0.28)) => VisualMark::Fresh,
+            _ => classify_mark(paints, t.brand, t),
         }
     }
 
@@ -2499,8 +2500,13 @@ mod t65_tests {
                 "X-150 ({place}): seen failed run must not paint solid error fill: fills={:?}",
                 paints.fills
             );
+            let mark = if place == "Sidebar row" {
+                classify_row(paints, &t)
+            } else {
+                classify_mark(paints, folder, &t)
+            };
             assert_eq!(
-                classify_mark(&paints.fills, &paints.borders, folder, &t),
+                mark,
                 VisualMark::FailedSeen,
                 "X-150 ({place}): seen failed run must draw hollow FailedSeen mark"
             );
@@ -2519,8 +2525,13 @@ mod t65_tests {
             ("Session tab", &unseen.tab),
             ("Rail tile", &u_tile),
         ] {
+            let mark = if place == "Sidebar row" {
+                classify_row(paints, &t)
+            } else {
+                classify_mark(paints, folder, &t)
+            };
             assert_eq!(
-                classify_mark(&paints.fills, &paints.borders, folder, &t),
+                mark,
                 VisualMark::Failed,
                 "X-150 ({place}): unseen failed run must draw solid Failed mark"
             );
@@ -2564,8 +2575,13 @@ mod t65_tests {
                 paints.fills,
                 paints.borders
             );
+            let mark = if place == "Sidebar row" {
+                classify_row(paints, &t)
+            } else {
+                classify_mark(paints, folder, &t)
+            };
             assert_eq!(
-                classify_mark(&paints.fills, &paints.borders, folder, &t),
+                mark,
                 VisualMark::Limited,
                 "X-150 ({place}): limited session must draw Limited (warn) mark"
             );
@@ -2686,16 +2702,10 @@ mod t65_tests {
             let (tile_p, _) = inspect_folded_tile_mark(sc.sessions, &sc.seen, sc.id);
             let t = open.tokens;
 
-            let home_m = classify_mark(&open.home.fills, &open.home.borders, folder, &t);
-            let row_m = if let Some(tint) = open.row.chat_tint {
-                assert_eq!(tint, t.muted, "an inactive, read row uses the muted chat icon");
-                assert!(open.row.fills.is_empty() && open.row.borders.is_empty());
-                VisualMark::Seen
-            } else {
-                classify_mark(&open.row.fills, &open.row.borders, folder, &t)
-            };
-            let tile_m = classify_mark(&tile_p.fills, &tile_p.borders, folder, &t);
-            let tab_m = classify_mark(&open.tab.fills, &open.tab.borders, folder, &t);
+            let home_m = classify_mark(&open.home, folder, &t);
+            let row_m = classify_row(&open.row, &t);
+            let tile_m = classify_mark(&tile_p, folder, &t);
+            let tab_m = classify_mark(&open.tab, folder, &t);
 
             assert_eq!(row_m, sc.want, "{} (session {}): row mark", sc.label, sc.id);
             assert_eq!(
@@ -3906,7 +3916,10 @@ mod a11y17_working_mark_tests {
         let tab_mark = direct_children(&all, tab)[2];
 
         assert_working_quadrant_mark(&mut rt, home_mark, folder, &t, &format!("Home/{palette_id}"));
-        assert_working_quadrant_mark(&mut rt, side_mark, folder, &t, &format!("Sidebar/{palette_id}"));
+        // The sidebar's own square is in the accent color, as the web's list.
+        let side: Vec<_> = quadrant_fills_in(&mut rt, 0.0, side_mark);
+        assert!(side.iter().any(|(_, c)| color_close(*c, t.brand)), "Sidebar/{palette_id}: {side:?}");
+        assert!(side.iter().any(|(_, c)| color_close(*c, t.brand.alpha(0.28))), "Sidebar/{palette_id}: {side:?}");
         assert_working_quadrant_mark(&mut rt, tab_mark, folder, &t, &format!("SessionTab/{palette_id}"));
 
         // Home status note ("Working") matches web `.splash-status` (`--body`), not `t.brand`.

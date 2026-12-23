@@ -57,6 +57,7 @@ The [published alpha.4 count](https://github.com/TannerMidd/pi-pocket-desktop/bl
 - **Seven corrected rows still partial:** inline artifacts, HTML file preview, PiP attachments and quotes, PiP model selection, Design comparison, Design checks and design-system reading. The other partial features in the table were already partial or, for spoken replies, missing.
 - **Voice:** The Assistant turn (ask, follow the answer and show the waveform), the hold-to-talk shortcut and voice interface, Assistant settings and Pippen setup now count as full. Spoken replies count half. The original Voice area also includes Hush dictation, Hush setup and saving a PiP attachment draft. Saving a draft is distinct from the floating PiP attachment controls.
 - **No extra rows:** The shared Providers workspace, compact model picker, Peeks strip and visibility updates, additional layout controls and artifact confirmations improve existing workflows. They do not increase the denominator or earn duplicate points.
+- **After alpha.9:** The first-run setup of Pi Pocket 0.37, the sidebar that matches the web, and widgets from a server on this computer are not in this count.
 
 ## Method and limits
 

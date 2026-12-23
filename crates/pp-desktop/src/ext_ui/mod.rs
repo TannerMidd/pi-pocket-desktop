@@ -306,7 +306,12 @@ pub fn dismiss_unsupported_modules(
 
 /// Dispatches `BackendCommand::OpenInWebApp` for the active session (or `/` when none is open).
 pub fn open_in_web_app(s: &mut DesktopState) {
-    let target = web_app_path(s.app.active_session);
+    open_web_path(s, web_app_path(s.app.active_session));
+}
+
+/// Opens a path of this server in the system browser. An owner's browser signs in with a one-time
+/// link; the access key is never in the address.
+pub fn open_web_path(s: &mut DesktopState, target: String) {
     let owner = s.app.user.role.eq_ignore_ascii_case("owner")
         && crate::ui::server_compat::server_feature_available(
             s,
@@ -412,7 +417,7 @@ pub fn web_app_path(conversation: Option<ConversationId>) -> String {
 
 /// A page of the web app, which the system browser loads with GET. The `get_` name gives the
 /// contract test (`pp-protocol/tests/contract.rs`) the method of the path.
-fn get_page(path: String) -> String {
+pub(crate) fn get_page(path: String) -> String {
     path
 }
 
@@ -428,7 +433,9 @@ pub fn open_in_web_url(
     target_path: &str,
     sign_in_path: Option<&str>,
 ) -> Option<String> {
-    let base = server_url.trim().trim_end_matches('/');
+    // A query or fragment of the server address (it can hold a key) never goes to the browser.
+    let base = server_url.split(['?', '#']).next()?;
+    let base = base.trim().trim_end_matches('/');
     let rest = ["http://", "https://"].iter().find_map(|scheme| {
         let head = base.get(..scheme.len())?;
         head.eq_ignore_ascii_case(scheme)
@@ -541,19 +548,28 @@ fn open_checked_url(url: &str) -> Result<(), String> {
 /// `http`, so it is never read as an option).
 #[cfg(not(target_os = "windows"))]
 fn open_checked_url(url: &str) -> Result<(), String> {
+    browser_command(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("Could not open web app in browser: {err}"))
+}
+
+/// The browser never gets this app's key and server address (SEC-08).
+#[cfg(not(target_os = "windows"))]
+fn browser_command(url: &str) -> std::process::Command {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(not(target_os = "macos"))]
     let mut cmd = std::process::Command::new("xdg-open");
-    cmd.arg(url);
+    cmd.arg(url)
+        .env_remove("PI_POCKET_TOKEN")
+        .env_remove("PI_POCKET_URL");
 
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     pp_protocol::proc_util::no_console(&mut cmd);
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|err| format!("Could not open web app in browser: {err}"))
+    cmd
 }
 
 #[cfg(test)]
@@ -923,6 +939,18 @@ mod tests {
         assert!(native_port_for(&modules, "change-atlas").is_none());
         assert!(unsupported_module_for(&modules, "not-listed").is_none());
         assert!(native_port_for(&modules, "antigravity").is_none());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn the_browser_gets_no_key_from_the_environment() {
+        let cmd = browser_command("http://h:1/");
+        for name in ["PI_POCKET_TOKEN", "PI_POCKET_URL"] {
+            assert!(
+                cmd.get_envs().any(|(key, value)| key == name && value.is_none()),
+                "{name}"
+            );
+        }
     }
 
     #[test]

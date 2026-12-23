@@ -103,7 +103,11 @@ fn rich_state(
 
     st.app.server_meta.pocket_version = Some(pp_protocol::compat::TESTED_SERVER_VERSION.into());
     st.app.server_meta.pip = true;
-    st.app.server_meta.extensions = vec!["pocket-memory".into()];
+    st.app.server_meta.extensions = vec![
+        "pocket-memory".into(),
+        "pocket-plan".into(),
+        "pocket-agent-teams".into(),
+    ];
     st.app.server_meta.default_model = Some(DefaultModelSpec {
         provider: "anthropic".into(),
         model_id: "claude-opus".into(),
@@ -563,12 +567,13 @@ fn direct_entries_named_actions_category_switching_and_focus_return() {
     assert_eq!(rt.state.settings_ws.section, SettingsSection::Runtime);
     drop(rt);
 
-    // Focus returns to the opener (rail Settings), not the composer.
-    let (st, _rx, _fake) = rich_state("owner");
+    // Focus returns to the opener (Settings in Tools), not the composer.
+    let (mut st, _rx, _fake) = rich_state("owner");
+    st.app.rail_dest = pp_state::RailDestination::Tools;
     let mut rt = run(st, (1440.0, 900.0));
-    rt.update(|_, tx| tx.focus("rail-settings", true));
+    rt.update(|_, tx| tx.focus("tool-settings", true));
     frames(&mut rt, 2.0, 3);
-    assert_eq!(rt.presented_focus_key(), Some("rail-settings"));
+    assert_eq!(rt.presented_focus_key(), Some("tool-settings"));
     let mut clock = 3.0;
     press_key(&mut rt, Key::Enter, &mut clock);
     assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Settings));
@@ -576,7 +581,7 @@ fn direct_entries_named_actions_category_switching_and_focus_return() {
     assert!(rt.state.app.active_modal.is_none());
     assert_eq!(
         rt.presented_focus_key(),
-        Some("rail-settings"),
+        Some("tool-settings"),
         "closing workspace returns focus to its opener"
     );
     assert!(
@@ -1284,6 +1289,7 @@ fn search_filters_navigates_focuses_without_mutation_and_respects_gates() {
             .all(|e| e.target != "appearance-folded-lessons-card")
     );
     assert!(entries.iter().all(|e| e.target != "appearance-wallpaper"));
+    assert!(entries.iter().all(|e| e.section != SettingsSection::Assistant));
     assert!(
         entries
             .iter()

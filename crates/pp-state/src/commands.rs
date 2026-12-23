@@ -348,17 +348,6 @@ struct DynamicAction {
     keywords: &'static str,
 }
 
-fn has_extension(state: &AppState, slug: &str) -> bool {
-    if state.server_meta.extensions.is_empty() {
-        return state.connection_id.is_none();
-    }
-    let pocket_slug = format!("pocket-{slug}");
-    state.server_meta.extensions.iter().any(|raw| {
-        let name = raw.strip_suffix(".ts").unwrap_or(raw);
-        name.eq_ignore_ascii_case(slug) || name.eq_ignore_ascii_case(&pocket_slug)
-    })
-}
-
 fn is_workspace_uri(cwd: &str) -> bool {
     let Some((scheme, _)) = cwd.split_once("://") else {
         return false;
@@ -484,13 +473,11 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
     let branch_status = room.and_then(|r| r.branch.as_ref());
     let branch_available =
         has_conversation && can_steer && !released && branch_status.is_some();
-    let browser_available = has_conversation
-        && (has_extension(state, "browser")
-            || room.is_some_and(|r| r.browser.as_ref().is_some_and(|b| b.available)));
-    let plan_available = is_session && can_steer && has_extension(state, "plan");
-    let schedules_available = is_session && has_extension(state, "schedules");
-    let memory_available = has_conversation && has_extension(state, "memory");
-    let triggers_on = has_extension(state, "triggers");
+    let browser_available = has_conversation && state.feature_on("browser");
+    let plan_available = is_session && can_steer && state.feature_on("plan");
+    let schedules_available = is_session && state.feature_on("schedules");
+    let memory_available = has_conversation && state.feature_on("memory");
+    let triggers_on = state.feature_on("triggers");
     let watch_available = is_session
         && !is_pip
         && !released
@@ -499,7 +486,7 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         && !room.is_some_and(|r| r.watch.as_ref().is_some_and(|w| w.status == "watching"));
     let trust_available = has_conversation && is_owner && !released;
     let pip_available = state.server_meta.pip;
-    let gallery_available = is_owner && has_extension(state, "gallery");
+    let gallery_available = is_owner && state.feature_on("gallery");
     let model_refresh_available = is_owner
         && state
             .server_meta
@@ -1054,7 +1041,7 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
             .ui
             .iter()
             .any(|m| m.module == "pocket-relay")
-            || has_extension(state, "relay"));
+            || state.feature_on("relay"));
     if relay_available {
         push_action(
             &mut out,
@@ -1072,7 +1059,7 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
             .ui
             .iter()
             .any(|m| m.module == "gondolin")
-            || (!state.server_meta.extensions.is_empty() && has_extension(state, "gondolin")));
+            || (!state.server_meta.extensions.is_empty() && state.feature_on("gondolin")));
     if sandbox_available {
         push_action(
             &mut out,
@@ -1095,6 +1082,8 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         );
         let wt_detail = if !state.server_meta.worktrees_enabled {
             "new worktrees off".to_string()
+        } else if !state.workers_available() {
+            "new worktrees on".to_string()
         } else if !state.server_meta.worktree_cleanup_on_complete {
             "new worktrees on · worker cleanup off".to_string()
         } else if state.server_meta.worktree_cleanup_delay_hours > 0 {
@@ -1105,6 +1094,14 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         } else {
             "allow new worktrees and worker cleanup".to_string()
         };
+        push_action(
+            &mut out,
+            "set-up-features",
+            "Set up features",
+            "",
+            "walkthrough onboarding welcome turn on off extensions",
+            "",
+        );
         push_action(
             &mut out,
             "worktree-settings",
@@ -1251,6 +1248,10 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         }
     }
 
+    out.retain(|entry| match entry.item.kind {
+        LauncherItemKind::Action(id) => state.action_available(id),
+        _ => true,
+    });
     out
 }
 
@@ -1687,6 +1688,11 @@ mod tests {
             "pocket-browser".into(),
             "pocket-memory".into(),
             "pocket-gallery".into(),
+            "pocket-artifacts".into(),
+            "pocket-background".into(),
+            "pocket-subagents".into(),
+            "pocket-antigravity".into(),
+            "pocket-things".into(),
         ];
         st.server_meta.extra.insert("collab".into(), json!(2));
         st.server_meta
@@ -2040,7 +2046,7 @@ mod tests {
 
         // Turning off extensions hides their actions
         let mut no_ext = full_session_state();
-        no_ext.server_meta.extensions.clear();
+        no_ext.server_meta.extensions = vec!["pocket-prompt".into()];
         let no_ext_ids = action_ids(&query_launcher(&no_ext, ">"));
         for ext_action in [
             "toggle-plan",

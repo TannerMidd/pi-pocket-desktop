@@ -5,7 +5,7 @@ use rune_kit::{Kit, TextArea, TextInput};
 use super::widgets::modal_header;
 use crate::app_state::{
     DesktopState,
-    widgets::{Page, browser_url, share_url},
+    widgets::{Page, share_url, widgets_run_from},
 };
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -346,18 +346,11 @@ fn detail(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         _ => {}
     }
     let mut tools = actions();
-    if let Some(url) = browser_url(&s.app.server_url, &id, w.pinned, s.app.active_session) {
-        tools = tools.child(action_tx(
-            "widget-run",
-            "Run in browser",
-            k,
-            t,
-            move |st, tx| {
-                if let Err(e) = tx.open_url(&url) {
-                    st.widgets.error = Some(format!("Could not open the browser: {e:?}"));
-                }
-            },
-        ));
+    if widgets_run_from(&s.app.server_url) {
+        let id = id.clone();
+        tools = tools.child(compact_btn("widget-run", "Run in browser", k, t, move |st| {
+            st.run_widget(&id);
+        }));
     }
     tools = tools.child(compact_btn("widget-history", "Versions", k, t, |st| {
         st.widget_page(Page::History)

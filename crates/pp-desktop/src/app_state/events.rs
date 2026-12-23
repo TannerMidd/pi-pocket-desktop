@@ -69,12 +69,18 @@ impl DesktopState {
                 }
                 self.bump_file_viewer_ui();
             }
+            BackendEvent::Server(ServerEvent::ExtensionsChanged) => self.load_features(),
             BackendEvent::Server(sev) => {
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
+                let connection_ended = matches!(
+                    sev,
+                    ServerEvent::Reconnecting { .. }
+                        | ServerEvent::Disconnected { .. }
+                        | ServerEvent::Closing
+                );
                 let check_codex_access = matches!(
                     sev,
                     ServerEvent::Hello(_)
-                        | ServerEvent::ExtensionsLoaded(_)
                         | ServerEvent::Reconnecting { .. }
                         | ServerEvent::Disconnected { .. }
                         | ServerEvent::Closing
@@ -188,6 +194,13 @@ impl DesktopState {
                 );
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                self.drop_switch_notices();
+                // A `hello` also comes on the same connection, before a switch has its answer.
+                if connection_ended
+                    || (is_hello && self.app.connection_id != prev_connection_id)
+                {
+                    self.drop_setup_requests();
+                }
                 if check_codex_access {
                     self.recheck_codex_usage(
                         is_hello && self.app.connection_id != prev_connection_id,
@@ -244,11 +257,20 @@ impl DesktopState {
                 if is_hello {
                     self.migrate_legacy_drafts_once();
                     self.restore_kept_scope();
+                    self.sync_setup_after_hello();
                     if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
                         self.app.server_meta.access = prev_detected_access;
                     }
                     if self.app.inspector == InspectorTab::Peeks && !self.supports_peeks() {
                         self.app.inspector = InspectorTab::None;
+                    }
+                    if !self.app.action_available("subagents-board") {
+                        if self.app.inspector == InspectorTab::Subagents {
+                            self.app.inspector = InspectorTab::None;
+                        }
+                        if self.workspace_board == Some(super::WorkspaceBoard::Subagents) {
+                            self.workspace_board = None;
+                        }
                     }
                     self.agy_runs_requested.clear();
                     self.ask_someone_requested.clear();
@@ -1386,6 +1408,16 @@ impl DesktopState {
                 self.classifier_hub.loading = false;
                 self.classifier_hub.error = Some(error);
             }
+            BackendEvent::FeaturesLoaded { load, result } => {
+                self.on_features_loaded(load, result);
+                self.recheck_codex_usage(false);
+            }
+            BackendEvent::FeatureSwitched {
+                file,
+                enabled,
+                error,
+            } => self.on_feature_switched(file, enabled, error),
+            BackendEvent::SetupFinished(result) => self.on_setup_finished(result),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──

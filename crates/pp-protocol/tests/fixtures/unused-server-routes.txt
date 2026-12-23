@@ -16,14 +16,22 @@ GET /api/c/:id/artifact-state/:param              n/a: artifact bridge state; ne
 POST /api/c/:id/artifact-state/:param             n/a: artifact bridge state; needs an HTML runtime (ISSUES not-applicable table)
 HEAD /api/c/:id/artifacts/:param/download         n/a: the desktop downloads with GET (download_artifact); HEAD is for browsers
 GET /api/c/:id/messages/**                        n/a: P-253 only extension web modules call it
+GET /api/c/:id/plan/**                            n/a: the draft of a session plan; session plans are not in the desktop yet
 GET /api/folder-favorites                         n/a: the desktop reads favorites from hello and the folder-favorites SSE event, as the web does
-GET /api/poll/**                                  P-254 long-poll transport fallback
 GET /api/push                                     n/a: Web Push; the desktop uses embedder-notify events (P-047)
 GET /api/push/device/**                           n/a: Web Push; the desktop uses embedder-notify events (P-047)
 POST /api/push/prefs/**                           n/a: Web Push prefs; a desktop mirror is an open choice of WP-21 (P-047, design note 6)
 POST /api/push/subscribe/**                       n/a: Web Push; the desktop uses embedder-notify events (P-047)
 POST /api/push/test/**                            n/a: Web Push; the desktop uses embedder-notify events (P-047)
 POST /api/push/unsubscribe/**                     n/a: Web Push; the desktop uses embedder-notify events (P-047)
+POST /api/things/:param/errors                    n/a: a running widget reports its errors; widgets run in the browser
+POST /api/things/:param/frame                     n/a: the signed address of a running widget; widgets run in the browser
+DELETE /api/things/:param/grants/:param           n/a: the desktop removes a role with PUT and the role none
+DELETE /api/things/:param/presence                n/a: the desktop reads presence and never sets it
+POST /api/things/:param/presence                  n/a: the desktop reads presence and never sets it
+POST /api/things/:param/state                     n/a: only a running widget changes its state; widgets run in the browser
+GET /api/things/:param/stream                     n/a: live state for a running widget; the desktop polls every 6 seconds
+GET /api/things/:param/versions                   n/a: the desktop lists the versions from the widget's details
 GET /api/x/relay-triage/status                    n/a: the web app does not call it either
 ANY /                                             n/a: the web app page
 ANY /app-icon.png                                 n/a: P-260 web app icon; the desktop has its own native icon
@@ -36,7 +44,6 @@ GET /login/**                                     n/a: browser sign-in page; the
 POST /login/**                                    n/a: browser sign-in page; the desktop signs in with the owner token
 GET /manifest.webmanifest                         n/a: PWA manifest
 ANY /pub/**                                       n/a: published artifact pages for anyone with the link
-ANY /s/**                                         n/a: web app deep links
 POST /share/**                                    n/a: PWA share target
 ANY /themes/**                                    P-051 P-052 server theme files (CSS, fonts)
 ANY /vendor/:param/**                             n/a: browser libraries of the web app

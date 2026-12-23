@@ -581,6 +581,9 @@ pub(super) fn search_entries(s: &DesktopState) -> Vec<SearchEntry> {
         ));
     }
 
+    if !crate::app_state::pip_available(s) {
+        out.retain(|entry| entry.section != SettingsSection::Assistant);
+    }
     out
 }
 

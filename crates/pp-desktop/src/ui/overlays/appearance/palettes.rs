@@ -306,6 +306,45 @@ pub(super) fn render_palette_grid(
     col().w_full().gap(12.0).child(desktop_card).child(cards)
 }
 
+/// Web `FEW_COLORS`, by the ids they have here.
+const SETUP_COLORS: [&str; 6] = [
+    "pocket-dark",
+    "pocket-light",
+    "tokyo-night",
+    "catppuccin-latte",
+    "gruvbox",
+    "rose-pine-light",
+];
+
+/// The colors of the walkthrough: a few, dark and light, with the ones in use,
+/// or all of them.
+pub(crate) fn render_setup_palettes(
+    s: &DesktopState,
+    all: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let desktop = s.theme_id == "desktop";
+    if all {
+        return render_palette_grid(s, desktop, "", k, t);
+    }
+    let in_use = |idx: usize| {
+        !desktop && s.app.palette_index == idx && palette_by_id(&s.theme_id).is_some()
+    };
+    let mut cards = el()
+        .key("pal-grid")
+        .w_full()
+        .auto_fill_columns(CARD_MIN_W)
+        .gap(12.0);
+    for (idx, pal) in PALETTES.iter().enumerate() {
+        if SETUP_COLORS.contains(&pal.id) || in_use(idx) {
+            let previewed = s.app.preview_palette_id.as_deref() == Some(pal.id);
+            cards = cards.child(render_palette_card(pal, in_use(idx), previewed, k, t));
+        }
+    }
+    cards
+}
+
 fn render_palette_card(
     pal: &PaletteDef,
     selected: bool,
@@ -951,5 +990,17 @@ mod a11y13_tests {
     fn a11y13_appearance_cards_names_and_tab_stops() {
         scenario_appearance_cards_audit_and_names();
         scenario_appearance_tab_stops_and_activation();
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    #[test]
+    fn the_setup_colors_exist() {
+        for id in SETUP_COLORS {
+            assert!(PALETTES.iter().any(|pal| pal.id == id), "{id}");
+        }
     }
 }

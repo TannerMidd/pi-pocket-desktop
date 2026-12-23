@@ -1323,8 +1323,8 @@ mod tests {
         assert!(all.iter().any(|e| {
             !e.exiting
                 && e.path.contains("rail-dest-Account")
-                && e.target[2..] == [25.0, 25.0]
-                && e.radius >= 12.5
+                && e.target[2..] == [20.0, 20.0]
+                && e.radius >= 10.0
         }));
     }
 

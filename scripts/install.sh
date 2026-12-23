@@ -7,9 +7,11 @@ NODE_VERSION="26.15.1"
 NODE_SHA256_LINUX_X64="382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
 NODE_SHA256_LINUX_ARM64="47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
 
-# The Pi Pocket server release this app is tested with. It must equal TESTED_SERVER_VERSION in
-# crates/pp-protocol/src/compat.rs (a unit test checks it). Never install pi-pocket at "latest".
-PI_POCKET_SERVER_VERSION="0.36.7"
+# The Pi Pocket server release this app is tested with: the file is beside this script in a release
+# archive, and one folder up in a checkout. Never install pi-pocket at "latest".
+VERSION_DIR="$SCRIPT_DIR"
+[[ -f "$VERSION_DIR/SERVER_VERSION" ]] || VERSION_DIR="$SCRIPT_DIR/.."
+PI_POCKET_SERVER_VERSION="$(cat "$VERSION_DIR/SERVER_VERSION")"
 PI_POCKET_SERVER_SPEC="pi-pocket@$PI_POCKET_SERVER_VERSION"
 
 BUNDLE_DIR=""
@@ -34,8 +36,8 @@ usage() {
 Usage: install.sh [OPTIONS]
 
 Install Pi Pocket Desktop (native Rust + Rune), its self-contained Node.js
-runtime, local Pi Pocket server runtime (the tested release, PI_POCKET_SERVER_VERSION
-in this script), vector icon, and XDG desktop entry.
+runtime, local Pi Pocket server runtime (the tested release, the version
+in SERVER_VERSION), vector icon, and XDG desktop entry.
 
 Options:
   --bundle-dir <dir>         Install from an extracted release bundle directory

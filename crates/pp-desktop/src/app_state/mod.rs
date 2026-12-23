@@ -38,6 +38,7 @@ mod peeks;
 pub(crate) use peeks::PeekTarget;
 mod prefs_saver;
 mod sessions;
+pub(crate) mod setup;
 mod settings_ws;
 mod slash;
 #[cfg(test)]
@@ -582,6 +583,8 @@ pub struct DesktopState {
     // Performance windowing & progressive disclosure for large workspaces (200+ sessions)
     pub quiet_expanded: bool,
     pub sidebar_limit: usize,
+    /// The approval whose call a needs-you row shows (web `asking`).
+    pub reviewing: Option<String>,
     pub transcript_limit: usize,
 
     // Async bridge to background Tokio network worker
@@ -848,6 +851,8 @@ pub struct DesktopState {
     pub(crate) ext_notices: Box<crate::ext_ui::ExtensionNoticeState>,
     /// Classifier Hub sheet state (P-271), on the heap.
     pub(crate) classifier_hub: Box<crate::ext_ui::classifier_hub::ClassifierHubState>,
+    /// The first-run walkthrough, on the heap.
+    pub(crate) setup: Box<setup::SetupState>,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -972,7 +977,7 @@ impl DesktopState {
             show_hidden_folders: false,
             always_default_folder: false,
             session_inspectors: Vec::new(),
-            rail_pins: Vec::new(),
+            rail_pins: pp_state::default_rail_pins(),
             last_left_session: None,
             peek_slots: std::cell::RefCell::new(Vec::new()),
             peeks_enabled: false,
@@ -1099,6 +1104,7 @@ impl DesktopState {
             autocomplete_idx: 0,
             quiet_expanded: false,
             sidebar_limit: 24,
+            reviewing: None,
             transcript_limit: 36,
             cmd_tx,
             event_rx,
@@ -1269,6 +1275,7 @@ impl DesktopState {
             // ── end of extensions.ui lane header ──
             ext_notices: Box::default(),
             classifier_hub: Box::default(),
+            setup: Box::default(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -2128,6 +2135,7 @@ impl DesktopState {
         *self.relay_ui = Default::default();
         *self.sandbox_ui = Default::default();
         *self.classifier_hub = Default::default();
+        self.forget_setup();
         *self.hush_ui = Default::default();
         self.usage_spend_ui = Default::default();
         self.invite_qr_pixels = None;
@@ -3051,6 +3059,7 @@ pub(crate) const RAIL_PIN_IDS: &[&str] = &[
     "core:peeks",
     "core:extensions",
     "core:all-artifacts",
+    "core:widgets",
 ];
 
 fn is_rail_pin_id(id: &str) -> bool {

@@ -1,6 +1,6 @@
 # Desktop Design tool
 
-The [published parity table](parity.md) describes alpha.9 against server 0.36.7. It does not include the new Design render routes. This page describes the new desktop client with [the matching server contract](https://github.com/TannerMidd/pi-pocket/blob/afbc876fe91e91556c4c85914375c45258b3eac6/docs/design/desktop-parity-contract.md) for snapshots, hit tests and interactive sessions. The server must have the Design extension and its Chromium renderer available.
+The [published parity table](parity.md) describes alpha.9 against server 0.36.7. It does not include the Design render routes, which came with server 0.37. This page describes the new desktop client with [the matching server contract](https://github.com/TannerMidd/pi-pocket/blob/afbc876fe91e91556c4c85914375c45258b3eac6/docs/design/desktop-parity-contract.md) for snapshots, hit tests and interactive sessions. The server must have the Design extension and its Chromium renderer available.
 
 ## What runs where
 

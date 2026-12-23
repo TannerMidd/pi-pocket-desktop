@@ -23,6 +23,18 @@ impl DesktopState {
 
         let cmd = cmd.as_str();
 
+        if let Some(title) = self.app.off_feature(cmd) {
+            let way = if self.app.user.role.eq_ignore_ascii_case("owner") {
+                "Turn it on in Tools → Set up features."
+            } else {
+                "The owner can turn it on."
+            };
+            self.slash_keep_text = true;
+            self.app
+                .push_notice("info", format!("{title} is off, so /{cmd} does nothing. {way}"));
+            return true;
+        }
+
         // Command groups, in order. Each group returns `None` for a command it does not know.
         if let Some(handled) = self.slash_compose(cmd, arg, active_id) {
             return handled;

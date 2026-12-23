@@ -10,7 +10,7 @@ on:
     inputs:
       tag:
         description: "The tag that the dry run checks (notes file, version, pre-release)"
-        default: "v0.1.0-alpha.10"
+        default: "v0.1.0-alpha.12"
         type: string
 
 permissions:
@@ -30,7 +30,22 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: "60"
 
 jobs:
+  # Before the long builds: the release must contain the last published one.
+  check-base:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: ./scripts/check-release-base.sh "$TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
   build-linux:
+    needs: [check-base]
     name: Linux x86_64 Bundle
     # Ubuntu 22.04 (glibc 2.35): the binary and the bundle must run on Ubuntu 22.04, Debian 12
     # and RHEL 9 too. ci.yml can stay on ubuntu-latest.
@@ -163,6 +178,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    needs: [check-base]
     name: macOS ${{ matrix.arch }} Bundle
     strategy:
       fail-fast: false
@@ -224,8 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           STAGE="dist/pi-pocket-desktop-macos-${ARCH}"
-          SERVER_VERSION="$(sed -n 's/^PI_POCKET_SERVER_VERSION="\([0-9][0-9.]*\)"$/\1/p' scripts/bundle.sh)"
-          if [[ -z "$SERVER_VERSION" ]]; then echo "PI_POCKET_SERVER_VERSION not found in scripts/bundle.sh" >&2; exit 1; fi
+          SERVER_VERSION="$(cat SERVER_VERSION)"
           mkdir -p "$STAGE/node" "$STAGE/server" "$STAGE/assets"
           cp target/release/pi-pocket-desktop "$STAGE/"
           cp assets/pi-pocket-desktop.svg "$STAGE/assets/"
@@ -263,6 +278,7 @@ jobs:
           path: dist/pi-pocket-desktop-macos-${{ matrix.arch }}.dmg
 
   build-windows:
+    needs: [check-base]
     name: Windows x64 Bundle
     runs-on: windows-latest
     # The Windows release build is the slowest: 50 minutes or more when cold.
@@ -314,8 +330,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $stage = "dist\pi-pocket-desktop-windows-x64"
-          $serverVersion = (Select-String -Path "scripts/bundle.sh" -Pattern '^PI_POCKET_SERVER_VERSION="([0-9][0-9.]*)"$').Matches[0].Groups[1].Value
-          if (-not $serverVersion) { throw "PI_POCKET_SERVER_VERSION not found in scripts/bundle.sh" }
+          $serverVersion = (Get-Content -Raw "SERVER_VERSION").Trim()
           New-Item -ItemType Directory -Force -Path "$stage\server", "$stage\assets" | Out-Null
           Copy-Item "target\release\pi-pocket-desktop.exe" "$stage\"
           Copy-Item "assets\pi-pocket-desktop.svg" "$stage\assets\"

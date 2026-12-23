@@ -337,6 +337,8 @@ pub(super) fn render_inspector_header(
         .into_iter()
         .filter(|(tab, ..)| match tab {
             InspectorTab::Peeks => s.supports_peeks(),
+            InspectorTab::Subagents => s.app.action_available("subagents-board"),
+            InspectorTab::Browser => s.app.action_available("toggle-browser"),
             InspectorTab::Pip => server_feature_available(s, ServerFeature::AssistantMode),
             InspectorTab::Design => server_feature_available(s, ServerFeature::DesignStudio),
             _ => true,

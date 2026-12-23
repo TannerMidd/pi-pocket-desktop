@@ -346,7 +346,7 @@ pub(super) fn resolve_autocomplete_for_state(
     let mut ac = resolve_autocomplete(
         &s.composer_edit,
         room,
-        &s.app.server_meta.extension_commands,
+        &s.app,
     )?;
     if let AutocompleteKind::Slash(ref mut items) = ac {
         let owner = crate::ui::overlays::is_owner(s);
@@ -416,7 +416,7 @@ impl AutocompleteKind {
 pub(super) fn resolve_autocomplete(
     edit: &TextEdit,
     room: &RoomState,
-    ext_commands: &[pp_protocol::types::ExtensionCommandInfo],
+    app: &AppState,
 ) -> Option<AutocompleteKind> {
     let text = edit.text.as_str();
     if text.is_empty() {
@@ -430,6 +430,9 @@ pub(super) fn resolve_autocomplete(
         let mut seen_names: Vec<String> = Vec::new();
 
         for cmd in filter_slash_commands(text) {
+            if app.off_feature(cmd.name).is_some() {
+                continue;
+            }
             seen_names.push(cmd.name.to_ascii_lowercase());
             items.push(SlashCandidate {
                 name: cmd.name.to_string(),
@@ -475,7 +478,7 @@ pub(super) fn resolve_autocomplete(
             }
         }
         // Server-registered extension slash commands
-        for ec in ext_commands {
+        for ec in &app.server_meta.extension_commands {
             let lower_name = ec.name.to_ascii_lowercase();
             if seen_names.iter().any(|n| n == &lower_name) {
                 continue;

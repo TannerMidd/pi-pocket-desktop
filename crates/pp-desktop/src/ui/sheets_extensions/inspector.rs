@@ -6,6 +6,7 @@ use rune::{
 use rune_kit::{Kit, headless};
 use serde_json::json;
 
+use crate::app_state::setup::switch_question;
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -183,7 +184,7 @@ fn render_module_inspector(
     // Controls bar (Enable/Disable + Reload)
     let file_cl = m.file.clone();
     let next_enabled = !m.enabled;
-    let confirm_reason = toggle_confirm_reason(m, next_enabled);
+    let confirm_reason = switch_question(m).map(|[reason, ..]| reason);
 
     let toggle_ctrl = if m.required {
         row()
@@ -604,25 +605,6 @@ fn render_module_inspector(
     body
 }
 
-fn toggle_confirm_reason(m: &ExtensionModuleRow, next_enabled: bool) -> Option<&'static str> {
-    if m.file == "guard.ts" && !next_enabled {
-        return Some(
-            "Turning off Lancet Guard stops automatic safety classification of shell commands and risky tool calls.",
-        );
-    }
-    if m.file == "anthropic-subscription.ts" && next_enabled {
-        return Some(
-            "Turning on Anthropic Subscription routes Claude requests through your personal subscription session rather than an API key.",
-        );
-    }
-    if is_drop_in(m) && next_enabled {
-        return Some(
-            "Drop-in extensions run directly inside your Pi Pocket server process with access to your workspace and environment.",
-        );
-    }
-    None
-}
-
 // ---------------------------------------------------------------------------
 // Gallery Share Eligibility & Module Entry Points (P-233, P-232)
 // ---------------------------------------------------------------------------
@@ -871,7 +853,11 @@ fn guard_card_status(guard: &GuardStatus, t: &PocketTokens) -> (&'static str, Co
 }
 
 fn render_guard_card(s: &DesktopState, ext: &ExtensionsResponse, k: &Kit, t: &PocketTokens) -> El {
-    let guard = &ext.guard;
+    // `hello` says what applies here. `ext.guard` is Pi's own setting: only its model is the same.
+    let guard = &GuardStatus {
+        model: ext.guard.model.clone(),
+        ..s.app.guard.clone()
+    };
     let is_active = guard.display_state() == GuardDisplayState::Active;
     let is_installed = guard.available || guard.ready;
     let (status_label, status_fg, status_bg) = guard_card_status(guard, t);
@@ -1231,15 +1217,22 @@ mod tests {
 
     #[inline(never)]
     fn t141_guard_card_texts(enabled: bool, available: bool, label: &str) -> Vec<String> {
+        let guard = GuardStatus {
+            enabled,
+            available,
+            ..GuardStatus::default()
+        };
+        guard_card_texts(guard.clone(), guard, label)
+    }
+
+    /// The card for Pi's own status (`global`) and the one that applies here (`here`).
+    #[inline(never)]
+    fn guard_card_texts(global: GuardStatus, here: GuardStatus, label: &str) -> Vec<String> {
         let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.guard = here;
         st.app.extensions = Some(ExtensionsResponse {
             modules: Vec::new(),
-            guard: GuardStatus {
-                enabled,
-                available,
-                ready: false,
-                ..GuardStatus::default()
-            },
+            guard: global,
             drop_ins: None,
         });
         let mut rt = Runtime::new(
@@ -1362,6 +1355,38 @@ mod tests {
         t141_assert_guard_card_colors();
     }
 
+    #[test]
+    fn the_guard_card_says_what_applies_here() {
+        // The texts of the server (`lancet.ts`, `owner-settings.ts`).
+        const CHECKS: &str = "Lancet Guard checks bash, background, write, and edit calls.";
+        const OFF_IN_PI: &str = "Lancet Guard is off in /home/ann/.pi/lancet-guard.json.";
+        const OFF_HERE: &str = "Lancet Guard is off in Pi Pocket: bash, background, write, and edit \
+                                calls run unchecked here.";
+        let status = |enabled, detail: &str| GuardStatus {
+            enabled,
+            available: true,
+            detail: Some(detail.into()),
+            ..GuardStatus::default()
+        };
+        for (on_in_pi, on_here, label, detail) in [
+            (true, true, "Active", CHECKS),
+            (true, false, "Off", OFF_HERE),
+            (false, true, "Off", OFF_IN_PI),
+            (false, false, "Off", OFF_HERE),
+        ] {
+            let global = status(on_in_pi, if on_in_pi { CHECKS } else { OFF_IN_PI });
+            let here = if on_here { global.clone() } else { status(false, OFF_HERE) };
+            let texts = guard_card_texts(global, here, "guard card, all settings");
+            for text in ["Active", "Off", CHECKS, OFF_HERE, OFF_IN_PI] {
+                assert_eq!(
+                    texts.iter().any(|t| t == text),
+                    text == label || text == detail,
+                    "in Pi {on_in_pi}, here {on_here}: {text:?} in {texts:?}"
+                );
+            }
+        }
+    }
+
     #[inline(never)]
     fn check_sm09_guard_card_transitions() {
         let mut st = DesktopState::new_with_demo(None, None, false);
@@ -1380,6 +1405,7 @@ mod tests {
             },
             drop_ins: None,
         });
+        st.app.guard = st.app.extensions.as_ref().unwrap().guard.clone();
 
         let mut rt = Runtime::new(
             st,
@@ -1411,6 +1437,7 @@ mod tests {
                     })),
                     ..GuardStatus::default()
                 };
+                st.app.guard = ext.guard.clone();
             }
         });
         rt.frame(0.5);
@@ -1433,6 +1460,7 @@ mod tests {
                     })),
                     ..GuardStatus::default()
                 };
+                st.app.guard = ext.guard.clone();
             }
         });
         rt.frame(0.75);
@@ -1454,6 +1482,7 @@ mod tests {
                     model: None,
                     ..GuardStatus::default()
                 };
+                st.app.guard = ext.guard.clone();
             }
         });
         rt.frame(1.0);
@@ -1566,6 +1595,7 @@ mod tests {
             }
         };
 
+        st.app.guard = guard_status.clone();
         st.app.extensions = Some(ExtensionsResponse {
             modules: vec![
                 swfix4_module_row(

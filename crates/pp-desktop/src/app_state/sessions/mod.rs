@@ -274,6 +274,9 @@ impl DesktopState {
 
     /// Opens a full-pane workspace board (`Subagents`, `Running`, or `Family`) and kicks off live loaders.
     pub fn open_workspace_board(&mut self, board: WorkspaceBoard) {
+        if board == WorkspaceBoard::Subagents && !self.app.action_available("subagents-board") {
+            return;
+        }
         let was_subagents = matches!(self.workspace_board, Some(WorkspaceBoard::Subagents));
         let now_subagents = matches!(board, WorkspaceBoard::Subagents);
         if was_subagents && !now_subagents && self.app.inspector != InspectorTab::Subagents {

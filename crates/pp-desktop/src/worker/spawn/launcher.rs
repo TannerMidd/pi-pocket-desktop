@@ -7,8 +7,9 @@ use pp_protocol::{
     NoticeEvent, PocketClient, ProtocolError, ServerEvent, UpdatesStatus, access_mode_label,
     compat,
     discovery::{
-        ServerInstallSource, default_data_dir, discover_local_server, ensure_server_installed,
-        is_pid_or_descendant, locate_node_runtime, read_owner_token, read_server_package_version,
+        ProfileKind, ServerInstallSource, default_data_dir, discover_local_server,
+        ensure_server_installed, is_pid_or_descendant, locate_node_runtime, profile_kind,
+        read_owner_token, read_server_package_version, resolve_data_dir,
         spawn_server_from_source_with_access,
     },
     is_valid_access_mode,
@@ -365,6 +366,21 @@ fn is_app_owned_source(source: &ServerInstallSource) -> bool {
     )
 }
 
+/// Why the app does not start a server that is older than the profile needs, and what to do.
+fn refused_profile_message(kind: ProfileKind, server_version: &str) -> String {
+    // A notice shows 3 lines.
+    if kind == ProfileKind::Unknown {
+        return format!(
+            "Could not read config.json of your profile, so server {server_version} did not start: \
+             it can be too old for it. Repair or restore the file, or update Pi Pocket Desktop."
+        );
+    }
+    format!(
+        "Your profile needs a newer server: {server_version} would turn on features that you left \
+         off. Update Pi Pocket Desktop, or connect to your newer server."
+    )
+}
+
 /// The version a server update would install (`latest.version` of the updates status).
 fn update_target_version(status: &UpdatesStatus) -> Option<String> {
     status
@@ -504,11 +520,23 @@ pub(super) async fn try_spawn_and_wait(
         }
     };
 
+    // CONN-FIX-7: the server of a cancelled or replaced start quits first.
+    wait_for_stops(stops, Duration::from_secs(1), emit).await;
     let node_label = locate_node_runtime()
         .map(|n| n.label())
         .unwrap_or("system");
+    // Nothing waits from here to the spawn: the server and the profile stay as they are read.
     let server_version = read_server_package_version(&source);
     let version_label = server_version.as_deref().unwrap_or("unknown version");
+    let data_dir = &resolve_data_dir(data_dir);
+    let profile = profile_kind(data_dir);
+    if profile.refuses(server_version.as_deref()) {
+        let msg = refused_profile_message(profile, version_label);
+        warn!(source = source.label(), version = version_label, "{msg}");
+        emit_notice("error", msg.clone());
+        emit(ServerEvent::Disconnected { reason: msg });
+        return None;
+    }
     let app_owned = is_app_owned_source(&source);
     let compat_state = compat::check_server_version(server_version.as_deref());
     if let Some(warning) = compat_state.warning() {
@@ -523,8 +551,6 @@ pub(super) async fn try_spawn_and_wait(
         .filter(|m| is_valid_access_mode(m))
         .map(access_mode_label)
         .unwrap_or("Local");
-    // CONN-FIX-7: the server of a cancelled or replaced start quits first.
-    wait_for_stops(stops, Duration::from_secs(1), emit).await;
     info!(
         source = source.label(),
         version = version_label,
@@ -543,7 +569,7 @@ pub(super) async fn try_spawn_and_wait(
         ),
     );
 
-    let mut child = match spawn_server_from_source_with_access(&source, data_dir, None, access_mode)
+    let mut child = match spawn_server_from_source_with_access(&source, Some(data_dir), None, access_mode)
     {
         Ok(c) => StartedChild::new(c, stops.clone()),
         Err(e) => {
@@ -573,7 +599,7 @@ pub(super) async fn try_spawn_and_wait(
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(250)).await;
 
-        if let Some((url, token)) = probe_spawned_server(data_dir, child_pid).await {
+        if let Some((url, token)) = probe_spawned_server(Some(data_dir), child_pid).await {
             info!(
                 url = %url,
                 source = source.label(),
@@ -597,8 +623,9 @@ pub(super) async fn try_spawn_and_wait(
 
         if let Ok(Some(status)) = child.try_wait() {
             let msg = format!(
-                "Pi Pocket server ({}, {mode_label}) exited before becoming ready ({status})",
-                source.label()
+                "Pi Pocket server ({}, {mode_label}) exited before becoming ready ({status}){}",
+                source.label(),
+                damaged_config_hint(data_dir)
             );
             warn!("{msg}");
             emit_notice("error", msg.clone());
@@ -617,11 +644,36 @@ pub(super) async fn try_spawn_and_wait(
     None
 }
 
+/// Why the server did not start, when its `config.json` is there and is no JSON.
+fn damaged_config_hint(data_dir: &Path) -> String {
+    let config = data_dir.join("config.json");
+    let damaged = std::fs::read(&config)
+        .is_ok_and(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
+    if damaged {
+        format!(". This file is damaged: {}", config.display())
+    } else {
+        String::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_start_error_names_only_a_damaged_config() {
+        let dir = std::env::temp_dir().join(format!("ppd-config-hint-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(damaged_config_hint(&dir), "");
+        let config = dir.join("config.json");
+        std::fs::write(&config, r#"{"version":1}"#).unwrap();
+        assert_eq!(damaged_config_hint(&dir), "");
+        std::fs::write(&config, r#"{"version":1,"#).unwrap();
+        assert!(damaged_config_hint(&dir).contains("config.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn status_with_latest(version: Option<&str>) -> UpdatesStatus {
         UpdatesStatus {

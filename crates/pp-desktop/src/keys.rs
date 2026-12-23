@@ -836,7 +836,7 @@ fn dispatch_bubble_entry(
             false
         }
         ShortcutId::AltBrowser if alt_only => {
-            if alt_key == Some('b') {
+            if alt_key == Some('b') && s.app.action_available("toggle-browser") {
                 s.open_inspector(InspectorTab::Browser);
                 return true;
             }
@@ -1136,6 +1136,9 @@ pub(crate) fn on_key_up_capture(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx
 }
 
 pub(crate) fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.setup_shown() {
+        return false;
+    }
     if let Some(handled) = handle_assistant_shortcut_recording(s, ev, tx) {
         return handled;
     }
@@ -1155,6 +1158,13 @@ pub(crate) fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -
 }
 
 pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.setup_shown() {
+        let closes = ev.key == Key::Escape && s.setup_reopened() && s.app.active_modal.is_none();
+        if closes {
+            s.end_setup();
+        }
+        return closes;
+    }
     let mod_key = mod_held(ev.mods, tx.key_platform()) || matches!(ev.key, Key::Command(_));
 
     if on_key_capture(s, ev, tx) {

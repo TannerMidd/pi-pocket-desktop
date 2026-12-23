@@ -10,13 +10,11 @@ mod tools_page;
 
 
 use pp_protocol::types::{ConversationId, SessionListItem};
-use pp_state::family::LocalDateBucket;
 use pp_state::RailDestination;
-use rune::{Color, Cursor, El, TextStyle, col, el, row, text};
+use rune::{Color, Cursor, El, TextStyle, col, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
-use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::account::render_account_page;
 use crate::ui::icons;
@@ -70,17 +68,6 @@ pub(super) fn add_tag_to_filter(s: &mut DesktopState, tag: &str) {
     s.save_prefs();
 }
 
-/// A group head as a keyboard disclosure button (web `group-head`, `aria-expanded`): the role,
-/// `label` as its name, a Tab stop with the kit focus ring, and Return and Space. `content`
-/// carries its own `on_press`.
-pub(super) fn group_head_button(content: El, label: String, expanded: bool, k: &Kit) -> El {
-    headless::Button::new(kit_focus_ring(content.cursor(Cursor::Pointer).hit(), k))
-        .label(label)
-        .expanded(expanded)
-        .press_on_return(true)
-        .build()
-}
-
 pub(super) fn toggle_sidebar_group(s: &mut DesktopState, collapse_key: &str) {
     if !s.app.expanded_groups.remove(collapse_key) {
         s.app.expanded_groups.insert(collapse_key.to_string());
@@ -89,176 +76,97 @@ pub(super) fn toggle_sidebar_group(s: &mut DesktopState, collapse_key: &str) {
 }
 
 const GROUP_LABEL: TextStyle = TextStyle::new(11.0, 650.0).lh(15.0).tracking(0.7);
+const FOLDER_LABEL: TextStyle = TextStyle::new(13.0, 650.0).lh(18.0);
 const GROUP_COUNT: TextStyle = TextStyle::new(12.0, 450.0).lh(15.0);
 
-pub(super) fn render_section_header(
+/// The line of a group's head (web `group-head`): its name in capitals, then its count.
+pub(super) fn render_group_head(
     key: String,
     title: &str,
     count: usize,
-    accent: Color,
-    dot_color: Option<Color>,
+    color: Color,
     t: &PocketTokens,
-    k: &Kit,
 ) -> El {
-    let dot = dot_color.map(|dot| el().size(7.0, 7.0).radius(t.r_round).fill(dot));
-    section_header(key, title, count, accent, dot, t, k)
+    head_line(key, count, t, text(title.to_uppercase()).font(GROUP_LABEL).color(color), None)
 }
 
-/// The mark of the Priority "Working" group head: the working square before its title (OWN-1c,
-/// `ui/working_mark.rs`), so the group says "at work" with the same mark as its rows.
-pub(super) fn working_head_mark(key: &str, t: &PocketTokens) -> El {
-    crate::ui::working_mark::working_mark(
-        crate::ui::working_mark::WorkingKind::Quadrant,
-        8.0,
-        t.brand,
-        &format!("head-working-{key}"),
-        t,
-    )
-}
-
-fn section_header(
-    key: String,
-    title: &str,
-    count: usize,
-    accent: Color,
-    lead: Option<El>,
-    t: &PocketTokens,
-    k: &Kit,
-) -> El {
+fn head_line(key: String, count: usize, t: &PocketTokens, name: El, open: Option<bool>) -> El {
     let count_key = format!("badge-{key}");
-    let mut hdr = row()
+    row()
         .key(key)
         .w_full()
+        .min_h(32.0)
         .px(6.0)
-        .pt(6.0)
-        .pb(2.0)
-        .gap(6.0)
-        .items_center();
-
-    if let Some(lead) = lead {
-        hdr = hdr.child(lead);
-    }
-
-    hdr.child(
-        text(title)
-            .font(k.ty.small_medium)
-            .color(accent)
-            .truncate()
-            .shrink()
-            .min_w(0.0),
-    )
-    .child(
-        el().px(5.0)
-            .py(1.0)
-            .radius(t.r_pill)
-            .fill(t.well)
-            .child(
-                text(count.to_string())
-                    .key(count_key)
-                    .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                    .color(t.muted),
-            ),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_foldable_section_header(
-    key: String,
-    collapse_key: String,
-    title: &str,
-    count: usize,
-    is_open: bool,
-    accent: Color,
-    lead: Option<El>,
-    t: &PocketTokens,
-    k: &Kit,
-) -> El {
-    let chevron_icon = if is_open {
-        &icons::CHEVRON_DOWN
-    } else {
-        &icons::CHEVRON_RIGHT
-    };
-    let count_key = format!("badge-{key}");
-
-    let mut hdr = row()
-        .key(key)
-        .w_full()
-        .min_h(44.0)
-        .px(8.0)
-        .pt(12.0)
-        .pb(6.0)
+        .pt(8.0)
+        .pb(4.0)
         .gap(7.0)
         .items_center()
-        .radius(t.r_row)
-        .hover_fill(t.card)
-        .on_press(move |s: &mut DesktopState| {
-            toggle_sidebar_group(s, &collapse_key);
-        })
-        .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden());
-
-    if let Some(lead) = lead {
-        hdr = hdr.child(lead);
-    }
-
-    let hdr = hdr
+        .children(open.map(|open| {
+            let chevron = if open {
+                &icons::CHEVRON_DOWN
+            } else {
+                &icons::CHEVRON_RIGHT
+            };
+            icons::svg(chevron, 14.0, t.muted).a11y_hidden()
+        }))
+        .child(name.truncate().shrink().min_w(0.0))
         .child(
-            text(title)
-                .font(TextStyle::new(13.0, 650.0).lh(20.0))
-                .color(accent)
-                .truncate()
-                .fluid(),
+            text(count.to_string())
+                .key(count_key)
+                .font(GROUP_COUNT)
+                .color(t.muted),
         )
-        .child(text(count.to_string()).key(count_key).font(GROUP_COUNT).color(t.muted));
-
-    group_head_button(hdr, format!("{title} {count}"), is_open, k)
 }
 
-pub(super) fn render_date_bucket_header(
-    bucket: LocalDateBucket,
+/// A group's head that folds the group: a keyboard disclosure button (web `group-head`,
+/// `aria-expanded`) with the kit focus ring, and Return and Space.
+pub(super) fn render_fold_head(
+    key: String,
+    title: &str,
     count: usize,
-    is_open: bool,
+    open: bool,
     t: &PocketTokens,
     k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let id = bucket.id();
-    let label = bucket.heading();
-    let collapse_key = format!("sb-bucket:{id}");
-    let chevron_icon = if is_open {
-        &icons::CHEVRON_DOWN
-    } else {
-        &icons::CHEVRON_RIGHT
-    };
+    let name = text(title.to_uppercase()).font(GROUP_LABEL).color(t.body);
+    fold_button(head_line(key, count, t, name, Some(open)), title, count, open, t, k, on_press)
+}
 
-    group_head_button(
-        row()
-            .key(format!("sec-date-{id}"))
-            .w_full()
-            .min_h(44.0)
-            .px(8.0)
-            .pt(12.0)
-            .pb(6.0)
-            .gap(7.0)
-            .items_center()
-            .radius(t.r_row)
-            .hover_fill(t.card)
-            .on_press(move |s: &mut DesktopState| {
-                toggle_sidebar_group(s, &collapse_key);
-            })
-            .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
-            .child(
-                text(label)
-                    .font(GROUP_LABEL)
-                    .color(t.body),
-            )
-            .child(
-                text(count.to_string())
-                    .font(GROUP_COUNT)
-                    .color(t.muted),
-            ),
-        format!("{label} {count}"),
-        is_open,
-        k,
-    )
+/// The head of a folder's group: its path as it is written.
+pub(super) fn render_folder_head(
+    key: String,
+    title: &str,
+    count: usize,
+    open: bool,
+    t: &PocketTokens,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let name = text(title).font(FOLDER_LABEL).color(t.text);
+    fold_button(head_line(key, count, t, name, Some(open)), title, count, open, t, k, on_press)
+}
+
+fn fold_button(
+    line: El,
+    title: &str,
+    count: usize,
+    open: bool,
+    t: &PocketTokens,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let line = line
+        .radius(t.r_row)
+        .hover_fill(t.card)
+        .cursor(Cursor::Pointer)
+        .hit();
+    headless::Button::new(kit_focus_ring(line, k))
+        .label(format!("{title} {count}"))
+        .expanded(open)
+        .press_on_return(true)
+        .on_press(on_press)
+        .build()
 }
 
 pub(super) fn render_show_more_btn(
@@ -275,9 +183,7 @@ pub(super) fn render_show_more_btn(
         .px(10.0)
         .center()
         .radius(t.r_row)
-        .fill(t.card)
-        .border(1.0, t.hair)
-        .hover_fill(t.card_raised)
+        .hover_fill(t.card)
         .child(
             text(label.clone())
                 .font(k.ty.small_medium)
@@ -486,12 +392,14 @@ mod tests {
             .w_full()
             .h_full()
             .padding(12.0)
-            .child(super::render_date_bucket_header(
-                pp_state::family::LocalDateBucket::Today,
+            .child(super::render_fold_head(
+                "sec-date-today".to_string(),
+                pp_state::family::LocalDateBucket::Today.heading(),
                 2,
                 is_open,
                 &t,
                 &k,
+                |st| super::toggle_sidebar_group(st, "sb-bucket:today"),
             ))
     }
 

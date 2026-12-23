@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use uuid::Uuid;
@@ -128,6 +128,78 @@ struct ConfigFile {
     owner_token: String,
 }
 
+/// The first server that reads `cleanSlate` in `config.json`. An older one ignores it, and turns on
+/// each feature that the owner of such a profile left off.
+const CLEAN_SLATE_SINCE: &str = "0.37.0-beta.2";
+
+/// What a data folder and its `config.json` say about who made them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileKind {
+    /// No `config.json` and no data: the server makes them.
+    New,
+    /// From before `cleanSlate`: any server can open it.
+    Legacy,
+    /// With `cleanSlate`: every feature is off until the owner turns it on.
+    Bare,
+    /// `config.json` cannot be read, or it is gone and its data is still there.
+    Unknown,
+}
+
+pub fn profile_kind(data_dir: &Path) -> ProfileKind {
+    let path = data_dir.join("config.json");
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        // A link to a file that is gone is not a new profile.
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(&path).is_err()
+                && holds_no_data(data_dir) =>
+        {
+            return ProfileKind::New;
+        }
+        Err(_) => return ProfileKind::Unknown,
+    };
+    match serde_json::from_str::<serde_json::Value>(&raw) {
+        Ok(serde_json::Value::Object(config)) => match config.get("cleanSlate") {
+            Some(serde_json::Value::Bool(true)) => ProfileKind::Bare,
+            _ => ProfileKind::Legacy,
+        },
+        _ => ProfileKind::Unknown,
+    }
+}
+
+/// The folder is not there, or it holds only what comes before the server's data: the launcher's own
+/// files (`launcher.log`) and hidden files (`.DS_Store`).
+fn holds_no_data(data_dir: &Path) -> bool {
+    match std::fs::read_dir(data_dir) {
+        Ok(mut entries) => entries.all(|entry| {
+            entry.is_ok_and(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("launcher") || name.starts_with('.')
+            })
+        }),
+        Err(err) => err.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+impl ProfileKind {
+    /// The oldest server that can open the profile, if it matters.
+    pub fn min_server(self) -> Option<compat::Version> {
+        matches!(self, Self::Bare | Self::Unknown)
+            .then(|| CLEAN_SLATE_SINCE.parse().expect("a valid version"))
+    }
+
+    /// Whether a server of this version (`None`: unknown) must not open the profile.
+    pub fn refuses(self, server_version: Option<&str>) -> bool {
+        self.min_server().is_some_and(|min| {
+            !server_version
+                .and_then(|version| version.parse::<compat::Version>().ok())
+                .is_some_and(|version| version >= min)
+        })
+    }
+}
+
 /// Returns the default Pi Pocket data directory (`~/.pi-pocket`), respecting `PI_POCKET_DIR`.
 pub fn default_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("PI_POCKET_DIR")
@@ -139,6 +211,26 @@ pub fn default_data_dir() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".pi-pocket")
+}
+
+/// The one absolute data folder for `dir`, or for the default when it is absent or empty. The server
+/// runs in another folder, and Node.js reads `..` and an empty `PI_POCKET_DIR` in its own way, so
+/// the app resolves the folder itself (as Node's `path.resolve`) and always passes it.
+pub fn resolve_data_dir(dir: Option<&Path>) -> PathBuf {
+    let dir = dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map_or_else(default_data_dir, Path::to_path_buf);
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(&dir).unwrap_or(dir).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            part => resolved.push(part),
+        }
+    }
+    resolved
 }
 
 /// Reads `<data_dir>/config.json` and extracts `ownerToken`.
@@ -1670,8 +1762,9 @@ fn managed_install_is_stale(managed_dir: &Path, entry: &Path) -> bool {
     if linked || entry == managed_dir.join("bin").join("pi-pocket.js") {
         return false;
     }
+    // A newer one stays, with a warning: an older server must not open its data.
     !read_server_package_version(&ServerInstallSource::Managed(entry.to_path_buf()))
-        .is_some_and(|v| compat::is_server_version_supported(&v))
+        .is_some_and(|v| compat::is_server_version_supported(&v) || compat::is_newer_than_tested(&v))
 }
 
 fn infer_global_npm_prefix(entry_script: &Path) -> Option<PathBuf> {
@@ -1945,6 +2038,99 @@ mod tests {
             file.sync_all().unwrap();
         }
         make_executable(path);
+    }
+
+    /// So a first managed install never downloads a server that the profile then refuses.
+    #[test]
+    fn the_server_that_the_app_installs_opens_every_profile() {
+        for kind in [
+            ProfileKind::New,
+            ProfileKind::Legacy,
+            ProfileKind::Bare,
+            ProfileKind::Unknown,
+        ] {
+            assert!(!kind.refuses(Some(compat::TESTED_SERVER_VERSION)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_older_server_does_not_open_a_clean_slate_profile() {
+        let dir = TempDir::new();
+        let refuses = |version| profile_kind(&dir.0).refuses(version);
+        assert!(!refuses(Some("0.36.7")), "no profile yet");
+
+        fs::write(dir.0.join("config.json"), r#"{"version":1,"ownerToken":"t"}"#).unwrap();
+        assert!(!refuses(Some("0.36.7")), "a profile from before 0.37");
+
+        fs::write(
+            dir.0.join("config.json"),
+            r#"{"version":1,"ownerToken":"t","cleanSlate":true}"#,
+        )
+        .unwrap();
+        for version in [Some("0.36.7"), Some("0.37.0-beta.1"), Some("?"), None] {
+            assert!(refuses(version), "{version:?}");
+        }
+        for version in ["0.37.0-beta.2", "0.37.0", "0.38.1"] {
+            assert!(!refuses(Some(version)), "{version}");
+        }
+    }
+
+    #[test]
+    fn an_older_server_does_not_open_a_profile_that_cannot_be_read() {
+        let dir = TempDir::new();
+        let config = dir.0.join("config.json");
+        let check = || {
+            let kind = profile_kind(&dir.0);
+            assert_eq!(kind, ProfileKind::Unknown);
+            for version in [Some("0.36.7"), Some("?"), None] {
+                assert!(kind.refuses(version), "{version:?}");
+            }
+            assert!(!kind.refuses(Some("0.37.0")));
+        };
+        for raw in [&b""[..], b"{\"cleanSlate\":tr", b"[]", b"\xff"] {
+            fs::write(&config, raw).unwrap();
+            check();
+        }
+        fs::remove_file(&config).unwrap();
+        fs::create_dir(&config).unwrap();
+        check();
+        fs::remove_dir(&config).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.0.join("gone"), &config).unwrap();
+            check();
+        }
+
+        let new = profile_kind(&dir.0.join("new"));
+        assert_eq!(new, ProfileKind::New);
+        assert!(!new.refuses(Some("0.36.7")) && !new.refuses(None));
+    }
+
+    #[test]
+    fn data_without_its_config_is_not_a_new_profile() {
+        let dir = TempDir::new();
+        let refuses = |version| profile_kind(&dir.0).refuses(version);
+        assert!(!refuses(Some("0.36.7")) && !refuses(None), "an empty folder");
+        for name in ["launcher.log", "launcher.json", ".DS_Store"] {
+            fs::write(dir.0.join(name), "").unwrap();
+        }
+        assert_eq!(profile_kind(&dir.0), ProfileKind::New);
+
+        fs::write(dir.0.join("pocket.sqlite"), "").unwrap();
+        assert_eq!(profile_kind(&dir.0), ProfileKind::Unknown);
+        for version in [Some("0.36.7"), Some("0.37.0-beta.1"), Some("?"), None] {
+            assert!(refuses(version), "{version:?}");
+        }
+        assert!(!refuses(Some(compat::TESTED_SERVER_VERSION)));
+    }
+
+    #[test]
+    fn the_data_folder_is_absolute_and_as_node_resolves_it() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(resolve_data_dir(Some(Path::new("data"))), cwd.join("data"));
+        assert_eq!(resolve_data_dir(Some(Path::new("./a/../data/"))), cwd.join("data"));
+        assert_eq!(resolve_data_dir(Some(Path::new(""))), resolve_data_dir(None));
+        assert!(resolve_data_dir(None).is_absolute());
     }
 
     #[test]
@@ -2878,7 +3064,7 @@ mod tests {
         assert!(managed_install_is_stale(&managed, &entry));
 
         write_package_json(&pkg, "pi-pocket", "99.0.0");
-        assert!(managed_install_is_stale(&managed, &entry));
+        assert!(!managed_install_is_stale(&managed, &entry), "never a downgrade");
 
         // A cloned repo of a supported version is kept.
         let repo = managed.join("repo");

@@ -1,6 +1,17 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
+use pp_protocol::discovery::resolve_data_dir;
 use pp_protocol::is_valid_access_mode;
+
+/// The data folder of this run, resolved once from the arguments and the environment.
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn launch_data_dir() -> PathBuf {
+    DATA_DIR
+        .get_or_init(|| resolve_data_dir(None))
+        .clone()
+}
 
 #[derive(Clone)]
 pub struct LaunchConfig {
@@ -30,7 +41,13 @@ impl std::fmt::Debug for LaunchConfig {
 impl LaunchConfig {
     pub fn from_env_and_args() -> Self {
         let args: Vec<String> = std::env::args().collect();
-        Self::from_env_and_args_with(|key| std::env::var(key).ok(), &args)
+        let mut cfg = Self::from_env_and_args_with(|key| std::env::var(key).ok(), &args);
+        cfg.data_dir = Some(
+            DATA_DIR
+                .get_or_init(|| resolve_data_dir(cfg.data_dir.as_deref()))
+                .clone(),
+        );
+        cfg
     }
 
     fn from_env_and_args_with(
@@ -59,7 +76,8 @@ impl LaunchConfig {
                 // `--token` is intentionally not accepted on the command line (visible in `ps` /
                 // `/proc/<pid>/cmdline`; SEC-08). Use `PI_POCKET_TOKEN` or `config.json`.
                 "--data-dir" if i + 1 < args.len() => {
-                    data_dir = Some(PathBuf::from(&args[i + 1]));
+                    let value = &args[i + 1];
+                    data_dir = (!value.is_empty()).then(|| PathBuf::from(value));
                     i += 2;
                 }
                 "--dev-repo" if i + 1 < args.len() => {

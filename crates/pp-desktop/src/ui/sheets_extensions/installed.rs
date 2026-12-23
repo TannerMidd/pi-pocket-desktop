@@ -39,7 +39,7 @@ pub(super) fn render_installed_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) 
                 k,
                 t,
                 |st| {
-                    st.dispatch(AppAction::LoadExtensions);
+                    st.load_features();
                 },
             ));
     };

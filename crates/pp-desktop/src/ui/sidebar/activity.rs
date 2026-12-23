@@ -15,7 +15,7 @@ use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::row::render_session_row_with_family;
-use super::{render_empty_list, render_section_header, render_sidebar_section_label};
+use super::{render_empty_list, render_group_head, render_sidebar_section_label};
 
 /// Internal plumbing task kinds hidden from the Running Board unless held or errored
 /// (mirrors `INTERNAL_TASKS` in `web/running-board.js` and `ui/boards/running.rs`).
@@ -522,7 +522,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .pb(8.0)
         .gap(2.0)
         .child(render_sidebar_section_label("BOARDS", false, t))
-        .child(sheet_button(
+        .children(s.app.action_available("subagents-board").then(|| sheet_button(
             row()
                 .key("activity-board-subagents")
                 .w_full()
@@ -588,7 +588,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
             |st: &mut DesktopState| {
                 st.open_workspace_board(WorkspaceBoard::Subagents);
             },
-        ).description(subagents_subtitle))
+        ).description(subagents_subtitle)))
         .child(sheet_button(
             row()
                 .key("activity-board-running")
@@ -655,14 +655,12 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         ));
     } else {
         if !buckets.needs_you.is_empty() {
-            body_inner = body_inner.child(render_section_header(
+            body_inner = body_inner.child(render_group_head(
                 "act-needs".to_string(),
                 "Needs attention",
                 buckets.needs_you.len(),
                 t.warn,
-                Some(t.warn),
                 t,
-                k,
             ));
             for sess in buckets.needs_you {
                 body_inner = body_inner.child(render_session_row_with_family(
@@ -676,20 +674,19 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                     false,
                     false,
                     false,
+                    true,
                     t,
                     k,
                 ));
             }
         }
         if !buckets.working.is_empty() {
-            body_inner = body_inner.child(render_section_header(
+            body_inner = body_inner.child(render_group_head(
                 "act-working".to_string(),
                 "In progress",
                 buckets.working.len(),
-                t.brand,
-                Some(t.brand),
+                t.body,
                 t,
-                k,
             ));
             for sess in buckets.working {
                 body_inner = body_inner.child(render_session_row_with_family(
@@ -703,6 +700,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                     false,
                     false,
                     false,
+                    true,
                     t,
                     k,
                 ));

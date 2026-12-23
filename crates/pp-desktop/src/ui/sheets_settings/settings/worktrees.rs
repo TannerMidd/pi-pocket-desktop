@@ -107,7 +107,11 @@ pub(super) fn render_worktrees(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         ))
         .child(settings_hairline_card(
             "settings-worktrees-card",
-            vec![enabled_row, cleanup_row, delay_row],
+            if s.app.workers_available() {
+                vec![enabled_row, cleanup_row, delay_row]
+            } else {
+                vec![enabled_row]
+            },
             t,
         ))
 }

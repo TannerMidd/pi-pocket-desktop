@@ -50,6 +50,19 @@ impl PocketClient {
         self.get_json("/api/extensions").await
     }
 
+    /// POST `/api/onboarding`: the owner finished or skipped the walkthrough. Returns the state
+    /// that the server keeps.
+    pub async fn finish_onboarding(&self) -> Result<String, ProtocolError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            onboarding: String,
+        }
+        let answer: Answer = self
+            .post_json("/api/onboarding", &serde_json::json!({ "status": "done" }))
+            .await?;
+        Ok(answer.onboarding)
+    }
+
     /// POST `/api/extensions/<url-encoded file>`
     pub async fn set_extension_enabled(
         &self,

@@ -1,18 +1,35 @@
-use rune::{Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Kit, headless};
+use rune::{Align, Cursor, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row, text};
+use rune_kit::{Kit, TextInput, headless};
 
-use crate::app_state::{DesktopState, has_extension_named, is_worktree_released};
+use crate::app_state::{DesktopState, is_worktree_released};
 use crate::ext_ui::slots::{ExtMenuItem, app_menu_items, run_ext_menu_action, session_menu_items};
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::boards::can_steer;
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{
-    badge_pill, kit_focus_ring, modal_header, secondary_btn, sheet_button, sheet_toggle,
+    badge_pill, kit_focus_ring, secondary_btn, sheet_button, sheet_toggle,
 };
 
 use super::run_parity_or_named_action;
-use super::widgets::{close_active_modal, push_modal};
+use super::widgets::close_active_modal;
+
+const MENU_FILTER: &str = "__overlay__:menu_filter";
+
+impl DesktopState {
+    pub(crate) fn open_session_menu(&mut self) {
+        self.surface_text_edits.remove(MENU_FILTER);
+        self.app.active_modal = Some(pp_state::ActiveModal::SessionMenu);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn filter_menu(s: &mut DesktopState, query: &str) {
+    s.surface_text_edits
+        .entry(MENU_FILTER.into())
+        .or_default()
+        .replace_text(query);
+}
 
 struct MenuAccess {
     has_session: bool,
@@ -102,9 +119,9 @@ impl MenuAccess {
         let has_worktree = room.is_some_and(|r| r.header.worktree.is_some())
             || session_entry.is_some_and(|e| e.worktree.is_some());
         let has_link = s.active_session_link().is_some();
-        let memory_available = has_session && extension_available(s, "memory");
-        let schedules_available = is_session && extension_available(s, "schedules");
-        let triggers_available = extension_available(s, "triggers");
+        let memory_available = has_session && s.app.feature_on("memory");
+        let schedules_available = is_session && s.app.feature_on("schedules");
+        let triggers_available = s.app.feature_on("triggers");
         let assistant_available = crate::app_state::assistant_enabled(s);
         let agy_available = server_feature_available(s, ServerFeature::Antigravity);
         let cleanup_available = server_feature_available(s, ServerFeature::SessionCleanup);
@@ -181,13 +198,16 @@ struct RowNav {
     prev: String,
     first: String,
     last: String,
-    left: Option<String>,
-    right: Option<String>,
 }
 
-fn extension_available(s: &DesktopState, name: &str) -> bool {
-    s.app.server_meta.extensions.is_empty()
-        || has_extension_named(&s.app.server_meta.extensions, name)
+/// Leaves out the rows of a feature that is off. The rail and Tools offer the owner Widgets even so.
+fn available_rows(s: &DesktopState, mut rows: Vec<MenuRowSpec>) -> Vec<MenuRowSpec> {
+    rows.retain(|row| match row {
+        MenuRowSpec::Action { action_id: "widgets", .. } => s.app.widgets_in_use(),
+        MenuRowSpec::Action { action_id, .. } => s.app.action_available(action_id),
+        _ => true,
+    });
+    rows
 }
 
 fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
@@ -227,6 +247,7 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
     for place in crate::ui::layout_slots::places(s) {
         let label = match place.action {
             "find" => "Find in session".to_string(),
+            "launcher" => "Command palette".to_string(),
             _ => place.item.label.to_string(),
         };
         push_act(&mut rows, place.action, label, place.description);
@@ -369,18 +390,19 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
         rows.push(MenuRowSpec::ExtItem(item));
     }
 
-    rows
+    available_rows(s, rows)
 }
 
 fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
     let mut rows = Vec::with_capacity(16);
-    let push_act = |out: &mut Vec<MenuRowSpec>, action_id: &'static str, label: &str, desc: &str| {
-        out.push(MenuRowSpec::Action {
-            action_id,
-            label: label.to_string(),
-            desc: desc.to_string(),
-        });
-    };
+    let push_act =
+        |out: &mut Vec<MenuRowSpec>, action_id: &'static str, label: &str, desc: &str| {
+            out.push(MenuRowSpec::Action {
+                action_id,
+                label: label.to_string(),
+                desc: desc.to_string(),
+            });
+        };
 
     push_act(
         &mut rows,
@@ -442,6 +464,12 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
         },
     );
     if access.is_owner {
+        push_act(
+            &mut rows,
+            "set-up-features",
+            "Set up features",
+            "Turn features on or off, one at a time",
+        );
         push_act(
             &mut rows,
             "providers",
@@ -552,90 +580,149 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
         );
     }
 
-    rows
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Section {
-    Session,
-    Context,
-    Library,
-    Places,
-    Activity,
-    Server,
-    Settings,
-    Integrations,
-}
-
-impl Section {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Session => "This session",
-            Self::Context => "Context & prompts",
-            Self::Library => "Session library",
-            Self::Places => "Places",
-            Self::Activity => "Activity",
-            Self::Settings => "Preferences",
-            Self::Server => "Server & access",
-            Self::Integrations => "Integrations",
-        }
-    }
+    available_rows(s, rows)
 }
 
 impl MenuRowSpec {
-    fn section(&self) -> Section {
+    fn action(action_id: &'static str, label: &str, desc: &str) -> Self {
+        Self::Action {
+            action_id,
+            label: label.into(),
+            desc: desc.into(),
+        }
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        let (label, aliases) = match self {
+            Self::CopyLink => ("Copy link", ""),
+            Self::TakeTurns { .. } => ("Take turns", ""),
+            Self::Relay { .. } => ("Relay", ""),
+            Self::ExtItem(item) => (item.label.as_str(), "extensions"),
+            Self::Action {
+                action_id, label, ..
+            } => {
+                let aliases = match *action_id {
+                    "toggle-files" | "toggle-changes" | "toggle-browser" | "session-artifacts"
+                    | "chat-people" | "find" | "launcher" | "branch-picker" | "toggle-pip"
+                    | "toggle-peeks" | "design" => "places",
+                    "settings" => "auto-compact",
+                    _ => "",
+                };
+                (label.as_str(), aliases)
+            }
+        };
+        let title = label.to_lowercase();
+        query
+            .split_whitespace()
+            .all(|word| title.contains(word) || aliases.contains(word))
+    }
+
+    fn run(&self, st: &mut DesktopState, tx: &mut Tx) {
+        st.app.active_modal = None;
         match self {
-            Self::CopyLink | Self::TakeTurns { .. } => Section::Session,
-            Self::ExtItem(_) | Self::Relay { .. } => Section::Integrations,
-            Self::Action { action_id, .. } => match *action_id {
-                "fork" | "ask-someone" | "edit-tags" | "export-markdown" | "trust" => {
-                    Section::Session
+            Self::Action { action_id, .. } => run_parity_or_named_action(st, action_id),
+            Self::CopyLink => {
+                if let Some(url) = st.active_session_link() {
+                    tx.copy(url);
+                    st.app
+                        .push_notice("info", "Link copied. Other signed-in devices can open it.");
                 }
-                "history-search" | "compact" | "compact-custom" | "reset-handoff"
-                | "session-instructions" | "memory" => Section::Context,
-                "filter-tags" | "cleanup" | "pi-sessions" | "artifacts" | "widgets" => Section::Library,
-                "running-board" | "subagents-board" | "watch-pr" | "background" | "agy-runs"
-                | "schedules" => Section::Activity,
-                "settings" | "connect" | "people-manage" | "usage-spend" | "sandbox" => {
-                    Section::Server
-                }
-                "providers" | "pocket-models" | "notifications" | "appearance" | "shortcuts"
-                | "assistant" => Section::Settings,
-                "extensions" | "hooks" | "agy-defaults" => Section::Integrations,
-                _ => Section::Places,
-            },
+            }
+            Self::TakeTurns { .. } => st.run_named_action("toggle-turns"),
+            Self::Relay { .. } => run_parity_or_named_action(st, "relay"),
+            Self::ExtItem(item) => run_ext_menu_action(st, &item.action),
         }
     }
 }
 
+fn menu_rows(s: &DesktopState, access: &MenuAccess, query: &str) -> Vec<MenuRowSpec> {
+    let mut rows = Vec::new();
+    if access.can_start {
+        rows.push(MenuRowSpec::action(
+            "new-session",
+            "New session",
+            "Start a conversation",
+        ));
+    }
+    if access.has_session || s.workspace_board.is_some() {
+        rows.push(MenuRowSpec::action(
+            "home",
+            "Home",
+            "Go to the start screen",
+        ));
+    }
+    let palette = || {
+        MenuRowSpec::action(
+            "launcher",
+            "Command palette",
+            "Find sessions, commands and themes",
+        )
+    };
+    if query.is_empty() {
+        rows.push(palette());
+        rows.push(MenuRowSpec::action(
+            "appearance",
+            "Appearance",
+            "Theme and layout",
+        ));
+        rows.push(MenuRowSpec::action(
+            "extensions",
+            "Extensions",
+            "Installed extensions and gallery",
+        ));
+        if access.is_owner {
+            rows.push(MenuRowSpec::action(
+                "settings",
+                "Server settings",
+                "Auto-compact and server defaults",
+            ));
+        }
+    } else {
+        rows.extend(build_session_rows(s, access));
+        if !rows.iter().any(|row| {
+            matches!(
+                row,
+                MenuRowSpec::Action {
+                    action_id: "launcher",
+                    ..
+                }
+            )
+        }) {
+            rows.push(palette());
+        }
+        rows.extend(build_app_rows(s, access));
+        let query = query.to_lowercase();
+        rows.retain(|spec| spec.matches(&query));
+    }
+    rows
+}
+
+fn matches_updates(query: &str) -> bool {
+    !query.is_empty() && "check for updates".contains(&query.to_lowercase())
+}
+
+fn open_updates(st: &mut DesktopState) {
+    st.app.active_modal = None;
+    st.run_named_action("updates");
+}
+
 fn updates_button(access: &MenuAccess, k: &Kit, t: &PocketTokens) -> El {
-    let mut content = row()
-        .key("session-menu-updates")
-        .min_h(44.0)
-        .px(12.0)
-        .gap(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.well)
-        .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .child(icons::svg(&icons::RELOAD, 16.0, t.brand).a11y_hidden())
-        .child(text("Updates").font(k.ty.ui_medium).color(t.text));
     let mut desc = if access.is_owner {
         "Check for Pi Pocket Desktop and server updates".to_string()
     } else {
         "Check for Pi Pocket Desktop updates".to_string()
     };
-    if let Some(version) = &access.app_update {
-        content = content.child(badge_pill("New", t.brand, t.brand_soft, k, t));
+    let note = if let Some(version) = &access.app_update {
         desc.push_str(&format!(". Pi Pocket Desktop {version} is available"));
-    }
-    sheet_button(content, "Updates", false, k, |st: &mut DesktopState| {
-        st.app.active_modal = None;
-        st.run_named_action("updates");
-    })
-    .description(desc)
+        badge_pill("New", t.brand, t.brand_soft, k, t)
+    } else {
+        text(concat!("v", env!("CARGO_PKG_VERSION")))
+            .font(k.ty.small)
+            .color(t.muted)
+    };
+    let content = menu_row_content("Updates", &icons::RELOAD, note.a11y_hidden(), k, t)
+        .key("session-menu-updates");
+    sheet_button(content, "Updates", false, k, open_updates).description(desc)
 }
 
 pub(super) fn push_session_menu(
@@ -643,54 +730,107 @@ pub(super) fn push_session_menu(
     s: &DesktopState,
     k: &Kit,
     t: &PocketTokens,
-    window_width: f32,
+    geometry: super::OverlayGeometry,
 ) {
+    let (window_width, window_height) = geometry.window;
     let access = MenuAccess::from_state(s);
-    let subtitle = s
-        .app
-        .active_room()
-        .map(|r| r.display_title().to_string())
-        .unwrap_or_else(|| s.app.server_url.clone());
-
-    let header = modal_header(
-        "session-menu",
-        &icons::MENU,
-        "Menu",
-        Some(&subtitle),
-        Some(updates_button(&access, k, t)),
-        k,
-        t,
-    );
-
-    let mut specs = build_session_rows(s, &access);
-    let has_session = !specs.is_empty();
-    specs.extend(build_app_rows(s, &access));
-    // Stable sorting keeps the user's Places order and the server's extension order.
-    specs.sort_by_key(MenuRowSpec::section);
-    let mut columns = Vec::new();
-    let mut remaining = specs.as_slice();
-    if window_width >= 680.0 {
-        let split = if has_session && window_width >= 940.0 {
-            Section::Places
-        } else if has_session {
-            Section::Activity
-        } else {
-            Section::Settings
-        };
-        let first = remaining.partition_point(|r| r.section() < split);
-        let key = if has_session { "menu-col-session" } else { "menu-col-library" };
-        columns.push((key, &remaining[..first]));
-        remaining = &remaining[first..];
-        if split == Section::Places {
-            let end = remaining.partition_point(|r| r.section() < Section::Server);
-            columns.push(("menu-col-workspace", &remaining[..end]));
-            remaining = &remaining[end..];
-        }
-    }
-    columns.push(("menu-col-app", remaining));
-    columns.retain(|(_, rows)| !rows.is_empty());
-    let all_keys: Vec<_> = specs.iter().map(MenuRowSpec::key).collect();
-    let mut scroll_inner = col().w_full().px(24.0).py(8.0).gap(16.0);
+    let fallback = TextEdit::default();
+    let edit = s.surface_text_edits.get(MENU_FILTER).unwrap_or(&fallback);
+    let query = edit.text.trim();
+    let specs = menu_rows(s, &access, query);
+    let mut keys: Vec<_> = specs.iter().map(MenuRowSpec::key).collect();
+    keys.push("session-menu-updates".into());
+    let nav = |index: usize| RowNav {
+        next: keys[(index + 1) % keys.len()].clone(),
+        prev: keys[(index + keys.len() - 1) % keys.len()].clone(),
+        first: keys[0].clone(),
+        last: "session-menu-updates".into(),
+    };
+    let first = keys[0].clone();
+    let search = TextInput::new(edit)
+        .label("Search menu actions")
+        .placeholder("Search actions")
+        .height(40.0)
+        .width(None)
+        .plain()
+        .text_style(k.ty.ui.lh(26.0))
+        .autofocus()
+        .on_edit(|st: &mut DesktopState| {
+            st.surface_text_edits.entry(MENU_FILTER.into()).or_default()
+        })
+        .on_change(|_: &mut DesktopState, tx: &mut Tx| {
+            tx.scroll_to_instant("session-menu-scroll", 0.0, 0.0);
+        })
+        .on_submit(|st: &mut DesktopState, tx: &mut Tx| {
+            let query = st
+                .surface_text_edits
+                .get(MENU_FILTER)
+                .map_or("", |e| e.text.trim());
+            if query.is_empty() {
+                return;
+            }
+            if query.eq_ignore_ascii_case("updates")
+                || query.eq_ignore_ascii_case("check for updates")
+            {
+                return open_updates(st);
+            }
+            let updates = matches_updates(query);
+            match menu_rows(st, &MenuAccess::from_state(st), query).as_slice() {
+                [] if updates => open_updates(st),
+                [] => {}
+                [only] if !updates => only.run(st, tx),
+                [first, ..] => {
+                    tx.focus(first.key(), true);
+                    tx.scroll_into_view_in("session-menu-scroll", first.key());
+                }
+            }
+        })
+        .on_key_preview(move |_: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd {
+                return false;
+            }
+            match ev.key {
+                Key::Down => {
+                    tx.focus(first.clone(), true);
+                    tx.scroll_into_view_in("session-menu-scroll", first.clone());
+                    true
+                }
+                Key::Up => {
+                    tx.focus("session-menu-updates", true);
+                    true
+                }
+                _ => false,
+            }
+        })
+        .build(k);
+    let header = row()
+        .w_full()
+        .px(8.0)
+        .pl(17.0)
+        .gap(10.0)
+        .h(50.0)
+        .items_center()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(icons::svg(&icons::SEARCH, 16.0, t.muted).a11y_hidden())
+        .child(
+            el().key("session-menu-search")
+                .grow(1.0)
+                .min_w(0.0)
+                .child(search),
+        )
+        .child(attach_row_nav(
+            crate::ui::modal::close_button(
+                "session-menu-close",
+                "Close menu",
+                k,
+                close_active_modal,
+            ),
+            RowNav {
+                next: keys[0].clone(),
+                ..nav(0)
+            },
+        ));
+    let mut scroll_inner = col().w_full().padding(6.0);
 
     // Exported Markdown ready-to-copy banner
     if let Some(md) = s.exported_markdown_preview.as_ref() {
@@ -725,129 +865,97 @@ pub(super) fn push_session_menu(
         });
 
         scroll_inner = scroll_inner.child(
-            row()
+            col()
                 .key("exported-md-banner")
                 .w_full()
-                .padding(16.0)
+                .padding(10.0)
                 .gap(8.0)
-                .items_center()
                 .radius(t.r_card)
                 .fill(t.ok_soft)
                 .border(1.0, t.ok.alpha(0.45))
                 .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text("Exported Markdown Ready")
-                                .font(k.ty.ui_medium)
-                                .color(t.ok)
-                                .truncate(),
-                        )
-                        .child(
-                            text(format!("{line_count} lines · {byte_len} bytes"))
-                                .font(k.ty.small)
-                                .color(t.muted)
-                                .truncate(),
-                        ),
+                    text(format!(
+                        "Markdown ready · {line_count} lines · {byte_len} bytes"
+                    ))
+                    .font(k.ty.small)
+                    .color(t.text)
+                    .truncate(),
                 )
-                .child(copy_btn)
-                .child(clear_btn),
+                .child(row().gap(8.0).child(copy_btn).child(clear_btn)),
         );
     }
 
-    let mut grid = row().key("menu-columns").w_full().gap(10.0).items_start();
-    let mut index = 0;
-    let total = all_keys.len();
-    for (col_index, (key, rows)) in columns.iter().enumerate() {
-        if col_index > 0 {
-            grid = grid.child(el().w(1.0).h_full().fill(t.hair));
-        }
-        let mut column = col().key(*key).w(0.0).grow(1.0).min_w(0.0);
-        let mut section = None;
-        for (row_index, spec) in rows.iter().enumerate() {
-            let current = spec.section();
-            if section != Some(current) {
-                column = column.child(
-                    row()
-                        .w_full()
-                        .px(10.0)
-                        .h(26.0)
-                        .items_center()
-                        .gap(10.0)
-                        .child(
-                            text(current.label())
-                                .font(k.ty.ui_medium)
-                                .color(t.brand)
-                                .role("heading"),
-                        )
-                        .child(el().grow(1.0).h(1.0).fill(t.hair)),
-                );
-                section = Some(current);
-            }
-            let adjacent = |i: usize| {
-                columns.get(i).map(|(_, other)| other[row_index.min(other.len() - 1)].key())
-            };
-            let nav = RowNav {
-                next: all_keys[(index + 1) % total].clone(),
-                prev: all_keys[(index + total - 1) % total].clone(),
-                first: all_keys[0].clone(),
-                last: all_keys[total - 1].clone(),
-                left: col_index.checked_sub(1).and_then(adjacent),
-                right: adjacent(col_index + 1),
-            };
-            column = column.child(render_menu_row(spec, nav, k, t));
-            index += 1;
-        }
-        grid = grid.child(column);
+    if specs.is_empty() && !matches_updates(query) {
+        scroll_inner = scroll_inner.child(
+            el().padding(12.0)
+                .child(text("No matching actions").font(k.ty.ui).color(t.muted)),
+        );
     }
-    scroll_inner = scroll_inner.child(grid);
-
-    let first_row_key = all_keys.first().cloned();
-    let last_row_key = all_keys.last().cloned();
-    let mut card = col().w_full().min_h(0.0).child(header).child(
-        col()
-            .key("session-menu-scroll")
-            .w_full()
-            .max_h(844.0)
-            .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(scroll_inner)
-            .pocket_scroll_bar(k),
-    );
-    if let (Some(first), Some(last)) = (first_row_key, last_row_key) {
-        card = card.on_key(move |_st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
-            if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd {
-                return false;
-            }
-            match ev.key {
-                Key::Down | Key::Home => {
-                    tx.focus(first.clone(), true);
-                    tx.scroll_into_view_in("session-menu-scroll", first.clone());
-                    true
+    for (index, spec) in specs.iter().enumerate() {
+        if query.is_empty()
+            && matches!(
+                spec,
+                MenuRowSpec::Action {
+                    action_id: "appearance",
+                    ..
                 }
-                Key::Up | Key::End => {
-                    tx.focus(last.clone(), true);
-                    tx.scroll_into_view_in("session-menu-scroll", last.clone());
-                    true
-                }
-                _ => false,
-            }
-        });
+            )
+        {
+            scroll_inner = scroll_inner.child(el().w_full().h(1.0).fill(t.hair));
+        }
+        scroll_inner = scroll_inner.child(render_menu_row(spec, nav(index), k, t));
     }
-
-    push_modal(
-        overlays,
-        "session-menu",
-        if has_session { 920.0 } else { 720.0 },
-        930.0,
-        false,
-        t,
-        card,
-        close_active_modal,
-    );
+    let panel = col().key("session-menu-panel");
+    let menu = if s.workspace_board.is_some() {
+        panel.anchored_rect(
+            [window_width - 24.0, geometry.top_inset + 16.0, 1.0, 1.0],
+            Side::Bottom,
+            Align::End,
+            6.0,
+        )
+    } else if let Some(room) = s.app.active_room() {
+        panel.anchored(
+            format!("topbar-menu-{}", room.header.id),
+            Side::Bottom,
+            Align::End,
+            6.0,
+        )
+    } else {
+        panel.anchored("home-top-menu", Side::Bottom, Align::End, 6.0)
+    };
+    let menu = menu
+        .raise()
+        .modal(true, close_active_modal)
+        .role("dialog")
+        .label("Menu")
+        .w(312.0)
+        .max_w_frac(1.0)
+        .min_h(0.0)
+        .radius(t.r_card)
+        .fill(t.panel)
+        .border(1.0, t.hair_strong)
+        .box_shadow(t.overlay_shadow(3.0))
+        .child(header)
+        .child(
+            col()
+                .key("session-menu-scroll")
+                .w_full()
+                .min_h(0.0)
+                .max_h((window_height - 188.0).clamp(56.0, 310.0))
+                .scroll(ScrollSpec::default())
+                .child(scroll_inner)
+                .pocket_scroll_bar(k),
+        )
+        .child(
+            el().w_full()
+                .padding(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .child(attach_row_nav(
+                    updates_button(&access, k, t),
+                    nav(specs.len()),
+                )),
+        );
+    overlays.push(crate::ui::motion::menu(menu, -5.0));
 }
 
 fn sheet_button_tx(
@@ -893,24 +1001,6 @@ fn attach_row_nav(el: El, nav: RowNav) -> El {
                 tx.focus(nav.last.clone(), true);
                 tx.scroll_into_view_in("session-menu-scroll", nav.last.clone());
                 true
-            }
-            Key::Right => {
-                if let Some(ref target) = nav.right {
-                    tx.focus(target.clone(), true);
-                    tx.scroll_into_view_in("session-menu-scroll", target.clone());
-                    true
-                } else {
-                    false
-                }
-            }
-            Key::Left => {
-                if let Some(ref target) = nav.left {
-                    tx.focus(target.clone(), true);
-                    tx.scroll_into_view_in("session-menu-scroll", target.clone());
-                    true
-                } else {
-                    false
-                }
             }
             _ => false,
         }
@@ -980,29 +1070,16 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
         MenuRowSpec::CopyLink => {
             let desc = "Other signed-in devices can open it";
             let content = menu_row_content("Copy link", &icons::COPY, el(), k, t).key(spec.key());
-            sheet_button_tx(
-                content,
-                "Copy link",
-                Some(desc),
-                k,
-                |st: &mut DesktopState, tx: &mut Tx| {
-                    st.app.active_modal = None;
-                    if let Some(url) = st.active_session_link() {
-                        tx.copy(url);
-                        st.app.push_notice(
-                            "info",
-                            "Link copied. Other signed-in devices can open it.",
-                        );
-                    }
-                },
-            )
+            sheet_button_tx(content, "Copy link", Some(desc), k, |st, tx| {
+                MenuRowSpec::CopyLink.run(st, tx);
+            })
             .help(desc)
         }
         MenuRowSpec::Relay { hint } => {
             let desc = "Discord, Telegram, Slack, Matrix, RSS & HTTP";
-            let trailing =
-                crate::ui::sheets_relay::render_relay_menu_trailing(hint.as_ref(), k, t);
-            let content = menu_row_content("Relay", &icons::WEBHOOK, trailing, k, t).key(spec.key());
+            let trailing = crate::ui::sheets_relay::render_relay_menu_trailing(hint.as_ref(), k, t);
+            let content =
+                menu_row_content("Relay", &icons::WEBHOOK, trailing, k, t).key(spec.key());
             sheet_button(content, "Relay", false, k, |st: &mut DesktopState| {
                 st.app.active_modal = None;
                 run_parity_or_named_action(st, "relay");
@@ -1041,14 +1118,21 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
                 .justify_start()
                 .radius(t.r_round)
                 .fill(if on_state { t.brand_fill } else { t.card })
-                .border(1.0, if on_state { t.brand_fill } else { t.hair_strong })
+                .border(
+                    1.0,
+                    if on_state {
+                        t.brand_fill
+                    } else {
+                        t.hair_strong
+                    },
+                )
                 .a11y_hidden()
                 .child(if on_state { el().grow(1.0) } else { el() })
-                .child(
-                    el().size(12.0, 12.0)
-                        .radius(t.r_round)
-                        .fill(if on_state { t.brand_fill_ink } else { t.muted }),
-                );
+                .child(el().size(12.0, 12.0).radius(t.r_round).fill(if on_state {
+                    t.brand_fill_ink
+                } else {
+                    t.muted
+                }));
             let state_pill = el()
                 .px(6.0)
                 .py(2.0)
@@ -1066,7 +1150,8 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
                 .a11y_hidden()
                 .child(state_pill)
                 .child(track);
-            let content = menu_row_content("Take turns", &icons::USERS, trailing, k, t).key(spec.key());
+            let content =
+                menu_row_content("Take turns", &icons::USERS, trailing, k, t).key(spec.key());
             sheet_toggle(
                 content,
                 "Take turns",
@@ -1102,7 +1187,7 @@ fn watch_pr_menu_available(s: &DesktopState) -> bool {
     if room.watch.as_ref().is_some_and(|w| w.status == "watching") {
         return false;
     }
-    extension_available(s, "triggers")
+    s.app.feature_on("triggers")
 }
 
 #[cfg(test)]
@@ -1140,11 +1225,20 @@ mod b223c_tests {
             role: role.into(),
             sessions: None,
         };
+        st.app.server_meta.pocket_version = Some("0.37.0".into());
         st.app.server_meta.extensions = vec![
             "pocket-triggers".into(),
             "pocket-schedules".into(),
             "pocket-memory".into(),
             "pocket-browser".into(),
+            "pocket-artifacts".into(),
+            "pocket-things".into(),
+            "session-tags".into(),
+            "session-cleanup".into(),
+            "ask-someone".into(),
+            "pocket-antigravity".into(),
+            "pocket-background".into(),
+            "pocket-subagents".into(),
         ];
         st.app.server_meta.pip = true;
         if collab {
@@ -1216,11 +1310,7 @@ mod b223c_tests {
             && (a.a - b.a).abs() < 1e-3
     }
 
-    fn has_kit_focus_ring(
-        rt: &mut Runtime<DesktopState>,
-        clock: f64,
-        ring_color: Color,
-    ) -> bool {
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
         let snap = rt.frame_snapshot(clock);
         snap.snapshot.commands.iter().any(|cmd| {
             matches!(
@@ -1247,29 +1337,69 @@ mod b223c_tests {
     }
 
     #[test]
-    fn menu_groups_actions_without_repeating_descriptions_and_stacks_in_narrow_windows() {
-        for (width, count) in [(1920.0, 3), (760.0, 2), (640.0, 1)] {
+    fn compact_menu_never_opens_an_action_directory() {
+        for view in [(1920.0, 1080.0), (760.0, 620.0), (640.0, 480.0)] {
             let (st, _rx) = menu_state("owner", true);
-            let rt = run(st, (width, 1080.0));
-            let columns = ["menu-col-session", "menu-col-workspace", "menu-col-app"];
-            assert_eq!(columns.iter().filter(|key| has_key(&rt, key)).count(), count);
-            let all = rt.elements();
-            for title in ["This session", "Places", "Activity", "Server & access", "Preferences"] {
-                assert!(all.iter().any(|e| {
-                    !e.exiting && e.role == "heading" && e.text.as_deref() == Some(title)
-                }), "missing heading: {title}");
-            }
-            let desc = "Export conversation transcript as .md";
-            assert!(!all.iter().any(|e| e.text.as_deref() == Some(desc)));
-            let tree: Value = serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
-            let export = find_a11y_node(&tree, "smenu-act-export-markdown").unwrap();
-            assert_eq!(export["description"], desc);
-            assert_eq!(find_el(&rt, "smenu-act-export-markdown").rect[3], 44.0);
+            let rt = run(st, view);
+            let panel = find_el(&rt, "session-menu-panel").rect;
+            assert!(panel[2] <= 320.0 && panel[3] <= 425.0, "{panel:?}");
+            assert!(panel[0] >= view.0 - 380.0, "{panel:?}");
+            assert!(panel[1] + panel[3] <= view.1, "{panel:?}");
+            let keys: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter_map(|e| {
+                    e.key.filter(|key| {
+                        !e.exiting && (key.starts_with("smenu-") || key == "session-menu-updates")
+                    })
+                })
+                .collect();
+            assert_eq!(
+                keys,
+                [
+                    "smenu-act-new-session",
+                    "smenu-act-home",
+                    "smenu-act-launcher",
+                    "smenu-act-appearance",
+                    "smenu-act-extensions",
+                    "smenu-act-settings",
+                    "session-menu-updates",
+                ]
+            );
+            assert!(!has_key(&rt, "menu-columns"));
+            assert_no_horizontal_overflow(&rt, "session-menu-panel", "compact menu");
         }
     }
 
     #[test]
-    fn updates_are_in_the_fixed_header_on_home_and_in_sessions_for_every_role() {
+    fn typing_filters_secondary_actions_and_reopening_clears_the_query() {
+        let (st, _rx) = menu_state("owner", true);
+        let mut rt = run(st, VIEW);
+        let mut clock = 2.0;
+        assert!(!has_key(&rt, "smenu-act-export-markdown"));
+        key_press(&mut rt, Key::Text("export".into()), &mut clock);
+        assert!(has_key(&rt, "smenu-act-export-markdown"));
+        let desc = "Export conversation transcript as .md";
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(desc))
+        );
+        let tree: Value = serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
+        assert_eq!(
+            find_a11y_node(&tree, "smenu-act-export-markdown").unwrap()["description"],
+            desc
+        );
+        key_press(&mut rt, Key::Escape, &mut clock);
+        assert_eq!(rt.state.app.active_modal, None);
+        rt.update(|s, _| s.open_session_menu());
+        rt.frame(clock + 0.3);
+        assert!(!has_key(&rt, "smenu-act-export-markdown"));
+        assert!(has_key(&rt, "smenu-act-launcher"));
+    }
+
+    #[test]
+    fn updates_are_in_the_fixed_footer_on_home_and_in_sessions_for_every_role() {
         for (role, home, view) in [
             ("owner", false, (1920.0, 1080.0)),
             ("owner", true, (760.0, 550.0)),
@@ -1284,7 +1414,7 @@ mod b223c_tests {
             let updates = find_el(&rt, "session-menu-updates");
             let scroll = find_el(&rt, "session-menu-scroll").rect;
             assert!(updates.focusable && updates.rect[3] >= 44.0);
-            assert!(updates.rect[1] + updates.rect[3] <= scroll[1]);
+            assert!(updates.rect[1] >= scroll[1] + scroll[3]);
             assert_no_horizontal_overflow(&rt, "session-menu-panel", role);
             let tree: Value = serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
             let button = find_a11y_node(&tree, "session-menu-updates").unwrap();
@@ -1294,7 +1424,7 @@ mod b223c_tests {
             assert!(desc.contains("Pi Pocket Desktop"));
             assert_eq!(desc.contains("server"), role == "owner");
             let mut clock = 2.0;
-            for _ in 0..3 {
+            for _ in 0..10 {
                 if rt.presented_focus_key() == Some("session-menu-updates") {
                     break;
                 }
@@ -1306,14 +1436,21 @@ mod b223c_tests {
             rt.frame(clock + 0.25);
             assert_eq!(rt.state.app.active_modal, None);
             assert_eq!(rt.state.overlay, Some(crate::app_state::Overlay::Updates));
-            for key in ["app-update-head", "app-update-status", "updates-close", "updates-check-now"] {
+            for key in [
+                "app-update-head",
+                "app-update-status",
+                "updates-close",
+                "updates-check-now",
+            ] {
                 assert!(has_key(&rt, key), "{role}: missing {key}");
             }
             assert!(rt.elements().iter().any(|e| {
                 e.text.as_deref() == Some(concat!("Pi Pocket Desktop v", env!("CARGO_PKG_VERSION")))
             }));
             assert_eq!(
-                drain_cmds(&mut rx).iter().any(|cmd| matches!(cmd, BackendCommand::LoadUpdatesStatus)),
+                drain_cmds(&mut rx)
+                    .iter()
+                    .any(|cmd| matches!(cmd, BackendCommand::LoadUpdatesStatus)),
                 role == "owner"
             );
             rt.click("updates-close");
@@ -1322,9 +1459,71 @@ mod b223c_tests {
     }
 
     #[test]
+    fn menu_from_a_board_shows_export_controls_without_a_topbar() {
+        let (mut st, _rx) = menu_state("owner", true);
+        st.open_workspace_board(crate::app_state::WorkspaceBoard::Running);
+        st.exported_markdown_preview = Some("# Example".into());
+        st.run_named_action("session-menu");
+        let rt = run(st, VIEW);
+        let rect = find_el(&rt, "exported-md-copy").rect;
+        assert!(
+            rect[0] > VIEW.0 - 380.0 && rect[1] > 0.0 && rect[2] > 0.0,
+            "{rect:?}"
+        );
+        assert!(has_key(&rt, "session-menu-updates"));
+    }
+
+    #[test]
+    fn updates_search_never_submits_a_matching_extension_command() {
+        let (mut st, mut rx) = menu_state("owner", true);
+        st.app.server_meta.extension_commands = vec![pp_protocol::types::ExtensionCommandInfo {
+            id: "sync".into(),
+            name: "sync-updates".into(),
+            description: "Sync".into(),
+            scope: "conversation".into(),
+            args: None,
+        }];
+        let mut rt = run(st, VIEW);
+        let mut clock = 2.0;
+        key_press(&mut rt, Key::Text("updates".into()), &mut clock);
+        assert!(has_key(&rt, "smenu-ext-cmd-sync-updates"));
+        drain_cmds(&mut rx);
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(rt.state.overlay, Some(crate::app_state::Overlay::Updates));
+        assert!(!drain_cmds(&mut rx).iter().any(|cmd| matches!(
+            cmd,
+            BackendCommand::App(AppAction::RunExtensionCommand { .. })
+        )));
+    }
+
+    #[test]
+    fn filtered_enter_runs_one_result_and_does_not_guess_between_matches() {
+        let (st, _rx) = menu_state("owner", true);
+        let mut rt = run(st, VIEW);
+        let mut clock = 2.0;
+        key_press(&mut rt, Key::Text("e".into()), &mut clock);
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(rt.state.app.active_modal, Some(ActiveModal::SessionMenu));
+        assert!(rt.presented_focus_key().unwrap().starts_with("smenu-act-"));
+        for query in ["updates", "appearance"] {
+            let (st, _rx) = menu_state("owner", true);
+            let mut rt = run(st, VIEW);
+            let mut clock = 2.0;
+            key_press(&mut rt, Key::Text(query.into()), &mut clock);
+            key_press(&mut rt, Key::Enter, &mut clock);
+            if query == "updates" {
+                assert_eq!(rt.state.overlay, Some(crate::app_state::Overlay::Updates));
+            } else {
+                assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Appearance));
+            }
+        }
+    }
+
+    #[test]
     fn b223c_x159_every_menu_row_has_button_role_name_and_focus() {
         let (mut st, _rx) = menu_state("owner", true);
         st.exported_markdown_preview = Some("# Transcript\nHello".into());
+        super::filter_menu(&mut st, "e");
         let rt = run(st, VIEW);
 
         let rows: Vec<_> = rt
@@ -1373,7 +1572,11 @@ mod b223c_tests {
         }
 
         // Header close button and exported-markdown banner controls must also be accessible buttons.
-        for key in ["session-menu-close", "exported-md-copy", "exported-md-clear"] {
+        for key in [
+            "session-menu-close",
+            "exported-md-copy",
+            "exported-md-clear",
+        ] {
             let btn = find_el(&rt, key);
             assert_eq!(btn.role, "button", "X-159: `{key}` must have role button");
             assert!(btn.focusable, "X-159: `{key}` must be focusable");
@@ -1397,18 +1600,14 @@ mod b223c_tests {
         let rt_narrow = run(st_narrow, (760.0, 620.0));
         assert_no_horizontal_overflow(&rt_narrow, "session-menu-panel", "session menu (760x620)");
         let panel = find_el(&rt_narrow, "session-menu-panel").rect;
-        let left = find_el(&rt_narrow, "menu-col-session").rect;
-        let right = find_el(&rt_narrow, "menu-col-app").rect;
-        assert!(left[0] - panel[0] >= 24.0);
-        assert!(right[0] - left[0] - left[2] >= 16.0);
-        assert!(panel[0] + panel[2] - right[0] - right[2] >= 24.0);
+        assert!(panel[2] <= 320.0);
 
         let (mut st_home, _rx_home) = menu_state("owner", true);
         st_home.app.active_session = None;
         let rt_home = run(st_home, VIEW);
         assert!(
-            !has_key(&rt_home, "menu-col-session"),
-            "session column must be hidden when no session is open"
+            !has_key(&rt_home, "smenu-act-home"),
+            "Home is not a destination on Home"
         );
         assert!(has_key(&rt_home, "smenu-act-appearance"));
         assert_no_horizontal_overflow(&rt_home, "session-menu-panel", "session menu (no session)");
@@ -1416,7 +1615,8 @@ mod b223c_tests {
 
     #[test]
     fn b223c_x159_return_on_focused_row_runs_it() {
-        let (st, _rx) = menu_state("owner", true);
+        let (mut st, _rx) = menu_state("owner", true);
+        super::filter_menu(&mut st, "find");
         let focus_ring_color = build_kit_cached_for_state(&st).c.border_focus;
         let mut rt = run(st, VIEW);
         let mut clock = 2.0;
@@ -1453,7 +1653,7 @@ mod b223c_tests {
         // Space must also activate a focused menu row (Appearance).
         rt.update(|s, _| {
             s.overlay = None;
-            s.app.active_modal = Some(ActiveModal::SessionMenu);
+            s.open_session_menu();
         });
         clock += 0.5;
         rt.frame(clock);
@@ -1485,11 +1685,7 @@ mod b223c_tests {
         let opener_key = rt
             .elements()
             .into_iter()
-            .find(|e| {
-                !e.exiting
-                    && e.key.as_deref() == Some("topbar-menu-101")
-                    && e.focusable
-            })
+            .find(|e| !e.exiting && e.key.as_deref() == Some("topbar-menu-101") && e.focusable)
             .and_then(|e| e.key)
             .or_else(|| {
                 rt.elements()
@@ -1510,7 +1706,6 @@ mod b223c_tests {
         rt.frame(clock);
         assert_eq!(rt.state.app.active_modal, Some(ActiveModal::SessionMenu));
 
-        // Collect visible row keys in left-then-right order.
         let row_keys: Vec<String> = rt
             .elements()
             .into_iter()
@@ -1518,7 +1713,7 @@ mod b223c_tests {
                 if !e.exiting
                     && e.key
                         .as_deref()
-                        .is_some_and(|k| k.starts_with("smenu-act-"))
+                        .is_some_and(|k| k.starts_with("smenu-act-") || k == "session-menu-updates")
                 {
                     e.key
                 } else {
@@ -1526,12 +1721,16 @@ mod b223c_tests {
                 }
             })
             .collect();
-        assert!(row_keys.len() >= 4, "need multiple menu rows to test arrows");
+        assert!(
+            row_keys.len() >= 4,
+            "need multiple menu rows to test arrows"
+        );
 
-        // Focus first row, then ArrowDown -> row 1 -> ArrowDown -> row 2 -> ArrowUp -> row 1.
-        rt.update(|_, tx| tx.focus(row_keys[0].clone(), true));
+        rt.update(|_, tx| tx.focus("session-menu-close", true));
         clock += 0.05;
         rt.frame(clock);
+        assert_eq!(rt.presented_focus_key(), Some("session-menu-close"));
+        key_press(&mut rt, Key::Down, &mut clock);
         assert_eq!(rt.presented_focus_key(), Some(row_keys[0].as_str()));
 
         key_press(&mut rt, Key::Down, &mut clock);
@@ -1569,31 +1768,6 @@ mod b223c_tests {
             "X-159: Home must jump focus to first menu row"
         );
 
-        // Right arrow moves from left column into right column; Left moves back.
-        key_press(&mut rt, Key::Right, &mut clock);
-        assert_eq!(
-            rt.presented_focus_key(),
-            Some("smenu-act-toggle-files"),
-            "X-159: Right arrow from the first session row must focus the first Place"
-        );
-        key_press(&mut rt, Key::Left, &mut clock);
-        assert_eq!(
-            rt.presented_focus_key(),
-            Some(row_keys[0].as_str()),
-            "X-159: Left arrow from first app row must focus first session row"
-        );
-
-        // Down arrow from header Close button enters first menu row.
-        rt.update(|_, tx| tx.focus("session-menu-close", true));
-        clock += 0.05;
-        rt.frame(clock);
-        key_press(&mut rt, Key::Down, &mut clock);
-        assert_eq!(
-            rt.presented_focus_key(),
-            Some(row_keys[0].as_str()),
-            "X-159: Down arrow from header close button must focus first menu row"
-        );
-
         // Esc closes the menu and restores focus to the opener.
         key_press(&mut rt, Key::Escape, &mut clock);
         clock += 0.1;
@@ -1610,6 +1784,14 @@ mod b223c_tests {
     }
 
     #[test]
+    fn search_finds_the_primary_palette_even_when_hidden_in_places() {
+        let (mut st, _rx) = menu_state("owner", true);
+        st.app.places_layout.hidden.insert("core:launcher".into());
+        super::filter_menu(&mut st, "command palette");
+        assert!(has_key(&run(st, VIEW), "smenu-act-launcher"));
+    }
+
+    #[test]
     fn layout_slots_places_match_tools_and_menu_and_keep_access_checks() {
         for viewport in [(860.0, 620.0), (1440.0, 900.0)] {
             let (mut st, _rx) = menu_state("owner", true);
@@ -1617,6 +1799,7 @@ mod b223c_tests {
             st.app.sidebar_folded = false;
             st.app.places_layout.order = vec!["core:find".into(), "core:files".into()];
             st.app.places_layout.hidden.insert("core:changes".into());
+            super::filter_menu(&mut st, "places");
             let mut rt = run(st, viewport);
             for (find, files, changes) in [
                 ("tool-find", "tool-files", "tool-changes"),
@@ -1643,11 +1826,89 @@ mod b223c_tests {
         }
     }
 
+    /// What a search for each word finds, on a session of the owner.
+    fn found(st: &DesktopState, words: &[&str]) -> Vec<String> {
+        let access = super::MenuAccess::from_state(st);
+        words
+            .iter()
+            .flat_map(|word| super::menu_rows(st, &access, word))
+            .map(|row| row.key())
+            .collect()
+    }
+
+    #[test]
+    fn a_search_never_finds_a_feature_that_is_off() {
+        // The words of every label.
+        const ALL: &[&str] = &["a", "e", "i", "o", "u"];
+        const FEATURES: &[&str] = &[
+            "smenu-act-memory",
+            "smenu-act-schedules",
+            "smenu-act-hooks",
+            "smenu-act-toggle-browser",
+            "smenu-act-toggle-pip",
+            "smenu-act-assistant",
+            "smenu-act-design",
+            "smenu-act-session-artifacts",
+            "smenu-act-artifacts",
+            "smenu-act-widgets",
+            "smenu-act-edit-tags",
+            "smenu-act-filter-tags",
+            "smenu-act-ask-someone",
+            "smenu-act-cleanup",
+            "smenu-act-agy-runs",
+            "smenu-act-agy-defaults",
+            "smenu-act-background",
+            "smenu-act-subagents-board",
+            "smenu-act-relay",
+            "smenu-act-sandbox",
+        ];
+        let (mut st, _rx) = menu_state("owner", true);
+        let full = found(&st, ALL);
+        for there in ["smenu-act-memory", "smenu-act-artifacts", "smenu-act-edit-tags"] {
+            assert!(full.iter().any(|key| key == there), "{there}: {full:?}");
+        }
+
+        // A new profile, with nothing on and nothing saved.
+        st.app.server_meta.extensions = vec!["pocket-core".into(), "pocket-updates".into()];
+        st.app.server_meta.ui.clear();
+        st.app.server_meta.pip = false;
+        st.app.sessions.clear();
+        if let Some(room) = st.app.active_session.and_then(|id| st.app.rooms.get_mut(&id)) {
+            room.artifacts.clear();
+            room.agy_runs.clear();
+            room.background.clear();
+            room.subagents.clear();
+        }
+        let bare = found(&st, ALL);
+        for feature in FEATURES {
+            assert!(!bare.iter().any(|key| key == feature), "{feature}");
+        }
+        assert_eq!(found(&st, &["set up"]), ["smenu-act-set-up-features"]);
+        assert!(bare.iter().any(|key| key == "smenu-act-extensions"));
+
+        // Saved work of a feature that the owner turned off stays in reach.
+        st.app.server_meta.choices = Some(pp_protocol::types::ExtensionChoices {
+            on: Vec::new(),
+            off: vec!["artifacts.ts".into(), "things.ts".into()],
+        });
+        assert_eq!(
+            found(&st, &["all artifacts", "all widgets"]),
+            ["smenu-act-artifacts", "smenu-act-widgets"]
+        );
+    }
+
     #[test]
     fn b223c_x07_viewer_does_not_see_providers() {
+        fn available(st: &DesktopState, key: &str) -> bool {
+            let access = super::MenuAccess::from_state(st);
+            super::build_session_rows(st, &access)
+                .into_iter()
+                .chain(super::build_app_rows(st, &access))
+                .chain(super::menu_rows(st, &access, ""))
+                .any(|row| row.key() == key)
+        }
         // 1. Viewer: must NOT see owner-only or steer-only rows, MUST see viewer-allowed rows.
         let (st_viewer, _rx) = menu_state("viewer", true);
-        let rt_viewer = run(st_viewer, VIEW);
         for hidden in [
             "smenu-act-providers",
             "smenu-act-settings",
@@ -1669,12 +1930,11 @@ mod b223c_tests {
             "smenu-act-history-search",
         ] {
             assert!(
-                !has_key(&rt_viewer, hidden),
+                !available(&st_viewer, hidden),
                 "X-07: viewer must NOT see `{hidden}`"
             );
         }
         for visible in [
-            "session-menu-updates",
             "smenu-act-copy-link",
             "smenu-act-find",
             "smenu-act-export-markdown",
@@ -1688,14 +1948,13 @@ mod b223c_tests {
             "smenu-act-connect",
         ] {
             assert!(
-                has_key(&rt_viewer, visible),
+                available(&st_viewer, visible),
                 "X-07: viewer must still see `{visible}`"
             );
         }
 
         // 2. Non-owner collaborator (editor): sees steer rows, NOT owner-only rows.
         let (st_editor, _rx2) = menu_state("editor", true);
-        let rt_editor = run(st_editor, VIEW);
         for hidden in [
             "smenu-act-providers",
             "smenu-act-settings",
@@ -1705,12 +1964,11 @@ mod b223c_tests {
             "smenu-act-agy-runs",
         ] {
             assert!(
-                !has_key(&rt_editor, hidden),
+                !available(&st_editor, hidden),
                 "X-07: editor (non-owner) must NOT see `{hidden}`"
             );
         }
         for visible in [
-            "session-menu-updates",
             "smenu-act-compact",
             "smenu-act-fork",
             "smenu-act-hooks",
@@ -1720,25 +1978,23 @@ mod b223c_tests {
             "smenu-act-ask-someone",
         ] {
             assert!(
-                has_key(&rt_editor, visible),
+                available(&st_editor, visible),
                 "X-07: editor must see `{visible}`"
             );
         }
 
         // 3. Owner sees owner-only rows.
         let (st_owner, _rx3) = menu_state("owner", true);
-        let rt_owner = run(st_owner, VIEW);
         for visible in [
             "smenu-act-providers",
             "smenu-act-settings",
             "smenu-act-trust",
             "smenu-act-pi-sessions",
             "smenu-act-cleanup",
-            "session-menu-updates",
             "smenu-act-agy-runs",
         ] {
             assert!(
-                has_key(&rt_owner, visible),
+                available(&st_owner, visible),
                 "X-07: owner must see `{visible}`"
             );
         }
@@ -1746,9 +2002,8 @@ mod b223c_tests {
         // 4. Scoped collaborator cannot fork sessions.
         let (mut st_scoped, _rx4) = menu_state("editor", true);
         st_scoped.app.user.sessions = Some(vec![101]);
-        let rt_scoped = run(st_scoped, VIEW);
         assert!(
-            !has_key(&rt_scoped, "smenu-act-fork"),
+            !available(&st_scoped, "smenu-act-fork"),
             "X-07: scoped collaborator must NOT see `smenu-act-fork`"
         );
 
@@ -1769,7 +2024,6 @@ mod b223c_tests {
                 away: None,
             });
         }
-        let rt_waiting = run(st_waiting, VIEW);
         for hidden in [
             "smenu-act-compact",
             "smenu-act-compact-custom",
@@ -1778,7 +2032,7 @@ mod b223c_tests {
             "smenu-act-toggle-turns",
         ] {
             assert!(
-                !has_key(&rt_waiting, hidden),
+                !available(&st_waiting, hidden),
                 "X-07: non-driver while turns active must NOT see `{hidden}`"
             );
         }
@@ -1790,7 +2044,6 @@ mod b223c_tests {
         if let Some(room) = st_min_ext.app.rooms.get_mut(&101) {
             room.browser = None;
         }
-        let rt_min_ext = run(st_min_ext, VIEW);
         for hidden in [
             "smenu-act-memory",
             "smenu-act-schedules",
@@ -1800,7 +2053,7 @@ mod b223c_tests {
             "smenu-act-toggle-pip",
         ] {
             assert!(
-                !has_key(&rt_min_ext, hidden),
+                !available(&st_min_ext, hidden),
                 "X-07: disabled extension/feature must hide `{hidden}`"
             );
         }
@@ -1808,7 +2061,8 @@ mod b223c_tests {
 
     #[test]
     fn b223c_p164_take_turns_toggle_row_state_and_dispatch() {
-        let (st, mut rx) = menu_state("owner", true);
+        let (mut st, mut rx) = menu_state("owner", true);
+        super::filter_menu(&mut st, "turns");
         let mut rt = run(st, VIEW);
         drain_cmds(&mut rx);
 
@@ -1888,7 +2142,8 @@ mod b223c_tests {
         );
 
         // Hidden outside collaboration mode.
-        let (st_solo, _rx_solo) = menu_state("owner", false);
+        let (mut st_solo, _rx_solo) = menu_state("owner", false);
+        super::filter_menu(&mut st_solo, "turns");
         let rt_solo = run(st_solo, VIEW);
         assert!(
             !has_key(&rt_solo, "smenu-act-toggle-turns"),
@@ -1898,7 +2153,8 @@ mod b223c_tests {
 
     #[test]
     fn b223c_copy_link_row_copies_session_url_and_notifies() {
-        let (st, _rx) = menu_state("viewer", true);
+        let (mut st, _rx) = menu_state("viewer", true);
+        super::filter_menu(&mut st, "copy link");
         let mut rt = run(st, VIEW);
 
         let row_el = find_el(&rt, "smenu-act-copy-link");
@@ -1962,13 +2218,12 @@ mod b223c_tests {
     }
     #[test]
     fn p229_antigravity_defaults_row_shows_for_owner_in_app_menu() {
-        let (st, _rx) = menu_state("owner", true);
+        let (mut st, _rx) = menu_state("owner", true);
+        super::filter_menu(&mut st, "antigravity defaults");
         let rt = run(st, VIEW);
         assert!(
             has_key(&rt, "smenu-act-agy-defaults"),
             "P-229: owner app menu must list Antigravity defaults"
         );
     }
-
 }
-

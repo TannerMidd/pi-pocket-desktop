@@ -1889,6 +1889,7 @@ mod tests {
         st.app.user.id = "u-owner".to_string();
         st.app.user.name = "Owner".to_string();
         st.app.user.role = "owner".to_string();
+        st.app.server_meta.pip = true;
         st.app.sessions.push(SessionListItem {
             id: SESSION_ID,
             title: Some("Main work".to_string()),

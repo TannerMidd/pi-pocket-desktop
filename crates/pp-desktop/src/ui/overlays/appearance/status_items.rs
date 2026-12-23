@@ -26,6 +26,12 @@ pub(super) fn render_status_items_section(
     let entries: Vec<ArrangedSlot> = arranged_slots(&s.app.status_order, &s.app.status_hidden)
         .into_iter()
         .filter(|entry| entry.slot.show_in_settings())
+        .filter(|entry| match entry.slot {
+            Slot::Jobs => s.app.action_available("background"),
+            Slot::Schedules => s.app.feature_on("schedules"),
+            Slot::Guard => s.app.guard.enabled || s.app.guard.available,
+            _ => true,
+        })
         .collect();
 
     let left_entries: Vec<ArrangedSlot> = entries

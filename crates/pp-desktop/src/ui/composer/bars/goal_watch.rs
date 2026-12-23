@@ -602,6 +602,7 @@ mod tests {
     fn b223a_p132_session_menu_watch_pr_item_a11y_and_dispatch() {
         let (mut st, mut rx) = connected_chat_state();
         st.app.active_modal = Some(ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut st, "Watch pull request");
         drain_cmds(&mut rx);
         let focus_ring_color = build_kit_cached_for_state(&st).c.border_focus;
 
@@ -674,6 +675,7 @@ mod tests {
 
         // Space also activates Watch pull request.
         rt.state.app.active_modal = Some(ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut rt.state, "Watch pull request");
         rt.invalidate();
         clock += 0.5;
         rt.frame(clock);
@@ -703,6 +705,7 @@ mod tests {
 
         // Hidden when already watching, when viewer, when worktree released, or when triggers off.
         rt.state.app.active_modal = Some(ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut rt.state, "Watch pull request");
         rt.state.app.rooms.get_mut(&101).unwrap().watch = Some(WatchState {
             number: 12,
             url: String::new(),

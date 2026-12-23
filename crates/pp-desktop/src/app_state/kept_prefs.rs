@@ -180,6 +180,7 @@ impl DesktopState {
                 self.pending_attachments.show(self.app.active_session);
             }
             kept_look = kept.look;
+            self.setup.step = kept.setup_step;
         }
         self.kept.live = Some(current);
         self.apply_kept_server_look(kept_look.or(pending_unscoped));
@@ -287,6 +288,7 @@ impl DesktopState {
             look: self.theme_ui.server_look.clone(),
             pinned_sessions: self.app.pinned_sessions.clone(),
             closed_groups,
+            setup_step: self.kept_setup_step(),
             ..ScopedPrefs::default()
         }
     }

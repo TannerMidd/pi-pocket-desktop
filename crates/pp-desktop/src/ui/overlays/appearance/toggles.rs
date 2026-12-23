@@ -653,7 +653,7 @@ fn keyed_segmented_setting_row<'a>(
         .child(group)
 }
 
-fn apply_text_size(st: &mut DesktopState, value: f32) {
+pub(crate) fn apply_text_size(st: &mut DesktopState, value: f32) {
     let size = pp_state::conversation_text_size(value);
     if size != st.app.font_size {
         st.app.font_size = size;

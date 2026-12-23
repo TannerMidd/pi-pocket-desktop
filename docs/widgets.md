@@ -2,14 +2,14 @@
 
 Use **Menu → All widgets**, **Tools → All Widgets**, or search for **widgets** in the launcher. The library belongs to the signed-in server account, not to one conversation. Search by name, owner, description or ID. Choose **Refresh** to update the list. A completed widget tool call or a widget message in the transcript has an **Open widget** button. It opens the native details, not the browser.
 
-Desktop requires a server with the Saved Widget Things API. The pinned 0.36.7 server does not include it. A missing widget, a hidden widget and a missing route can all return 404. Reconnect if offline. Desktop does not queue offline widget changes.
+Desktop requires a server with the Saved Widget Things API: Pi Pocket `0.37.0-beta.1` or later, such as the bundled server. Desktop does not show **Widgets** for an older server. A missing widget, a hidden widget and a missing route can all return 404. Reconnect if offline. Desktop does not queue offline widget changes.
 
 ## Use a widget
 
 1. Choose **New widget** and paste HTML (up to 2 MiB). The widget starts private. Never put secrets in a widget, state or message.
 2. **Versions** opens a numbered version. **Latest** follows new versions. Only the newest version can be edited. **Save new version** checks the expected version so a stale edit cannot replace someone else's work. On conflict, copy your edits before returning to the latest version. Closing the sheet discards unsaved edits.
 3. The details show a source excerpt and a shared state excerpt. **Copy HTML** and **Copy JSON** copy the full values. While the details are visible, Desktop waits 6 seconds after each reply before it checks state, presence and permissions again. After reconnecting, it reloads the selected version without replaying changes. Version changes never roll back state. Desktop reads presence but does not identify itself as a live browser viewer. It does not publish presence or edit state.
-4. **Run in browser** and **Copy link** require an HTTPS server. **Run in browser** opens the server origin at `/?widget=ID`, with an optional pinned version and the current session ID. The browser must sign in separately. No Desktop access key is passed. Desktop never executes this HTML, including in Design. Only the web app runs it in a sandboxed frame. The frame can contact HTTPS sites.
+4. **Run in browser** needs an HTTPS server, or a server on this computer. **Copy link** needs an HTTPS server. **Run in browser** opens the server origin at `/?widget=ID`, with an optional pinned version and the current session ID. For an owner, Desktop asks the server for a one-time sign-in link, so the browser opens signed in; other people sign in there. The Desktop access key is never in the address. Desktop never executes this HTML, including in Design. Only the web app runs it in a sandboxed frame. The frame can contact HTTPS sites.
 5. With a session open, **Send JSON…** shows the destination before sending. A successful send produces a visible attributed entry and delivers the value to Pi. Retrying unchanged JSON in the same form reuses its request ID. The browser bridge is separate.
 
 ## Access

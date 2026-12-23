@@ -648,7 +648,7 @@ impl DesktopState {
             "export-markdown" => {
                 if let Some(id) = self.app.active_session {
                     self.send_command(BackendCommand::ExportMarkdown { id });
-                    self.app.active_modal = Some(ActiveModal::SessionMenu);
+                    self.open_session_menu();
                 } else {
                     self.app
                         .push_notice("info", "Open a session to export as Markdown");
@@ -671,14 +671,14 @@ impl DesktopState {
                 self.ext_tab = 0;
                 self.app.active_modal = Some(ActiveModal::Extensions);
                 self.ext_confirm_toggle = None;
-                self.dispatch(AppAction::LoadExtensions);
+                self.load_features();
                 self.dispatch(AppAction::LoadGallery { refresh: false });
             }
             "find-extensions" => {
                 self.ext_tab = 1;
                 self.app.active_modal = Some(ActiveModal::Extensions);
                 self.ext_confirm_toggle = None;
-                self.dispatch(AppAction::LoadExtensions);
+                self.load_features();
                 self.dispatch(AppAction::LoadGallery { refresh: false });
             }
             "providers" => {
@@ -765,9 +765,8 @@ impl DesktopState {
                 }
             }
             "launcher" => self.open_launcher(""),
-            "session-menu" => {
-                self.app.active_modal = Some(ActiveModal::SessionMenu);
-            }
+            "set-up-features" => self.open_setup(),
+            "session-menu" => self.open_session_menu(),
             "home" | "go-home" => {
                 self.close_workspace_board();
                 self.dispatch(AppAction::SwitchSession(None));

@@ -103,6 +103,12 @@ impl DesktopState {
         self.request_widget(Request::Open { id, version });
     }
 
+    /// Runs the widget that is open. Today that is in the system browser.
+    pub(crate) fn run_widget(&mut self, id: &str) {
+        let path = widget_path(id, self.widgets.pinned, self.app.active_session);
+        crate::ext_ui::open_web_path(self, path);
+    }
+
     pub(crate) fn request_widget(&mut self, request: Request) {
         if !self.widgets_online()
             || self.app.active_modal != Some(ActiveModal::Widgets)
@@ -365,29 +371,31 @@ pub(crate) fn share_url(server: &str, token: &str) -> Option<String> {
         return None;
     }
     let mut url = widget_origin(server)?;
-    url.set_path(&format!("/widget/share/{token}"));
+    url.set_path(&crate::ext_ui::get_page(format!("/widget/share/{token}")));
     Some(url.into())
 }
 
-/// The system browser signs in independently. No Desktop token, user info or base URL query.
-pub(crate) fn browser_url(
-    server: &str,
-    id: &str,
-    version: Option<u64>,
-    session: Option<u64>,
-) -> Option<String> {
-    let mut url = widget_origin(server)?;
-    {
-        let mut pairs = url.query_pairs_mut();
-        pairs.append_pair("widget", id);
-        if let Some(v) = version {
-            pairs.append_pair("version", &v.to_string());
-        }
-        if let Some(s) = session {
-            pairs.append_pair("session", &s.to_string());
-        }
+/// Whether a widget can run from this server: over HTTPS, or from this computer.
+pub(crate) fn widgets_run_from(server: &str) -> bool {
+    widget_origin(server).is_some()
+        || crate::links::safe_web_url(server).is_some_and(|url| match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        })
+}
+
+fn widget_path(id: &str, version: Option<u64>, session: Option<u64>) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("widget", id);
+    if let Some(v) = version {
+        query.append_pair("version", &v.to_string());
     }
-    Some(url.into())
+    if let Some(s) = session {
+        query.append_pair("session", &s.to_string());
+    }
+    format!("/?{}", query.finish())
 }
 
 #[cfg(test)]
@@ -395,31 +403,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn browser_opens_only_the_server_origin_and_widget_route() {
-        let server = "https://pocket.example:123/path?token=never#private";
-        assert_eq!(
-            browser_url(server, "a&b", Some(2), Some(3)).as_deref(),
-            Some("https://pocket.example:123/?widget=a%26b&version=2&session=3")
-        );
-        assert_eq!(
-            browser_url(server, "a", None, None).as_deref(),
-            Some("https://pocket.example:123/?widget=a")
-        );
-        let token = "deadbeefdeadbeefdeadbeefdeadbeef";
-        assert_eq!(
-            share_url(server, token),
-            Some(format!("https://pocket.example:123/widget/share/{token}"))
-        );
-        assert!(share_url(server, "abc").is_none());
-        assert!(share_url(server, &"/".repeat(32)).is_none());
-        for bad in [
-            "http://pocket.example",
+    fn widgets_run_over_https_or_from_this_computer() {
+        for server in [
+            "https://pocket.example:123/path?token=never#private",
             "http://127.0.0.1:8787",
+            "http://localhost:8787/",
+            "http://[::1]:8787",
+        ] {
+            assert!(widgets_run_from(server), "{server}");
+        }
+        for server in [
+            "http://pocket.example",
+            "http://192.168.1.4:8787",
+            "http://localhost.example",
             "https://name:key@pocket.example",
             "file:///tmp/page",
             "javascript:alert(1)",
         ] {
-            assert!(browser_url(bad, "a", None, None).is_none());
+            assert!(!widgets_run_from(server), "{server}");
+        }
+        assert_eq!(
+            widget_path("a&b", Some(2), Some(3)),
+            "/?widget=a%26b&version=2&session=3"
+        );
+        assert_eq!(widget_path("a", None, None), "/?widget=a");
+    }
+
+    #[test]
+    fn a_local_widget_opens_with_a_one_time_link() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.role = "owner".into();
+        st.widgets.pinned = Some(2);
+        st.run_widget("notes");
+        let sent = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|cmd| match cmd {
+            BackendCommand::OpenInWebApp { target, owner } => Some((target, owner)),
+            _ => None,
+        });
+        assert_eq!(sent, Some(("/?widget=notes&version=2".into(), true)));
+        let url = crate::ext_ui::open_in_web_url(
+            "http://127.0.0.1:8787",
+            "/?widget=notes&version=2",
+            Some("/login?once=abc"),
+        );
+        assert_eq!(
+            url.as_deref(),
+            Some("http://127.0.0.1:8787/login?once=abc&next=/%3Fwidget%3Dnotes%26version%3D2")
+        );
+        for base in ["http://127.0.0.1:8787/?token=never", "http://127.0.0.1:8787#never"] {
+            let clean = crate::ext_ui::open_in_web_url(base, "/?widget=notes", None);
+            assert_eq!(
+                clean.as_deref(),
+                Some("http://127.0.0.1:8787/?widget=notes"),
+                "{base}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_link_is_for_https_only() {
+        let token = "deadbeefdeadbeefdeadbeefdeadbeef";
+        assert_eq!(
+            share_url("https://pocket.example:123/path?token=never#private", token),
+            Some(format!("https://pocket.example:123/widget/share/{token}"))
+        );
+        assert!(share_url("https://pocket.example", "abc").is_none());
+        assert!(share_url("https://pocket.example", &"/".repeat(32)).is_none());
+        for bad in ["http://pocket.example", "http://127.0.0.1:8787"] {
             assert!(share_url(bad, token).is_none());
         }
     }

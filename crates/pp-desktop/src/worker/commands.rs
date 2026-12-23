@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use pp_protocol::types::{
-    AutoCleanupPreview, AutoCleanupStatus, CustomProviderInput, ListedModel, ScheduledPurge,
-    WorktreeInventory,
+    AutoCleanupPreview, AutoCleanupStatus, CustomProviderInput, ExtensionsResponse, ListedModel,
+    ScheduledPurge, WorktreeInventory,
 };
 use pp_protocol::{
     AgyRunSummary, AgyStepsResponse, Attachment, CleanupJobResponse, CleanupPlanResponse,
@@ -346,7 +346,7 @@ pub enum BackendCommand {
         confirm_warning: bool,
         allow_busy: bool,
     },
-    /// Installs the newest supported server release (`compat::server_update_spec()`) into the
+    /// Installs the newest supported server release (`compat::server_update_spec`) into the
     /// managed server folder (X-41).
     UpdateManagedServer,
     /// The preference `check_app_updates`; the first one starts the app update schedule (UPD).
@@ -573,6 +573,17 @@ pub enum BackendCommand {
         owner: bool,
     },
     LoadClassifierActivity,
+    /// GET `/api/extensions` for the feature switches; `load` says which request it answers.
+    LoadFeatures {
+        load: u64,
+    },
+    /// POST `/api/extensions/:file` from a feature switch.
+    SwitchFeature {
+        file: String,
+        enabled: bool,
+    },
+    /// POST `/api/onboarding` (owner).
+    FinishSetup,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -1018,7 +1029,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
-        AppAction::LoadExtensions | AppAction::LoadExtensionSettings(_) => true,
+        AppAction::LoadExtensionSettings(_) => true,
         AppAction::SetExtensionEnabled { .. }
         | AppAction::ReloadExtension(_)
         | AppAction::SaveExtensionSettings { .. }
@@ -1239,7 +1250,8 @@ impl BackendCommand {
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
             Self::OpenInWebApp { .. } => false,
-            Self::LoadClassifierActivity => true,
+            Self::LoadClassifierActivity | Self::LoadFeatures { .. } => true,
+            Self::SwitchFeature { .. } | Self::FinishSetup => false,
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -1636,7 +1648,7 @@ pub enum BackendEvent {
         error: String,
         lost_contact: bool,
     },
-    /// Managed server update (`compat::server_update_spec()`) succeeded (X-41).
+    /// Managed server update (`compat::server_update_spec`) succeeded (X-41).
     ManagedServerUpdated {
         version: Option<String>,
         managed_dir: String,
@@ -1861,6 +1873,16 @@ pub enum BackendEvent {
     ClassifierActivityFailed {
         error: String,
     },
+    FeaturesLoaded {
+        load: u64,
+        result: Result<ExtensionsResponse, String>,
+    },
+    FeatureSwitched {
+        file: String,
+        enabled: bool,
+        error: Option<String>,
+    },
+    SetupFinished(Result<String, String>),
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──

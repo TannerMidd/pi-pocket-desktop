@@ -367,7 +367,7 @@ pub(super) fn render_search_and_filters(
                 .fluid()
                 .child(search_input.build(k).key("sidebar-search-input")),
         )
-        .child(tag_filter_btn)
+        .children(s.app.action_available("filter-tags").then_some(tag_filter_btn))
         .child(launcher_btn);
     let search_row = row()
         .key("sidebar-search-row")
@@ -887,6 +887,22 @@ mod tests {
             }
         }
         false
+    }
+
+    #[test]
+    fn the_tag_filter_goes_with_session_tags() {
+        let shown = |rt: &Runtime<DesktopState>| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("sidebar-tag-filter-btn"))
+        };
+        let mut rt = run_demo(|_| {});
+        assert!(shown(&rt));
+        rt.update(|s, _| s.app.server_meta.extensions = vec!["pocket-prompt".into()]);
+        for step in 0..4 {
+            rt.frame(2.0 + f64::from(step) * 0.5);
+        }
+        assert!(!shown(&rt));
     }
 
     #[inline(never)]
