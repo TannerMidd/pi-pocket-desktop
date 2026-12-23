@@ -3,8 +3,9 @@
 //! `mod.rs` checked the SHA-256 of the `.dmg` before this runs. Steps (design:
 //! `evidence/UPD/macos-design.md`): make a hidden staging folder beside the bundle (the proof
 //! that the folder is writable), attach the image read-only, verify the new app (signature,
-//! bundle id, version in `Info.plist` and from `--version`), copy it with `ditto` into the staging
-//! folder, verify the copy, detach, then swap by 2 renames in the same folder. The old bundle
+//! bundle id, version in `Info.plist`), copy it with `ditto` into the staging folder, detach,
+//! verify the copy, start only the copy 1 time (`--version`: macOS checks each new place of an
+//! app, which can take minutes), then swap by 2 renames in the same folder. The old bundle
 //! stays as `.<name>.old` until the new app has started once ([`finish_pending`]). Every failure
 //! before the second rename leaves the installed app as it was.
 //!

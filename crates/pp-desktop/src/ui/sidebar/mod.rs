@@ -28,7 +28,6 @@ use self::activity::render_activity_page;
 pub(crate) use self::row::state_mark_shape;
 #[cfg(test)]
 pub(super) use self::row::{accent_text, open_row_fill, open_row_muted};
-#[allow(unused_imports)]
 pub(crate) use self::groups::{clear_undo_mark_read, has_undo_mark_read, undo_mark_all_read};
 use self::sessions_page::render_sessions_page;
 use self::tools_page::render_tools_page;
