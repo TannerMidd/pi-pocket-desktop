@@ -853,11 +853,10 @@ fn guard_card_status(guard: &GuardStatus, t: &PocketTokens) -> (&'static str, Co
 }
 
 fn render_guard_card(s: &DesktopState, ext: &ExtensionsResponse, k: &Kit, t: &PocketTokens) -> El {
-    // `ext.guard` is Pi's own setting: with the extension off, it checks nothing here.
-    let on_here = (ext.modules.iter()).any(|m| m.file == "guard.ts" && m.enabled);
+    // `hello` says what applies here. `ext.guard` is Pi's own setting: only its model is the same.
     let guard = &GuardStatus {
-        enabled: ext.guard.enabled && on_here,
-        ..ext.guard.clone()
+        model: ext.guard.model.clone(),
+        ..s.app.guard.clone()
     };
     let is_active = guard.display_state() == GuardDisplayState::Active;
     let is_installed = guard.available || guard.ready;
@@ -1218,31 +1217,22 @@ mod tests {
 
     #[inline(never)]
     fn t141_guard_card_texts(enabled: bool, available: bool, label: &str) -> Vec<String> {
-        guard_card_texts(enabled, available, true, label)
+        let guard = GuardStatus {
+            enabled,
+            available,
+            ..GuardStatus::default()
+        };
+        guard_card_texts(guard.clone(), guard, label)
     }
 
+    /// The card for Pi's own status (`global`) and the one that applies here (`here`).
     #[inline(never)]
-    fn guard_card_texts(
-        enabled: bool,
-        available: bool,
-        on_here: bool,
-        label: &str,
-    ) -> Vec<String> {
+    fn guard_card_texts(global: GuardStatus, here: GuardStatus, label: &str) -> Vec<String> {
         let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.guard = here;
         st.app.extensions = Some(ExtensionsResponse {
-            modules: vec![
-                serde_json::from_value(json!({
-                    "file": "guard.ts", "title": "Lancet Guard", "source": "built-in",
-                    "summary": "", "enabled": on_here, "required": false,
-                }))
-                .unwrap(),
-            ],
-            guard: GuardStatus {
-                enabled,
-                available,
-                ready: false,
-                ..GuardStatus::default()
-            },
+            modules: Vec::new(),
+            guard: global,
             drop_ins: None,
         });
         let mut rt = Runtime::new(
@@ -1362,11 +1352,39 @@ mod tests {
             "T-141: not-installed guard card must be distinct from off/active/failed; got {missing_texts:?}"
         );
 
-        // On in Pi's own settings, but the extension is off here: it checks nothing.
-        let here = guard_card_texts(true, true, false, "guard card off here");
-        assert!(here.iter().any(|t| t == "Off") && !here.iter().any(|t| t == "Active"));
-
         t141_assert_guard_card_colors();
+    }
+
+    #[test]
+    fn the_guard_card_says_what_applies_here() {
+        // The texts of the server (`lancet.ts`, `owner-settings.ts`).
+        const CHECKS: &str = "Lancet Guard checks bash, background, write, and edit calls.";
+        const OFF_IN_PI: &str = "Lancet Guard is off in /home/ann/.pi/lancet-guard.json.";
+        const OFF_HERE: &str = "Lancet Guard is off in Pi Pocket: bash, background, write, and edit \
+                                calls run unchecked here.";
+        let status = |enabled, detail: &str| GuardStatus {
+            enabled,
+            available: true,
+            detail: Some(detail.into()),
+            ..GuardStatus::default()
+        };
+        for (on_in_pi, on_here, label, detail) in [
+            (true, true, "Active", CHECKS),
+            (true, false, "Off", OFF_HERE),
+            (false, true, "Off", OFF_IN_PI),
+            (false, false, "Off", OFF_HERE),
+        ] {
+            let global = status(on_in_pi, if on_in_pi { CHECKS } else { OFF_IN_PI });
+            let here = if on_here { global.clone() } else { status(false, OFF_HERE) };
+            let texts = guard_card_texts(global, here, "guard card, all settings");
+            for text in ["Active", "Off", CHECKS, OFF_HERE, OFF_IN_PI] {
+                assert_eq!(
+                    texts.iter().any(|t| t == text),
+                    text == label || text == detail,
+                    "in Pi {on_in_pi}, here {on_here}: {text:?} in {texts:?}"
+                );
+            }
+        }
     }
 
     #[inline(never)]
@@ -1387,6 +1405,7 @@ mod tests {
             },
             drop_ins: None,
         });
+        st.app.guard = st.app.extensions.as_ref().unwrap().guard.clone();
 
         let mut rt = Runtime::new(
             st,
@@ -1418,6 +1437,7 @@ mod tests {
                     })),
                     ..GuardStatus::default()
                 };
+                st.app.guard = ext.guard.clone();
             }
         });
         rt.frame(0.5);
@@ -1440,6 +1460,7 @@ mod tests {
                     })),
                     ..GuardStatus::default()
                 };
+                st.app.guard = ext.guard.clone();
             }
         });
         rt.frame(0.75);
@@ -1461,6 +1482,7 @@ mod tests {
                     model: None,
                     ..GuardStatus::default()
                 };
+                st.app.guard = ext.guard.clone();
             }
         });
         rt.frame(1.0);
@@ -1573,6 +1595,7 @@ mod tests {
             }
         };
 
+        st.app.guard = guard_status.clone();
         st.app.extensions = Some(ExtensionsResponse {
             modules: vec![
                 swfix4_module_row(
