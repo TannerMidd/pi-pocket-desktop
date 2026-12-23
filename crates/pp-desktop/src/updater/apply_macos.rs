@@ -265,7 +265,7 @@ impl Drop for Staging {
     }
 }
 
-/// Checks the app at `app`: signature, bundle id, versions in `Info.plist` and from `--version`.
+/// Checks the files of the app at `app`: signature, bundle id, version in `Info.plist`.
 fn verify_app(tools: &Tools, app: &Path, version: &str) -> Result<(), UpdateError> {
     let flags = [
         Path::new("--verify"),
@@ -305,6 +305,11 @@ fn verify_app(tools: &Tools, app: &Path, version: &str) -> Result<(), UpdateErro
             "the new app's Info.plist is not version {version}"
         )));
     }
+    Ok(())
+}
+
+/// Starts the app at `app` 1 time: macOS lets it run, and `--version` is right.
+fn verify_start(app: &Path, version: &str) -> Result<(), UpdateError> {
     let exe = app.join("Contents").join("MacOS").join(EXE);
     let out = run(&exe, &[Path::new("--version")], "the new app", FIRST_START_LIMIT)?;
     if !version_line_matches(&out, version) {
@@ -382,6 +387,8 @@ pub(super) fn install(
     )?;
     drop(mounted);
     verify_app(tools, &staged, version)?;
+    // Only the copy: the first start can take minutes, and each new place is a first start.
+    verify_start(&staged, version)?;
 
     if old.exists() {
         std::fs::remove_dir_all(&old).map_err(|e| {
@@ -707,7 +714,11 @@ mod tests {
                 &r.tools.ditto,
                 "cp -R \"$1\" \"$2\" && touch \"$2/Contents/BROKEN\"",
             );
-            assert!(matches!(r.install(), Err(UpdateError::Io(m)) if m.contains("signature")));
+            let refused = r.install();
+            assert!(
+                matches!(&refused, Err(UpdateError::Io(m)) if m.contains("signature")),
+                "{refused:?}"
+            );
             r.assert_untouched();
         }
 
