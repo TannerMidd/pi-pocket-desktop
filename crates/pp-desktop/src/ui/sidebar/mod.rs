@@ -161,7 +161,7 @@ fn fold_button(
 ) -> El {
     let line = line
         .radius(t.r_row)
-        .hover_fill(t.card)
+        .hover_fill(crate::ui::row_hover(t))
         .cursor(Cursor::Pointer)
         .hit();
     headless::Button::new(kit_focus_ring(line, k))
@@ -186,7 +186,7 @@ pub(super) fn render_show_more_btn(
         .px(10.0)
         .center()
         .radius(t.r_row)
-        .hover_fill(t.card)
+        .hover_fill(crate::ui::row_hover(t))
         .child(
             text(label.clone())
                 .font(k.ty.small_medium)

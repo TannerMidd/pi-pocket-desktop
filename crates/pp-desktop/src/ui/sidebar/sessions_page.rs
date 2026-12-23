@@ -57,7 +57,7 @@ fn render_index_shortcut(
             .gap(4.0)
             .items_center()
             .radius(t.r_row)
-            .hover_fill(t.card)
+            .hover_fill(crate::ui::row_hover(t))
             .fluid()
             .children(icon.map(|icon| icons::svg(icon, 12.5, icon_color).a11y_hidden()))
             .child(
@@ -171,12 +171,13 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
             .iter()
             .map(|tab| format!("sidebar-tab-{}", tab.label())),
     );
+    let (tabs_fill, active_tab) = crate::ui::tab_surfaces(t);
     let mut tabs_bar = row()
         .key("sidebar-tabs-segmented")
         .w_full()
         .padding(2.0)
         .radius(t.r_control)
-        .fill(crate::ui::rail_surface(t));
+        .fill(tabs_fill);
 
     for (index, &tab) in SidebarTab::ALL.iter().enumerate() {
         let active = s.app.sidebar_tab == tab;
@@ -189,11 +190,11 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
             .center()
             .radius(t.r_row)
             .fill(if active {
-                t.card_raised
+                active_tab
             } else {
                 Color::TRANSPARENT
             })
-            .hover_fill(if active { t.card_raised } else { t.card });
+            .hover_fill(if active { active_tab } else { crate::ui::row_hover(t) });
         let ink = if active { t.text } else { t.muted };
         btn = if tab == SidebarTab::Archived {
             btn.w(if compact { 26.0 } else { 41.0 })
@@ -261,7 +262,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
                 .gap(7.0)
                 .items_center()
                 .radius(t.r_row)
-                .hover_fill(t.card)
+                .hover_fill(crate::ui::row_hover(t))
                 .fluid()
                 .child(icons::svg(&icons::SEARCH, 13.0, t.muted).a11y_hidden())
                 .child(

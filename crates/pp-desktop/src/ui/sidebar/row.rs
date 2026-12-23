@@ -637,7 +637,7 @@ pub(crate) fn state_mark_shape(
 /// The open row's fill: the list's surface with some accent. An accent as dark as the surface
 /// (a black palette with a grey accent) does not show, so the text's color takes its place.
 pub(crate) fn open_row_fill(surface: Color, t: &PocketTokens) -> Color {
-    let fill = crate::theme_kit::mix(surface, t.brand, 0.13);
+    let fill = crate::theme_kit::mix(surface, t.brand, 0.133);
     if t.is_light || crate::theme_kit::contrast_ratio(fill, surface) >= 1.12 {
         return fill;
     }
@@ -889,7 +889,7 @@ pub(super) fn render_family_more_row(
         .pr(10.0)
         .items_center()
         .radius(t.r_row)
-        .hover_fill(t.card)
+        .hover_fill(crate::ui::row_hover(t))
         .child(
             text(format!("+{count} more"))
                 .font(k.text(KEYCAP))
@@ -1043,7 +1043,7 @@ pub(super) fn render_session_row_with_priority(
         .gap(5.0)
         .items_center()
         .radius(t.r_row)
-        .hover_fill(t.card)
+        .hover_fill(crate::ui::row_hover(t))
         .child(text(&footer_label).font(k.ty.small_medium).color(t.link))
         .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link).a11y_hidden());
     kids_col = kids_col.child(row_action_button(
@@ -1314,7 +1314,7 @@ pub(super) fn render_session_row(
         let active = open_row_fill(surface, t);
         (active, active)
     } else {
-        (Color::TRANSPARENT, t.card)
+        (Color::TRANSPARENT, crate::ui::row_hover(t))
     };
 
     let quiet_ink = if is_active { open_row_muted(t) } else { t.muted };
@@ -1655,7 +1655,7 @@ pub(super) fn render_session_row(
 
     // The row's buttons lie over its right side and show on hover and while one has focus (AY-03,
     // SM-02), so a row at rest gives them no room.
-    let action_fill = if is_active { base_fill } else { t.card };
+    let action_fill = if is_active { base_fill } else { hover_fill };
     let action = |key: String, w: Option<f32>| {
         let shape = el().key(key.clone());
         match w {

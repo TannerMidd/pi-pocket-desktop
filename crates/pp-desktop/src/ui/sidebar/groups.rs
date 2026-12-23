@@ -560,7 +560,7 @@ fn render_ready_head(
                 .px(6.0)
                 .center()
                 .radius(t.r_row)
-                .hover_fill(t.card)
+                .hover_fill(crate::ui::row_hover(t))
                 .help("Mark all sessions in Ready to read as read")
                 .child(
                     text("Mark all read")

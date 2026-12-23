@@ -43,22 +43,72 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 use inspector::peeks;
 
-/// The session list's surface. In the dark themes it is one calm step under the chat (web
-/// `--panel` takes 26% black, which reads as a hole beside the chat).
+/// The session list's surface. In the dark themes it is level with the chat, and a faint border is
+/// between them (web `--step-list: 0%`).
 fn sidebar_surface(t: &PocketTokens) -> rune::Color {
     if t.is_light || t.is_lantern {
         t.panel
     } else {
-        crate::theme_kit::mix(t.pane, rune::Color::BLACK, 0.06)
+        t.pane
     }
 }
 
-/// The rail's surface: one more step under [`sidebar_surface`] (web `--desk`: 52% black).
+/// The rail's surface: a small step under [`sidebar_surface`] (web `--rail`: 6% black).
 fn rail_surface(t: &PocketTokens) -> rune::Color {
     if t.is_light || t.is_lantern {
         t.rail
     } else {
-        crate::theme_kit::mix(t.pane, rune::Color::BLACK, 0.13)
+        crate::theme_kit::mix(t.pane, rune::Color::BLACK, 0.064)
+    }
+}
+
+/// The space around the windows (web `--wallpaper` in dark Pocket).
+fn desk_surface(t: &PocketTokens) -> rune::Color {
+    if t.is_light || t.is_lantern {
+        t.desk
+    } else {
+        crate::theme_kit::mix(t.pane, rune::Color::BLACK, 0.48)
+    }
+}
+
+/// The row of the sidebar's tabs, and the active tab in it.
+fn tab_surfaces(t: &PocketTokens) -> (rune::Color, rune::Color) {
+    if t.is_light || t.is_lantern {
+        (rail_surface(t), t.card_raised)
+    } else {
+        (
+            crate::theme_kit::mix(t.pane, rune::Color::BLACK, 0.366),
+            crate::theme_kit::mix(t.pane, t.body, 0.166),
+        )
+    }
+}
+
+/// `step` over the list in the dark themes; a card where quiet text would not have 4.5:1 on it.
+fn lifted(t: &PocketTokens, step: f32) -> rune::Color {
+    let fill = crate::theme_kit::mix(t.pane, t.body, step);
+    if t.is_light || t.is_lantern || crate::theme_kit::contrast_ratio(t.muted, fill) < 4.5 {
+        t.card
+    } else {
+        fill
+    }
+}
+
+/// A row of the sidebar under the pointer.
+fn row_hover(t: &PocketTokens) -> rune::Color {
+    lifted(t, 0.086)
+}
+
+/// The search box of the sidebar.
+fn search_surface(t: &PocketTokens) -> rune::Color {
+    lifted(t, 0.0745)
+}
+
+/// The border of the sidebar: quiet, but it shows between a list and a chat of 1 colour.
+fn sidebar_border(t: &PocketTokens, tiled: bool) -> rune::Color {
+    if t.is_light || t.is_lantern {
+        if tiled { t.window_border } else { t.hair }
+    } else {
+        rune::theme::for_blend(t.body.alpha(if tiled { 0.06 } else { 0.07 }), t.pane)
     }
 }
 
@@ -221,7 +271,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             layer.push(topbar::render_notices(s, &k));
         }
         return rune_kit::root(
-            window_frame(screen, titlebar_band, t.desk, is_macos),
+            window_frame(screen, titlebar_band, desk_surface(&t), is_macos),
             layer,
         )
         .on_focus_within_change(note_window_focus);
@@ -281,7 +331,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         .fill(if wallpaper_img.is_some() {
             rune::Color::TRANSPARENT
         } else {
-            t.desk
+            desk_surface(&t)
         });
 
     // 1 + 2. Unified Left Navigation Window (Places Rail + Resizable Sidebar with zero gap)
@@ -292,10 +342,10 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     nav_window = if tiled {
         nav_window
             .radius(t.r_window)
-            .border(1.0, t.window_border)
+            .border(1.0, sidebar_border(&t, true))
             .clip_rounded(t.r_window)
     } else {
-        nav_window.border_sides([0.0, 1.0, 0.0, 0.0], t.hair)
+        nav_window.border_sides([0.0, 1.0, 0.0, 0.0], sidebar_border(&t, false))
     };
     let rail = memo("rail", rail_ver, || rail::render_rail(s, &k));
     let rail_room = if buttons_over_rail && !tiled { RAIL_EDGE_ROOM } else { 0.0 };
@@ -381,12 +431,12 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     workspace = workspace.child(nav_window);
 
     if !s.app.sidebar_folded {
-        workspace = workspace.child(resize_gutter(
+        let gutter = resize_gutter(
             "sidebar-resize",
             ResizeKind::Sidebar,
             s.active_resize
                 .is_some_and(|g| g.kind == ResizeKind::Sidebar),
-            t.hair,
+            if tiled { rune::Color::TRANSPARENT } else { t.pane },
             t.brand,
             (SIDEBAR_MIN_WIDTH, sb_max),
             |s| s.sidebar_pane.width(),
@@ -395,7 +445,13 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                     .set_width(w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH))
             },
             1.0,
-        ));
+        );
+        // Without tiles, the faint border is the line between the list and the chat.
+        workspace = workspace.child(if tiled {
+            gutter
+        } else {
+            gutter.border_sides([0.0, 0.0, 0.0, 1.0], sidebar_border(&t, false))
+        });
     }
 
     // 3. Center Main Workspace Window
@@ -686,7 +742,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                 ResizeKind::Inspector,
                 s.active_resize
                     .is_some_and(|g| g.kind == ResizeKind::Inspector),
-                t.hair,
+                if tiled { rune::Color::TRANSPARENT } else { t.pane },
                 t.brand,
                 (INSPECTOR_MIN_WIDTH, fit_max),
                 |s| s.inspector_pane.width(),
@@ -762,7 +818,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     let band_fill = if wallpaper_img.is_some() {
         rune::Color::TRANSPARENT
     } else {
-        t.desk
+        desk_surface(&t)
     };
     let root_surface = if buttons_over_rail {
         // The panes start at the top of the window. Where they have no control in the strip as
@@ -790,7 +846,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .w_full()
             .h_full()
             .min_h(0.0)
-            .fill(t.desk)
+            .fill(desk_surface(&t))
             .child(
                 el().key("desktop-wallpaper")
                     .w_full()
@@ -1073,7 +1129,7 @@ fn resize_gutter(
     key: &'static str,
     kind: ResizeKind,
     active: bool,
-    idle_color: rune::Color,
+    idle_fill: rune::Color,
     hover_color: rune::Color,
     bounds: (f32, f32),
     get_w: fn(&DesktopState) -> f32,
@@ -1083,7 +1139,7 @@ fn resize_gutter(
     let base_fill = if active {
         hover_color.alpha(0.75)
     } else {
-        idle_color.alpha(0.0)
+        idle_fill
     };
     let hover_fill = if active {
         hover_color.alpha(0.75)
@@ -1196,6 +1252,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_dark_pocket_sidebar_has_the_colours_of_the_web() {
+        let mut st = DesktopState::default();
+        st.app.look = pp_state::ThemeLook::Pocket;
+        st.select_theme_id("pocket-dark");
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+        let list = sidebar_surface(&t);
+        for (what, color, web) in [
+            ("rail", rail_surface(&t), "#111318"),
+            ("list", list, "#14161b"),
+            ("open row", sidebar::open_row_fill(list, &t), "#2f2324"),
+            ("hover", row_hover(&t), "#22242a"),
+            ("search", search_surface(&t), "#202228"),
+            ("tabs", tab_surfaces(&t).0, "#060709"),
+            ("active tab", tab_surfaces(&t).1, "#303238"),
+            ("around the windows", desk_surface(&t), "#030405"),
+        ] {
+            let hex = |c: f32| (c * 255.0).round() as u8;
+            let [r, g, b, _] = color.premul_srgb(1.0);
+            assert_eq!(format!("#{:02x}{:02x}{:02x}", hex(r), hex(g), hex(b)), web, "{what}");
+        }
+    }
+
+    #[test]
     fn dark_sidebars_stay_close_to_the_chat_and_keep_their_contrast() {
         use crate::theme_kit::{contrast_ratio, relative_luminance};
         for pal in pp_state::PALETTES.iter().filter(|pal| !pal.is_light) {
@@ -1212,7 +1291,14 @@ mod tests {
             let selected = sidebar::open_row_fill(list, &t);
             let draft = contrast_ratio(sidebar::accent_text(selected, &t), selected);
             assert!(draft >= 4.5, "{} draft: {draft:.2}", pal.id);
-            for (at, fill) in [("rail", rail), ("list", list), ("hover", t.card), ("open", selected)] {
+            for (at, fill) in [
+                ("rail", rail),
+                ("list", list),
+                ("hover", row_hover(&t)),
+                ("open", selected),
+                ("tabs", tab_surfaces(&t).0),
+                ("search", search_surface(&t)),
+            ] {
                 let time = if at == "open" { sidebar::open_row_muted(&t) } else { t.muted };
                 for (what, ink) in [("title", t.body), ("time", time)] {
                     let ratio = contrast_ratio(ink, fill);
@@ -1223,6 +1309,7 @@ mod tests {
                     assert!(ratio >= 3.0, "{} {at} {what} mark: {ratio:.2}", pal.id);
                 }
             }
+            assert!(contrast_ratio(t.text, tab_surfaces(&t).1) >= 4.5, "{} active tab", pal.id);
             let shows = contrast_ratio(selected, list);
             assert!(shows >= 1.12, "{}: the open row does not show: {shows:.3}", pal.id);
         }

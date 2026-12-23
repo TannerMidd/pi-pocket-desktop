@@ -358,7 +358,7 @@ pub(super) fn render_search_and_filters(
         .gap(3.0)
         .items_center()
         .radius(t.r_control)
-        .fill(t.card)
+        .fill(crate::ui::search_surface(t))
         .border(1.0, if s.sidebar_search_edit.focused { k.c.border_focus } else { t.hair })
         .child(
             row()
@@ -434,7 +434,7 @@ pub(super) fn render_search_and_filters(
                 .py(2.0)
                 .center()
                 .radius(t.r_row)
-                .hover_fill(t.card)
+                .hover_fill(crate::ui::row_hover(t))
                 .child(text("Clear").font(k.ty.small).color(t.muted));
             pills = pills.child(sheet_button(
                 clear_visual,
