@@ -306,7 +306,12 @@ pub fn dismiss_unsupported_modules(
 
 /// Dispatches `BackendCommand::OpenInWebApp` for the active session (or `/` when none is open).
 pub fn open_in_web_app(s: &mut DesktopState) {
-    let target = web_app_path(s.app.active_session);
+    open_web_path(s, web_app_path(s.app.active_session));
+}
+
+/// Opens a path of this server in the system browser. An owner's browser signs in with a one-time
+/// link; the access key is never in the address.
+pub fn open_web_path(s: &mut DesktopState, target: String) {
     let owner = s.app.user.role.eq_ignore_ascii_case("owner")
         && crate::ui::server_compat::server_feature_available(
             s,
