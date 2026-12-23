@@ -2024,6 +2024,19 @@ mod tests {
         make_executable(path);
     }
 
+    /// So a first managed install never downloads a server that the profile then refuses.
+    #[test]
+    fn the_server_that_the_app_installs_opens_every_profile() {
+        for kind in [
+            ProfileKind::New,
+            ProfileKind::Legacy,
+            ProfileKind::Bare,
+            ProfileKind::Unknown,
+        ] {
+            assert!(!kind.refuses(Some(compat::TESTED_SERVER_VERSION)), "{kind:?}");
+        }
+    }
+
     #[test]
     fn an_older_server_does_not_open_a_clean_slate_profile() {
         let dir = TempDir::new();

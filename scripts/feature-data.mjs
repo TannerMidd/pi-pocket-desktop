@@ -23,17 +23,6 @@ const out = fileURLToPath(new URL("../crates/pp-state/src/features.json", import
 const { name, version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const source = `${name} ${version}`;
 
-// The texts came with 0.37.0-beta.2: an older package has nothing to compare with.
-if (!existsSync(join(root, "web/feature-details.js"))) {
-    if (values.check && version.startsWith("0.36.")) {
-        console.log(`${source} has no feature texts: nothing to check.`);
-        process.exit(0);
-    }
-
-    console.error(`${source} has no web/feature-details.js`);
-    process.exit(1);
-}
-
 const load = (file) => import(pathToFileURL(join(root, file)).href);
 const { featureDetails } = await load("web/feature-details.js");
 const { groupOrder, iconOf, libraryRows } = await load("web/sheets/extension-library-model.js");

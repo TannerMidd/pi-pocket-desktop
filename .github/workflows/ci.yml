@@ -47,6 +47,14 @@ jobs:
           for f in scripts/*.sh; do bash -n "$f"; done
           shellcheck scripts/*.sh
 
+      # The walkthrough's texts come from the server package that the app bundles.
+      - name: features.json matches the pinned server
+        run: |
+          set -euo pipefail
+          tarball="$(npm pack --silent --pack-destination "$RUNNER_TEMP" "pi-pocket@$(cat SERVER_VERSION)")"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
+          node scripts/feature-data.mjs --package "$RUNNER_TEMP/package" --check
+
   third-party-notices:
     name: Third-party notices are current
     runs-on: ubuntu-latest

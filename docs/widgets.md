@@ -2,7 +2,7 @@
 
 Use **Menu → All widgets**, **Tools → All Widgets**, or search for **widgets** in the launcher. The library belongs to the signed-in server account, not to one conversation. Search by name, owner, description or ID. Choose **Refresh** to update the list. A completed widget tool call or a widget message in the transcript has an **Open widget** button. It opens the native details, not the browser.
 
-Desktop requires a server with the Saved Widget Things API. The pinned 0.36.7 server does not include it. Desktop does not show **Widgets** for such a server. A missing widget, a hidden widget and a missing route can all return 404. Reconnect if offline. Desktop does not queue offline widget changes.
+Desktop requires a server with the Saved Widget Things API: Pi Pocket `0.37.0-beta.1` or later, such as the bundled server. Desktop does not show **Widgets** for an older server. A missing widget, a hidden widget and a missing route can all return 404. Reconnect if offline. Desktop does not queue offline widget changes.
 
 ## Use a widget
 

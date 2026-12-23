@@ -371,7 +371,7 @@ pub(crate) fn share_url(server: &str, token: &str) -> Option<String> {
         return None;
     }
     let mut url = widget_origin(server)?;
-    url.set_path(&format!("/widget/share/{token}"));
+    url.set_path(&crate::ext_ui::get_page(format!("/widget/share/{token}")));
     Some(url.into())
 }
 

@@ -33,13 +33,13 @@ const SUPPORTED_BETA_RANGE: &str = ">=0.37.0-beta.1, <0.37.0";
 /// The npm package name of the Pi Pocket server.
 pub const SERVER_NPM_PACKAGE: &str = "pi-pocket";
 
-/// The npm spec that installs the tested server release, for example `pi-pocket@0.36.7`.
+/// The npm spec that installs the tested server release, for example `pi-pocket@0.37.0`.
 pub fn server_install_spec() -> String {
     format!("{SERVER_NPM_PACKAGE}@{TESTED_SERVER_VERSION}")
 }
 
 /// The npm spec that updates the server to the newest release inside the supported range, for
-/// example `pi-pocket@>=0.36.7 <0.38.0`. Pass it to npm as one argument.
+/// example `pi-pocket@>=0.37.0 <0.38.0`. Pass it to npm as one argument.
 ///
 /// It never goes below the tested version or `floors` (the installed version, and what the profile
 /// needs). `None`: a floor is above the range, so no supported release is an update.
@@ -63,7 +63,7 @@ pub fn is_newer_than_tested(version: &str) -> bool {
     parse(version) > parse(TESTED_SERVER_VERSION)
 }
 
-/// The git tag of the tested server release in the Pi Pocket repository, for example `v0.36.7`.
+/// The git tag of the tested server release in the Pi Pocket repository, for example `v0.37.0`.
 pub fn server_git_tag() -> String {
     format!("v{TESTED_SERVER_VERSION}")
 }

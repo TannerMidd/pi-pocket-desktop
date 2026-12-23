@@ -417,7 +417,7 @@ pub fn web_app_path(conversation: Option<ConversationId>) -> String {
 
 /// A page of the web app, which the system browser loads with GET. The `get_` name gives the
 /// contract test (`pp-protocol/tests/contract.rs`) the method of the path.
-fn get_page(path: String) -> String {
+pub(crate) fn get_page(path: String) -> String {
     path
 }
 
