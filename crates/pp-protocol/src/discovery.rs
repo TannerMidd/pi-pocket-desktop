@@ -132,16 +132,16 @@ struct ConfigFile {
 /// each feature that the owner of such a profile left off.
 const CLEAN_SLATE_SINCE: &str = "0.37.0-beta.2";
 
-/// What the `config.json` of a data folder says about who made it.
+/// What a data folder and its `config.json` say about who made them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileKind {
-    /// No `config.json`: the server makes one.
+    /// No `config.json` and no data: the server makes them.
     New,
     /// From before `cleanSlate`: any server can open it.
     Legacy,
     /// With `cleanSlate`: every feature is off until the owner turns it on.
     Bare,
-    /// It is there, but it cannot be read.
+    /// `config.json` cannot be read, or it is gone and its data is still there.
     Unknown,
 }
 
@@ -152,7 +152,8 @@ pub fn profile_kind(data_dir: &Path) -> ProfileKind {
         // A link to a file that is gone is not a new profile.
         Err(err)
             if err.kind() == io::ErrorKind::NotFound
-                && std::fs::symlink_metadata(&path).is_err() =>
+                && std::fs::symlink_metadata(&path).is_err()
+                && holds_no_data(data_dir) =>
         {
             return ProfileKind::New;
         }
@@ -164,6 +165,21 @@ pub fn profile_kind(data_dir: &Path) -> ProfileKind {
             _ => ProfileKind::Legacy,
         },
         _ => ProfileKind::Unknown,
+    }
+}
+
+/// The folder is not there, or it holds only what comes before the server's data: the launcher's own
+/// files (`launcher.log`) and hidden files (`.DS_Store`).
+fn holds_no_data(data_dir: &Path) -> bool {
+    match std::fs::read_dir(data_dir) {
+        Ok(mut entries) => entries.all(|entry| {
+            entry.is_ok_and(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("launcher") || name.starts_with('.')
+            })
+        }),
+        Err(err) => err.kind() == io::ErrorKind::NotFound,
     }
 }
 
@@ -2088,6 +2104,24 @@ mod tests {
         let new = profile_kind(&dir.0.join("new"));
         assert_eq!(new, ProfileKind::New);
         assert!(!new.refuses(Some("0.36.7")) && !new.refuses(None));
+    }
+
+    #[test]
+    fn data_without_its_config_is_not_a_new_profile() {
+        let dir = TempDir::new();
+        let refuses = |version| profile_kind(&dir.0).refuses(version);
+        assert!(!refuses(Some("0.36.7")) && !refuses(None), "an empty folder");
+        for name in ["launcher.log", "launcher.json", ".DS_Store"] {
+            fs::write(dir.0.join(name), "").unwrap();
+        }
+        assert_eq!(profile_kind(&dir.0), ProfileKind::New);
+
+        fs::write(dir.0.join("pocket.sqlite"), "").unwrap();
+        assert_eq!(profile_kind(&dir.0), ProfileKind::Unknown);
+        for version in [Some("0.36.7"), Some("0.37.0-beta.1"), Some("?"), None] {
+            assert!(refuses(version), "{version:?}");
+        }
+        assert!(!refuses(Some(compat::TESTED_SERVER_VERSION)));
     }
 
     #[test]

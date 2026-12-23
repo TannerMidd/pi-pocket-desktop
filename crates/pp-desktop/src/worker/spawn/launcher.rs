@@ -372,7 +372,7 @@ fn refused_profile_message(kind: ProfileKind, server_version: &str) -> String {
     if kind == ProfileKind::Unknown {
         return format!(
             "Could not read config.json of your profile, so server {server_version} did not start: \
-             it can be too old for it. Repair the file, or update Pi Pocket Desktop."
+             it can be too old for it. Repair or restore the file, or update Pi Pocket Desktop."
         );
     }
     format!(
