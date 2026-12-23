@@ -48,8 +48,57 @@ fn arrive(st: &mut DesktopState, conv: ConversationId, path: &str, bytes: Vec<u8
     st.show_reply_image_for_test(&reply_image_key(conv, path), bytes);
 }
 
+fn request_of(st: &DesktopState, path: &str) -> u64 {
+    st.reply_images.sent.borrow()[&reply_image_key(101, path)]
+}
+
+fn answer(st: &mut DesktopState, path: &str, request: u64, bytes: Option<Vec<u8>>) {
+    let key = reply_image_key(101, path);
+    st.apply_backend_event(BackendEvent::ReplyImageAnswer { key, request, bytes });
+}
+
 fn fail(st: &mut DesktopState, path: &str) {
-    st.apply_backend_event(BackendEvent::ImageFetchFailed { key: reply_image_key(101, path) });
+    let request = request_of(st, path);
+    answer(st, path, request, None);
+}
+
+fn finish_decoding(st: &mut DesktopState) {
+    if let Some(decoding) = &st.reply_images.decoding {
+        let _ = decoding.image.wait();
+    }
+    st.update_reply_images();
+}
+
+#[test]
+fn a_late_answer_of_the_old_connection_does_not_take_the_place_of_the_new_request() {
+    let (mut st, mut rx) = state();
+    let path = "/srv/a.png";
+    let key = reply_image_key(101, path);
+    for late in [None, Some(png(4, 4))] {
+        st.request_reply_image(101, path);
+        let old = request_of(&st, path);
+        lose(&mut st);
+        connect(&mut st, &format!("after-{old}"));
+        st.update_reply_images();
+        st.request_reply_image(101, path);
+        let new = request_of(&st, path);
+        assert!(new > old);
+        assert_eq!(asked(&mut rx), [path, path]);
+
+        answer(&mut st, path, old, late);
+        assert!(!st.image_fetch_failed.contains(&key), "the new request still runs");
+        assert!(st.reply_images.decoding.is_none());
+        answer(&mut st, path, new, Some(png(8, 8)));
+        finish_decoding(&mut st);
+        assert_eq!(st.decoded_images[&key].size(), Some([8, 8]), "the new answer shows");
+        st.drop_reply_image(&key);
+    }
+
+    // The same for a change of the person: the numbers do not start again.
+    st.request_reply_image(101, path);
+    let old = request_of(&st, path);
+    st.reset_reply_images();
+    assert_eq!(st.reply_images.requests.get(), old);
 }
 
 #[test]
@@ -97,8 +146,9 @@ fn only_a_few_files_are_asked_or_decoded_at_the_same_time() {
     }
     assert_eq!(asked(&mut rx).len(), AT_ONCE);
     for n in 0..AT_ONCE {
-        let key = reply_image_key(101, &format!("/srv/{n}.png"));
-        st.cache_reply_image(key, png(8, 8));
+        let path = format!("/srv/{n}.png");
+        let request = request_of(&st, &path);
+        answer(&mut st, &path, request, Some(png(8, 8)));
     }
     assert!(asked(&mut rx).is_empty(), "files that wait for the decoder count too");
     assert_eq!(st.reply_images.arrived.len(), AT_ONCE - 1, "1 decodes");
@@ -141,8 +191,8 @@ fn a_small_file_with_a_huge_picture_is_refused_from_its_header() {
     let crc = crc32(&bomb[ihdr..ihdr + 17]);
     bomb[ihdr + 17..ihdr + 21].copy_from_slice(&crc.to_be_bytes());
     let key = reply_image_key(101, "/srv/bomb.png");
-    st.reply_images.sent.get_mut().insert(key.clone());
-    st.cache_reply_image(key.clone(), bomb);
+    st.reply_images.sent.get_mut().insert(key.clone(), 0);
+    answer(&mut st, "/srv/bomb.png", 0, Some(bomb));
     let err = st.reply_images.decoding.as_ref().unwrap().image.wait().unwrap_err();
     assert!(err.to_string().contains("pixel budget"), "{err}");
     st.update_reply_images();
@@ -187,7 +237,7 @@ fn an_image_of_the_person_before_does_not_come_back() {
     arrive(&mut st, 101, "/srv/a.svg", SVG.to_vec());
     let key = reply_image_key(101, "/srv/a.svg");
     assert!(st.svg_rasters.draws(is_reply_image), "a job still draws it");
-    st.reply_images.sent.get_mut().insert(reply_image_key(101, "/srv/late.png"));
+    st.reply_images.sent.get_mut().insert(reply_image_key(101, "/srv/late.png"), 0);
     st.preview_svg("fence".into(), std::str::from_utf8(SVG).unwrap());
 
     st.forget_server_scope();
@@ -195,7 +245,7 @@ fn an_image_of_the_person_before_does_not_come_back() {
     assert_eq!(st.svg_rasters_drawn_count(), 0);
     assert!(st.image_display_size(&key).is_none());
     // The file that was on its way comes only now.
-    st.cache_reply_image(reply_image_key(101, "/srv/late.png"), png(8, 8));
+    answer(&mut st, "/srv/late.png", 0, Some(png(8, 8)));
     for _ in 0..40 {
         st.finish_svg_rasters();
         st.update_reply_images();
@@ -260,6 +310,31 @@ fn the_open_session_lets_go_of_what_is_not_on_screen_and_loads_it_again() {
     arrive(&mut st, 101, "/srv/1.png", png(2048, 2001));
     assert!(st.decoded_images.contains_key(&key(1)));
     assert!(st.reply_image_away(&key(1)).is_none());
+}
+
+#[test]
+fn an_empty_place_on_screen_fills_after_the_connection_was_away() {
+    let (mut st, mut rx) = state();
+    for n in 0..3 {
+        arrive(&mut st, 101, &format!("/srv/{n}.png"), png(8, 8));
+        st.let_go_of_reply_image_for_test(&reply_image_key(101, &format!("/srv/{n}.png")));
+    }
+    let key = |n: u32| reply_image_key(101, &format!("/srv/{n}.png"));
+    assert!(st.reply_image_on_screen(&key(0), true));
+    st.reply_image_on_screen(&key(1), true);
+    st.reply_images.away.get_mut(&key(1)).unwrap().crowded = true;
+    asked(&mut rx);
+
+    lose(&mut st);
+    st.update_reply_images();
+    connect(&mut st, "c2");
+    st.update_reply_images();
+    // 0 is on screen; 1 waits for a click; 2 is not on screen.
+    assert_eq!(asked(&mut rx), ["/srv/0.png"]);
+    let request = request_of(&st, "/srv/0.png");
+    answer(&mut st, "/srv/0.png", request, Some(png(8, 8)));
+    finish_decoding(&mut st);
+    assert!(st.decoded_images.contains_key(&key(0)));
 }
 
 #[test]

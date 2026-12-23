@@ -58,15 +58,13 @@ pub(super) async fn handle(
                 }
             }
         }
-        BackendCommand::FetchReplyImage { conv_id, path } => {
+        BackendCommand::FetchReplyImage { conv_id, path, request } => {
             let key = crate::app_state::reply_image_key(conv_id, &path);
-            match client.fetch_session_image(conv_id, &path).await {
-                Ok(bytes) => emit(BackendEvent::ImageBytesReady { key, bytes }),
-                Err(err) => {
-                    warn!("The image {key} did not come: {err}");
-                    emit(BackendEvent::ImageFetchFailed { key });
-                }
-            }
+            let answer = client.fetch_session_image(conv_id, &path).await;
+            let bytes = answer
+                .inspect_err(|err| warn!("The image {key} did not come: {err}"))
+                .ok();
+            emit(BackendEvent::ReplyImageAnswer { key, request, bytes });
         }
         BackendCommand::DownloadSessionFile {
             conv_id,

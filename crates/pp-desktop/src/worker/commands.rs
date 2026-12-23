@@ -478,6 +478,8 @@ pub enum BackendCommand {
     FetchReplyImage {
         conv_id: ConversationId,
         path: String,
+        /// The number of the request, which its answer carries.
+        request: u64,
     },
     /// Downloads a session file from the server and writes it to `dest` (P-204).
     DownloadSessionFile {
@@ -1573,6 +1575,12 @@ pub enum BackendEvent {
     },
     ImageFetchFailed {
         key: String,
+    },
+    /// The answer to `FetchReplyImage` number `request`; no `bytes` when it failed.
+    ReplyImageAnswer {
+        key: String,
+        request: u64,
+        bytes: Option<Vec<u8>>,
     },
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.

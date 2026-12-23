@@ -69,8 +69,10 @@ pub struct ReplyImages {
     pub(crate) rev: u64,
     /// Files to ask for when there is room.
     queue: RefCell<VecDeque<(ConversationId, String)>>,
-    /// Keys that the server was asked for.
-    sent: RefCell<HashSet<String>>,
+    /// Keys that the server was asked for, each with the number of its newest request.
+    sent: RefCell<HashMap<String, u64>>,
+    /// Requests until now. It only grows, so that no late answer fits a newer request.
+    requests: Cell<u64>,
     /// Files that came and wait for the decoder.
     arrived: VecDeque<(String, Vec<u8>)>,
     decoding: Option<Decoding>,
@@ -144,26 +146,35 @@ impl DesktopState {
             // A file that is on its way is asked again only after it came.
             let next = queue
                 .iter()
-                .position(|(conv, path)| !sent.contains(&reply_image_key(*conv, path)));
+                .position(|(conv, path)| !sent.contains_key(&reply_image_key(*conv, path)));
             let Some((conv_id, path)) = next.and_then(|at| queue.remove(at)) else {
                 return;
             };
-            sent.insert(reply_image_key(conv_id, &path));
-            let _ = tx.send(BackendCommand::FetchReplyImage { conv_id, path });
+            let request = images.requests.get() + 1;
+            images.requests.set(request);
+            sent.insert(reply_image_key(conv_id, &path), request);
+            let _ = tx.send(BackendCommand::FetchReplyImage { conv_id, path, request });
         }
     }
 
-    /// A file came. One that nobody waits for any more (of another person or server) is dropped.
-    pub(crate) fn cache_reply_image(&mut self, key: String, bytes: Vec<u8>) {
-        if self.reply_images.sent.get_mut().remove(&key) {
+    /// A file came, or it failed. Only the answer to the newest request for it counts: one of an
+    /// older connection, or of another person or server, is dropped.
+    pub(super) fn take_reply_image_answer(
+        &mut self,
+        key: String,
+        request: u64,
+        bytes: Option<Vec<u8>>,
+    ) {
+        let sent = self.reply_images.sent.get_mut();
+        if sent.get(&key) != Some(&request) {
+            return;
+        }
+        sent.remove(&key);
+        if let Some(bytes) = bytes {
             self.reply_images.arrived.push_back((key, bytes));
             self.decode_next_reply_image();
-        }
-    }
-
-    pub(super) fn reply_image_failed(&mut self, key: &str) {
-        if self.reply_images.sent.get_mut().remove(key) {
-            self.mark_image_fetch_failed(key);
+        } else {
+            self.mark_image_fetch_failed(&key);
             self.send_reply_image_requests();
         }
     }
@@ -275,6 +286,8 @@ impl DesktopState {
             changed = self.reply_images.waits.take()
                 || asked.len() < before
                 || self.image_fetch_failed.len() < failed;
+            drop(asked);
+            self.bring_back_reply_images_on_screen();
         }
         self.see_newest_reply();
         changed |= self.finish_reply_image();
@@ -348,6 +361,21 @@ impl DesktopState {
         false
     }
 
+    /// Asks again for the images whose empty places are on screen: a request that ended with the
+    /// old connection does not come again by itself.
+    fn bring_back_reply_images_on_screen(&mut self) {
+        let images = &self.reply_images;
+        let empty: Vec<String> = images
+            .on_screen
+            .iter()
+            .filter(|key| images.away.get(*key).is_some_and(|away| !away.crowded))
+            .cloned()
+            .collect();
+        for key in empty {
+            self.bring_back_reply_image(&key);
+        }
+    }
+
     /// Asks again for an image that was let go. Its place stays until it is there.
     pub(crate) fn bring_back_reply_image(&mut self, key: &str) -> bool {
         let Some((conv, path)) = key
@@ -416,8 +444,8 @@ impl DesktopState {
     /// The way of an image from the server's answer to the screen, without the server.
     #[cfg(test)]
     pub(crate) fn show_reply_image_for_test(&mut self, key: &str, bytes: Vec<u8>) {
-        self.reply_images.sent.get_mut().insert(key.to_owned());
-        self.cache_reply_image(key.to_owned(), bytes);
+        self.reply_images.sent.get_mut().insert(key.to_owned(), 0);
+        self.take_reply_image_answer(key.to_owned(), 0, Some(bytes));
         if let Some(decoding) = &self.reply_images.decoding {
             let _ = decoding.image.wait();
         }
@@ -435,7 +463,8 @@ impl DesktopState {
     /// After a change of the server or the person.
     pub(super) fn reset_reply_images(&mut self) {
         let rev = self.reply_images.rev.wrapping_add(1);
-        *self.reply_images = ReplyImages { rev, ..Default::default() };
+        let requests = self.reply_images.requests.clone();
+        *self.reply_images = ReplyImages { rev, requests, ..Default::default() };
     }
 }
 
