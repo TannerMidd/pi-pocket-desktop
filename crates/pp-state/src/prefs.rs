@@ -1020,6 +1020,7 @@ pub struct LocalPrefs {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub status_hidden: BTreeSet<String>,
     /// Tiled windows look: pane gaps, rounded corners, and active border (`web/theme.js` `tiling`, P-054).
+    /// Off for a new installation ([`Self::first_start`]).
     #[serde(default = "default_true")]
     pub tiling: bool,
     /// Show the desktop theme's wallpaper behind tiled window gaps (`web/theme.js` `wallpaper`, P-054).
@@ -1376,14 +1377,24 @@ impl LocalPrefs {
         }
     }
 
-    /// Loads preferences from `path`, falling back to defaults on missing or invalid files.
+    /// What a new installation starts with. A file of an older version that does not name a
+    /// setting gets [`Self::default`] for it, so nothing changes for a person who has the app.
+    pub fn first_start() -> Self {
+        Self {
+            tiling: false,
+            ..Self::default()
+        }
+    }
+
+    /// Loads preferences from `path`: [`Self::first_start`] without a file, and defaults when it
+    /// is not valid.
     ///
     /// If the file exists but fails to parse, it is renamed to `<path>.bak` (keeping one backup)
     /// and logged before returning defaults so a later save does not overwrite the corrupt file.
     pub fn load_from(path: &Path) -> Self {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Self::first_start(),
             Err(err) => {
                 eprintln!(
                     "pp-state: failed to read preferences at {}: {err}",
@@ -1674,9 +1685,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pp-prefs-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("prefs.json");
 
-        // Missing file silently returns defaults
+        // A missing file silently gives what a new installation starts with
         let defaults = LocalPrefs::load_from(&path);
-        assert_eq!(defaults, LocalPrefs::default());
+        assert_eq!(defaults, LocalPrefs::first_start());
         assert_eq!(defaults.theme_id, "pocket-dark");
         assert_eq!(defaults.font_size, 15.0);
 
@@ -2516,6 +2527,12 @@ mod tests {
         assert_eq!(defaults.tool_calls, ToolCallsPref::StayOpen);
         assert_eq!(defaults.folded_lessons, FoldedLessons::Card);
         assert!(!defaults.wait_for_updates);
+
+        // A new installation has no tiles; a person who has the app keeps them.
+        let first = LocalPrefs::load_from(&path);
+        assert_eq!(first, LocalPrefs { tiling: false, ..LocalPrefs::default() });
+        first.save_to(&path).unwrap();
+        assert!(!LocalPrefs::load_from(&path).tiling);
 
         // Old JSON missing new fields falls back to defaults cleanly.
         fs::write(&path, r#"{"themeId":"pocket-dark"}"#).unwrap();
