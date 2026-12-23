@@ -401,6 +401,7 @@ mod b221c_tests {
     fn check_opens_from_session_menu(collab: bool) {
         let mut st = live_state(collab);
         st.app.active_modal = Some(ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut st, "Notifications");
         let mut rt = Runtime::new(st, crate::ui::render_root, WIDE, Env::new(true, 1.0));
         let mut clock = 0.0;
         for _ in 0..4 {

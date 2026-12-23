@@ -999,19 +999,12 @@ mod tests {
     }
 
     #[inline(never)]
-    fn session_menu_controls_at(version: &str) -> (bool, bool, bool, bool, bool, bool, bool) {
+    fn session_menu_control_at(version: &str, query: &str, key: &str) -> bool {
         let mut s = connected_owner_with_room(version);
         s.app.active_modal = Some(pp_state::ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut s, query);
         let rt = run_frames(s);
-        (
-            has_key(&rt, "smenu-act-toggle-pip"),
-            has_key(&rt, "smenu-act-agy-runs"),
-            has_key(&rt, "smenu-act-usage-spend"),
-            has_key(&rt, "smenu-act-sandbox"),
-            has_key(&rt, "smenu-act-cleanup"),
-            has_key(&rt, "smenu-act-relay"),
-            has_key(&rt, "smenu-act-design"),
-        )
+        has_key(&rt, key)
     }
 
     #[inline(never)]
@@ -1282,8 +1275,14 @@ mod tests {
 
         // 6. AssistantMode (0.32.0)
         covered.insert(ServerFeature::AssistantMode);
-        assert!(!session_menu_controls_at("0.31.0").0, "0.31.0 hides PiP in menu");
-        assert!(session_menu_controls_at("0.32.0").0, "0.32.0 shows PiP in menu");
+        assert!(
+            !session_menu_control_at("0.31.0", "PiP", "smenu-act-toggle-pip"),
+            "0.31.0 hides PiP in menu"
+        );
+        assert!(
+            session_menu_control_at("0.32.0", "PiP", "smenu-act-toggle-pip"),
+            "0.32.0 shows PiP in menu"
+        );
         assert!(!inspector_tabs_at("0.31.0").0, "0.31.0 hides PiP inspector tab");
         assert!(inspector_tabs_at("0.32.0").0, "0.32.0 shows PiP inspector tab");
         assert!(!launcher_action_present_at("0.31.0", ">pip", "toggle-pip"));
@@ -1291,8 +1290,14 @@ mod tests {
 
         // 7. Antigravity (0.32.0)
         covered.insert(ServerFeature::Antigravity);
-        assert!(!session_menu_controls_at("0.31.0").1, "0.31.0 hides Agy in menu");
-        assert!(session_menu_controls_at("0.32.0").1, "0.32.0 shows Agy in menu");
+        assert!(
+            !session_menu_control_at("0.31.0", "Antigravity runs", "smenu-act-agy-runs"),
+            "0.31.0 hides Agy in menu"
+        );
+        assert!(
+            session_menu_control_at("0.32.0", "Antigravity runs", "smenu-act-agy-runs"),
+            "0.32.0 shows Agy in menu"
+        );
         assert!(!status_line_agy_at("0.31.0"), "0.31.0 hides Agy status pill");
         assert!(status_line_agy_at("0.32.0"), "0.32.0 shows Agy status pill");
         assert!(!launcher_action_present_at("0.31.0", ">antigravity", "agy-runs"));
@@ -1308,8 +1313,14 @@ mod tests {
 
         // 10. Usage (0.31.0)
         covered.insert(ServerFeature::Usage);
-        assert!(!session_menu_controls_at("0.30.0").2, "0.30.0 hides Usage in menu");
-        assert!(session_menu_controls_at("0.31.0").2, "0.31.0 shows Usage in menu");
+        assert!(
+            !session_menu_control_at("0.30.0", "Usage", "smenu-act-usage-spend"),
+            "0.30.0 hides Usage in menu"
+        );
+        assert!(
+            session_menu_control_at("0.31.0", "Usage", "smenu-act-usage-spend"),
+            "0.31.0 shows Usage in menu"
+        );
         assert!(!sidebar_tools_usage_at("0.30.0"), "0.30.0 hides Usage in Tools");
         assert!(sidebar_tools_usage_at("0.31.0"), "0.31.0 shows Usage in Tools");
         assert!(!launcher_action_present_at("0.30.0", ">usage", "usage-spend"));
@@ -1322,8 +1333,14 @@ mod tests {
 
         // 12. Gondolin (0.31.0)
         covered.insert(ServerFeature::Gondolin);
-        assert!(!session_menu_controls_at("0.30.0").3, "0.30.0 hides Sandbox in menu");
-        assert!(session_menu_controls_at("0.31.0").3, "0.31.0 shows Sandbox in menu");
+        assert!(
+            !session_menu_control_at("0.30.0", "sandbox", "smenu-act-sandbox"),
+            "0.30.0 hides Sandbox in menu"
+        );
+        assert!(
+            session_menu_control_at("0.31.0", "sandbox", "smenu-act-sandbox"),
+            "0.31.0 shows Sandbox in menu"
+        );
 
         // 13. Surfaces (0.31.0)
         covered.insert(ServerFeature::Surfaces);
@@ -1368,8 +1385,14 @@ mod tests {
 
         // 18. SessionCleanup (0.30.0)
         covered.insert(ServerFeature::SessionCleanup);
-        assert!(!session_menu_controls_at("0.29.0").4, "0.29.0 hides Cleanup in menu");
-        assert!(session_menu_controls_at("0.30.0").4, "0.30.0 shows Cleanup in menu");
+        assert!(
+            !session_menu_control_at("0.29.0", "archived", "smenu-act-cleanup"),
+            "0.29.0 hides Cleanup in menu"
+        );
+        assert!(
+            session_menu_control_at("0.30.0", "archived", "smenu-act-cleanup"),
+            "0.30.0 shows Cleanup in menu"
+        );
         assert!(!launcher_action_present_at("0.29.0", ">cleanup", "cleanup"));
         assert!(launcher_action_present_at("0.30.0", ">cleanup", "cleanup"));
 
@@ -1380,8 +1403,14 @@ mod tests {
 
         // 20. PocketRelay (0.29.0)
         covered.insert(ServerFeature::PocketRelay);
-        assert!(!session_menu_controls_at("0.28.0").5, "0.28.0 hides Relay in menu");
-        assert!(session_menu_controls_at("0.29.0").5, "0.29.0 shows Relay in menu");
+        assert!(
+            !session_menu_control_at("0.28.0", "Relay", "smenu-act-relay"),
+            "0.28.0 hides Relay in menu"
+        );
+        assert!(
+            session_menu_control_at("0.29.0", "Relay", "smenu-act-relay"),
+            "0.29.0 shows Relay in menu"
+        );
 
         // 21. DesignSystem (0.27.0)
         covered.insert(ServerFeature::DesignSystem);
@@ -1390,8 +1419,14 @@ mod tests {
 
         // 22. DesignStudio (0.26.0)
         covered.insert(ServerFeature::DesignStudio);
-        assert!(!session_menu_controls_at("0.25.0").6, "0.25.0 hides Design in menu");
-        assert!(session_menu_controls_at("0.26.0").6, "0.26.0 shows Design in menu");
+        assert!(
+            !session_menu_control_at("0.25.0", "Design Studio", "smenu-act-design"),
+            "0.25.0 hides Design in menu"
+        );
+        assert!(
+            session_menu_control_at("0.26.0", "Design Studio", "smenu-act-design"),
+            "0.26.0 shows Design in menu"
+        );
         assert_eq!(design_studio_chrome_at("0.25.0"), (false, false), "0.25.0 hides rail/topbar Design");
         assert_eq!(design_studio_chrome_at("0.26.0"), (true, true), "0.26.0 shows rail/topbar Design");
         assert!(!inspector_tabs_at("0.25.0").1, "0.25.0 hides Design inspector tab");

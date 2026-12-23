@@ -704,6 +704,7 @@ mod tests {
         st.app.demo_mode = false;
         st.app.user.role = "owner".into();
         st.app.active_modal = Some(ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut st, "extensions");
         st.app.server_meta.ui = vec![
             ExtensionUiModuleInfo {
                 module: "classifier-hub".into(),
@@ -784,7 +785,10 @@ mod tests {
         );
 
         // 2. Required-arg extension command prefills `/deploy-to ` in the composer.
-        rt.update(|s, _| s.app.active_modal = Some(ActiveModal::SessionMenu));
+        rt.update(|s, _| {
+            s.app.active_modal = Some(ActiveModal::SessionMenu);
+            crate::ui::overlays::filter_menu(s, "extensions");
+        });
         clock += 0.25;
         rt.frame(clock);
         activate_menu_row(&mut rt, "smenu-ext-cmd-deploy-to", &mut clock);
@@ -795,7 +799,10 @@ mod tests {
         );
 
         // 3. Classifier Hub opens native Overlay::ClassifierHub.
-        rt.update(|s, _| s.app.active_modal = Some(ActiveModal::SessionMenu));
+        rt.update(|s, _| {
+            s.app.active_modal = Some(ActiveModal::SessionMenu);
+            crate::ui::overlays::filter_menu(s, "extensions");
+        });
         clock += 0.25;
         rt.frame(clock);
         activate_menu_row(&mut rt, "smenu-ext-classifier-hub", &mut clock);
@@ -810,6 +817,7 @@ mod tests {
         rt.update(|s, _| {
             s.overlay = None;
             s.app.active_modal = Some(ActiveModal::SessionMenu);
+            crate::ui::overlays::filter_menu(s, "extensions");
         });
         clock += 0.25;
         rt.frame(clock);
@@ -823,6 +831,7 @@ mod tests {
         rt.update(|s, _| {
             s.app.user.role = "viewer".into();
             s.app.active_modal = Some(ActiveModal::SessionMenu);
+            crate::ui::overlays::filter_menu(s, "extensions");
         });
         clock += 0.25;
         rt.frame(clock);

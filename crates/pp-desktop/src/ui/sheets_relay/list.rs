@@ -934,6 +934,7 @@ mod tests {
     fn b332a_p230_empty_state_and_menu_entry_point_and_keyboard_a11y() {
         let (mut st, mut rx) = relay_state(Some(RelayConnectorsResponse::default()));
         st.app.active_modal = Some(ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut st, "Relay");
         let mut rt = run(st, VIEW);
         while rx.try_recv().is_ok() {}
         let mut clock = 2.0;
@@ -1036,6 +1037,7 @@ mod tests {
     fn b332a_p230_menu_hint_badge_and_ext_sse_events() {
         let (mut st, mut rx) = relay_state(Some(mock_relay_response()));
         st.app.active_modal = Some(ActiveModal::SessionMenu);
+        crate::ui::overlays::filter_menu(&mut st, "Relay");
         let mut rt = run(st, VIEW);
         while rx.try_recv().is_ok() {}
 
