@@ -113,6 +113,11 @@ impl AppState {
             })
     }
 
+    /// Pi can make widgets, or could before. The owner can open their page also without this.
+    pub fn widgets_in_use(&self) -> bool {
+        self.has_widget_routes() && (self.feature_on("things") || self.turned_off("things.ts"))
+    }
+
     fn is_owner(&self) -> bool {
         self.user.role.eq_ignore_ascii_case("owner")
     }
@@ -170,12 +175,7 @@ impl AppState {
                 self.feature_on("artifacts") || room.is_some_and(|r| !r.artifacts.is_empty())
             }
             "artifacts" => self.feature_on("artifacts") || self.turned_off("artifacts.ts"),
-            "widgets" => {
-                self.has_widget_routes()
-                    && (self.feature_on("things")
-                        || self.turned_off("things.ts")
-                        || self.is_owner())
-            }
+            "widgets" => self.widgets_in_use() || (self.has_widget_routes() && self.is_owner()),
             "subagents-board" | "toggle-subagents" => self.subagents_available(),
             "background" => {
                 self.feature_on("background")

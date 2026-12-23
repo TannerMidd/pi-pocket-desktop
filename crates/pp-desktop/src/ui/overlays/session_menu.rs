@@ -200,9 +200,10 @@ struct RowNav {
     last: String,
 }
 
-/// Leaves out the rows of a feature that is off.
+/// Leaves out the rows of a feature that is off. The rail and Tools offer the owner Widgets even so.
 fn available_rows(s: &DesktopState, mut rows: Vec<MenuRowSpec>) -> Vec<MenuRowSpec> {
     rows.retain(|row| match row {
+        MenuRowSpec::Action { action_id: "widgets", .. } => s.app.widgets_in_use(),
         MenuRowSpec::Action { action_id, .. } => s.app.action_available(action_id),
         _ => true,
     });
@@ -1849,6 +1850,7 @@ mod b223c_tests {
             "smenu-act-design",
             "smenu-act-session-artifacts",
             "smenu-act-artifacts",
+            "smenu-act-widgets",
             "smenu-act-edit-tags",
             "smenu-act-filter-tags",
             "smenu-act-ask-someone",
@@ -1887,9 +1889,12 @@ mod b223c_tests {
         // Saved work of a feature that the owner turned off stays in reach.
         st.app.server_meta.choices = Some(pp_protocol::types::ExtensionChoices {
             on: Vec::new(),
-            off: vec!["artifacts.ts".into()],
+            off: vec!["artifacts.ts".into(), "things.ts".into()],
         });
-        assert_eq!(found(&st, &["all artifacts"]), ["smenu-act-artifacts"]);
+        assert_eq!(
+            found(&st, &["all artifacts", "all widgets"]),
+            ["smenu-act-artifacts", "smenu-act-widgets"]
+        );
     }
 
     #[test]
