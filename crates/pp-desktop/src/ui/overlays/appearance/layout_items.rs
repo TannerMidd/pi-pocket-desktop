@@ -51,6 +51,7 @@ impl Section {
                 extension_composer_items(s),
             )
             .into_iter()
+            .filter(|e| e.item.id != "core:plan" || s.app.feature_on("plan"))
             .map(|e| Entry {
                 id: e.item.id,
                 label: e.item.label,
@@ -64,8 +65,7 @@ impl Section {
             })
             .collect(),
             Self::Slot(group) => group
-                .arranged(s)
-                .into_iter()
+                .listed(s)
                 .map(|item| Entry {
                     id: item.id.into(),
                     label: item.label.into(),

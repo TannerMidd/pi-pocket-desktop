@@ -27,14 +27,6 @@ fn cwd_basename(cwd: &str) -> &str {
         .unwrap_or(cwd)
 }
 
-fn has_extension(s: &DesktopState, slug: &str) -> bool {
-    s.app.server_meta.extensions.iter().any(|e| {
-        e.strip_suffix(".ts")
-            .unwrap_or(e)
-            .eq_ignore_ascii_case(slug)
-    })
-}
-
 fn format_thousands(n: u32) -> String {
     let digits = n.to_string();
     let len = digits.len();
@@ -922,7 +914,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .child(room_status_dot(s, room, folder_color, &t))
         .child(title_el);
 
-    if room.plan.as_ref().is_some_and(|p| p.on) {
+    if room.plan.as_ref().is_some_and(|p| p.on) && s.app.feature_on("plan") {
         // X-324: keep the compact visual Plan pill inside a 24 pt hit box so the 52 pt bar
         // keeps its height while meeting the 24x24 pt target minimum.
         let chip = el()
@@ -1304,9 +1296,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     buttons.push((Slot::Changes, changes_btn));
 
     // 2. Browser (when pocket-browser is on)
-    let browser_enabled = has_extension(s, "pocket-browser")
-        || room.browser.as_ref().is_some_and(|b| b.available);
-    if browser_enabled {
+    if s.app.action_available("toggle-browser") {
         let browser_open = room.browser.as_ref().is_some_and(|b| b.open);
         let active = s.app.inspector == InspectorTab::Browser;
         buttons.push((
@@ -1334,15 +1324,12 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         });
     }
 
-    // 2b. Design Studio (when pocket-design is on or the room has HTML artifacts)
+    // 2b. Design Studio (when pocket-design is on)
     let design_artifacts_count = s.design_artifacts_for(room_id).len();
-    let design_enabled = crate::ui::server_compat::server_feature_available(
+    if crate::ui::server_compat::server_feature_available(
         s,
         crate::ui::server_compat::ServerFeature::DesignStudio,
-    ) && (has_extension(s, "pocket-design")
-        || has_extension(s, "design")
-        || design_artifacts_count > 0);
-    if design_enabled {
+    ) {
         let active = s.app.inspector == InspectorTab::Design;
         let count = (design_artifacts_count > 0).then(|| design_artifacts_count.to_string());
         buttons.push((
@@ -1501,11 +1488,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 Some(n) => format!("{n} session tags: edit them"),
                 None => "Session tags: edit them".into(),
             },
-            tooltip: if has_extension(s, "session-tags") || session_tags_count > 0 {
-                format!("Edit session tags ({session_tags_count})")
-            } else {
-                "Edit session tags".into()
-            },
+            tooltip: format!("Edit session tags ({session_tags_count})"),
             active: tags_active,
             badge: tags_count.clone().map(|text| Badge {
                 text,

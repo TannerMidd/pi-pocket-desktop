@@ -1,7 +1,7 @@
 use pp_protocol::types::{ConversationId, ServerEvent, UsageSnapshot};
 use serde_json::Value;
 
-use crate::state::{ActiveModal, AppState, ConnectionStatus};
+use crate::state::{ActiveModal, AppState, ConnectionStatus, InspectorTab};
 #[cfg(test)]
 use crate::state::RoomState;
 
@@ -723,6 +723,15 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 state.new_session_cwd = cwd;
             }
             *state.server_meta = hello.server;
+            // The Browser panel of a feature that is off now has nothing to show.
+            if state.inspector == InspectorTab::Browser && !state.feature_on("browser") {
+                state.inspector = InspectorTab::None;
+            }
+            // Nor have the tags: a filter by one would hide sessions, with no control to clear it.
+            if !state.ui_module_on("session-tags") {
+                state.session_tags.clear();
+                state.tag_filter.clear();
+            }
             state.folder_favorites = hello.folder_favorites;
             state.server_themes = Some(crate::themes::server_themes_from_wire(
                 state.server_themes.take(),
@@ -1001,6 +1010,23 @@ mod t18_tests {
         assert_eq!(st.seen_clock.since, Some(9_000), "the new server's clock");
         assert!(st.pinned_sessions.contains(&7), "local prefs stay");
         assert_eq!(st.drafts.get(&7).map(String::as_str), Some("my draft"));
+    }
+
+    #[test]
+    fn a_hello_without_session_tags_ends_the_tag_filter() {
+        let mut st = on_server_a("alice");
+        st.tag_filter = vec!["a".into()];
+        let hello_with = |extension: &str| {
+            let ServerEvent::Hello(mut payload) = hello("alice", 9_000) else {
+                unreachable!()
+            };
+            payload.server.extensions = vec![extension.into()];
+            ServerEvent::Hello(payload)
+        };
+        apply_server_event(&mut st, hello_with("pocket-session-tags"));
+        assert_eq!((st.tag_filter.len(), st.session_tags.len()), (1, 1));
+        apply_server_event(&mut st, hello_with("pocket-prompt"));
+        assert!(st.tag_filter.is_empty() && st.session_tags.is_empty());
     }
 
     #[test]

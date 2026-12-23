@@ -435,12 +435,17 @@ fn render_sidebar(
         )
         .child(search_field);
 
-    let nav_keys: Rc<[String]> = SettingsSection::ALL
-        .iter()
-        .map(|section| section.nav_key())
+    // The assistant is PiP's: without PiP it has nothing to set.
+    let sections: Rc<[SettingsSection]> = SettingsSection::ALL
+        .into_iter()
+        .filter(|&section| {
+            section != SettingsSection::Assistant
+                || section == active_section
+                || crate::app_state::pip_available(s)
+        })
         .collect();
-    let mut tabs: Vec<El> = Vec::with_capacity(SettingsSection::ALL.len());
-    for (idx, &section) in SettingsSection::ALL.iter().enumerate() {
+    let mut tabs: Vec<El> = Vec::with_capacity(sections.len());
+    for (idx, &section) in sections.iter().enumerate() {
         let active = section == active_section;
         let summary = section_summary(s, section);
         let tab_body = row()
@@ -494,7 +499,7 @@ fn render_sidebar(
                             .a11y_hidden(),
                     ),
             );
-        let keys = Rc::clone(&nav_keys);
+        let sections = Rc::clone(&sections);
         let tab = sheet_button_tx(
             tab_body,
             section.title(),
@@ -508,22 +513,23 @@ fn render_sidebar(
         .description(section_summary(s, section))
         .role("tab")
         .checked(active)
-        .position_in_set(idx + 1, SettingsSection::ALL.len())
+        .position_in_set(idx + 1, sections.len())
         .controls(format!("settings-panel-{}", section.id()))
         .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
-            let Some(target_idx) = nav_arrow_target(ev, idx, keys.len()) else {
+            let Some(target_idx) = nav_arrow_target(ev, idx, sections.len()) else {
                 return false;
             };
-            let target_key = keys[target_idx].clone();
-            let target_section = SettingsSection::ALL[target_idx];
+            let target_section = sections[target_idx];
             select_section(st, target_section);
-            tx.focus(target_key, true);
+            tx.focus(target_section.nav_key(), true);
             tx.scroll_to_instant(SCROLL_KEY, 0.0, 0.0);
             true
         });
         tabs.push(tab);
     }
 
+    // Models and Runtime, the last 2, are the server's.
+    let server_tabs = tabs.split_off(tabs.len() - 2);
     let nav = col()
         .key("settings-workspace-nav-scroll")
         .w_full()
@@ -553,9 +559,7 @@ fn render_sidebar(
                                 .px(8.0)
                                 .py(4.0),
                         )
-                        .child(tabs.remove(0))
-                        .child(tabs.remove(0))
-                        .child(tabs.remove(0)),
+                        .children(tabs),
                 )
                 .child(
                     col()
@@ -570,8 +574,7 @@ fn render_sidebar(
                                 .px(8.0)
                                 .py(4.0),
                         )
-                        .child(tabs.remove(0))
-                        .child(tabs.remove(0)),
+                        .children(server_tabs),
                 ),
         )
         .pocket_scroll_bar(k);

@@ -248,7 +248,8 @@ pub fn feature_available(feature: ServerFeature, server_version: Option<&str>) -
 
 /// Convenience wrapper around [`feature_available`] for the currently connected server.
 ///
-/// Returns `true` in demo mode, while disconnected, or before `hello` arrives.
+/// `false` also for a feature that the owner turned off in Extensions. Returns `true` in demo mode,
+/// while disconnected, or before `hello` arrives.
 pub fn server_feature_available(s: &DesktopState, feature: ServerFeature) -> bool {
     if s.app.demo_mode
         || s.app.connection_id.is_none()
@@ -257,6 +258,11 @@ pub fn server_feature_available(s: &DesktopState, feature: ServerFeature) -> boo
         return true;
     }
     feature_available(feature, s.app.server_meta.pocket_version.as_deref())
+        && match feature {
+            ServerFeature::DesignStudio | ServerFeature::DesignSystem => s.app.feature_on("design"),
+            ServerFeature::AssistantMode => s.app.server_meta.pip,
+            _ => true,
+        }
 }
 
 /// Compact bitmask of [`SERVER_FEATURES`] availability for memo keys (`ui/memo_versions.rs`).
@@ -790,6 +796,12 @@ mod tests {
             "gondolin.ts".into(),
         ];
         s.app.server_meta.ui = vec![
+            pp_protocol::types::ExtensionUiModuleInfo {
+                module: "session-cleanup".into(),
+                title: "Session cleanup".into(),
+                url: "/x/session-cleanup".into(),
+                tools: Vec::new(),
+            },
             pp_protocol::types::ExtensionUiModuleInfo {
                 module: "pocket-relay".into(),
                 title: "Pocket Relay".into(),

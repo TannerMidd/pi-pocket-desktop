@@ -404,7 +404,7 @@ pub(super) fn render_composer_toolbar(
     let visible_slot_items: Vec<_> = arranged.into_iter().filter(|a| !a.hidden).collect();
     let slot_has = |id: &str| visible_slot_items.iter().any(|a| a.item.id == id);
     let has_attach = slot_has("core:attach");
-    let has_plan = !is_subagent && slot_has("core:plan");
+    let has_plan = !is_subagent && s.app.feature_on("plan") && slot_has("core:plan");
     let has_history = slot_has("core:history");
     let has_compact = compact_pct.is_some() && slot_has("core:compact");
     let ext_count = visible_slot_items
@@ -505,7 +505,7 @@ pub(super) fn render_composer_toolbar(
                     t,
                 ));
             }
-            "core:plan" if !is_subagent => {
+            "core:plan" if has_plan => {
                 if form.show_plan {
                     let plan_fg = if plan_on { t.brand } else { t.muted };
                     let plan_label = if plan_on {

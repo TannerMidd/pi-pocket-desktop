@@ -3,6 +3,7 @@ pub mod changes_view;
 pub mod commands;
 pub mod demo;
 pub mod family;
+pub mod features;
 pub mod paths;
 pub mod prefs;
 pub mod priority;

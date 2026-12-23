@@ -836,7 +836,7 @@ fn dispatch_bubble_entry(
             false
         }
         ShortcutId::AltBrowser if alt_only => {
-            if alt_key == Some('b') {
+            if alt_key == Some('b') && s.app.action_available("toggle-browser") {
                 s.open_inspector(InspectorTab::Browser);
                 return true;
             }

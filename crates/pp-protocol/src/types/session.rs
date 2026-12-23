@@ -158,6 +158,17 @@ pub fn access_mode_description(mode: &str) -> &'static str {
         .unwrap_or("This device only (127.0.0.1)")
 }
 
+/// The owner's saved choices (`hello.server.choices`), by module file. A module that nobody chose is
+/// in neither list, so the lists do not say what is on. A person who is not the owner gets `off`
+/// alone, for the modules that can have saved work.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ExtensionChoices {
+    #[serde(default)]
+    pub on: Vec<String>,
+    #[serde(default)]
+    pub off: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerMeta {
@@ -211,6 +222,12 @@ pub struct ServerMeta {
     pub extension_commands: Vec<ExtensionCommandInfo>,
     #[serde(default)]
     pub ui: Vec<ExtensionUiModuleInfo>,
+    /// Which modules the owner turned on or off, since server 0.37.
+    #[serde(default)]
+    pub choices: Option<ExtensionChoices>,
+    /// Owner only: `"pending"` opens the first-run walkthrough; absent in an older profile.
+    #[serde(default)]
+    pub onboarding: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }

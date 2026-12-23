@@ -401,7 +401,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
                 )
             }),
         )
-        .child(render_tool_row(
+        .children(s.app.action_available("memory").then(|| render_tool_row(
             "tool-memory",
             &icons::BOOK,
             "Memory & Lessons",
@@ -409,8 +409,8 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             ToolTrailing::None,
             t,
             |st: &mut DesktopState| st.run_named_action("memory"),
-        ))
-        .child(render_tool_row(
+        )))
+        .children(s.app.action_available("schedules").then(|| render_tool_row(
             "tool-schedules",
             &icons::CLOCK,
             "Schedules & Automations",
@@ -418,8 +418,8 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             ToolTrailing::None,
             t,
             |st: &mut DesktopState| st.run_named_action("schedules"),
-        ))
-        .child(render_tool_row(
+        )))
+        .children(s.app.action_available("background").then(|| render_tool_row(
             "tool-background",
             &icons::TERMINAL,
             "Background Jobs",
@@ -427,8 +427,8 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             ToolTrailing::None,
             t,
             |st: &mut DesktopState| st.run_named_action("background"),
-        ))
-        .child(render_tool_row(
+        )))
+        .children(s.app.action_available("artifacts").then(|| render_tool_row(
             "tool-artifacts",
             &icons::ARTIFACT,
             "All Artifacts",
@@ -436,8 +436,8 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             ToolTrailing::None,
             t,
             |st: &mut DesktopState| st.run_named_action("artifacts"),
-        ))
-        .child(render_tool_row(
+        )))
+        .children(s.app.action_available("widgets").then(|| render_tool_row(
             "tool-widgets",
             &icons::GRID,
             "All Widgets",
@@ -445,8 +445,8 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             ToolTrailing::None,
             t,
             |st: &mut DesktopState| st.run_named_action("widgets"),
-        ))
-        .child(render_tool_row(
+        )))
+        .children(s.app.action_available("hooks").then(|| render_tool_row(
             "tool-hooks",
             &icons::WEBHOOK,
             "Hooks & Repo Watches",
@@ -454,7 +454,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             ToolTrailing::None,
             t,
             |st: &mut DesktopState| st.run_named_action("hooks"),
-        ))
+        )))
         .child(render_tool_row(
             "tool-notifications",
             &icons::PULSE,
@@ -521,7 +521,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             |st: &mut DesktopState| st.run_named_action("toggle-thinking"),
         ))
         .child(tools_group("Rail pins", false, t))
-        .children(RAIL_PIN_IDS.iter().map(|id| {
+        .children(RAIL_PIN_IDS.iter().filter(|id| crate::ui::rail::rail_pin_available(s, id)).map(|id| {
             let (label, icon): (&str, &'static Icon) = match *id {
                 "core:running" => ("Running now", &icons::PULSE),
                 "core:subagents" => ("Subagents", &icons::FORK),

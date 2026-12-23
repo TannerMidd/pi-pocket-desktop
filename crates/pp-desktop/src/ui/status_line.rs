@@ -750,7 +750,9 @@ fn build_slot(
             .and_then(|snap| usage_status_pill(s, room, snap, k, t, form)),
         Slot::Spend => room.and_then(|r| spend_pill(s, r, k, t)),
         Slot::Jobs => room.and_then(|r| background_jobs_pill(s, r, k, t, form)),
-        Slot::Schedules => room.and_then(|r| schedules_pill(r, k, t, form)),
+        Slot::Schedules => room
+            .filter(|_| s.app.feature_on("schedules"))
+            .and_then(|r| schedules_pill(r, k, t, form)),
         Slot::Guard => guard_pill(s, k, t, form),
         Slot::Help => Some(shortcuts_button(t)),
     }

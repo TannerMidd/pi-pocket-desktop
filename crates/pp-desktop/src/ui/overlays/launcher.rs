@@ -83,6 +83,9 @@ fn is_session_only_parity_action(id: &str) -> bool {
 }
 
 fn launcher_action_supported(s: &DesktopState, id: &str) -> bool {
+    if !s.app.action_available(id) {
+        return false;
+    }
     match id {
         "design" => server_feature_available(s, ServerFeature::DesignStudio),
         "agy-runs" | "agy-defaults" => server_feature_available(s, ServerFeature::Antigravity),
@@ -1871,6 +1874,13 @@ mod b225b_tests {
             "pocket-browser".into(),
             "pocket-memory".into(),
             "pocket-gallery".into(),
+            "session-tags".into(),
+            "session-cleanup".into(),
+            "ask-someone".into(),
+            "pocket-artifacts".into(),
+            "pocket-background".into(),
+            "pocket-subagents".into(),
+            "pocket-antigravity".into(),
         ];
         st.app.server_meta.extra.insert("collab".into(), json!(2));
         st.app
@@ -3023,6 +3033,13 @@ mod redesign_tests {
             "pocket-browser".into(),
             "pocket-memory".into(),
             "pocket-gallery".into(),
+            "session-tags".into(),
+            "session-cleanup".into(),
+            "ask-someone".into(),
+            "pocket-artifacts".into(),
+            "pocket-background".into(),
+            "pocket-subagents".into(),
+            "pocket-antigravity".into(),
         ];
         st.app.server_meta.extra.insert("collab".into(), json!(2));
         st.app.server_meta.extra.insert("refreshModels".into(), json!(true));

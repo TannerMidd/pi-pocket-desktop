@@ -103,7 +103,11 @@ fn rich_state(
 
     st.app.server_meta.pocket_version = Some(pp_protocol::compat::TESTED_SERVER_VERSION.into());
     st.app.server_meta.pip = true;
-    st.app.server_meta.extensions = vec!["pocket-memory".into()];
+    st.app.server_meta.extensions = vec![
+        "pocket-memory".into(),
+        "pocket-plan".into(),
+        "pocket-agent-teams".into(),
+    ];
     st.app.server_meta.default_model = Some(DefaultModelSpec {
         provider: "anthropic".into(),
         model_id: "claude-opus".into(),
@@ -1284,6 +1288,7 @@ fn search_filters_navigates_focuses_without_mutation_and_respects_gates() {
             .all(|e| e.target != "appearance-folded-lessons-card")
     );
     assert!(entries.iter().all(|e| e.target != "appearance-wallpaper"));
+    assert!(entries.iter().all(|e| e.section != SettingsSection::Assistant));
     assert!(
         entries
             .iter()

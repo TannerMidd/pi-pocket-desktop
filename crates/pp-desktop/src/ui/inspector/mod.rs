@@ -67,6 +67,8 @@ pub fn render_inspector(s: &DesktopState, k: &Kit, frame: InspectorFrame) -> El 
     let layout: HeaderLayout = header_layout(s.app.inspector, &counts, frame);
     let header_ver = (
         s.supports_peeks(),
+        s.app.action_available("toggle-browser"),
+        crate::ui::server_compat::feature_mask(s),
         s.app.inspector as u8,
         counts.running,
         header_room_sig,

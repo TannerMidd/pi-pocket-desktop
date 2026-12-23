@@ -312,6 +312,17 @@ fn render_utility_button(
     rail_button(body, tooltip.clone(), tooltip, false)
 }
 
+/// Whether the feature behind a pinned shortcut is there. The pin itself is kept.
+pub(super) fn rail_pin_available(s: &DesktopState, id: &str) -> bool {
+    match id {
+        "core:peeks" => s.supports_peeks(),
+        "core:subagents" => s.app.action_available("subagents-board"),
+        "core:pip" => s.app.action_available("toggle-pip"),
+        "core:all-artifacts" => s.app.action_available("artifacts"),
+        _ => true,
+    }
+}
+
 /// Renders the 64px left Places navigation rail flush against the Sidebar.
 pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
@@ -508,7 +519,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         .gap(6.0)
         .items_center();
     for id in &s.rail_pins {
-        if id == "core:peeks" && !s.supports_peeks() {
+        if !rail_pin_available(s, id) {
             continue;
         }
         let (label, icon, tooltip) = match id.as_str() {

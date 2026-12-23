@@ -1332,8 +1332,8 @@ mod tests {
             install_kind: "npm-global".into(),
             available: true,
             latest: Some(json!({
-                "version": "0.37.0",
-                "name": "Pi Pocket 0.37.0",
+                "version": "0.38.0",
+                "name": "Pi Pocket 0.38.0",
                 "notes": "Major protocol update.",
                 "warning": false,
             })),

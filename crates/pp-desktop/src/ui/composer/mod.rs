@@ -90,6 +90,7 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
     if let Some(plan) = &room.plan
         && plan.on
+        && s.app.feature_on("plan")
     {
         column = column.child(render_plan_bar(room_id, plan.by.as_deref(), k, &t));
     }

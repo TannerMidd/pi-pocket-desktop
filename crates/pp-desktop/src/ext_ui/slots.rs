@@ -16,7 +16,7 @@ use pp_protocol::types::{ConversationId, ExtensionCommandInfo, SessionListItem};
 use pp_state::{AppAction, Slot};
 use rune::Icon;
 
-use crate::app_state::{DesktopState, Overlay, has_extension_named};
+use crate::app_state::{DesktopState, Overlay};
 use crate::ui::boards::can_steer;
 use crate::ui::overlays::is_owner;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
@@ -226,17 +226,6 @@ impl SessionExtAction {
     }
 }
 
-fn extension_slot_enabled(s: &DesktopState, slug: &str) -> bool {
-    // UI-only built-ins (`session-tags`, `session-cleanup`) are advertised in `server.ui`, not
-    // `server.extensions`. When `server.ui` is populated, check it (or `server.extensions` if a
-    // caller listed the module there); when `server.ui` is empty (demo/offline), allow built-ins.
-    if s.app.server_meta.ui.is_empty() {
-        return true;
-    }
-    s.app.server_meta.ui.iter().any(|m| m.module == slug)
-        || has_extension_named(&s.app.server_meta.extensions, slug)
-}
-
 /// Native extension actions shown in the sidebar multi-select bar (P-013).
 ///
 /// Mirrors `web/sessions.js:4027-4039` and `web/extension-ui.js:2547-2568`:
@@ -247,7 +236,7 @@ pub(crate) fn session_select_actions(s: &DesktopState) -> Vec<SessionExtAction> 
     let steer = can_steer(s);
     let mut out = Vec::with_capacity(2);
 
-    if steer && extension_slot_enabled(s, "session-tags") {
+    if steer && s.app.ui_module_on("session-tags") {
         out.push(SessionExtAction {
             key: "select-bar-tags",
             label: "Tags",
@@ -263,7 +252,7 @@ pub(crate) fn session_select_actions(s: &DesktopState) -> Vec<SessionExtAction> 
 
     if is_owner(s)
         && server_feature_available(s, ServerFeature::SessionCleanup)
-        && extension_slot_enabled(s, "session-cleanup")
+        && s.app.ui_module_on("session-cleanup")
     {
         out.push(SessionExtAction {
             key: "select-bar-cleanup",
@@ -982,7 +971,7 @@ mod tests {
         st2.apply_scene("home");
         st2.app.user.role = "owner".into();
         st2.app.sidebar_folded = false;
-        st2.app.server_meta.extensions.clear();
+        st2.app.server_meta.extensions = vec!["pocket-prompt".into()];
         st2.app.server_meta.ui = vec![ExtensionUiModuleInfo {
             module: "session-cleanup".into(),
             title: "Session cleanup".into(),

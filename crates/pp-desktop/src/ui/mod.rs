@@ -67,6 +67,7 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
         .floor() as u32;
 
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    memo_versions::features_on(s, &mut h);
     if s.app.rail_dest == pp_state::RailDestination::Tools {
         for place in layout_slots::places(s) {
             place.action.hash(&mut h);

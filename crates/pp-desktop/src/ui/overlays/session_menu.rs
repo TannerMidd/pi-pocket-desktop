@@ -1,7 +1,7 @@
 use rune::{Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
-use crate::app_state::{DesktopState, has_extension_named, is_worktree_released};
+use crate::app_state::{DesktopState, is_worktree_released};
 use crate::ext_ui::slots::{ExtMenuItem, app_menu_items, run_ext_menu_action, session_menu_items};
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::boards::can_steer;
@@ -102,9 +102,9 @@ impl MenuAccess {
         let has_worktree = room.is_some_and(|r| r.header.worktree.is_some())
             || session_entry.is_some_and(|e| e.worktree.is_some());
         let has_link = s.active_session_link().is_some();
-        let memory_available = has_session && extension_available(s, "memory");
-        let schedules_available = is_session && extension_available(s, "schedules");
-        let triggers_available = extension_available(s, "triggers");
+        let memory_available = has_session && s.app.feature_on("memory");
+        let schedules_available = is_session && s.app.feature_on("schedules");
+        let triggers_available = s.app.feature_on("triggers");
         let assistant_available = crate::app_state::assistant_enabled(s);
         let agy_available = server_feature_available(s, ServerFeature::Antigravity);
         let cleanup_available = server_feature_available(s, ServerFeature::SessionCleanup);
@@ -185,9 +185,13 @@ struct RowNav {
     right: Option<String>,
 }
 
-fn extension_available(s: &DesktopState, name: &str) -> bool {
-    s.app.server_meta.extensions.is_empty()
-        || has_extension_named(&s.app.server_meta.extensions, name)
+/// Leaves out the rows of a feature that is off.
+fn available_rows(s: &DesktopState, mut rows: Vec<MenuRowSpec>) -> Vec<MenuRowSpec> {
+    rows.retain(|row| match row {
+        MenuRowSpec::Action { action_id, .. } => s.app.action_available(action_id),
+        _ => true,
+    });
+    rows
 }
 
 fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
@@ -369,7 +373,7 @@ fn build_session_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec>
         rows.push(MenuRowSpec::ExtItem(item));
     }
 
-    rows
+    available_rows(s, rows)
 }
 
 fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
@@ -552,7 +556,7 @@ fn build_app_rows(s: &DesktopState, access: &MenuAccess) -> Vec<MenuRowSpec> {
         );
     }
 
-    rows
+    available_rows(s, rows)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1102,7 +1106,7 @@ fn watch_pr_menu_available(s: &DesktopState) -> bool {
     if room.watch.as_ref().is_some_and(|w| w.status == "watching") {
         return false;
     }
-    extension_available(s, "triggers")
+    s.app.feature_on("triggers")
 }
 
 #[cfg(test)]
@@ -1145,6 +1149,14 @@ mod b223c_tests {
             "pocket-schedules".into(),
             "pocket-memory".into(),
             "pocket-browser".into(),
+            "pocket-artifacts".into(),
+            "pocket-things".into(),
+            "session-tags".into(),
+            "session-cleanup".into(),
+            "ask-someone".into(),
+            "pocket-antigravity".into(),
+            "pocket-background".into(),
+            "pocket-subagents".into(),
         ];
         st.app.server_meta.pip = true;
         if collab {

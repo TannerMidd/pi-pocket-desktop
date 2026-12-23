@@ -1,6 +1,6 @@
 use pp_state::SlotLayout;
 
-use crate::app_state::{DesktopState, has_extension_named, is_worktree_released};
+use crate::app_state::{DesktopState, is_worktree_released};
 use crate::ext_ui::slots::apply_slot_order;
 use crate::ui::boards::can_steer;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
@@ -36,8 +36,8 @@ const fn fixed(id: &'static str, label: &'static str) -> Item {
 }
 
 impl Group {
-    // Include native extension defaults before applying the saved order. Only the renderer
-    // filters unavailable actions, so a temporarily missing item never changes the order.
+    // Include native extension defaults before applying the saved order: an item that is not there
+    // for a while never changes the order.
     fn defaults(self) -> &'static [Item] {
         const TOPBAR: &[Item] = &[
             item("core:subagents", "Subagents working"),
@@ -99,7 +99,8 @@ impl Group {
         }
     }
 
-    pub fn arranged(self, s: &DesktopState) -> Vec<Item> {
+    /// Every item in the saved order, also those of a feature that is off.
+    fn arranged(self, s: &DesktopState) -> Vec<Item> {
         let mut items = self.defaults().to_vec();
         apply_slot_order(&mut items, &self.layout(s).order, |i| {
             (!i.fixed).then_some(i.id)
@@ -107,10 +108,26 @@ impl Group {
         items
     }
 
+    /// The items that Appearance lists: those whose feature is there.
+    pub fn listed(self, s: &DesktopState) -> impl Iterator<Item = Item> + '_ {
+        self.arranged(s).into_iter().filter(|item| {
+            s.app.action_available(match item.id {
+                "core:subagents" => "subagents-board",
+                "core:browser" => "toggle-browser",
+                "core:artifacts" => "session-artifacts",
+                "core:pip" => "toggle-pip",
+                "ext:design:design" => "design",
+                "ext:antigravity:runs" => "agy-runs",
+                "ext:session-tags:edit" => "edit-tags",
+                "ext:ask-someone:ask" => "ask-someone",
+                other => other,
+            })
+        })
+    }
+
     pub fn visible(self, s: &DesktopState) -> impl Iterator<Item = Item> + '_ {
         let hidden = &self.layout(s).hidden;
-        self.arranged(s)
-            .into_iter()
+        self.listed(s)
             .filter(move |i| i.fixed || !hidden.contains(i.id))
     }
 
@@ -121,12 +138,16 @@ impl Group {
             .filter(|i| !i.fixed)
             .map(|i| i.id)
             .collect();
-        let Some(at) = ids.iter().position(|&other| other == id) else {
+        let seen: Vec<_> = self.listed(s).filter(|i| !i.fixed).map(|i| i.id).collect();
+        let Some(other) = seen
+            .iter()
+            .position(|&other| other == id)
+            .and_then(|at| seen.get(at.checked_add_signed(delta)?))
+        else {
             return;
         };
-        let Some(to) = at.checked_add_signed(delta).filter(|&to| to < ids.len()) else {
-            return;
-        };
+        let place = |id: &str| ids.iter().position(|&each| each == id).expect("a listed id");
+        let (at, to) = (place(id), place(other));
         ids.swap(at, to);
         let order = &mut self.layout_mut(s).order;
         if ids
@@ -160,13 +181,7 @@ pub(super) fn places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
         let (action, description) = match item.id {
             "core:files" if files => ("toggle-files", "Browse workspace files"),
             "core:changes" if files => ("toggle-changes", "Inspect modified files and patches"),
-            "core:browser"
-                if s.app.active_session.is_some()
-                    && (s.app.server_meta.extensions.is_empty()
-                        || has_extension_named(&s.app.server_meta.extensions, "browser")
-                        || room
-                            .is_some_and(|r| r.browser.as_ref().is_some_and(|b| b.available))) =>
-            {
+            "core:browser" if s.app.active_session.is_some() => {
                 ("toggle-browser", "Live server browser & console")
             }
             "core:artifacts" if s.app.active_session.is_some() => {
@@ -182,10 +197,7 @@ pub(super) fn places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
             "core:branch" if workspace && room.is_some_and(|r| r.branch.is_some()) => {
                 ("branch-picker", "Switch Git branch")
             }
-            "core:pip"
-                if s.app.server_meta.pip
-                    && server_feature_available(s, ServerFeature::AssistantMode) =>
-            {
+            "core:pip" if server_feature_available(s, ServerFeature::AssistantMode) => {
                 ("toggle-pip", "PiP assistant")
             }
             "core:peeks" if s.supports_peeks() => ("toggle-peeks", "Monitor background rooms live"),
