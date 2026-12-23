@@ -439,7 +439,7 @@ fn t95_x239_sidebar_width_drag_rebuilds_memo() {
 // ── X-244: Pinned row pin icon is a11y_hidden and row name mentions pinned ────────────────────
 
 #[inline(never)]
-fn check_pinned_row_a11y(tab: SidebarTab, expected_pin_prefix: &str, label: &str) {
+fn check_pinned_row_a11y(tab: SidebarTab, label: &str) {
     let (mut st, rx) = chat_state();
     st.app.sidebar_tab = tab;
     st.quiet_expanded = true;
@@ -483,39 +483,7 @@ fn check_pinned_row_a11y(tab: SidebarTab, expected_pin_prefix: &str, label: &str
 
     let rig = Rig::with_state((st, rx), VIEW);
 
-    let pin_el = rig
-        .rt
-        .elements()
-        .into_iter()
-        .find(|e| {
-            !e.exiting
-                && e.key
-                    .as_deref()
-                    .is_some_and(|k| k.starts_with(expected_pin_prefix) && k.ends_with(&format!("-{pinned_id}")))
-        })
-        .unwrap_or_else(|| {
-            panic!("X-244 ({label}): expected pin icon with prefix `{expected_pin_prefix}` for session {pinned_id}")
-        });
-    let pin_key = pin_el.key.clone().unwrap();
-
-    // No unnamed-image finding for any sess-pin-* icon.
-    let unnamed_pins: Vec<String> = rig
-        .rt
-        .a11y_audit()
-        .into_iter()
-        .filter(|i| {
-            i.rule == A11yAuditRule::UnnamedImage
-                && i.key.as_deref().is_some_and(|k| k.starts_with("sess-pin-"))
-        })
-        .map(|i| format!("{:?} on {:?} ({}): {}", i.rule, i.key, i.role, i.detail))
-        .collect();
-    assert!(
-        unnamed_pins.is_empty(),
-        "X-244 ({label}): pin icon `{pin_key}` must not trigger unnamed-image:\n{}",
-        unnamed_pins.join("\n")
-    );
-
-    // Pinned row's accessible name includes both title and "pinned".
+    // The pinned row's name has its title, and its description says "pinned".
     let pinned_row = rig
         .rt
         .elements()
@@ -527,35 +495,33 @@ fn check_pinned_row_a11y(tab: SidebarTab, expected_pin_prefix: &str, label: &str
                     .is_some_and(|k| k.starts_with("sess-main-") && k.ends_with(&format!("-{pinned_id}")))
         })
         .unwrap_or_else(|| panic!("X-244 ({label}): pinned row sess-main-*-{pinned_id} must render"));
+    let pinned_said = pinned_row.description.clone().unwrap_or_default();
     let pinned_name = pinned_row
         .accessible_name
         .or(pinned_row.label)
         .unwrap_or_default();
     assert!(
-        pinned_name.contains(&pinned_title) && pinned_name.to_ascii_lowercase().contains("pinned"),
-        "X-244 ({label}): pinned row name must contain title {pinned_title:?} and 'pinned', got {pinned_name:?}"
+        pinned_name.contains(&pinned_title) && pinned_said.contains("pinned"),
+        "X-244 ({label}): the pinned row must have title {pinned_title:?} and say 'pinned', got {pinned_name:?}, {pinned_said:?}"
     );
 
-    // Unpinned row's accessible name must not claim "pinned".
+    // The unpinned row must not claim "pinned".
     if let Some(unpinned_row) = rig.rt.elements().into_iter().find(|e| {
         !e.exiting
             && e.key
                 .as_deref()
                 .is_some_and(|k| k.starts_with("sess-main-") && k.ends_with(&format!("-{unpinned_id}")))
     }) {
-        let unpinned_name = unpinned_row
-            .accessible_name
-            .or(unpinned_row.label)
-            .unwrap_or_default();
+        let said = unpinned_row.description.unwrap_or_default();
         assert!(
-            !unpinned_name.to_ascii_lowercase().contains("pinned"),
-            "X-244 ({label}): unpinned row name must not say 'pinned', got {unpinned_name:?}"
+            !said.contains("pinned"),
+            "X-244 ({label}): the unpinned row must not say 'pinned', got {said:?}"
         );
     }
 }
 
 #[test]
-fn t95_x244_pinned_row_has_no_unnamed_image() {
-    check_pinned_row_a11y(SidebarTab::Recent, "sess-pin-recent-", "Recent");
-    check_pinned_row_a11y(SidebarTab::Priority, "sess-pin-", "Priority");
+fn t95_x244_pinned_row_says_pinned() {
+    check_pinned_row_a11y(SidebarTab::Recent, "Recent");
+    check_pinned_row_a11y(SidebarTab::Priority, "Priority");
 }

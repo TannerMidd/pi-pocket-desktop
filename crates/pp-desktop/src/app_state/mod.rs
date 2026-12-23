@@ -583,6 +583,8 @@ pub struct DesktopState {
     // Performance windowing & progressive disclosure for large workspaces (200+ sessions)
     pub quiet_expanded: bool,
     pub sidebar_limit: usize,
+    /// The approval whose call a needs-you row shows (web `asking`).
+    pub reviewing: Option<String>,
     pub transcript_limit: usize,
 
     // Async bridge to background Tokio network worker
@@ -975,7 +977,7 @@ impl DesktopState {
             show_hidden_folders: false,
             always_default_folder: false,
             session_inspectors: Vec::new(),
-            rail_pins: Vec::new(),
+            rail_pins: pp_state::default_rail_pins(),
             last_left_session: None,
             peek_slots: std::cell::RefCell::new(Vec::new()),
             peeks_enabled: false,
@@ -1102,6 +1104,7 @@ impl DesktopState {
             autocomplete_idx: 0,
             quiet_expanded: false,
             sidebar_limit: 24,
+            reviewing: None,
             transcript_limit: 36,
             cmd_tx,
             event_rx,
@@ -3056,6 +3059,7 @@ pub(crate) const RAIL_PIN_IDS: &[&str] = &[
     "core:peeks",
     "core:extensions",
     "core:all-artifacts",
+    "core:widgets",
 ];
 
 fn is_rail_pin_id(id: &str) -> bool {

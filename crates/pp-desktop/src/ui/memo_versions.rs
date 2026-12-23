@@ -8,7 +8,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use pp_protocol::types::ConversationId;
-use pp_state::{InspectorTab, RoomState};
+use pp_state::RoomState;
 
 use crate::app_state::{DesktopState, Overlay};
 
@@ -166,15 +166,15 @@ pub(super) fn rail_version(s: &DesktopState) -> u64 {
         Some(crate::app_state::WorkspaceBoard::Subagents)
     )
     .hash(&mut h);
-    (s.app.inspector == InspectorTab::Design).hash(&mut h);
     (s.app.inspector as u8).hash(&mut h);
     s.rail_pins.hash(&mut h);
-    matches!(
-        s.app.active_modal,
-        Some(pp_state::ActiveModal::Extensions) | Some(pp_state::ActiveModal::Artifacts)
-    )
+    [
+        pp_state::ActiveModal::Extensions,
+        pp_state::ActiveModal::Artifacts,
+        pp_state::ActiveModal::Widgets,
+    ]
+    .map(|modal| s.app.active_modal == Some(modal))
     .hash(&mut h);
-    design_count(s, s.app.active_session).hash(&mut h);
     if s.app.sidebar_folded {
         // The folded rail lists the first sessions in shortcut order with their unread dots.
         unordered(s.app.seen_at.iter()).hash(&mut h);

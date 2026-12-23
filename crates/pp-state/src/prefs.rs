@@ -405,6 +405,11 @@ fn deserialize_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, 
     Ok(conversation_text_size(size))
 }
 
+/// Web `railPins` (`web/theme.js`): Widgets shows on the rail until the person unpins it.
+pub fn default_rail_pins() -> Vec<String> {
+    vec!["core:widgets".to_string()]
+}
+
 fn default_true() -> bool {
     true
 }
@@ -910,7 +915,8 @@ pub struct LocalPrefs {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_inspector_tabs: Vec<(ConversationId, String)>,
     /// Shortcut ids pinned to the rail, in pin order (`web/theme.js` `railPins`, P-040).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// A file with no list has the default; an empty list is the person's choice.
+    #[serde(default = "default_rail_pins")]
     pub rail_pins: Vec<String>,
 
     // Lanes: a package appends new items only at the end of its own lane.
@@ -1127,7 +1133,7 @@ impl Default for LocalPrefs {
             ask_drafts: HashMap::new(),
             ask_other_drafts: HashMap::new(),
             session_inspector_tabs: Vec::new(),
-            rail_pins: Vec::new(),
+            rail_pins: default_rail_pins(),
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.

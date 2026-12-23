@@ -295,8 +295,8 @@ fn set(rt: &mut Runtime<DesktopState>, id: u64, clock: f64, f: impl FnOnce(&mut 
 }
 
 /// OWN-1b, point 2 (web `sessionStatus`, `web/sessions.js:1233-1257`): a lead whose turn ended
-/// unseen, with only background commands left, says "Working" ("Running commands in the
-/// background") with a terminal chip of 20, and no unread dot; "Run ended" shows only when the
+/// unseen, with only background commands left, shows a terminal chip of 20 (its description:
+/// "Running commands in the background"), and no word and no unread dot; "Run ended" shows only when the
 /// background work ends. Before: the solid unread dot alone, as if finished.
 #[test]
 fn own1b_idle_with_background_says_working_until_the_work_ends() {
@@ -307,13 +307,13 @@ fn own1b_idle_with_background_says_working_until_the_work_ends() {
     let mut rt = run(state_with(sessions, &[900]));
 
     let _ = rect_of(&rt, "sess-row-ready-900");
-    assert_eq!(text_of(&rt, "sess-status-ready-900"), "Working");
+    assert!(!has_key(&rt, "sess-status-ready-900"), "the count of commands shows the work");
     assert_eq!(
         description_of(&rt, "sess-main-ready-900").as_deref(),
         Some("Running commands in the background")
     );
     assert_eq!(text_of(&rt, "sess-bg-count-ready-900"), "20");
-    assert!(!has_key(&rt, "sess-unread-dot-ready-900"), "the word says it; no unread dot");
+    assert!(!has_key(&rt, "sess-unread-dot-ready-900"), "the lead works; no unread dot");
 
     set(&mut rt, 900, 2.5, |s| s.background = None);
     assert_eq!(text_of(&rt, "sess-status-ready-900"), "Run ended");
@@ -322,13 +322,14 @@ fn own1b_idle_with_background_says_working_until_the_work_ends() {
 }
 
 /// OWN-1b (web `stateMark` `:953-955`, `sessionStatus` `:1233-1246`): a lead whose turn ended
-/// unseen, with linked sessions at work, says "Working" ("Its linked sessions are working").
+/// unseen, with linked sessions at work, draws the working mark ("Its linked sessions are
+/// working") and no word.
 #[test]
 fn own1b_lead_of_working_links_says_its_linked_sessions_are_working() {
     let rt = run(state_with(payload(), &[900]));
 
     let _ = rect_of(&rt, "sess-row-ready-900");
-    assert_eq!(text_of(&rt, "sess-status-ready-900"), "Working");
+    assert!(!has_key(&rt, "sess-status-ready-900"), "the mark says Working");
     assert_eq!(
         description_of(&rt, "sess-main-ready-900").as_deref(),
         Some("Its linked sessions are working")
@@ -367,20 +368,19 @@ fn own1b_queued_idle_and_unread_words() {
     });
     let _ = rect_of(&rt, "sess-row-quiet-910");
     assert!(!has_key(&rt, "sess-status-quiet-910"), "a truly idle session says nothing");
-    assert_eq!(description_of(&rt, "sess-main-quiet-910"), None);
+    assert_eq!(description_of(&rt, "sess-main-quiet-910").as_deref(), Some("/work/other"));
 }
 
-/// OWN-1c (web `.state-mark.working`, `web/style.css:8823-8859`): a working row, a working lead
-/// row and the head of the Working group draw the stepping square; a row whose only work is in
+/// OWN-1c (web `.state-mark.working`, `web/style.css:8823-8859`): a working row and a working lead
+/// row draw the stepping square; a row whose only work is in
 /// the background, an unread row and an idle row do not (web `stateMark` leaves background work
 /// to the status word). The squares step on Rune's timer, with no view rebuild per beat.
 #[test]
-fn own1c_working_rows_and_the_working_head_draw_the_stepping_square() {
+fn own1c_working_rows_draw_the_stepping_square() {
     let st = state_with(payload(), &[911]);
     crate::ui::working_mark::draw_still(false);
     let mut rt = run(st);
 
-    assert!(has_key(&rt, "head-working-sec-working"), "the Working head draws the square");
     for key in [
         "row-working-working-900",
         "row-working-working-kid-900-901",
@@ -521,8 +521,8 @@ fn children_at<'a>(els: &'a [rune::ElementInfo], path: &str) -> Vec<&'a rune::El
         .collect()
 }
 
-/// The row `tag`/`id` fits its title line: every child lies inside it, no 2 children overlap, the
-/// title keeps `CB01_TITLE_MIN`, and the title line does not run under the age or the buttons.
+/// The row `tag`/`id` fits its line: every part of it lies inside it, no 2 parts overlap, and the
+/// title keeps `CB01_TITLE_MIN`.
 fn assert_title_line_fits(rt: &Runtime<DesktopState>, tag: &str, id: u64, label: &str) {
     let els = rt.elements();
     let main_key = format!("sess-main-{tag}-{id}");
@@ -545,24 +545,13 @@ fn assert_title_line_fits(rt: &Runtime<DesktopState>, tag: &str, id: u64, label:
                 && e.text.as_deref() == Some(title.as_str())
         })
         .unwrap_or_else(|| panic!("{label}: the title text of {id}"));
-    let line_path = title_el
-        .path
-        .rsplit_once('/')
-        .expect("parent")
-        .0
-        .to_string();
-    let line = els
-        .iter()
-        .find(|e| !e.exiting && e.path == line_path)
-        .expect("the title line");
-    let right = line.rect[0] + line.rect[2];
-    let kids = children_at(&els, &line.path);
-    assert!(!kids.is_empty(), "{label}: the title line has children");
+    let kids = children_at(&els, &main.path);
+    let right = main.rect[0] + main.rect[2];
     for kid in &kids {
         let end = kid.rect[0] + kid.rect[2];
         assert!(
             end <= right + 1.0,
-            "{label}: {:?} ends at {end:.2}, past the title line's {right:.2}",
+            "{label}: {:?} ends at {end:.2}, past the row's {right:.2}",
             kid.key.as_deref().unwrap_or(&kid.path)
         );
     }
@@ -578,23 +567,10 @@ fn assert_title_line_fits(rt: &Runtime<DesktopState>, tag: &str, id: u64, label:
         );
     }
     assert!(
-        kids[0].rect[2] >= CB01_TITLE_MIN - 0.5,
+        title_el.rect[2] >= CB01_TITLE_MIN - 0.5,
         "{label}: the title is {:.1} pt wide, under {CB01_TITLE_MIN}",
-        kids[0].rect[2]
+        title_el.rect[2]
     );
-    for side in ["sess-age", "sess-fam-pill", "sess-more"] {
-        let key = format!("{side}-{tag}-{id}");
-        if let Some(e) = els
-            .iter()
-            .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
-        {
-            assert!(
-                e.rect[0] >= right - 0.5,
-                "{label}: `{key}` at {:.2} runs under the title line ending at {right:.2}",
-                e.rect[0]
-            );
-        }
-    }
 }
 
 /// CB-01: the worst rows (a long title, the state word, the subagent chip, the background chip,
@@ -648,9 +624,8 @@ fn own1d_cb01_busy_rows_fit_the_narrow_sidebar() {
                 <= lead[0] + lead[2] + 1.0,
             "{width}: the lead row fits"
         );
-        // What gives way first (`row.rs` `side_fits`): the time beside a state word under 335 pt
-        // (web), then the subagent chip, then the background chip; the top row keeps its state
-        // word at 220 pt (the owner's point 2), and at 300 pt all 3 show.
+        // The subagent chip gives way first, then the background chip (`row.rs` `side_fits`). The
+        // working mark says the state, so there is no word, as on the web.
         let shown = |tag: &str, id: u64| -> Vec<&str> {
             ["sess-fork", "sess-bg", "sess-status", "sess-age"]
                 .into_iter()
@@ -658,20 +633,19 @@ fn own1d_cb01_busy_rows_fit_the_narrow_sidebar() {
                 .collect()
         };
         let (top, kid) = if width < 300.0 {
-            (vec!["sess-status"], vec![])
+            (vec!["sess-fork", "sess-bg"], vec!["sess-bg"])
         } else {
             (
-                vec!["sess-fork", "sess-bg", "sess-status"],
-                vec!["sess-bg", "sess-status"],
+                vec!["sess-fork", "sess-bg"],
+                vec!["sess-fork", "sess-bg"],
             )
         };
         assert_eq!(shown("ready", 181), top, "{width}: top row");
         assert_eq!(shown("ready-kid-181", 182), kid, "{width}: child row");
-        assert_eq!(text_of(&rt, "sess-status-ready-181"), "Working");
         assert_eq!(
             description_of(&rt, "sess-main-ready-kid-181-182").as_deref(),
             Some("Working"),
-            "{width}: a dropped state word is still said"
+            "{width}: the state is still said"
         );
     }
 }

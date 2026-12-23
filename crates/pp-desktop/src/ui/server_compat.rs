@@ -1234,7 +1234,7 @@ mod tests {
         let s = connected_owner_with_room(version);
         let rt = run_frames(s);
         (
-            has_key(&rt, "rail-dest-Design"),
+            crate::ui::layout_slots::places(&rt.state).any(|p| p.action == "design"),
             has_key_prefix(&rt, "topbar-design-"),
         )
     }

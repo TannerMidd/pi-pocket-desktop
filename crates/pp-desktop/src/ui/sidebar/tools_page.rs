@@ -448,7 +448,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
         )))
         .children(s.app.action_available("widgets").then(|| render_tool_row(
             "tool-widgets",
-            &icons::GRID,
+            &icons::WIDGET,
             "All Widgets",
             "Reusable HTML across sessions",
             ToolTrailing::None,
@@ -538,6 +538,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
                 "core:peeks" => ("Peeks", &icons::GRID),
                 "core:extensions" => ("Extensions", &icons::SPARKLE),
                 "core:all-artifacts" => ("Artifacts", &icons::ARTIFACT),
+                "core:widgets" => ("Widgets", &icons::WIDGET),
                 _ => (id, &icons::PIN),
             };
             let pinned = s.is_rail_pinned(id);

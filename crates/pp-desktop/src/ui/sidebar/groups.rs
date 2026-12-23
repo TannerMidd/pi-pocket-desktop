@@ -7,14 +7,14 @@ use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, LocalDateBucket};
 use pp_state::{
     Priority, PriorityItem, SidebarTab, Slot, family_items, filter_sessions, first_items,
-    folder_color_hex, group_sessions_priority, priority_rows, row_count,
+    group_sessions_priority, priority_rows, row_count,
 };
 use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::PocketTokens;
 use crate::ui::boards::local_date_bucket;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
@@ -22,9 +22,8 @@ use crate::worker::cmd_schedules::{TzData, local_tz};
 
 use super::row::{render_family_more_row, render_lead_row, render_session_row_with_priority};
 use super::{
-    group_head_button, matches_tag_filter, render_date_bucket_header, render_empty_list,
-    render_foldable_section_header, render_section_header, render_show_more_btn,
-    toggle_sidebar_group, working_head_mark,
+    matches_tag_filter, render_empty_list, render_fold_head, render_folder_head,
+    render_group_head, render_show_more_btn, toggle_sidebar_group,
 };
 
 /// Tracks which Priority slot held the open session before it was opened, matching web
@@ -168,6 +167,8 @@ pub(super) fn mark_group_all_read(st: &mut DesktopState, ids: &[ConversationId])
         .push_action_notice("info", format!("Marked {marked} read."), "Undo");
 }
 
+/// Web `--wash-warn`.
+const NEEDS_WASH: f32 = 0.055;
 const PINNED_COLLAPSE_KEY: &str = "sb-group:pinned";
 const READY_COLLAPSE_KEY: &str = "sb-group:ready";
 const WORKING_COLLAPSE_KEY: &str = "sb-group:working";
@@ -176,8 +177,8 @@ const WORKING_COLLAPSE_KEY: &str = "sb-group:working";
 /// Recent, and Folders.
 ///
 /// A linked child is omitted at top level (and revealed inline when its parent is expanded) when:
-/// - we are not searching or filtering by tags,
-/// - `keep_pinned` is false or the child is not pinned,
+/// - the list is not `flat` (a search or a tag filter),
+/// - the child is not pinned,
 /// - its parent is non-archived and present in `items`, and
 /// - it is not the active session hidden inside a collapsed parent.
 fn fold_linked_children<'a>(
@@ -185,18 +186,16 @@ fn fold_linked_children<'a>(
     family: &FamilyIndex,
     by_id: &HashMap<ConversationId, &'a SessionListItem>,
     s: &DesktopState,
-    searching: bool,
-    filtering_tags: bool,
-    keep_pinned: bool,
+    flat: bool,
 ) -> Vec<&'a SessionListItem> {
-    if searching || filtering_tags {
+    if flat {
         return items;
     }
     let in_scope: HashSet<ConversationId> = items.iter().map(|sess| sess.id).collect();
     items
         .into_iter()
         .filter(|sess| {
-            if keep_pinned && s.app.pinned_sessions.contains(&sess.id) {
+            if s.app.pinned_sessions.contains(&sess.id) {
                 return true;
             }
             let Some(pid) = family.parent_of(sess.id) else {
@@ -220,13 +219,54 @@ fn fold_linked_children<'a>(
         .collect()
 }
 
-/// What a Priority row needs besides itself.
-struct PriorityView<'p, 'a> {
+/// What a row of the list needs besides its session.
+struct ListView<'p, 'a> {
     s: &'p DesktopState,
     priority: &'p Priority<'a>,
     family: &'p FamilyIndex,
     by_id: &'p HashMap<ConversationId, &'a SessionListItem>,
     ref_now_ms: u64,
+    t: &'p PocketTokens,
+    k: &'p Kit,
+}
+
+impl ListView<'_, '_> {
+    fn row(&self, sess: &SessionListItem, tag: &str, rule: bool) -> El {
+        let expand = tag.starts_with("recent") || tag.starts_with("folder");
+        render_session_row_with_priority(
+            self.s,
+            sess,
+            self.priority,
+            self.family,
+            self.by_id,
+            self.ref_now_ms,
+            tag,
+            tag.starts_with("needs"),
+            tag == "archived",
+            expand,
+            false,
+            rule,
+            self.t,
+            self.k,
+        )
+    }
+
+    /// The first `room` of `rows` in the group `tag`. Says how many it drew.
+    fn rows(
+        &self,
+        mut list: El,
+        rows: &[&SessionListItem],
+        tag: &str,
+        room: usize,
+        note_first: &mut impl FnMut(ConversationId, &str),
+    ) -> (El, usize) {
+        let shown = rows.len().min(room);
+        for (at, sess) in rows[..shown].iter().enumerate() {
+            note_first(sess.id, tag);
+            list = list.child(self.row(sess, tag, at + 1 < shown));
+        }
+        (list, shown)
+    }
 }
 
 /// The items of one Priority group (web `familyItems`), or its plain rows while a search or a tag
@@ -255,43 +295,26 @@ fn priority_items<'a>(
 
 /// Draws a Priority group's `items`: rows, a family's sessions one step in under its lead (with
 /// the path to a deeper one), quiet lead rows, and "+N more" (web `sessions.js:3530-3560`).
-#[allow(clippy::too_many_arguments)]
 fn render_priority_items(
     mut list: El,
     items: &[PriorityItem<'_>],
     slot_tag: &str,
-    needs_wash: bool,
     note_first: &mut impl FnMut(ConversationId, &str),
-    view: &PriorityView<'_, '_>,
-    t: &PocketTokens,
-    k: &Kit,
+    view: &ListView<'_, '_>,
 ) -> El {
-    let PriorityView {
-        s,
+    let ListView {
         priority,
         family,
-        by_id,
-        ref_now_ms,
+        t,
+        k,
+        ..
     } = *view;
-    for item in items {
+    for (at, item) in items.iter().enumerate() {
+        let rule = at + 1 < items.len();
         match item {
             PriorityItem::Row { row: entry, depth: 0 } => {
                 note_first(entry.session.id, slot_tag);
-                list = list.child(render_session_row_with_priority(
-                    s,
-                    entry.session,
-                    priority,
-                    family,
-                    by_id,
-                    ref_now_ms,
-                    slot_tag,
-                    needs_wash,
-                    false,
-                    false,
-                    false,
-                    t,
-                    k,
-                ));
+                list = list.child(view.row(entry.session, slot_tag, rule));
             }
             PriorityItem::Row { row: entry, .. } => {
                 let lead = entry.lead.map_or(0, |lead| lead.id);
@@ -304,21 +327,7 @@ fn render_priority_items(
                     .pl(10.0)
                     .gap(1.0)
                     .border_sides([0.0, 0.0, 0.0, 1.5], t.hair_strong)
-                    .child(render_session_row_with_priority(
-                        s,
-                        entry.session,
-                        priority,
-                        family,
-                        by_id,
-                        ref_now_ms,
-                        &tag,
-                        needs_wash,
-                        false,
-                        false,
-                        false,
-                        t,
-                        k,
-                    ));
+                    .child(view.row(entry.session, &tag, rule));
                 if !entry.crumb.is_empty() {
                     kid = kid.child(
                         text(&entry.crumb)
@@ -378,60 +387,6 @@ fn split_pinned_in_order<'a>(
         .filter_map(|id| pinned_by_id.remove(id))
         .collect();
     (pinned, rest)
-}
-
-fn render_pinned_section_header(
-    count: usize,
-    is_open: bool,
-    t: &PocketTokens,
-    k: &Kit,
-) -> El {
-    let chevron_icon = if is_open {
-        &icons::CHEVRON_DOWN
-    } else {
-        &icons::CHEVRON_RIGHT
-    };
-    let label = format!("Pinned {count}");
-    group_head_button(
-        row()
-            .key("sec-pinned")
-            .w_full()
-            .min_h(24.0)
-            .px(6.0)
-            .pt(6.0)
-            .pb(2.0)
-            .gap(5.0)
-            .items_center()
-            .radius(t.r_row)
-            .hover_fill(t.card)
-            .fluid()
-            .on_press(|st: &mut DesktopState| {
-                toggle_sidebar_group(st, PINNED_COLLAPSE_KEY);
-            })
-            .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
-            .child(icons::svg(&icons::STAR, 11.0, t.warn).a11y_hidden())
-            .child(
-                text("Pinned")
-                    .font(k.ty.small_medium)
-                    .color(t.warn)
-                    .truncate()
-                    .fluid(),
-            )
-            .child(
-                el().px(5.0)
-                    .py(1.0)
-                    .radius(t.r_pill)
-                    .fill(t.well)
-                    .child(
-                        text(count.to_string())
-                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                            .color(t.muted),
-                    ),
-            ),
-        label,
-        is_open,
-        k,
-    )
 }
 
 fn sort_bucket_desc(list: &mut [&SessionListItem]) {
@@ -568,66 +523,36 @@ fn apply_priority_hold<'a>(
     });
 }
 
-fn render_ready_section_header(
+/// The head of a group that folds under `collapse_key`.
+fn group_fold_head(
+    key: &str,
+    collapse_key: &'static str,
+    title: &str,
     count: usize,
-    is_open: bool,
+    open: bool,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    render_fold_head(key.to_string(), title, count, open, t, k, move |st| {
+        toggle_sidebar_group(st, collapse_key);
+    })
+}
+
+/// The Ready to read head with its Mark all read button (web `group-bar`).
+fn render_ready_head(
+    count: usize,
+    open: bool,
     unread_ids: Vec<ConversationId>,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
-    let chevron_icon = if is_open {
-        &icons::CHEVRON_DOWN
-    } else {
-        &icons::CHEVRON_RIGHT
-    };
-    let head_btn = group_head_button(
-        row()
-            .key("sec-ready")
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .min_h(24.0)
-            .px(6.0)
-            .gap(5.0)
-            .items_center()
-            .radius(t.r_row)
-            .hover_fill(t.card)
-            .on_press(|st: &mut DesktopState| {
-                toggle_sidebar_group(st, READY_COLLAPSE_KEY);
-            })
-            .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
-            .child(el().size(7.0, 7.0).radius(t.r_round).fill(t.ok))
-            .child(
-                text("Ready to read")
-                    .font(k.ty.small_medium)
-                    .color(t.ok)
-                    .truncate()
-                    .fluid(),
-            )
-            .child(
-                el().px(5.0)
-                    .py(1.0)
-                    .radius(t.r_pill)
-                    .fill(t.well)
-                    .child(
-                        text(count.to_string())
-                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                            .color(t.muted),
-                    ),
-            ),
-        format!("Ready to read {count}"),
-        is_open,
-        k,
-    );
-
+    let head = group_fold_head("sec-ready", READY_COLLAPSE_KEY, "Ready to read", count, open, t, k);
     let mut bar = row()
         .key("sidebar-ready-bar")
         .w_full()
-        .pt(4.0)
-        .pb(2.0)
         .gap(4.0)
         .items_center()
-        .child(head_btn);
+        .child(head.grow(1.0).shrink().min_w(0.0));
 
     if !unread_ids.is_empty() {
         bar = bar.child(sheet_button(
@@ -640,8 +565,8 @@ fn render_ready_section_header(
                 .help("Mark all sessions in Ready to read as read")
                 .child(
                     text("Mark all read")
-                        .font(TextStyle::new(10.5, 520.0).lh(13.0))
-                        .color(t.muted),
+                        .font(TextStyle::new(12.0, 500.0).lh(15.0))
+                        .color(t.text),
                 ),
             "Mark all read",
             false,
@@ -676,34 +601,36 @@ pub(super) fn render_grouped_sessions_list(
         }
     };
     let searching = !s.app.sidebar_search.trim().is_empty();
-    let filtering_tags = !s.app.tag_filter.is_empty();
+    // A search or a tag filter shows every match: no folded group, no linked session under its lead.
+    let flat = searching || !s.app.tag_filter.is_empty();
+    let is_open = |key: &str| flat || !s.app.expanded_groups.contains(key);
     let priority = Priority::new(&s.app);
+    let view = ListView {
+        s,
+        priority: &priority,
+        family: &family,
+        by_id: &by_id,
+        ref_now_ms,
+        t,
+        k,
+    };
+    let limit = s.sidebar_limit;
 
     match s.app.sidebar_tab {
         SidebarTab::Priority => {
             let buckets = group_sessions_priority(&s.app);
-            let mut needs_you: Vec<&SessionListItem> = buckets
-                .needs_you
-                .into_iter()
-                .filter(|x| matches_tag_filter(s, x))
-                .collect();
-            let mut ready_to_read: Vec<&SessionListItem> = buckets
-                .ready_to_read
-                .into_iter()
-                .filter(|x| matches_tag_filter(s, x))
-                .collect();
-            let mut working: Vec<&SessionListItem> = buckets
-                .working
-                .into_iter()
-                .filter(|x| matches_tag_filter(s, x))
-                .collect();
-            let mut quiet: Vec<&SessionListItem> = buckets
-                .quiet
-                .into_iter()
-                .filter(|x| matches_tag_filter(s, x))
-                .collect();
+            let [mut needs_you, mut ready_to_read, mut working, mut quiet] = [
+                buckets.needs_you,
+                buckets.ready_to_read,
+                buckets.working,
+                buckets.quiet,
+            ]
+            .map(|mut list| {
+                list.retain(|sess| matches_tag_filter(s, sess));
+                list
+            });
 
-            if !searching && !filtering_tags {
+            if !flat {
                 apply_priority_hold(
                     s,
                     &priority,
@@ -718,11 +645,7 @@ pub(super) fn render_grouped_sessions_list(
 
             if total == 0 {
                 list_inner = list_inner.child(render_empty_list(
-                    if !searching && !filtering_tags {
-                        "No active sessions"
-                    } else {
-                        "No matching sessions"
-                    },
+                    if flat { "No matching sessions" } else { "No active sessions" },
                     t,
                     k,
                 ));
@@ -731,8 +654,7 @@ pub(super) fn render_grouped_sessions_list(
                     !needs_you.is_empty() || !ready_to_read.is_empty() || !working.is_empty();
                 // OWN-1a (web `priorityGroups` + `familyItems`, `web/sessions.js:547-692`): every
                 // session shows in its own group, a linked one under its family's lead; each
-                // badge counts the session rows of its group (web `total: rows.length`).
-                let flat = searching || filtering_tags;
+                // count is of the session rows of its group (web `total: rows.length`).
                 let shown: HashSet<ConversationId> = needs_you
                     .iter()
                     .chain(&ready_to_read)
@@ -740,13 +662,6 @@ pub(super) fn render_grouped_sessions_list(
                     .chain(&quiet)
                     .map(|sess| sess.id)
                     .collect();
-                let view = PriorityView {
-                    s,
-                    priority: &priority,
-                    family: &family,
-                    by_id: &by_id,
-                    ref_now_ms,
-                };
 
                 if needs_you.is_empty() && !flat {
                     let summary = if super::row::can_steer(s) {
@@ -767,26 +682,31 @@ pub(super) fn render_grouped_sessions_list(
                     );
                 }
                 if !needs_you.is_empty() {
+                    // A quiet plane holds what needs the person (web `[data-group="needs"]`).
+                    let group = col()
+                        .key("sidebar-needs-group")
+                        .w_full()
+                        .pt(6.0)
+                        .pb(4.0)
+                        .radius(t.r_card)
+                        .fill(t.warn.alpha(NEEDS_WASH))
+                        .child(render_group_head(
+                            "sec-needs-you".to_string(),
+                            "Needs you",
+                            needs_you.len(),
+                            t.warn,
+                            t,
+                        ));
                     let items = priority_items(&needs_you, Slot::Needs, &shown, &family, &by_id, flat);
-                    list_inner = list_inner.child(render_section_header(
-                        "sec-needs-you".to_string(),
-                        "Needs you",
-                        needs_you.len(),
-                        t.warn,
-                        Some(t.warn),
-                        t,
-                        k,
-                    ));
-                    list_inner = render_priority_items(
-                        list_inner,
-                        &first_items(&items, s.sidebar_limit),
-                        "needs",
-                        true,
-                        &mut note_first,
-                        &view,
-                        t,
-                        k,
-                    );
+                    list_inner = list_inner
+                        .child(render_priority_items(
+                            group,
+                            &first_items(&items, limit),
+                            "needs",
+                            &mut note_first,
+                            &view,
+                        ))
+                        .child(el().key("sidebar-needs-gap").h(12.0));
                 }
                 if !ready_to_read.is_empty() {
                     let unread_ids: Vec<ConversationId> = ready_to_read
@@ -794,161 +714,79 @@ pub(super) fn render_grouped_sessions_list(
                         .filter(|sess| priority.unread(sess))
                         .map(|sess| sess.id)
                         .collect();
-                    let items = priority_items(&ready_to_read, Slot::Ready, &shown, &family, &by_id, flat);
-                    let ready_open = searching
-                        || filtering_tags
-                        || !s.app.expanded_groups.contains(READY_COLLAPSE_KEY);
-                    list_inner = list_inner.child(render_ready_section_header(
+                    let open = is_open(READY_COLLAPSE_KEY);
+                    list_inner = list_inner.child(render_ready_head(
                         ready_to_read.len(),
-                        ready_open,
+                        open,
                         unread_ids,
                         t,
                         k,
                     ));
-                    if ready_open {
-                        let kept = first_items(&items, s.sidebar_limit);
-                        let shown_rows = row_count(&kept);
-                        list_inner = render_priority_items(
-                            list_inner,
-                            &kept,
-                            "ready",
-                            false,
-                            &mut note_first,
-                            &view,
-                            t,
-                            k,
-                        );
-                        if ready_to_read.len() > shown_rows {
-                            list_inner = list_inner.child(render_show_more_btn(
-                                "more-ready",
-                                ready_to_read.len() - shown_rows,
-                                t,
-                                k,
-                            ));
+                    if open {
+                        let items = priority_items(&ready_to_read, Slot::Ready, &shown, &family, &by_id, flat);
+                        let kept = first_items(&items, limit);
+                        let more = ready_to_read.len().saturating_sub(row_count(&kept));
+                        list_inner =
+                            render_priority_items(list_inner, &kept, "ready", &mut note_first, &view);
+                        if more > 0 {
+                            list_inner =
+                                list_inner.child(render_show_more_btn("more-ready", more, t, k));
                         }
                     }
                 }
                 if !working.is_empty() {
-                    let items = priority_items(&working, Slot::Working, &shown, &family, &by_id, flat);
-                    let working_open = searching
-                        || filtering_tags
-                        || !s.app.expanded_groups.contains(WORKING_COLLAPSE_KEY);
-                    list_inner = list_inner.child(render_foldable_section_header(
-                        "sec-working".to_string(),
-                        WORKING_COLLAPSE_KEY.to_string(),
+                    let open = is_open(WORKING_COLLAPSE_KEY);
+                    list_inner = list_inner.child(group_fold_head(
+                        "sec-working",
+                        WORKING_COLLAPSE_KEY,
                         "Working",
                         working.len(),
-                        working_open,
-                        t.brand,
-                        Some(working_head_mark("sec-working", t)),
+                        open,
                         t,
                         k,
                     ));
-                    if working_open {
+                    if open {
+                        let items = priority_items(&working, Slot::Working, &shown, &family, &by_id, flat);
                         list_inner = render_priority_items(
                             list_inner,
-                            &first_items(&items, s.sidebar_limit),
+                            &first_items(&items, limit),
                             "working",
-                            false,
                             &mut note_first,
                             &view,
-                            t,
-                            k,
                         );
                     }
                 }
                 if !quiet.is_empty() {
-                    let quiet_open =
-                        s.quiet_expanded || searching || filtering_tags || !has_active_above;
-                    // L-019: the open session stays in sight while Quiet is folded, under the
-                    // Quiet header, so it never reads as a row of the group above (SC-07).
-                    let active_in_folded_quiet = if !quiet_open {
-                        s.app
-                            .active_session
-                            .and_then(|aid| quiet.iter().copied().find(|sess| sess.id == aid))
-                    } else {
-                        None
-                    };
-                    let quiet_count = quiet.len();
-                    let quiet_chevron = if quiet_open {
-                        &icons::CHEVRON_DOWN
-                    } else {
-                        &icons::CHEVRON_RIGHT
-                    };
-                    let quiet_head = row()
-                        .key("sec-quiet-toggle")
-                        .w_full()
-                        .min_h(44.0)
-                        .px(8.0)
-                        .pt(12.0)
-                        .pb(6.0)
-                        .gap(7.0)
-                        .items_center()
-                        .radius(t.r_row)
-                        .hover_fill(t.card)
-                        .child(icons::svg(quiet_chevron, 12.0, t.faint).a11y_hidden())
-                        .child(
-                            text("QUIET")
-                                .font(super::GROUP_LABEL)
-                                .color(t.body)
-                                .truncate()
-                                .fluid(),
-                        )
-                        .child(
-                            text(quiet_count.to_string())
-                                .key("badge-sec-quiet-toggle")
-                                .font(super::GROUP_COUNT)
-                                .color(t.muted),
-                        );
-                    // AY-03 (web `group-head`): a keyboard disclosure button.
-                    list_inner = list_inner.child(group_head_button(
-                        quiet_head.on_press(|st: &mut DesktopState| {
-                            st.quiet_expanded = !st.quiet_expanded;
-                        }),
-                        format!("Quiet {quiet_count}"),
+                    let quiet_open = s.quiet_expanded || flat || !has_active_above;
+                    list_inner = list_inner.child(render_fold_head(
+                        "sec-quiet-toggle".to_string(),
+                        "Quiet",
+                        quiet.len(),
                         quiet_open,
+                        t,
                         k,
+                        |st: &mut DesktopState| {
+                            st.quiet_expanded = !st.quiet_expanded;
+                        },
                     ));
-                    if let Some(active_sess) = active_in_folded_quiet {
-                        note_first(active_sess.id, "quiet");
-                        list_inner = list_inner.child(render_session_row_with_priority(
-                            s,
-                            active_sess,
-                            &priority,
-                            &family,
-                            &by_id,
-                            ref_now_ms,
-                            "quiet",
-                            false,
-                            false,
-                            false,
-                            false,
-                            t,
-                            k,
-                        ));
-                    }
                     if quiet_open {
                         let items = priority_items(&quiet, Slot::Quiet, &shown, &family, &by_id, flat);
-                        let kept = first_items(&items, s.sidebar_limit);
-                        let shown_rows = row_count(&kept);
-                        list_inner = render_priority_items(
-                            list_inner,
-                            &kept,
-                            "quiet",
-                            false,
-                            &mut note_first,
-                            &view,
-                            t,
-                            k,
-                        );
-                        if quiet_count > shown_rows {
-                            list_inner = list_inner.child(render_show_more_btn(
-                                "more-quiet",
-                                quiet_count - shown_rows,
-                                t,
-                                k,
-                            ));
+                        let kept = first_items(&items, limit);
+                        let more = quiet.len().saturating_sub(row_count(&kept));
+                        list_inner =
+                            render_priority_items(list_inner, &kept, "quiet", &mut note_first, &view);
+                        if more > 0 {
+                            list_inner =
+                                list_inner.child(render_show_more_btn("more-quiet", more, t, k));
                         }
+                    } else if let Some(open) = quiet
+                        .iter()
+                        .find(|sess| s.app.active_session == Some(sess.id))
+                    {
+                        // L-019: the open session stays in sight while Quiet is folded, under the
+                        // Quiet head, so it never reads as a row of the group above (SC-07).
+                        note_first(open.id, "quiet");
+                        list_inner = list_inner.child(view.row(open, "quiet", false));
                     }
                 }
             }
@@ -958,311 +796,161 @@ pub(super) fn render_grouped_sessions_list(
                 .into_iter()
                 .filter(|sess| matches_tag_filter(s, sess))
                 .collect();
-            let filtered = fold_linked_children(
-                matching,
-                &family,
-                &by_id,
-                s,
-                searching,
-                filtering_tags,
-                true,
-            );
+            let filtered = fold_linked_children(matching, &family, &by_id, s, flat);
 
             if filtered.is_empty() {
                 list_inner = list_inner.child(render_empty_list("No matching sessions", t, k));
             } else {
                 let (pinned_rows, rest) = split_pinned_in_order(filtered, &s.app.pinned_sessions);
                 let tz = recent_local_tz(s);
-                let mut today: Vec<&SessionListItem> = Vec::new();
-                let mut yesterday: Vec<&SessionListItem> = Vec::new();
-                let mut this_week: Vec<&SessionListItem> = Vec::new();
-                let mut this_month: Vec<&SessionListItem> = Vec::new();
-                let mut earlier: Vec<&SessionListItem> = Vec::new();
-
+                let mut buckets: [(LocalDateBucket, Vec<&SessionListItem>); 5] = [
+                    LocalDateBucket::Today,
+                    LocalDateBucket::Yesterday,
+                    LocalDateBucket::ThisWeek,
+                    LocalDateBucket::ThisMonth,
+                    LocalDateBucket::Earlier,
+                ]
+                .map(|bucket| (bucket, Vec::new()));
                 for sess in rest {
-                    match local_date_bucket(sess.updated_at, ref_now_ms, tz) {
-                        LocalDateBucket::Today => today.push(sess),
-                        LocalDateBucket::Yesterday => yesterday.push(sess),
-                        LocalDateBucket::ThisWeek => this_week.push(sess),
-                        LocalDateBucket::ThisMonth => this_month.push(sess),
-                        LocalDateBucket::Earlier => earlier.push(sess),
+                    let day = local_date_bucket(sess.updated_at, ref_now_ms, tz);
+                    if let Some((_, rows)) = buckets.iter_mut().find(|(bucket, _)| *bucket == day) {
+                        rows.push(sess);
                     }
                 }
 
-                let pinned_open = searching
-                    || filtering_tags
-                    || !s.app.expanded_groups.contains(PINNED_COLLAPSE_KEY);
-
-                let bucket_defs: &[(LocalDateBucket, Vec<&SessionListItem>)] = &[
-                    (LocalDateBucket::Today, today),
-                    (LocalDateBucket::Yesterday, yesterday),
-                    (LocalDateBucket::ThisWeek, this_week),
-                    (LocalDateBucket::ThisMonth, this_month),
-                    (LocalDateBucket::Earlier, earlier),
-                ];
-
-                let mut visible_total = if pinned_open { pinned_rows.len() } else { 0 };
-                for (bucket, items) in bucket_defs {
-                    if items.is_empty() {
-                        continue;
-                    }
-                    let collapse_key = format!("sb-bucket:{}", bucket.id());
-                    let is_open = searching
-                        || filtering_tags
-                        || !s.app.expanded_groups.contains(&collapse_key);
-                    if is_open {
-                        visible_total += items.len();
-                    }
-                }
-
-                let mut rendered = 0usize;
-
+                let mut hidden = 0;
+                let mut room = limit;
                 if !pinned_rows.is_empty() {
-                    list_inner = list_inner.child(render_pinned_section_header(
-                        pinned_rows.len(),
-                        pinned_open,
-                        t,
-                        k,
-                    ));
-                    if pinned_open {
-                        for sess in &pinned_rows {
-                            if rendered >= s.sidebar_limit {
-                                break;
-                            }
-                            rendered += 1;
-                            note_first(sess.id, "recent-pinned");
-                            list_inner = list_inner.child(render_session_row_with_priority(
-                                s,
-                                sess,
-                                &priority,
-                                &family,
-                                &by_id,
-                                ref_now_ms,
-                                "recent-pinned",
-                                false,
-                                false,
-                                true,
-                                false,
-                                t,
-                                k,
-                            ));
-                        }
-                    }
+                    list_inner = pinned_group(
+                        list_inner,
+                        &pinned_rows,
+                        "recent-pinned",
+                        is_open(PINNED_COLLAPSE_KEY),
+                        &mut room,
+                        &mut hidden,
+                        &mut note_first,
+                        &view,
+                    );
                 }
-
-                for (bucket, items) in bucket_defs {
-                    if items.is_empty() {
+                for (bucket, rows) in &buckets {
+                    if rows.is_empty() {
                         continue;
                     }
-                    if rendered >= s.sidebar_limit {
-                        break;
+                    let id = bucket.id();
+                    let collapse_key = format!("sb-bucket:{id}");
+                    let open = is_open(&collapse_key);
+                    if room == 0 {
+                        hidden += if open { rows.len() } else { 0 };
+                        continue;
                     }
-                    let bucket_id = bucket.id();
-                    let collapse_key = format!("sb-bucket:{bucket_id}");
-                    let is_open =
-                        searching || filtering_tags || !s.app.expanded_groups.contains(&collapse_key);
-
-                    list_inner = list_inner.child(render_date_bucket_header(
-                        *bucket,
-                        items.len(),
-                        is_open,
+                    list_inner = list_inner.child(render_fold_head(
+                        format!("sec-date-{id}"),
+                        bucket.heading(),
+                        rows.len(),
+                        open,
                         t,
                         k,
+                        move |st: &mut DesktopState| toggle_sidebar_group(st, &collapse_key),
                     ));
-
-                    if is_open {
-                        for sess in items {
-                            if rendered >= s.sidebar_limit {
-                                break;
-                            }
-                            rendered += 1;
-                            let tag = format!("recent-{bucket_id}");
-                            note_first(sess.id, &tag);
-                            list_inner = list_inner.child(render_session_row_with_priority(
-                                s,
-                                sess,
-                                &priority,
-                                &family,
-                                &by_id,
-                                ref_now_ms,
-                                &tag,
-                                false,
-                                false,
-                                true,
-                                false,
-                                t,
-                                k,
-                            ));
-                        }
-                    }
-                    if rendered >= s.sidebar_limit {
-                        break;
+                    if open {
+                        let (list, shown) = view.rows(
+                            list_inner,
+                            rows,
+                            &format!("recent-{id}"),
+                            room,
+                            &mut note_first,
+                        );
+                        list_inner = list;
+                        room -= shown;
+                        hidden += rows.len() - shown;
                     }
                 }
-
-                if visible_total > rendered {
-                    list_inner = list_inner.child(render_show_more_btn(
-                        "more-recent",
-                        visible_total - rendered,
-                        t,
-                        k,
-                    ));
+                if hidden > 0 {
+                    list_inner = list_inner.child(render_show_more_btn("more-recent", hidden, t, k));
                 }
             }
         }
         SidebarTab::Folders => {
-            let filtered: Vec<&SessionListItem> = filter_sessions(&s.app)
+            let mut folders: Vec<(&str, Vec<&SessionListItem>)> = Vec::new();
+            for sess in filter_sessions(&s.app)
                 .into_iter()
                 .filter(|sess| matches_tag_filter(s, sess))
-                .collect();
-            if filtered.is_empty() {
+            {
+                match folders.iter_mut().find(|(cwd, _)| *cwd == sess.cwd) {
+                    Some((_, rows)) => rows.push(sess),
+                    None => folders.push((&sess.cwd, vec![sess])),
+                }
+            }
+            if folders.is_empty() {
                 list_inner = list_inner.child(render_empty_list("No matching folders", t, k));
             } else {
-                let mut groups: Vec<(String, String, Vec<&SessionListItem>)> = Vec::new();
-                for sess in filtered {
-                    let base = sess.folder_basename().to_string();
-                    if let Some((_, _, items)) = groups.iter_mut().find(|(cwd, _, _)| cwd == &sess.cwd)
-                    {
-                        items.push(sess);
-                    } else {
-                        groups.push((sess.cwd.clone(), base, vec![sess]));
-                    }
-                }
                 // SD-03 / X-269: fold linked children within each folder (keeping pinned rows
                 // top-level), then lift pinned rows into the top Pinned group in user pin order
                 // and drop any folder left empty.
-                let pinned_set: HashSet<ConversationId> =
-                    s.app.pinned_sessions.iter().copied().collect();
-                let mut pinned_by_id: HashMap<ConversationId, &SessionListItem> = HashMap::new();
-                let mut folded_groups: Vec<(String, String, usize, Vec<&SessionListItem>)> =
-                    Vec::new();
-                for (cwd, base, items) in groups {
-                    let rows = fold_linked_children(
-                        items,
-                        &family,
-                        &by_id,
-                        s,
-                        searching,
-                        filtering_tags,
-                        true,
-                    );
-                    let mut unpinned_rows = Vec::with_capacity(rows.len());
-                    for sess in rows {
-                        if pinned_set.contains(&sess.id) {
-                            pinned_by_id.insert(sess.id, sess);
-                        } else {
-                            unpinned_rows.push(sess);
-                        }
-                    }
-                    if !unpinned_rows.is_empty() {
-                        let count = unpinned_rows.len();
-                        folded_groups.push((cwd, base, count, unpinned_rows));
-                    }
+                let mut pinned_found: Vec<&SessionListItem> = Vec::new();
+                for (_, rows) in &mut folders {
+                    let folded =
+                        fold_linked_children(std::mem::take(rows), &family, &by_id, s, flat);
+                    let (pinned, rest) = split_pinned_in_order(folded, &s.app.pinned_sessions);
+                    pinned_found.extend(pinned);
+                    *rows = rest;
                 }
-                let pinned_rows: Vec<&SessionListItem> = s
-                    .app
-                    .pinned_sessions
-                    .iter()
-                    .filter_map(|id| pinned_by_id.remove(id))
-                    .collect();
+                let (pinned_rows, _) = split_pinned_in_order(pinned_found, &s.app.pinned_sessions);
 
-                let pinned_open = searching
-                    || filtering_tags
-                    || !s.app.expanded_groups.contains(PINNED_COLLAPSE_KEY);
-                let mut visible_total = if pinned_open { pinned_rows.len() } else { 0 };
-                for (cwd, _, _, rows) in &folded_groups {
-                    let collapse_key = format!("sb-folder:{cwd}");
-                    let is_open = searching
-                        || filtering_tags
-                        || !s.app.expanded_groups.contains(&collapse_key);
-                    if is_open {
-                        visible_total += rows.len();
-                    }
-                }
-                let mut rendered = 0usize;
-
+                let mut hidden = 0;
+                let mut room = limit;
                 if !pinned_rows.is_empty() {
-                    list_inner = list_inner.child(render_pinned_section_header(
-                        pinned_rows.len(),
-                        pinned_open,
-                        t,
-                        k,
-                    ));
-                    if pinned_open {
-                        for sess in &pinned_rows {
-                            if rendered >= s.sidebar_limit {
-                                break;
-                            }
-                            rendered += 1;
-                            note_first(sess.id, "folder-pinned");
-                            list_inner = list_inner.child(render_session_row_with_priority(
-                                s,
-                                sess,
-                                &priority,
-                                &family,
-                                &by_id,
-                                ref_now_ms,
-                                "folder-pinned",
-                                false,
-                                false,
-                                true,
-                                false,
-                                t,
-                                k,
-                            ));
-                        }
-                    }
+                    list_inner = pinned_group(
+                        list_inner,
+                        &pinned_rows,
+                        "folder-pinned",
+                        is_open(PINNED_COLLAPSE_KEY),
+                        &mut room,
+                        &mut hidden,
+                        &mut note_first,
+                        &view,
+                    );
                 }
-
-                for (g_idx, (cwd, base, group_count, rows)) in folded_groups.into_iter().enumerate() {
-                    if rendered >= s.sidebar_limit {
-                        break;
-                    }
+                for (at, (cwd, rows)) in folders
+                    .iter()
+                    .filter(|(_, rows)| !rows.is_empty())
+                    .enumerate()
+                {
                     let collapse_key = format!("sb-folder:{cwd}");
-                    let is_open = searching
-                        || filtering_tags
-                        || !s.app.expanded_groups.contains(&collapse_key);
-                    let dot = color_u32(folder_color_hex(&cwd));
-                    let short = pp_state::paths::short_path(&cwd, s.app.server_meta.home.as_deref());
-                    let label = if short != cwd {
-                        short
+                    let open = is_open(&collapse_key);
+                    if room == 0 {
+                        hidden += if open { rows.len() } else { 0 };
+                        continue;
+                    }
+                    let short = pp_state::paths::short_path(cwd, s.app.server_meta.home.as_deref());
+                    let base = rows[0].folder_basename();
+                    let label = if short != *cwd {
+                        short.as_str()
                     } else if base.is_empty() {
-                        "Workspace".to_string()
+                        "Workspace"
                     } else {
                         base
                     };
-                    list_inner = list_inner.child(render_foldable_section_header(
-                        format!("sec-folder-{g_idx}"),
-                        collapse_key,
-                        &label,
-                        group_count,
-                        is_open,
-                        t.text,
-                        Some(el().size(7.0, 7.0).radius(t.r_round).fill(dot)),
+                    list_inner = list_inner.child(render_folder_head(
+                        format!("sec-folder-{at}"),
+                        label,
+                        rows.len(),
+                        open,
                         t,
                         k,
+                        move |st: &mut DesktopState| toggle_sidebar_group(st, &collapse_key),
                     ));
-                    if is_open {
-                        for sess in rows {
-                            if rendered >= s.sidebar_limit {
-                                break;
-                            }
-                            rendered += 1;
-                            note_first(sess.id, "folder");
-                            list_inner = list_inner.child(render_session_row_with_priority(
-                                s, sess, &priority, &family, &by_id, ref_now_ms, "folder", false,
-                                false, true, false, t, k,
-                            ));
-                        }
+                    if open {
+                        let (list, shown) =
+                            view.rows(list_inner, rows, "folder", room, &mut note_first);
+                        list_inner = list;
+                        room -= shown;
+                        hidden += rows.len() - shown;
                     }
                 }
-                if visible_total > rendered {
-                    list_inner = list_inner.child(render_show_more_btn(
-                        "more-folders",
-                        visible_total - rendered,
-                        t,
-                        k,
-                    ));
+                if hidden > 0 {
+                    list_inner =
+                        list_inner.child(render_show_more_btn("more-folders", hidden, t, k));
                 }
             }
         }
@@ -1274,23 +962,16 @@ pub(super) fn render_grouped_sessions_list(
             if archived.is_empty() {
                 list_inner = list_inner.child(render_empty_list("No archived sessions", t, k));
             } else {
-                list_inner = list_inner.child(render_section_header(
+                list_inner = list_inner.child(render_group_head(
                     "sec-archived".to_string(),
                     "Archived",
                     archived.len(),
-                    t.muted,
-                    None,
+                    t.body,
                     t,
-                    k,
                 ));
-                let shown = archived.len().min(s.sidebar_limit);
-                for sess in archived.iter().take(shown) {
-                    note_first(sess.id, "archived");
-                    list_inner = list_inner.child(render_session_row_with_priority(
-                        s, sess, &priority, &family, &by_id, ref_now_ms, "archived", false, true,
-                        false, false, t, k,
-                    ));
-                }
+                let (list, shown) =
+                    view.rows(list_inner, &archived, "archived", limit, &mut note_first);
+                list_inner = list;
                 if archived.len() > shown {
                     list_inner = list_inner.child(render_show_more_btn(
                         "more-archived",
@@ -1308,6 +989,37 @@ pub(super) fn render_grouped_sessions_list(
     }
 
     (list_inner, first_visible)
+}
+
+/// The Pinned group at the top of Recent and Folders. Takes the rows it draws from `room`, and
+/// adds the ones it has no room for to `hidden`.
+#[allow(clippy::too_many_arguments)]
+fn pinned_group(
+    list: El,
+    rows: &[&SessionListItem],
+    tag: &str,
+    open: bool,
+    room: &mut usize,
+    hidden: &mut usize,
+    note_first: &mut impl FnMut(ConversationId, &str),
+    view: &ListView<'_, '_>,
+) -> El {
+    let list = list.child(group_fold_head(
+        "sec-pinned",
+        PINNED_COLLAPSE_KEY,
+        "Pinned",
+        rows.len(),
+        open,
+        view.t,
+        view.k,
+    ));
+    if !open {
+        return list;
+    }
+    let (list, shown) = view.rows(list, rows, tag, *room, note_first);
+    *room -= shown;
+    *hidden += rows.len() - shown;
+    list
 }
 
 #[cfg(test)]
@@ -1470,9 +1182,9 @@ mod tests {
             has_text(&rt, "New chat"),
             "row with chat_at newer than read mark must render \"New chat\" text"
         );
-        let _ = rect_of(&rt, "sess-new-chat-ready-105");
+        let _ = rect_of(&rt, "sess-status-ready-105");
         assert!(
-            !has_key(&rt, "sess-new-chat-quiet-107"),
+            !has_key(&rt, "sess-status-quiet-107"),
             "own chat message must not render \"New chat\""
         );
         assert!(
@@ -1800,14 +1512,10 @@ mod tests {
         let mut rt = run(st, (1280.0, 800.0));
         for key in [
             "sess-active-mark-needs-101",
-            "sess-pin-needs-101",
-            "sess-branch-ico-needs-101",
-            "sess-branch-needs-101",
             "sess-age-needs-101",
-            "sess-approval-needs-101-",
+            "sess-review-needs-101",
             // OWN-1a: 108 shows under its lead 102 (web `familyItems`, `sessions.js:569-692`).
-            "sess-failed-needs-kid-102-108",
-            "sess-step-working-102",
+            "sess-dismiss-needs-kid-102-108",
             "sess-fam-att-working-102",
             // OWN-1b: 104's run ended unseen, so its row says "Run ended" (web `sessionStatus`
             // `:1256-1257`) and draws no unread dot (web `unread-dot`, `:1484-1494`).
@@ -2090,7 +1798,7 @@ mod tests {
         st.app.seen_at.insert(105, chat_ts - 5_000);
 
         let mut rt = run(st, (1280.0, 800.0));
-        assert!(has_key(&rt, "sess-new-chat-ready-105"));
+        assert!(has_text(&rt, "New chat"));
 
         rt.update(move |s, _tx| {
             pp_state::apply_server_event(
@@ -2104,9 +1812,7 @@ mod tests {
         rt.frame(3.0);
         rt.frame(3.5);
         assert!(
-            !rt.elements().iter().any(|e| !e.exiting
-                && e.key.as_deref().is_some_and(|k| k.starts_with("sess-new-chat-")
-                    && k.ends_with("-105"))),
+            !has_text(&rt, "New chat"),
             "the read of another device must clear the New chat mark"
         );
     }
@@ -2512,7 +2218,7 @@ mod tests {
             pinned_head[3] >= 24.0,
             "Pinned header button must be at least 24 pt tall: {pinned_head:?}"
         );
-        assert!(has_text(&rt, "Pinned"), "Pinned group header must read 'Pinned'");
+        assert!(has_text(&rt, "PINNED"), "Pinned group header must read 'PINNED'");
         assert_eq!(t41_badge(&rt, "sec-pinned"), 2, "Pinned badge must count 2 pinned rows");
 
         let pinned_rows = t41_rows_under(&rt, "sec-pinned");

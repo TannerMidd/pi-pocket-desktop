@@ -178,6 +178,7 @@ fn t72_x168_measure_state_sizes() {
             autocomplete_idx,
             quiet_expanded,
             sidebar_limit,
+            reviewing,
             transcript_limit,
             cmd_tx,
             event_rx,

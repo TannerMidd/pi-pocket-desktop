@@ -93,6 +93,7 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
             s.app.multi_selected.len(),
             s.app.tag_filter.len(),
             s.app.session_tags.len(),
+            s.reviewing.as_deref(),
         ),
         (
             s.app.connection.label(),

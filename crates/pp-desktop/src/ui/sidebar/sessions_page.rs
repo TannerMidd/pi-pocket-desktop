@@ -39,7 +39,7 @@ fn render_index_shortcut(
     key: &'static str,
     scope: IndexScope,
     label: String,
-    icon: &'static Icon,
+    icon: Option<&'static Icon>,
     warn: bool,
     t: &PocketTokens,
     k: &Kit,
@@ -52,17 +52,17 @@ fn render_index_shortcut(
     sheet_button(
         row()
             .key(key)
-            .h(24.0)
-            .px(7.0)
+            .h(30.0)
+            .px(3.0)
             .gap(4.0)
             .items_center()
             .radius(t.r_row)
             .hover_fill(t.card)
             .fluid()
-            .child(icons::svg(icon, 12.5, icon_color).a11y_hidden())
+            .children(icon.map(|icon| icons::svg(icon, 12.5, icon_color).a11y_hidden()))
             .child(
                 text(label.clone())
-                    .font(k.ty.small_medium)
+                    .font(TextStyle::new(12.0, 500.0).lh(15.0))
                     .color(accent)
                     .truncate(),
             ),
@@ -218,16 +218,10 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
 
         if tab == SidebarTab::Priority && needs_you_count > 0 {
             btn = btn.child(
-                el().a11y_hidden()
-                    .px(4.0)
-                    .py(0.5)
-                    .radius(t.r_pill)
-                    .fill(t.brand_fill)
-                    .child(
-                        text(needs_you_count.to_string())
-                            .font(TextStyle::new(9.5, 650.0).mono().lh(11.0))
-                            .color(t.brand_fill_ink),
-                    ),
+                text(needs_you_count.to_string())
+                    .font(TextStyle::new(11.0, 700.0).lh(14.0))
+                    .color(t.warn)
+                    .a11y_hidden(),
             );
         }
 
@@ -307,19 +301,21 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
         let priority = Priority::new(&s.app);
         let counts = index_scope_counts(&s.app, &priority);
 
+        // The words alone fit on 1 line at the usual width (web `.index-shortcuts`).
+        let icon = |icon| (width >= 330.0).then_some(icon);
         let mut bar = row()
             .key("sidebar-index-shortcuts")
             .w_full()
-            .px(12.0)
-            .pb(7.0)
-            .gap(4.0)
+            .px(8.0)
             .flex_wrap()
             .items_center()
+            .justify_between()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
             .child(render_index_shortcut(
                 "sidebar-index-all",
                 IndexScope::All,
                 "All sessions".to_string(),
-                &icons::SEARCH,
+                icon(&icons::SEARCH),
                 false,
                 t,
                 k,
@@ -330,7 +326,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
                 "sidebar-index-attention",
                 IndexScope::Attention,
                 format!("Needs you · {}", counts.attention),
-                &icons::SHIELD,
+                icon(&icons::SHIELD),
                 true,
                 t,
                 k,
@@ -342,7 +338,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
                 "sidebar-index-work",
                 IndexScope::Work,
                 format!("Pinned & working · {}", counts.work),
-                &icons::PIN,
+                icon(&icons::PIN),
                 false,
                 t,
                 k,
