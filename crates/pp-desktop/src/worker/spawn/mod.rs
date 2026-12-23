@@ -17,6 +17,7 @@ pub(crate) mod saved;
 mod start_guard;
 
 pub use config::LaunchConfig;
+pub(crate) use config::launch_data_dir;
 pub use quit::{QUIT_SERVER_WAIT, QuitSignal};
 #[cfg(test)]
 pub(super) use order::{Lane, OrderedQueues, lane_of};

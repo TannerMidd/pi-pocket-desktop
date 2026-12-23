@@ -129,9 +129,8 @@ async fn apply_updates(
     }
 }
 
-/// The `npm` arguments that install the newest supported Pi Pocket server release
-/// (`compat::server_update_spec()`) into `managed_dir`.
-pub(crate) fn managed_server_update_args(managed_dir: &Path) -> Vec<OsString> {
+/// The `npm` arguments that install `spec` (`compat::server_update_spec`) into `managed_dir`.
+pub(crate) fn managed_server_update_args(managed_dir: &Path, spec: &str) -> Vec<OsString> {
     vec![
         OsString::from("install"),
         OsString::from("--global"),
@@ -141,7 +140,7 @@ pub(crate) fn managed_server_update_args(managed_dir: &Path) -> Vec<OsString> {
         OsString::from("--no-fund"),
         OsString::from("--omit=dev"),
         OsString::from("--ignore-scripts"),
-        OsString::from(compat::server_update_spec()),
+        OsString::from(spec),
     ]
 }
 
@@ -154,6 +153,7 @@ fn read_managed_installed_version(managed_dir: &Path) -> Option<String> {
         managed_dir
             .join("node_modules")
             .join(compat::SERVER_NPM_PACKAGE),
+        managed_dir.join("repo"),
     ];
     for pkg_dir in candidates {
         let entry = pkg_dir.join("bin").join("pi-pocket.js");
@@ -348,7 +348,8 @@ async fn update_managed_server(
         }
     };
 
-    update_managed_server_with(&managed_dir, emit, emit_srv, |args| {
+    let profile = super::spawn::launch_data_dir();
+    update_managed_server_with(&managed_dir, &profile, emit, emit_srv, |args| {
         let node = node_bin.clone();
         let owned_args = args.to_vec();
         async move { run_npm_install(&node, &owned_args).await }
@@ -356,10 +357,12 @@ async fn update_managed_server(
     .await;
 }
 
-/// Installs [`compat::server_update_spec()`] into `managed_dir` using `runner` and emits
+/// Installs [`compat::server_update_spec`] into `managed_dir` using `runner`, never below the version
+/// that is there or that the profile in `data_dir` needs, and emits
 /// [`BackendEvent::ManagedServerUpdated`] or [`BackendEvent::ManagedServerUpdateFailed`].
 pub(crate) async fn update_managed_server_with<F, Fut>(
     managed_dir: &Path,
+    data_dir: &Path,
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
     emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
     runner: F,
@@ -377,7 +380,22 @@ pub(crate) async fn update_managed_server_with<F, Fut>(
         return;
     }
 
-    let args = managed_server_update_args(managed_dir);
+    let installed = read_managed_installed_version(managed_dir);
+    let floors = [
+        installed.as_deref().and_then(|version| version.parse().ok()),
+        discovery::profile_kind(data_dir).min_server(),
+    ];
+    let Some(spec) = compat::server_update_spec(floors.into_iter().flatten()) else {
+        let msg = format!(
+            "The installed Pi Pocket server is newer than this app supports ({}). \
+             Update Pi Pocket Desktop.",
+            compat::supported_label()
+        );
+        warn!("{msg}");
+        emit(BackendEvent::ManagedServerUpdateFailed { error: msg });
+        return;
+    };
+    let args = managed_server_update_args(managed_dir, &spec);
     if let Err(err) = runner(&args).await {
         warn!("UpdateManagedServer failed: {err}");
         emit(BackendEvent::ManagedServerUpdateFailed { error: err });
@@ -610,9 +628,9 @@ mod tests {
     }
 
     #[test]
-    fn b112c_x41_managed_server_update_args_uses_server_update_spec() {
+    fn b112c_x41_managed_server_update_args_use_the_given_spec() {
         let dir = std::path::Path::new("/tmp/pp-managed-test");
-        let args = managed_server_update_args(dir);
+        let args = managed_server_update_args(dir, "pi-pocket@>=0.36.7 <0.38.0");
         let strings: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -622,8 +640,8 @@ mod tests {
         assert!(strings.contains(&"--prefix".to_string()));
         assert!(strings.contains(&dir.display().to_string()));
         assert!(
-            strings.contains(&compat::server_update_spec()),
-            "must install compat::server_update_spec(), got: {strings:?}"
+            strings.contains(&"pi-pocket@>=0.36.7 <0.38.0".to_string()),
+            "must install the given spec, got: {strings:?}"
         );
         assert!(
             !strings.iter().any(|s| s.contains("@latest")),
@@ -635,7 +653,7 @@ mod tests {
     /// the owner token or the server URL from the app's environment.
     #[test]
     fn sec2_npm_update_has_no_scripts_and_no_token() {
-        let args = managed_server_update_args(std::path::Path::new("/tmp/pp-managed-test"));
+        let args = managed_server_update_args(std::path::Path::new("/tmp/pp-managed-test"), "pi-pocket");
         assert!(args.iter().any(|a| a == "--ignore-scripts"), "{args:?}");
         let cmd = super::npm_command_for_node(std::path::Path::new("/nonexistent/node"));
         let removed: Vec<String> = cmd
@@ -672,7 +690,7 @@ mod tests {
         let pkg_dir = tmp.join("lib").join("node_modules").join("pi-pocket");
         let pkg_dir_clone = pkg_dir.clone();
 
-        update_managed_server_with(&tmp, &emit, &emit_srv, move |args| {
+        update_managed_server_with(&tmp, &tmp.join("data"), &emit, &emit_srv, move |args| {
             *seen_clone.lock().unwrap() = args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -691,7 +709,7 @@ mod tests {
         .await;
 
         let passed = seen_args.lock().unwrap().clone();
-        assert!(passed.contains(&compat::server_update_spec()));
+        assert!(passed.contains(&compat::server_update_spec([]).unwrap()));
 
         let captured = events.lock().unwrap().clone();
         assert!(
@@ -710,6 +728,47 @@ mod tests {
             "expected info notice naming installed version, got: {captured:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn a_managed_update_never_goes_back() {
+        let tmp = std::env::temp_dir().join(format!("ppd-no-downgrade-{}", std::process::id()));
+        let (managed, data) = (tmp.join("server"), tmp.join("data"));
+        let pkg = managed.join("lib").join("node_modules").join("pi-pocket");
+        std::fs::create_dir_all(pkg.join("bin")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(pkg.join("bin").join("pi-pocket.js"), "").unwrap();
+
+        for (installed, config, expected) in [
+            ("0.37.0-beta.3", "{}", Some("pi-pocket@>=0.37.0-beta.3 <0.38.0")),
+            ("0.36.7", r#"{"cleanSlate":true}"#, Some("pi-pocket@>=0.37.0-beta.2 <0.38.0")),
+            ("0.36.7", "{", Some("pi-pocket@>=0.37.0-beta.2 <0.38.0")),
+            ("0.38.0", "{}", None),
+        ] {
+            let package = json!({ "name": "pi-pocket", "version": installed });
+            std::fs::write(pkg.join("package.json"), package.to_string()).unwrap();
+            std::fs::write(data.join("config.json"), config).unwrap();
+            let seen = Arc::new(Mutex::new(None));
+            let failed = Arc::new(Mutex::new(false));
+            let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+                let failed = failed.clone();
+                Arc::new(move |ev| {
+                    *failed.lock().unwrap() |=
+                        matches!(ev, BackendEvent::ManagedServerUpdateFailed { .. });
+                })
+            };
+            let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(|_| {});
+            let args_seen = seen.clone();
+            update_managed_server_with(&managed, &data, &emit, &emit_srv, move |args| {
+                *args_seen.lock().unwrap() =
+                    args.last().map(|spec| spec.to_string_lossy().into_owned());
+                async { Ok(()) }
+            })
+            .await;
+            assert_eq!(seen.lock().unwrap().as_deref(), expected, "{installed} {config}");
+            assert_eq!(*failed.lock().unwrap(), expected.is_none(), "{installed}");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

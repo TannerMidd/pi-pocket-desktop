@@ -39,9 +39,28 @@ pub fn server_install_spec() -> String {
 }
 
 /// The npm spec that updates the server to the newest release inside the supported range, for
-/// example `pi-pocket@>=0.36.1 <0.38.0`. Pass it to npm as one argument.
-pub fn server_update_spec() -> String {
-    format!("{SERVER_NPM_PACKAGE}@{}", supported_range().npm_range())
+/// example `pi-pocket@>=0.36.7 <0.38.0`. Pass it to npm as one argument.
+///
+/// It never goes below the tested version or `floors` (the installed version, and what the profile
+/// needs). `None`: a floor is above the range, so no supported release is an update.
+pub fn server_update_spec(floors: impl IntoIterator<Item = Version>) -> Option<String> {
+    let tested: Version = TESTED_SERVER_VERSION.parse().ok()?;
+    let floor = floors.into_iter().fold(tested, Version::max);
+    let mut range = supported_range().clone();
+    for part in &mut range.comparators {
+        match part.op {
+            Op::Ge if floor > part.version => part.version = floor.clone(),
+            Op::Lt if floor >= part.version => return None,
+            _ => {}
+        }
+    }
+    Some(format!("{SERVER_NPM_PACKAGE}@{}", range.npm_range()))
+}
+
+/// Whether `version` is newer than the server release that this app installs.
+pub fn is_newer_than_tested(version: &str) -> bool {
+    let parse = |version: &str| version.parse::<Version>().ok();
+    parse(version) > parse(TESTED_SERVER_VERSION)
 }
 
 /// The git tag of the tested server release in the Pi Pocket repository, for example `v0.36.7`.
@@ -744,7 +763,6 @@ mod tests {
             format!("pi-pocket@{TESTED_SERVER_VERSION}")
         );
         assert_eq!(server_git_tag(), format!("v{TESTED_SERVER_VERSION}"));
-        assert!(server_update_spec().starts_with("pi-pocket@"));
         assert!(!server_install_spec().contains("latest"));
     }
 
@@ -785,7 +803,16 @@ mod tests {
 
     #[test]
     fn server_pin_keeps_compatible_patch_releases() {
-        assert_eq!(server_update_spec(), "pi-pocket@>=0.36.1 <0.38.0");
+        let spec = |floor: &str| server_update_spec([floor.parse().unwrap()]);
+        let tested = format!("pi-pocket@>={TESTED_SERVER_VERSION} <0.38.0");
+        assert_eq!(server_update_spec([]), Some(tested.clone()));
+        assert_eq!(spec("0.36.1"), Some(tested), "never below the tested version");
+        assert_eq!(
+            spec("0.37.0-beta.2").as_deref(),
+            Some("pi-pocket@>=0.37.0-beta.2 <0.38.0"),
+            "a beta never goes back to the stable release before it"
+        );
+        assert_eq!(spec("0.38.0"), None);
         for version in ["0.36.1", "0.36.7", "0.36.99", "0.37.0-beta.2", "0.37.0", "0.37.4"] {
             let status = check_server_version(Some(version));
             assert_eq!(status.warning(), None, "{version}");

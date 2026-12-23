@@ -7,9 +7,9 @@ use pp_protocol::{
     NoticeEvent, PocketClient, ProtocolError, ServerEvent, UpdatesStatus, access_mode_label,
     compat,
     discovery::{
-        ServerInstallSource, default_data_dir, discover_local_server, ensure_server_installed,
-        is_pid_or_descendant, locate_node_runtime, profile_needs_newer_server, read_owner_token,
-        read_server_package_version,
+        ProfileKind, ServerInstallSource, default_data_dir, discover_local_server,
+        ensure_server_installed, is_pid_or_descendant, locate_node_runtime, profile_kind,
+        read_owner_token, read_server_package_version, resolve_data_dir,
         spawn_server_from_source_with_access,
     },
     is_valid_access_mode,
@@ -366,9 +366,15 @@ fn is_app_owned_source(source: &ServerInstallSource) -> bool {
     )
 }
 
-/// Why the app does not start a server on a profile that a newer server made, and what to do.
-fn newer_profile_message(server_version: &str) -> String {
+/// Why the app does not start a server that is older than the profile needs, and what to do.
+fn refused_profile_message(kind: ProfileKind, server_version: &str) -> String {
     // A notice shows 3 lines.
+    if kind == ProfileKind::Unknown {
+        return format!(
+            "Could not read config.json of your profile, so server {server_version} did not start: \
+             it can be too old for it. Repair the file, or update Pi Pocket Desktop."
+        );
+    }
     format!(
         "Your profile needs a newer server: {server_version} would turn on features that you left \
          off. Update Pi Pocket Desktop, or connect to your newer server."
@@ -514,14 +520,18 @@ pub(super) async fn try_spawn_and_wait(
         }
     };
 
+    // CONN-FIX-7: the server of a cancelled or replaced start quits first.
+    wait_for_stops(stops, Duration::from_secs(1), emit).await;
     let node_label = locate_node_runtime()
         .map(|n| n.label())
         .unwrap_or("system");
+    // Nothing waits from here to the spawn: the server and the profile stay as they are read.
     let server_version = read_server_package_version(&source);
     let version_label = server_version.as_deref().unwrap_or("unknown version");
-    let profile = data_dir.map_or_else(default_data_dir, Path::to_path_buf);
-    if profile_needs_newer_server(&profile, server_version.as_deref()) {
-        let msg = newer_profile_message(version_label);
+    let data_dir = &resolve_data_dir(data_dir);
+    let profile = profile_kind(data_dir);
+    if profile.refuses(server_version.as_deref()) {
+        let msg = refused_profile_message(profile, version_label);
         warn!(source = source.label(), version = version_label, "{msg}");
         emit_notice("error", msg.clone());
         emit(ServerEvent::Disconnected { reason: msg });
@@ -541,8 +551,6 @@ pub(super) async fn try_spawn_and_wait(
         .filter(|m| is_valid_access_mode(m))
         .map(access_mode_label)
         .unwrap_or("Local");
-    // CONN-FIX-7: the server of a cancelled or replaced start quits first.
-    wait_for_stops(stops, Duration::from_secs(1), emit).await;
     info!(
         source = source.label(),
         version = version_label,
@@ -561,7 +569,7 @@ pub(super) async fn try_spawn_and_wait(
         ),
     );
 
-    let mut child = match spawn_server_from_source_with_access(&source, data_dir, None, access_mode)
+    let mut child = match spawn_server_from_source_with_access(&source, Some(data_dir), None, access_mode)
     {
         Ok(c) => StartedChild::new(c, stops.clone()),
         Err(e) => {
@@ -591,7 +599,7 @@ pub(super) async fn try_spawn_and_wait(
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(250)).await;
 
-        if let Some((url, token)) = probe_spawned_server(data_dir, child_pid).await {
+        if let Some((url, token)) = probe_spawned_server(Some(data_dir), child_pid).await {
             info!(
                 url = %url,
                 source = source.label(),
