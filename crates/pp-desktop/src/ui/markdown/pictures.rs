@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use pp_protocol::types::ConversationId;
-use rune::{El, Image, ImageCache, TextStyle, text};
+use rune::{El, Image, ImageCache, TextStyle, col, text};
 use rune_kit::markdown::{ImageFrame, InputEdit, InputTransform};
 use rune_kit::{Kit, Markdown, MissingImage, headless};
 
@@ -42,7 +42,7 @@ struct ImageRef<'a> {
 
 /// What an image's destination names.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ImageSource {
+enum ImageSource {
     /// A file on the server: absolute, `~/…`, or relative to the session's folder.
     File(String),
     /// An image of another site.
@@ -280,6 +280,8 @@ enum Picture {
     /// The picture, its key in `decoded_images`, and its own size in points.
     Ready(Image, String, [f32; 2]),
     Loading,
+    /// Let go to save memory: its key and its own size.
+    Away(String, [f32; 2]),
     /// Not asked for here: only the open session loads its files.
     Named,
 }
@@ -301,6 +303,8 @@ pub(super) fn pictures(src: &str, s: &DesktopState, conv: Option<ConversationId>
         if let Some(image) = image.filter(|i| i.is_ready() && i.error().is_none()) {
             let [w, h] = s.image_display_size(&key).unwrap_or([1, 1]);
             found.insert(path, Picture::Ready(image.clone(), key, [w as f32, h as f32]));
+        } else if let Some([w, h]) = s.reply_image_away(&key).filter(|_| !s.image_fetch_failed.contains(&key)) {
+            found.insert(path, Picture::Away(key, [w as f32, h as f32]));
         } else if !s.image_fetch_failed.contains(&key) && image.is_none_or(|i| i.error().is_none()) {
             let comes = image.is_some() || s.request_reply_image(conv, &path);
             found.insert(path, if comes { Picture::Loading } else { Picture::Named });
@@ -339,6 +343,7 @@ impl Pictures {
             })
             .image_frame(move |image, frame| match find(frame.src) {
                 Some(Picture::Ready(_, key, size)) => draw(image, frame, key, size, &k),
+                Some(Picture::Away(key, size)) => away(frame, key, size, &k),
                 Some(Picture::Loading) => line("Loading image", frame.alt, &k),
                 Some(Picture::Named) => line("Image", frame.alt, &k),
                 None => line("Image not available", frame.alt, &k),
@@ -357,28 +362,68 @@ fn line(what: &str, alt: &str, k: &Kit) -> El {
         .flow()
 }
 
-/// A picture in the text: at its own size, not wider than the text and not higher than [`MAX_H`].
-fn draw(image: El, frame: &ImageFrame<'_>, key: String, [w, h]: [f32; 2], k: &Kit) -> El {
+/// The width of a picture in the text: its own, but not higher than [`MAX_H`].
+fn width_of([w, h]: [f32; 2]) -> f32 {
+    w.min(MAX_H * w / h.max(1.0)).max(24.0)
+}
+
+/// Tells the app when a picture or its place is on screen.
+fn watched(picture: El, key: String) -> El {
+    picture.on_visible(move |st: &mut DesktopState, on, tx| {
+        if !st.reply_image_on_screen(&key, on) {
+            tx.live_only();
+        }
+    })
+}
+
+/// The place of a picture that was let go: the same size, so that the text does not move.
+fn away(frame: &ImageFrame<'_>, key: String, size: [f32; 2], k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
-    let max_w = w.min(MAX_H * w / h.max(1.0)).max(24.0);
+    let place = col()
+        .w_full()
+        .max_w(width_of(size))
+        .aspect_ratio(size[0] / size[1].max(1.0))
+        .clip_rounded(t.r_card)
+        .center()
+        .radius(t.r_card)
+        .border(1.0, t.hair)
+        .fill(t.card)
+        .child(line("Image", frame.alt, k))
+        .hit();
+    let press = key.clone();
+    let place = headless::Button::new(kit_focus_ring(place, k))
+        .label(format!("Show image: {}", frame.alt.trim()))
+        .press_on_return(true)
+        .on_press(move |st: &mut DesktopState, _: &mut rune::Tx| {
+            st.bring_back_reply_image(&press);
+        })
+        .build();
+    watched(place, key)
+}
+
+/// A picture in the text: at its own size, not wider than the text and not higher than [`MAX_H`].
+fn draw(image: El, frame: &ImageFrame<'_>, key: String, size: [f32; 2], k: &Kit) -> El {
+    let t = k.ext::<PocketTokens>();
     let alt = frame.alt.trim();
     let name = key.rsplit(['/', '\\', ':']).next().unwrap_or_default();
     let title = if alt.is_empty() { name } else { alt }.to_owned();
     let image = image
-        .max_w(max_w)
+        .max_w(width_of(size))
         .radius(t.r_card)
         .border(1.0, t.hair)
         .fill(t.card)
         .hit();
-    headless::Button::new(kit_focus_ring(image, k))
+    let press = key.clone();
+    let image = headless::Button::new(kit_focus_ring(image, k))
         .label(format!("Open image: {title}"))
         .press_on_return(true)
         .on_press(move |st: &mut DesktopState, _: &mut rune::Tx| {
-            st.lightbox_image_key = Some(key.clone());
+            st.lightbox_image_key = Some(press.clone());
             st.lightbox_title = title.clone();
             st.open_overlay(Overlay::ImageLightbox);
         })
-        .build()
+        .build();
+    watched(image, key)
 }
 
 #[cfg(test)]

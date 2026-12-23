@@ -2106,6 +2106,7 @@ impl DesktopState {
         self.hush_ui.assistant_setup = None;
         self.overlay = None;
         self.decoded_images.clear();
+        self.svg_rasters.clear();
         self.reset_reply_images();
         self.image_requests_inflight.clear();
         self.image_fetch_failed.clear();

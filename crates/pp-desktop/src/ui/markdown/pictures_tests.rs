@@ -76,8 +76,7 @@ fn put(st: &mut DesktopState, path: &str, w: u32, h: u32) {
     let key = reply_image_key(101, path);
     let bytes =
         rune::image::encode_png_rgba8(w, h, &[90, 120, 200, 255].repeat((w * h) as usize)).unwrap();
-    st.cache_reply_image(key.clone(), bytes);
-    st.decoded_images[&key].wait().unwrap();
+    st.show_reply_image_for_test(&key, bytes);
 }
 
 #[test]
@@ -117,4 +116,45 @@ fn pictures_draw_in_the_text_and_open_large() {
         Some(reply_image_key(101, "pics/tall one.png").as_str())
     );
     assert_eq!(rt.state.lightbox_title, "Tall");
+}
+
+#[test]
+fn a_picture_that_was_let_go_keeps_its_place_and_comes_back_into_view() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    let _ = st.drain_events();
+    let key = reply_image_key(101, "/srv/first.png");
+    put(&mut st, "/srv/first.png", 1200, 600);
+    for other in ["pics/tall one.png", "/srv/lost.png", "/srv/later.png"] {
+        st.image_fetch_failed.insert(reply_image_key(101, other));
+    }
+    st.let_go_of_reply_image_for_test(&key);
+    let scrolled = |s: &DesktopState, cx: &mut Cx<DesktopState>| {
+        let above = if s.lightbox_title == "down" { 0.0 } else { 900.0 };
+        col().child(rune::el().key("above").h(above)).child(view(s, cx))
+    };
+    let mut rt = Runtime::new(st, scrolled, (600.0, 700.0), Env::new(true, 1.0));
+    let asked = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>| {
+        let mut n = 0;
+        while let Ok(cmd) = rx.try_recv() {
+            n += usize::from(matches!(cmd, crate::worker::BackendCommand::FetchReplyImage { path, .. } if path == "/srv/first.png"));
+        }
+        n
+    };
+    rt.frame(0.0);
+    rt.frame(0.1);
+    assert_eq!(asked(&mut rx), 0, "it is not in view");
+    rt.update(|s, _| s.lightbox_title = "down".into());
+    for n in 2..6 {
+        rt.frame(f64::from(n) * 0.1);
+    }
+    assert_eq!(asked(&mut rx), 1);
+    let place = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.accessible_name.as_deref() == Some("Show image: First") || e.label.as_deref() == Some("Show image: First"))
+        .expect("the place");
+    assert!((place.rect[2] - 600.0).abs() < 1.5 && (place.rect[3] - 300.0).abs() < 2.0, "{:?}", place.rect);
 }

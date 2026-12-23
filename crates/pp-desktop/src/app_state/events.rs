@@ -912,6 +912,9 @@ impl DesktopState {
                     self.bump_file_viewer_ui();
                 }
             }
+            BackendEvent::ImageFetchFailed { key } if super::is_reply_image(&key) => {
+                self.reply_image_failed(&key);
+            }
             BackendEvent::ImageFetchFailed { key } => {
                 self.mark_image_fetch_failed(&key);
                 if key.starts_with("file:") {
