@@ -17,6 +17,7 @@ pub(super) fn features_on(s: &DesktopState, h: &mut DefaultHasher) {
     s.app.server_meta.extensions.hash(h);
     s.app.server_meta.choices.hash(h);
     s.app.server_meta.pip.hash(h);
+    s.app.server_meta.pocket_version.hash(h);
     for module in &s.app.server_meta.ui {
         module.module.hash(h);
     }

@@ -522,7 +522,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .pb(8.0)
         .gap(2.0)
         .child(render_sidebar_section_label("BOARDS", false, t))
-        .child(sheet_button(
+        .children(s.app.action_available("subagents-board").then(|| sheet_button(
             row()
                 .key("activity-board-subagents")
                 .w_full()
@@ -588,7 +588,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
             |st: &mut DesktopState| {
                 st.open_workspace_board(WorkspaceBoard::Subagents);
             },
-        ).description(subagents_subtitle))
+        ).description(subagents_subtitle)))
         .child(sheet_button(
             row()
                 .key("activity-board-running")

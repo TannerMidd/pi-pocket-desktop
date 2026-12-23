@@ -264,6 +264,14 @@ impl DesktopState {
                     if self.app.inspector == InspectorTab::Peeks && !self.supports_peeks() {
                         self.app.inspector = InspectorTab::None;
                     }
+                    if !self.app.action_available("subagents-board") {
+                        if self.app.inspector == InspectorTab::Subagents {
+                            self.app.inspector = InspectorTab::None;
+                        }
+                        if self.workspace_board == Some(super::WorkspaceBoard::Subagents) {
+                            self.workspace_board = None;
+                        }
+                    }
                     self.agy_runs_requested.clear();
                     self.ask_someone_requested.clear();
                     self.trust_requested_for.clear();

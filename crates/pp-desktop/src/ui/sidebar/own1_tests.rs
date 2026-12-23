@@ -4,7 +4,7 @@
 //! and 4 linked sessions at work (2 busy, 1 with working subagents, 1 with a background run).
 
 use pp_protocol::types::{LinkRef, SessionListItem};
-use pp_state::{Priority, SeenClock, SidebarTab, Slot};
+use pp_state::{Priority, RailDestination, SeenClock, SidebarTab, Slot};
 use rune::{Env, Runtime};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
@@ -648,4 +648,47 @@ fn own1d_cb01_busy_rows_fit_the_narrow_sidebar() {
             "{width}: the state is still said"
         );
     }
+}
+
+/// A long list still shows every session that needs an answer, or that works.
+#[test]
+fn priority_shows_every_session_that_needs_you_or_works() {
+    let sessions = (1..=70)
+        .map(|id| SessionListItem {
+            id,
+            title: Some(format!("Session {id}")),
+            updated_at: NOW,
+            waiting: id <= 30,
+            busy: true,
+            ..SessionListItem::default()
+        })
+        .collect();
+    let rt = run(state_with(sessions, &[]));
+    for id in 1..=70 {
+        let group = if id <= 30 { "needs" } else { "working" };
+        let _ = rect_of(&rt, &format!("sess-row-{group}-{id}"));
+    }
+}
+
+/// A profile with every feature off has no way to the subagents.
+#[test]
+fn a_bare_profile_has_no_subagents_board_or_agents_tab() {
+    let shown = |extensions: &[&str]| {
+        let mut st = state_with(Vec::new(), &[]);
+        st.app.subagents_board.clear();
+        st.app.server_meta.extensions = extensions.iter().map(|e| e.to_string()).collect();
+        st.app.rail_dest = RailDestination::Activity;
+        st.app.inspector = pp_state::InspectorTab::People;
+        st.open_workspace_board(WorkspaceBoard::Subagents);
+        let opened = st.workspace_board.take().is_some();
+        let rt = run(st);
+        assert!(has_key(&rt, "activity-board-running"));
+        [
+            opened,
+            has_key(&rt, "activity-board-subagents"),
+            has_key(&rt, "insp-tab-Agents"),
+        ]
+    };
+    assert_eq!(shown(&["pocket-core"]), [false; 3]);
+    assert_eq!(shown(&["pocket-core", "pocket-subagents"]), [true; 3]);
 }

@@ -7,6 +7,7 @@
 
 use std::sync::LazyLock;
 
+use pp_protocol::compat::Version;
 use serde::Deserialize;
 
 use crate::state::AppState;
@@ -47,6 +48,9 @@ impl FeatureCatalog {
         self.features.iter().find(|f| f.file == file)
     }
 }
+
+/// The first server with the widget routes.
+const WIDGETS_SINCE: &str = "0.37.0-beta.1";
 
 /// The extension that a slash command needs, and that feature's name for people.
 fn command_feature(command: &str) -> Option<(&'static str, &'static str)> {
@@ -97,6 +101,16 @@ impl AppState {
             .choices
             .as_ref()
             .is_some_and(|choices| choices.off.iter().any(|off| off == file))
+    }
+
+    /// The server has the widget routes (`/api/things`), also while the extension is off.
+    fn has_widget_routes(&self) -> bool {
+        let version = self.server_meta.pocket_version.as_deref();
+        version
+            .and_then(|version| version.parse::<Version>().ok())
+            .is_none_or(|version| {
+                version >= WIDGETS_SINCE.parse().expect("a valid version")
+            })
     }
 
     fn is_owner(&self) -> bool {
@@ -157,9 +171,12 @@ impl AppState {
             }
             "artifacts" => self.feature_on("artifacts") || self.turned_off("artifacts.ts"),
             "widgets" => {
-                self.feature_on("things") || self.turned_off("things.ts") || self.is_owner()
+                self.has_widget_routes()
+                    && (self.feature_on("things")
+                        || self.turned_off("things.ts")
+                        || self.is_owner())
             }
-            "subagents-board" => self.subagents_available(),
+            "subagents-board" | "toggle-subagents" => self.subagents_available(),
             "background" => {
                 self.feature_on("background")
                     || room.is_some_and(|r| !r.background.is_empty())
@@ -238,6 +255,15 @@ mod tests {
         assert_eq!(state.off_feature("plan"), Some("Plan mode"));
         assert_eq!(state.off_feature("model"), None);
         assert!(!state.workers_available());
+    }
+
+    #[test]
+    fn widgets_need_a_server_that_has_their_routes() {
+        let mut state = bare();
+        for (version, there) in [("0.36.7", false), ("0.37.0-beta.1", true), ("0.37.0", true)] {
+            state.server_meta.pocket_version = Some(version.into());
+            assert_eq!(state.action_available("widgets"), there, "{version}");
+        }
     }
 
     #[test]

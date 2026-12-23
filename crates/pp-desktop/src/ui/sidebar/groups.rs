@@ -701,7 +701,7 @@ pub(super) fn render_grouped_sessions_list(
                     list_inner = list_inner
                         .child(render_priority_items(
                             group,
-                            &first_items(&items, limit),
+                            &items,
                             "needs",
                             &mut note_first,
                             &view,
@@ -749,7 +749,7 @@ pub(super) fn render_grouped_sessions_list(
                         let items = priority_items(&working, Slot::Working, &shown, &family, &by_id, flat);
                         list_inner = render_priority_items(
                             list_inner,
-                            &first_items(&items, limit),
+                            &items,
                             "working",
                             &mut note_first,
                             &view,

@@ -1150,6 +1150,7 @@ mod b223c_tests {
             role: role.into(),
             sessions: None,
         };
+        st.app.server_meta.pocket_version = Some("0.37.0".into());
         st.app.server_meta.extensions = vec![
             "pocket-triggers".into(),
             "pocket-schedules".into(),
