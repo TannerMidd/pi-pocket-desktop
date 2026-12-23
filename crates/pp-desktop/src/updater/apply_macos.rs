@@ -28,6 +28,8 @@ const ATTACH_LIMIT: Duration = Duration::from_secs(300);
 const VERIFY_LIMIT: Duration = Duration::from_secs(180);
 const COPY_LIMIT: Duration = Duration::from_secs(300);
 const SHORT_LIMIT: Duration = Duration::from_secs(30);
+/// The first start of a new app waits for the malware scan of macOS, which can take minutes.
+const FIRST_START_LIMIT: Duration = Duration::from_secs(180);
 
 pub(super) const TRANSLOCATED: &str = "macOS runs this copy of the app from a temporary place. \
 Move Pi Pocket Desktop to the Applications folder, start it from there, then update.";
@@ -304,7 +306,7 @@ fn verify_app(tools: &Tools, app: &Path, version: &str) -> Result<(), UpdateErro
         )));
     }
     let exe = app.join("Contents").join("MacOS").join(EXE);
-    let out = run(&exe, &[Path::new("--version")], "the new app", SHORT_LIMIT)?;
+    let out = run(&exe, &[Path::new("--version")], "the new app", FIRST_START_LIMIT)?;
     if !version_line_matches(&out, version) {
         return Err(io(format!("the new app is not version {version}")));
     }
