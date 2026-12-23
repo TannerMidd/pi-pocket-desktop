@@ -649,6 +649,15 @@ pub(crate) fn open_row_muted(t: &PocketTokens) -> Color {
     crate::theme_kit::mix(t.muted, t.body, 0.5)
 }
 
+/// The accent for small text on `fill`: with more of the text's colour where it needs that for 4.5:1.
+pub(crate) fn accent_text(fill: Color, t: &PocketTokens) -> Color {
+    let mixes = (0..=10).map(|i| crate::theme_kit::mix(t.brand, t.text, i as f32 * 0.1));
+    mixes
+        .into_iter()
+        .find(|ink| crate::theme_kit::contrast_ratio(*ink, fill) >= 4.5)
+        .unwrap_or(t.text)
+}
+
 /// An icon with its count on a row's right side (web `session-fork`, `session-background`).
 fn count_chip(
     key: String,
@@ -910,7 +919,6 @@ pub(super) fn render_session_row_with_family(
     show_unarchive: bool,
     allow_inline_expand: bool,
     is_child_row: bool,
-    rule: bool,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -928,7 +936,6 @@ pub(super) fn render_session_row_with_family(
         show_unarchive,
         allow_inline_expand,
         is_child_row,
-        rule,
         t,
         k,
     )
@@ -948,7 +955,6 @@ pub(super) fn render_session_row_with_priority(
     show_unarchive: bool,
     allow_inline_expand: bool,
     is_child_row: bool,
-    rule: bool,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -964,7 +970,6 @@ pub(super) fn render_session_row_with_priority(
         show_unarchive,
         is_child_row,
         allow_inline_expand,
-        rule,
         t,
         k,
     );
@@ -1023,7 +1028,6 @@ pub(super) fn render_session_row_with_priority(
             false,
             true,
             false,
-            true,
             t,
             k,
         ));
@@ -1242,8 +1246,7 @@ fn render_review(
 /// The rest is in the row's tooltip and in the session's menu. With **Session details** on
 /// (Appearance), the folder and the tags show under the title.
 ///
-/// `crumb`: the path from the lead to a deeper linked session, for the tooltip. `needs_you`: the row is in a needs-you list, so it has Review, Open or Dismiss. `rule`: a
-/// hairline ends the row, when another row follows it.
+/// `crumb`: the path from the lead to a deeper linked session, for the tooltip. `needs_you`: the row is in a needs-you list, so it has Review, Open or Dismiss.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_session_row(
     s: &DesktopState,
@@ -1257,7 +1260,6 @@ pub(super) fn render_session_row(
     show_unarchive: bool,
     is_child_row: bool,
     inline_fold: bool,
-    rule: bool,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -1316,6 +1318,11 @@ pub(super) fn render_session_row(
     };
 
     let quiet_ink = if is_active { open_row_muted(t) } else { t.muted };
+    let draft_ink = if is_active {
+        accent_text(open_row_fill(surface, t), t)
+    } else {
+        t.brand
+    };
     let shows_dot = (priority.chat_unread(sess) || marked)
         && !is_active
         && !needs_you
@@ -1380,7 +1387,7 @@ pub(super) fn render_session_row(
         0.0
     };
     let indent = if section_tag.contains("-kid-") { 25.5 } else { 0.0 };
-    let line_room = list_w
+    let title_room = list_w
         - indent
         - 20.0
         - MARK_W
@@ -1388,11 +1395,17 @@ pub(super) fn render_session_row(
         - pill_w
         - quick_w
         - time_w
-        - if shows_dot { 7.0 + SIDE_GAP } else { 0.0 }
-        - draft
-            .as_deref()
-            .filter(|_| !details)
-            .map_or(0.0, |mark| text_w(mark, DRAFT_FONT) + ROW_GAP);
+        - if shows_dot { 7.0 + SIDE_GAP } else { 0.0 };
+    let draft_w = |mark: &str| text_w(mark, DRAFT_FONT) + ROW_GAP;
+    // "Draft · 12 words" says it in 1 word where the title would get too narrow.
+    let line_draft = draft.as_deref().filter(|_| !details).map(|mark| {
+        if title_room - draft_w(mark) < TITLE_MIN {
+            "Draft"
+        } else {
+            mark
+        }
+    });
+    let line_room = title_room - line_draft.map_or(0.0, draft_w);
     let [status_on, bg_on, fork_on] = side_fits(
         line_room,
         status_word.map(|st| text_w(st.text, k.text(STATUS_FONT))),
@@ -1415,13 +1428,13 @@ pub(super) fn render_session_row(
     // No key on this line: a keyed one is a group, and would keep the title out of the row's
     // accessible name.
     let mut title_line = row().w_full().gap(ROW_GAP).items_center();
-    if let Some(draft) = draft.as_deref().filter(|_| !details) {
+    if let Some(draft) = line_draft {
         // Out of the row's name, as on the web; the description says it.
         title_line = title_line.child(
             text(draft)
                 .key(format!("sess-draft-{section_tag}-{sess_id}"))
                 .font(DRAFT_FONT)
-                .color(t.brand)
+                .color(draft_ink)
                 .a11y_hidden(),
         );
     }
@@ -1457,7 +1470,7 @@ pub(super) fn render_session_row(
                         weight: 600.0,
                         ..META_FONT
                     })
-                    .color(t.brand)
+                    .color(draft_ink)
                     .help("Unsent draft"),
             );
             if show_folder {
@@ -1981,16 +1994,6 @@ pub(super) fn render_session_row(
         .hover_fill(hover_fill)
         .hover_group()
         .child(head);
-    if rule && !is_active && !is_selected && reviewed.is_none() {
-        card = card.child(
-            el().pin(Some(10.0), None, Some(10.0), Some(0.0))
-                .h(1.0)
-                .fill(t.hair)
-                .group_opacity(1.0, 0.0)
-                .a11y_hidden(),
-        );
-    }
-
     if let Some(ask) = reviewed {
         card = card
             .on_key(|st: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
@@ -2463,8 +2466,10 @@ mod tests {
             let _ = rect_of(&rt, "sess-draft-quiet-702");
             let texts_702 = descendant_texts(&rt, "sess-row-quiet-702");
             assert!(
-                texts_702.iter().any(|t| t == "Draft · 3 words"),
-                "P-141 sb={sb_w}: untitled session with 3-word draft must show \"Draft · 3 words\", got {texts_702:?}"
+                texts_702
+                    .iter()
+                    .any(|t| t == if sb_w > 250.0 { "Draft · 3 words" } else { "Draft" }),
+                "P-141 sb={sb_w}: an untitled session's draft shows its words where they fit, got {texts_702:?}"
             );
             assert!(
                 !has_key(&rt, "sess-draft-quiet-703"),

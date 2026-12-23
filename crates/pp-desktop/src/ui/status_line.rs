@@ -735,7 +735,10 @@ fn build_slot(
         }),
         Slot::Ask => room.and_then(|r| ask_someone_pill(r.header.id, &r.ask_someone_questions, k, t)),
         Slot::Sandbox => room.and_then(|r| sandbox_pill(s, r, k, t, form)),
-        Slot::People => room.and_then(|r| people_pill(r, k, t, form)),
+        // The chat's top bar has the same count, unless a person turned it off there.
+        Slot::People => room
+            .filter(|_| !crate::ui::layout_slots::bar_shows(s, "core:people"))
+            .and_then(|r| people_pill(r, k, t, form)),
         Slot::Perf => room.and_then(|r| {
             let (perf, sample) = format_perf_readout(r.stats.ttft_ms, r.stats.tokens_per_sec)?;
             Some(Pill::new("status-perf", t).part(Part::readout(
@@ -1733,6 +1736,8 @@ mod tests {
     fn busy_state() -> DesktopState {
         let mut st = DesktopState::new_with_demo(None, None, true);
         st.apply_scene("chat");
+        // The top bar has the count by default.
+        st.app.topbar_layout.hidden.insert("core:people".into());
         st.app.demo_mode = false;
         st.app.connection = ConnectionStatus::Connected {
             url: format!("http://{HOST}"),
@@ -1947,6 +1952,16 @@ mod tests {
         assert!(start < mid && mid < fill(&rt));
         assert_eq!(before, keys.map(|key| rect(&rt, key).unwrap()));
         check_line(&rt, "updated readouts");
+    }
+
+    #[test]
+    fn people_show_here_only_when_the_top_bar_has_no_count() {
+        let mut rt = run(busy_state(), line_only, (1400.0, 120.0));
+        assert!(rect(&rt, "status-people").is_some());
+        rt.update(|s, _| s.app.topbar_layout.hidden.clear());
+        rt.frame(2.0);
+        rt.frame(2.5);
+        assert!(rect(&rt, "status-people").is_none());
     }
 
     #[test]
@@ -3321,6 +3336,7 @@ mod tests {
         let prefs: pp_state::LocalPrefs =
             serde_json::from_str(prefs_json).expect("B3-29d test prefs JSON parses");
         st.hydrate_from_prefs(prefs);
+        st.app.topbar_layout.hidden.insert("core:people".into());
         st
     }
 

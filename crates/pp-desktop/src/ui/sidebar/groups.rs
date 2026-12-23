@@ -231,7 +231,7 @@ struct ListView<'p, 'a> {
 }
 
 impl ListView<'_, '_> {
-    fn row(&self, sess: &SessionListItem, tag: &str, crumb: &str, rule: bool) -> El {
+    fn row(&self, sess: &SessionListItem, tag: &str, crumb: &str) -> El {
         let expand = tag.starts_with("recent") || tag.starts_with("folder");
         render_session_row_with_priority(
             self.s,
@@ -246,7 +246,6 @@ impl ListView<'_, '_> {
             tag == "archived",
             expand,
             false,
-            rule,
             self.t,
             self.k,
         )
@@ -262,9 +261,9 @@ impl ListView<'_, '_> {
         note_first: &mut impl FnMut(ConversationId, &str),
     ) -> (El, usize) {
         let shown = rows.len().min(room);
-        for (at, sess) in rows[..shown].iter().enumerate() {
+        for sess in &rows[..shown] {
             note_first(sess.id, tag);
-            list = list.child(self.row(sess, tag, "", at + 1 < shown));
+            list = list.child(self.row(sess, tag, ""));
         }
         (list, shown)
     }
@@ -310,12 +309,11 @@ fn render_priority_items(
         k,
         ..
     } = *view;
-    for (at, item) in items.iter().enumerate() {
-        let rule = at + 1 < items.len();
+    for item in items {
         match item {
             PriorityItem::Row { row: entry, depth: 0 } => {
                 note_first(entry.session.id, slot_tag);
-                list = list.child(view.row(entry.session, slot_tag, "", rule));
+                list = list.child(view.row(entry.session, slot_tag, ""));
             }
             PriorityItem::Row { row: entry, .. } => {
                 let lead = entry.lead.map_or(0, |lead| lead.id);
@@ -328,7 +326,7 @@ fn render_priority_items(
                     .pl(10.0)
                     .gap(1.0)
                     .border_sides([0.0, 0.0, 0.0, 1.5], t.hair_strong)
-                    .child(view.row(entry.session, &tag, &entry.crumb, rule));
+                    .child(view.row(entry.session, &tag, &entry.crumb));
                 if view.s.app.session_details && !entry.crumb.is_empty() {
                     kid = kid.child(
                         text(&entry.crumb)
@@ -787,7 +785,7 @@ pub(super) fn render_grouped_sessions_list(
                         // L-019: the open session stays in sight while Quiet is folded, under the
                         // Quiet head, so it never reads as a row of the group above (SC-07).
                         note_first(open.id, "quiet");
-                        list_inner = list_inner.child(view.row(open, "quiet", "", false));
+                        list_inner = list_inner.child(view.row(open, "quiet", ""));
                     }
                 }
             }

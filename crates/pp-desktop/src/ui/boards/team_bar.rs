@@ -567,6 +567,16 @@ pub(super) fn collect_team_bar_items(
     (active_items, finished_items)
 }
 
+/// How many linked sessions of `room` the team bar shows.
+pub(crate) fn team_bar_links(s: &DesktopState, room: &RoomState) -> usize {
+    let (active, finished) = collect_team_bar_items(s, room, reference_now_ms(s, Some(room)));
+    active
+        .iter()
+        .chain(&finished)
+        .filter(|item| item.kind == TeamKind::LinkedWorker)
+        .count()
+}
+
 /// Renders the in-session Team / Work Bar above the composer.
 /// Hidden only when there are no active items, no recent (<24h, uncleared) finished items,
 /// and no spend-hold active.

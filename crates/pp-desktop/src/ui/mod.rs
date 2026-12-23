@@ -176,7 +176,7 @@ const fn pane_top(tiled: bool) -> f32 {
 /// The titlebar of the workspace: the 3 window buttons (54 to 60 pt wide, 14 pt high) over the rail,
 /// on the middle line of the chat's top bar.
 fn workspace_titlebar(tiled: bool) -> rune::Titlebar {
-    let x = if tiled { 11.0 } else { 9.0 };
+    let x = if tiled { 11.0 } else { 6.0 };
     let y = pane_top(tiled) + (topbar::BAR_H - 14.0) / 2.0;
     rune::Titlebar::new(MAC_TITLEBAR_HEIGHT).traffic_lights(x, y)
 }
@@ -239,7 +239,8 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     }
     let titlebar_band = titlebar_band.filter(|_| !buttons_over_rail);
     let overlay_top = if buttons_over_rail {
-        MAC_TITLEBAR_HEIGHT
+        // The window buttons end 1 pt above it.
+        pane_top(tiled) + MAC_TITLEBAR_HEIGHT
     } else {
         titlebar_band.map_or(0.0, |b| b.height)
     };
@@ -297,6 +298,8 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         nav_window.border_sides([0.0, 1.0, 0.0, 0.0], t.hair)
     };
     let rail = memo("rail", rail_ver, || rail::render_rail(s, &k));
+    let rail_room = if buttons_over_rail && !tiled { RAIL_EDGE_ROOM } else { 0.0 };
+    let window_w = window_w - rail_room;
     nav_window = nav_window.child(if buttons_over_rail {
         // Room for the window buttons.
         col()
@@ -304,6 +307,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .h_full()
             .min_h(0.0)
             .pt(topbar::BAR_H - 5.0)
+            .px(rail_room / 2.0)
             .child(rail.grow(1.0).min_h(0.0))
     } else {
         rail
@@ -457,7 +461,15 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             theme_key,
             peek_switch,
         );
-        let linked_ver = (s.app.sessions_rev, rid, theme_key);
+        let linked_ver = (
+            (s.app.sessions_rev, rid, theme_key),
+            // What the team bar shows of them.
+            (
+                room.subagents.len(),
+                s.app.background_rev,
+                s.app.work_cleared_at.get(&rid).copied().unwrap_or(0),
+            ),
+        );
         // One thin line ends the chat's head, with linked sessions or without.
         main_pane = main_pane.child(
             col()
@@ -754,7 +766,10 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     };
     let root_surface = if buttons_over_rail {
         // The panes start at the top of the window. Where they have no control in the strip as
-        // high as the chat's top bar, this layer below them moves the window.
+        // high as the chat's top bar, this layer below them moves the window. The session tabs
+        // push that bar down.
+        let tabs = s.app.show_session_tabs && !s.app.sessions.is_empty();
+        let tabs_h = if tabs { topbar::TABS_H } else { 0.0 };
         el().key("root-window-frame")
             .w_full()
             .h_full()
@@ -762,7 +777,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .child(
                 el().key("mac-titlebar-band")
                     .w_full()
-                    .h(pane_top(tiled) + topbar::BAR_H)
+                    .h(pane_top(tiled) + tabs_h + topbar::BAR_H)
                     .pin(Some(0.0), Some(0.0), Some(0.0), None)
                     .window_drag(),
             )
@@ -886,6 +901,9 @@ const GUTTER_W: f32 = 4.0;
 /// Width of `nav-window` with the sidebar folded: the 64 pt Places rail (the window border
 /// is drawn inside it and takes no width).
 const NAV_RAIL_W: f32 = 64.0;
+/// How much wider the rail is under the window buttons at the edge of the window (no tiling), so
+/// that they stay clear of the rail's edge and of the window's corner.
+const RAIL_EDGE_ROOM: f32 = 8.0;
 /// The narrowest the conversation column gets while the inspector is docked beside it. The
 /// top bar moves its buttons into "More" and keeps 150 pt for its title, and the status line
 /// drops items by priority. The composer toolbar (attach, model chip, Plan, history, send)
@@ -1192,6 +1210,8 @@ mod tests {
             assert!(contrast_ratio(rail, t.pane) < 1.25, "{}: the rail is a hole", pal.id);
 
             let selected = sidebar::open_row_fill(list, &t);
+            let draft = contrast_ratio(sidebar::accent_text(selected, &t), selected);
+            assert!(draft >= 4.5, "{} draft: {draft:.2}", pal.id);
             for (at, fill) in [("rail", rail), ("list", list), ("hover", t.card), ("open", selected)] {
                 let time = if at == "open" { sidebar::open_row_muted(&t) } else { t.muted };
                 for (what, ink) in [("title", t.body), ("time", time)] {
@@ -2214,6 +2234,36 @@ mod tests {
     }
 
     #[test]
+    fn a_long_title_and_the_session_tabs_leave_room_to_move_the_window() {
+        for tabs in [false, true] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.sidebar_folded = true;
+            st.app.show_session_tabs = tabs;
+            st.app.rooms.get_mut(&101).unwrap().header.title = "A very long title ".repeat(30);
+            let mut rt = Runtime::new(st, render_root_macos, (900.0, 700.0), Env::new(true, 1.0));
+            rt.set_chrome_insets(rune::ChromeInsets::new(68.0, 0.0, MAC_TITLEBAR_HEIGHT));
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.25);
+            }
+            let bar = rect_of(&rt, "topbar-row-101");
+            let line = rect_of(&rt, "topbar-title-line-101");
+            for y in [bar[1] + 3.0, bar[1] + bar[3] - 3.0] {
+                let x = line[0] + line[2] + 4.0;
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_move(x + 12.0, y);
+                assert_eq!(
+                    rt.take_titlebar_action(),
+                    Some(rune::TitlebarAction::Drag),
+                    "tabs={tabs}: {x},{y}"
+                );
+                rt.pointer_up(x + 12.0, y);
+            }
+        }
+    }
+
+    #[test]
     fn mac_titlebar_clears_traffic_lights_drags_and_collapses_in_fullscreen() {
         let viewport = (1280.0, 800.0);
         let insets = rune::ChromeInsets::new(68.0, 0.0, MAC_TITLEBAR_HEIGHT);
@@ -2254,7 +2304,7 @@ mod tests {
             assert!((y + 7.0 - (bar[1] + bar[3] / 2.0)).abs() <= 1.0, "{y} {bar:?}");
             let rail = rect_of(&rt, "rail-under-window-buttons");
             let head = rect_of(&rt, "sidebar-sessions-header");
-            assert!(x >= rail[0] && x + 60.0 <= head[0] + 12.0, "{x} {rail:?} {head:?}");
+            assert!(x >= rail[0] && x + 60.0 <= rail[0] + rail[2], "{x} {rail:?} {head:?}");
             let traffic_lights = [x, y, 60.0, 14.0];
 
             let ws = rect_of(&rt, "root-workspace");

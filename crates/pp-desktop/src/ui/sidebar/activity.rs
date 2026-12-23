@@ -674,7 +674,6 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                     false,
                     false,
                     false,
-                    true,
                     t,
                     k,
                 ));
@@ -700,7 +699,6 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                     false,
                     false,
                     false,
-                    true,
                     t,
                     k,
                 ));

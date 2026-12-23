@@ -225,8 +225,35 @@ pub(super) struct Place {
     pub description: &'static str,
 }
 
+/// Whether the chat's top bar has the item, as far as the person's choice goes.
+pub(super) fn bar_shows(s: &DesktopState, id: &str) -> bool {
+    Group::Topbar.visible(s).any(|item| item.id == id)
+}
+
+/// The Places of the session menu: also those that a person turned off in Places, when the top
+/// bar does not have them. Each tool stays in reach in 1 of the 2.
+pub(super) fn menu_places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
+    places_of(s, |s, item| {
+        Group::Places.shows(s, item)
+            || match item.id {
+                "core:launcher" | "core:pip" => false,
+                // They have no button of their own that always shows.
+                "core:branch" | "core:chat" => true,
+                "core:find" => !bar_shows(s, "desktop:find"),
+                id => !bar_shows(s, id),
+            }
+    })
+}
+
 /// Tools and the session menu are two views of the same Places, not the independent rail pins.
 pub(super) fn places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
+    places_of(s, |s, item| Group::Places.shows(s, item))
+}
+
+fn places_of(
+    s: &DesktopState,
+    show: impl Fn(&DesktopState, Item) -> bool,
+) -> impl Iterator<Item = Place> {
     let room = s.app.active_room();
     let workspace = can_steer(s)
         && s.app
@@ -234,7 +261,7 @@ pub(super) fn places(s: &DesktopState) -> impl Iterator<Item = Place> + '_ {
             .is_some_and(|id| !is_worktree_released(s, id));
     let files = workspace
         && room.is_none_or(|r| !r.header.cwd.contains("://") && !r.agent.cwd.contains("://"));
-    Group::Places.visible(s).filter_map(move |item| {
+    Group::Places.listed(s).filter(move |item| show(s, *item)).filter_map(move |item| {
         let (action, description) = match item.id {
             "core:files" if files => ("toggle-files", "Browse workspace files"),
             "core:changes" if files => ("toggle-changes", "Inspect modified files and patches"),

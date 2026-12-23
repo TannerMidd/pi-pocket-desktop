@@ -277,7 +277,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
     row()
         .key("session-tabs")
         .w_full()
-        .h(34.0)
+        .h(TABS_H)
         .px(10.0)
         .gap(6.0)
         .items_center()
@@ -287,8 +287,6 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
         .child(new_tab_btn)
 }
 
-/// A count or mark on a top bar button: text and its colours (text, fill, border).
-#[derive(Clone)]
 /// One icon button of the top bar.
 struct IconButton {
     key: String,
@@ -439,12 +437,15 @@ fn active_room_subagent_counts(room: &RoomState) -> (usize, usize) {
 
 /// Height of the bar. A thin line under it, or under the linked sessions, ends the chat's head.
 pub(super) const BAR_H: f32 = 40.0;
+/// Height of the session tabs above the bar.
+pub(super) const TABS_H: f32 = 34.0;
 /// Side padding of the bar.
-const BAR_PAD_X: f32 = 14.0;
+pub(super) const BAR_PAD_X: f32 = 14.0;
 /// Padding inside the title button: with [`BAR_PAD_X`], where the texts of the head start.
 const TITLE_PAD_X: f32 = 3.0;
-/// Gap between the title column and the buttons.
-const BAR_GAP: f32 = 10.0;
+/// Gap between the title column and the buttons. A title of any length leaves it free, to move
+/// the window.
+const BAR_GAP: f32 = 24.0;
 /// Gap between two parts of the title column.
 const LEFT_GAP: f32 = 7.0;
 /// The state mark, from the bar's padding on.
@@ -707,6 +708,22 @@ fn render_more_menu(
     super::motion::menu(menu, -5.0)
 }
 
+/// The Menu button, the same in a chat and on Home.
+pub(super) fn render_menu_button(key: String, tooltip: &str, s: &DesktopState, k: &Kit) -> El {
+    IconButton {
+        key,
+        glyph: &icons::MENU,
+        name: "Menu".into(),
+        tooltip: tooltip.into(),
+        active: s.app.active_modal == Some(pp_state::ActiveModal::SessionMenu),
+        count: None,
+        dot: None,
+    }
+    .render(k, &k.ext::<PocketTokens>(), |s: &mut DesktopState| {
+        s.run_named_action("session-menu")
+    })
+}
+
 /// Renders the compact conversation header topbar for the active room.
 ///
 /// The bar reads its own width and fits its buttons by priority (web: `web/app.js` `Topbar`
@@ -947,7 +964,10 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             IconButton {
                 key: format!("topbar-agy-{room_id}"),
                 glyph: &icons::PULSE,
-                name: "Antigravity runs".into(),
+                name: match &count {
+                    Some(n) => format!("{n} working: Antigravity runs"),
+                    None => "Antigravity runs".into(),
+                },
                 tooltip: "View Antigravity runs".into(),
                 active: false,
                 count: count.clone(),
@@ -1106,7 +1126,10 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         IconButton {
             key: format!("topbar-artifacts-{room_id}"),
             glyph: &icons::ARTIFACT,
-            name: "Artifacts".into(),
+            name: match &count {
+                Some(n) => format!("{n}: Artifacts"),
+                None => "Artifacts".into(),
+            },
             tooltip: "View artifacts".into(),
             active: false,
             count: count.clone(),
@@ -1412,18 +1435,12 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     }
 
     // Menu: always the last button, always in the bar.
-    let menu_btn = IconButton {
-        key: format!("topbar-menu-{room_id}"),
-        glyph: &icons::MENU,
-        name: "Menu".into(),
-        tooltip: "Menu: actions of this session and of the app".into(),
-        active: s.app.active_modal == Some(pp_state::ActiveModal::SessionMenu),
-        count: None,
-        dot: None,
-    }
-    .render(k, &t, |s: &mut DesktopState| {
-        s.run_named_action("session-menu")
-    });
+    let menu_btn = render_menu_button(
+        format!("topbar-menu-{room_id}"),
+        "Menu: actions of this session and of the app",
+        s,
+        k,
+    );
 
     right = right.child(menu_btn);
 
@@ -1501,10 +1518,11 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
         .nodes
         .get(&room_id)
         .map_or(children.len(), |n| n.end.saturating_sub(n.start + 1));
-    let has_children = total_kids > 0;
+    // Not again when the team bar above the message box shows each of them, with its state.
+    let has_children = total_kids > super::boards::team_bar_links(s, room);
     let subagent_count = room.subagents.len();
 
-    if lead_id.is_none() && total_kids == 0 {
+    if lead_id.is_none() && !has_children {
         return el();
     }
 
@@ -1944,7 +1962,7 @@ mod tests {
                 assert!(inside(menu, bar), "{label} {width}: Menu {menu:?} bar {bar:?}");
                 assert!(inside(title, bar), "{label} {width}: title {title:?} bar {bar:?}");
                 assert!(
-                    title[2] >= 96.0,
+                    title[2] >= if label == "subagent" && width < 400.0 { 80.0 } else { 96.0 },
                     "{label} {width}: the title keeps room, got {title:?}"
                 );
                 assert!(
@@ -3387,7 +3405,20 @@ mod t118_tests {
             ..Default::default()
         });
 
+        // The team bar shows the 2 workers, so this bar does not count them again.
         let mut rt = root_runtime(st, (1440.0, 900.0));
+        assert!(live(&rt, "linked-lead-btn-500").is_some());
+        assert!(live(&rt, "linked-kids-btn-101").is_none());
+        // After Clear in the team bar, it does.
+        rt.update(|s, _| {
+            s.app.work_cleared_at.insert(101, u64::MAX);
+            for sess in &mut s.app.sessions {
+                sess.waiting &= sess.id != 501;
+            }
+            s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+        });
+        rt.frame(2.0);
+        rt.frame(2.5);
         let audit = audit_issues_for_prefix(&rt, "linked-");
         assert!(
             audit.is_empty(),
@@ -3423,7 +3454,7 @@ mod t118_tests {
             );
         }
 
-        let mut clock = 2.0;
+        let mut clock = 3.0;
         for &(key, _) in table {
             rt.update(|_, tx| tx.blur());
             clock += 0.25;

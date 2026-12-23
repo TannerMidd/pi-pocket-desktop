@@ -201,6 +201,7 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
     s.app.demo_mode.hash(&mut h);
     s.app.status_order.hash(&mut h);
     s.app.status_hidden.hash(&mut h);
+    s.app.topbar_layout.hash(&mut h);
     super::server_compat::feature_mask(s).hash(&mut h);
     (s.app.guard.enabled, s.app.guard.ready, s.app.guard.available).hash(&mut h);
     features_on(s, &mut h);

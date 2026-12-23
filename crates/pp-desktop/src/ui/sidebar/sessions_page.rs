@@ -217,7 +217,11 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
             tab.label().to_string()
         };
 
-        if tab == SidebarTab::Priority && needs_you_count > 0 {
+        // The list below says it on Priority (its first group) and on Recent (a link), and the
+        // rail always does. A search hides both.
+        let said_below = matches!(s.app.sidebar_tab, SidebarTab::Priority | SidebarTab::Recent)
+            && s.app.sidebar_search.trim().is_empty();
+        if tab == SidebarTab::Priority && needs_you_count > 0 && !said_below {
             btn = btn.child(
                 text(needs_you_count.to_string())
                     .font(TextStyle::new(11.0, 700.0).lh(14.0))

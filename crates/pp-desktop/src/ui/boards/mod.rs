@@ -20,6 +20,7 @@ pub(crate) use self::family::{SessionIndexState, local_date_bucket};
 use self::running::render_running_board;
 use self::subagents::render_subagents_board;
 pub use self::team_bar::render_team_bar;
+pub(crate) use self::team_bar::team_bar_links;
 pub(crate) use self::team_bar::{can_steer, is_own_call, whole_on_tile};
 
 pub(super) const SUBAGENTS_SEARCH_KEY: &str = "__board:subagents-search";
