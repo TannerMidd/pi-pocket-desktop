@@ -2135,7 +2135,7 @@ impl DesktopState {
         *self.relay_ui = Default::default();
         *self.sandbox_ui = Default::default();
         *self.classifier_hub = Default::default();
-        *self.setup = Default::default();
+        self.forget_setup();
         *self.hush_ui = Default::default();
         self.usage_spend_ui = Default::default();
         self.invite_qr_pixels = None;

@@ -172,7 +172,7 @@ fn render_header(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         k,
         t,
         |st| {
-            st.dispatch(AppAction::LoadExtensions);
+            st.load_features();
             st.dispatch(AppAction::LoadGallery { refresh: true });
         },
     );
@@ -545,9 +545,9 @@ mod a11y12_tests {
         assert!(
             matches!(
                 rx.try_recv(),
-                Ok(BackendCommand::App(AppAction::LoadExtensions))
+                Ok(BackendCommand::LoadFeatures { .. })
             ),
-            "AY-12: Space on `ext-installed-retry` must dispatch LoadExtensions"
+            "AY-12: Space on `ext-installed-retry` must load the extensions"
         );
 
         // Tab to ext-modal-refresh and activate with Return.
@@ -557,7 +557,7 @@ mod a11y12_tests {
         let mut saw_gallery = false;
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
-                BackendCommand::App(AppAction::LoadExtensions) => saw_ext = true,
+                BackendCommand::LoadFeatures { .. } => saw_ext = true,
                 BackendCommand::App(AppAction::LoadGallery { refresh: true }) => {
                     saw_gallery = true;
                 }

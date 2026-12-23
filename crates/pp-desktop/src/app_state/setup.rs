@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ExtensionModuleRow, ExtensionsResponse, GuardStatus};
-use pp_state::AppAction;
+use pp_state::{ActiveModal, AppAction};
 use pp_state::features::{FEATURES, FeatureText};
 
 use super::DesktopState;
@@ -160,8 +160,16 @@ pub fn in_words(names: &[&str]) -> String {
     }
 }
 
-/// The question a switch asks first: the text, the way back, and the way on.
+/// The question a switch asks first, here and in Extensions: the text, the way back, and the way
+/// on (web `switchQuestion`).
 pub fn switch_question(module: &ExtensionModuleRow) -> Option<[&'static str; 3]> {
+    if module.source == "drop-in" {
+        return (!module.enabled).then_some([
+            "It runs inside the server with your rights, in every session. Lancet Guard does not check its code. Turn it on only if you trust its code.",
+            "Not now",
+            "Turn on",
+        ]);
+    }
     match (module.file.as_str(), module.enabled) {
         ("guard.ts", true) => Some([
             "bash, background, write, and edit calls will run without checks in every session here. Pi's own setting stays as it is.",
@@ -178,6 +186,7 @@ pub fn switch_question(module: &ExtensionModuleRow) -> Option<[&'static str; 3]>
 }
 
 /// Why Lancet Guard does not check calls here while its switch is on, or `None` when it checks.
+/// `guard` is Pi's own setting (`ExtensionsResponse::guard`), not what applies here (`AppState::guard`).
 pub fn guard_warning(module: &ExtensionModuleRow, guard: &GuardStatus) -> Option<String> {
     if module.file != "guard.ts" || !module.enabled {
         None
@@ -251,6 +260,25 @@ impl DesktopState {
             load: was.load,
             shown: was.shown,
             settling: was.settling,
+            ..SetupState::default()
+        };
+    }
+
+    /// The connection changed: no answer to an older request comes, or counts. Nothing is sent
+    /// again; the list read after the next `hello` shows what reached the server.
+    pub(crate) fn drop_setup_requests(&mut self) {
+        self.setup.asked.clear();
+        self.setup.settling.clear();
+        self.setup.ending = false;
+        self.setup.shown = self.setup.load;
+    }
+
+    /// Another server or person: starts new, but an older answer still never counts.
+    pub(crate) fn forget_setup(&mut self) {
+        let load = self.setup.load;
+        *self.setup = SetupState {
+            load,
+            shown: load,
             ..SetupState::default()
         };
     }
@@ -389,6 +417,12 @@ impl DesktopState {
         if load > self.setup.shown {
             self.setup.shown = load;
             self.setup.load_error = result.as_ref().err().cloned();
+            if let Some(error) = &self.setup.load_error
+                && self.app.active_modal == Some(ActiveModal::Extensions)
+            {
+                self.app
+                    .push_notice("error", format!("Could not load the extensions. {error}"));
+            }
             if let Ok(list) = result {
                 // A switch that failed, or lost its answer, and is where the person wanted it.
                 self.setup.failed.retain(|file, (enabled, _)| {
@@ -397,7 +431,6 @@ impl DesktopState {
                         .iter()
                         .any(|module| module.file == *file && module.enabled == *enabled)
                 });
-                self.app.guard = list.guard.clone();
                 self.app.extensions = Some(list);
             }
         }
@@ -422,9 +455,20 @@ impl DesktopState {
     /// itself says it.
     pub(crate) fn drop_switch_notices(&mut self) {
         if self.setup_shown() {
+            let me = &self.app.user.name;
+            let modules = self.app.extensions.as_ref().map_or(&[][..], |ext| &ext.modules);
             self.app.notices.retain(|notice| {
-                let said = notice.message.contains(" turned ");
-                !(said && (notice.message.ends_with(" on.") || notice.message.ends_with(" off.")))
+                let Some(said) = notice
+                    .message
+                    .strip_prefix(me.as_str())
+                    .and_then(|rest| rest.strip_prefix(" turned "))
+                else {
+                    return true;
+                };
+                let title = said
+                    .strip_suffix(" on.")
+                    .or_else(|| said.strip_suffix(" off."));
+                !modules.iter().any(|module| title == Some(&module.title))
             });
         }
     }
@@ -437,10 +481,13 @@ impl DesktopState {
 
 #[cfg(test)]
 mod tests {
+    use pp_protocol::ServerEvent;
+    use pp_protocol::types::GuardDisplayState;
     use pp_state::ConnectionStatus;
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::*;
+    use crate::worker::BackendEvent;
 
     fn module(file: &str, enabled: bool) -> ExtensionModuleRow {
         serde_json::from_value(serde_json::json!({
@@ -650,6 +697,129 @@ mod tests {
         assert_eq!(guard_warning(&on, &ready), None);
         assert_eq!(guard_warning(&module("guard.ts", false), &guard), None);
         assert!(switch_question(&on).is_some());
+    }
+
+    /// A `hello` of this server, on connection `connection`.
+    fn hello(connection: &str, onboarding: &str, guard: serde_json::Value) -> BackendEvent {
+        let hello = serde_json::from_value(serde_json::json!({
+            "connection": connection,
+            "user": { "id": "u1", "name": "Ann", "role": "owner" },
+            "server": { "onboarding": onboarding },
+            "guard": guard,
+        }))
+        .unwrap();
+        BackendEvent::Server(ServerEvent::Hello(Box::new(hello)))
+    }
+
+    #[test]
+    fn the_guard_shows_what_applies_here_not_pi_s_own_setting() {
+        let detail = "Lancet Guard is off in Pi Pocket.";
+        for (global, local) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (mut st, _rx) = new_profile();
+            st.app.user.id = "u1".into();
+            // As the server answers: `hello` has both settings, the list has Pi's own.
+            let here = if local {
+                serde_json::json!({ "available": true, "enabled": global })
+            } else {
+                serde_json::json!({ "available": true, "enabled": false, "detail": detail })
+            };
+            st.take_backend_event(hello("c1", "pending", here));
+            let mut ext = list(&[("guard.ts", local)]);
+            ext.guard = GuardStatus {
+                available: true,
+                enabled: global,
+                ..GuardStatus::default()
+            };
+            st.on_features_loaded(st.setup.load, Ok(ext));
+
+            let active = st.app.guard.display_state() == GuardDisplayState::Active;
+            assert_eq!(active, global && local, "global {global}, local {local}");
+            let ext = st.app.extensions.as_ref().unwrap();
+            assert_eq!(ext.guard.enabled, global, "the setup shows Pi's own setting");
+            let warns = guard_warning(&ext.modules[0], &ext.guard).is_some();
+            assert_eq!(warns, local && !global);
+        }
+    }
+
+    #[test]
+    fn a_lost_connection_leaves_nothing_pending() {
+        let (mut st, mut rx) = new_profile();
+        st.app.user.id = "u1".into();
+        let url = "http://127.0.0.1:1";
+        st.app.server_url = url.into();
+        st.switch_feature("plan.ts", true);
+        st.end_setup();
+        let before = st.setup.load;
+        drain(&mut rx);
+
+        // Another `hello` on the same connection comes before the answers: they still count.
+        st.take_backend_event(hello("c1", "pending", serde_json::json!({})));
+        assert!(st.setup.ending && st.setup.asked.contains_key("plan.ts"));
+
+        st.take_backend_event(BackendEvent::Server(ServerEvent::Reconnecting {
+            attempt: 1,
+            reason: "gone".into(),
+        }));
+        assert!(!st.setup.ending && st.setup.asked.is_empty());
+        st.take_backend_event(BackendEvent::Server(ServerEvent::Connected { url: url.into() }));
+        drain(&mut rx);
+        st.take_backend_event(hello("c2", "pending", serde_json::json!({})));
+        let sent = drain(&mut rx);
+        assert!(sent.iter().any(|cmd| matches!(cmd, BackendCommand::LoadFeatures { .. })));
+        assert!(
+            !sent.iter().any(|cmd| matches!(
+                cmd,
+                BackendCommand::SwitchFeature { .. } | BackendCommand::FinishSetup
+            )),
+            "a change is never sent again"
+        );
+
+        // An answer of the old connection does not count.
+        st.on_features_loaded(before, Ok(list(&[])));
+        assert!(!st.app.extensions.as_ref().unwrap().modules.is_empty());
+
+        st.end_setup();
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|cmd| matches!(cmd, BackendCommand::FinishSetup))
+        );
+    }
+
+    #[test]
+    fn a_change_in_extensions_reads_the_list_again_in_order() {
+        let (mut st, mut rx) = new_profile();
+        st.load_features();
+        let old = st.setup.load;
+        drain(&mut rx);
+        st.take_backend_event(BackendEvent::Server(ServerEvent::ExtensionsChanged));
+        let sent = drain(&mut rx);
+        let [BackendCommand::LoadFeatures { load }] = sent[..] else {
+            panic!("one request for the list: {sent:?}");
+        };
+        st.on_features_loaded(load, Ok(list(&[("plan.ts", true)])));
+        st.on_features_loaded(old, Ok(list(&[("plan.ts", false)])));
+        assert!(st.app.extensions.as_ref().unwrap().modules[0].enabled);
+
+        // Another server: an answer of the first one still does not count.
+        st.load_features();
+        let first = st.setup.load;
+        st.forget_server_scope();
+        st.on_features_loaded(first, Ok(list(&[("plan.ts", true)])));
+        assert!(st.app.extensions.is_none());
+    }
+
+    #[test]
+    fn only_the_notice_of_an_own_switch_is_dropped() {
+        let (mut st, _rx) = new_profile();
+        st.app.user.name = "Ann".into();
+        st.app.notices.clear();
+        for text in ["Ann turned plan on.", "Ann turned the lights off.", "Bob turned plan off."] {
+            st.app.push_notice("info", text.to_string());
+        }
+        st.drop_switch_notices();
+        let left: Vec<_> = st.app.notices.iter().map(|n| n.message.as_str()).collect();
+        assert_eq!(left, ["Ann turned the lights off.", "Bob turned plan off."]);
     }
 
     #[test]

@@ -346,7 +346,7 @@ pub enum BackendCommand {
         confirm_warning: bool,
         allow_busy: bool,
     },
-    /// Installs the newest supported server release (`compat::server_update_spec()`) into the
+    /// Installs the newest supported server release (`compat::server_update_spec`) into the
     /// managed server folder (X-41).
     UpdateManagedServer,
     /// The preference `check_app_updates`; the first one starts the app update schedule (UPD).
@@ -1029,7 +1029,7 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
-        AppAction::LoadExtensions | AppAction::LoadExtensionSettings(_) => true,
+        AppAction::LoadExtensionSettings(_) => true,
         AppAction::SetExtensionEnabled { .. }
         | AppAction::ReloadExtension(_)
         | AppAction::SaveExtensionSettings { .. }
@@ -1648,7 +1648,7 @@ pub enum BackendEvent {
         error: String,
         lost_contact: bool,
     },
-    /// Managed server update (`compat::server_update_spec()`) succeeded (X-41).
+    /// Managed server update (`compat::server_update_spec`) succeeded (X-41).
     ManagedServerUpdated {
         version: Option<String>,
         managed_dir: String,

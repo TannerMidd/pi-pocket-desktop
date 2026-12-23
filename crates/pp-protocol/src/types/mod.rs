@@ -349,7 +349,8 @@ pub enum ServerEvent {
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
     ExtEvent(ExtSseEvent),
-    ExtensionsLoaded(ExtensionsResponse),
+    /// This window changed the extensions: their list is to be read again.
+    ExtensionsChanged,
     ExtensionSettingsLoaded { slug: String, schema: ExtensionSettingsSchema },
     // ── lane: extensions.gallery ──────────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.

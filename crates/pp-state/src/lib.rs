@@ -592,7 +592,7 @@ mod tests {
     fn parity_view_surfaces_and_server_events() {
         use pp_protocol::types::{
             AuthEventPayload, BackgroundOutputResponse, BackgroundTaskItem, BrowserState,
-            ExtSseEvent, ExtensionSettingsSchema, ExtensionsResponse, GuardStatus, MemoryView,
+            ExtSseEvent, ExtensionSettingsSchema, MemoryView,
             PipStatus, ScheduleItem, SurfaceView,
         };
 
@@ -899,22 +899,6 @@ mod tests {
             })),
         );
         assert_eq!(state.pip_status.as_ref().map(|p| p.id), Some(999));
-
-        apply_server_event(
-            &mut state,
-            ServerEvent::ExtensionsLoaded(ExtensionsResponse {
-                modules: Vec::new(),
-                guard: GuardStatus {
-                    available: true,
-                    enabled: true,
-                    ready: true,
-                    ..GuardStatus::default()
-                },
-                drop_ins: None,
-            }),
-        );
-        assert!(state.extensions.is_some());
-        assert!(state.guard.ready);
 
         apply_server_event(
             &mut state,

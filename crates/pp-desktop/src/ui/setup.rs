@@ -703,7 +703,9 @@ fn guard_setup(
     k: &Kit,
     t: &PocketTokens,
 ) -> Vec<El> {
-    let guard = &s.app.guard;
+    let Some(guard) = s.app.extensions.as_ref().map(|ext| &ext.guard) else {
+        return Vec::new();
+    };
     let model = guard.model.as_ref();
     let said = |name: &str| model.and_then(|model| model.get(name)?.as_str());
     let (state, detail) = (said("state").unwrap_or("ready"), said("detail"));
@@ -875,7 +877,8 @@ fn finish(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
             let lack = if let Some(error) = &module.error {
                 Some(format!("did not load: {error}"))
             } else if missing.is_empty() {
-                guard_warning(module, &s.app.guard)
+                let guard = s.app.extensions.as_ref().map(|ext| &ext.guard);
+                guard.and_then(|guard| guard_warning(module, guard))
             } else {
                 let names: Vec<&str> = missing.iter().map(|(_, title, _)| *title).collect();
                 Some(format!("needs {}", in_words(&names)))

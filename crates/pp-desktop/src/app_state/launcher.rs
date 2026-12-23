@@ -671,14 +671,14 @@ impl DesktopState {
                 self.ext_tab = 0;
                 self.app.active_modal = Some(ActiveModal::Extensions);
                 self.ext_confirm_toggle = None;
-                self.dispatch(AppAction::LoadExtensions);
+                self.load_features();
                 self.dispatch(AppAction::LoadGallery { refresh: false });
             }
             "find-extensions" => {
                 self.ext_tab = 1;
                 self.app.active_modal = Some(ActiveModal::Extensions);
                 self.ext_confirm_toggle = None;
-                self.dispatch(AppAction::LoadExtensions);
+                self.load_features();
                 self.dispatch(AppAction::LoadGallery { refresh: false });
             }
             "providers" => {

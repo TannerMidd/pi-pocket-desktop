@@ -48,10 +48,6 @@ fn online(s: &DesktopState) -> bool {
 impl DesktopState {
     pub(crate) fn recheck_codex_usage(&mut self, connection_changed: bool) {
         let enabled = available(self);
-        if connection_changed && !enabled && advertised_to_owner(self) && online(self) {
-            // A new Hello conflicts with the cached list. Refresh metadata, not usage.
-            self.dispatch(pp_state::AppAction::LoadExtensions);
-        }
         if connection_changed || !enabled || !online(self) {
             self.usage_spend_ui.codex = ReportState::Idle;
         }

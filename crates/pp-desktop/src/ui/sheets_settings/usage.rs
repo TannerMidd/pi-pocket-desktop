@@ -2684,7 +2684,7 @@ mod b212e_tests {
                         "modules":[{"file":"subscription-usage.ts", "enabled":false}]
                     }))
                     .unwrap();
-                    s.take_backend_event(BackendEvent::Server(ServerEvent::ExtensionsLoaded(ext)));
+                    s.take_backend_event(BackendEvent::FeaturesLoaded { load: 99, result: Ok(ext) });
                 }
             });
             rt.frame(1.0 + i as f64);
@@ -2722,10 +2722,15 @@ mod b212e_tests {
         rt.frame(1.0);
         assert!(rt.find("usage-codex-check").is_none());
         let mut cmds = drain_cmds(&mut rx).into_iter();
-        assert!(cmds.any(|c| matches!(c, BackendCommand::App(AppAction::LoadExtensions))));
+        let load = cmds
+            .find_map(|c| match c {
+                BackendCommand::LoadFeatures { load } => Some(load),
+                _ => None,
+            })
+            .expect("a new connection reads the list again");
         let ext = json!({"modules":[{"file":"subscription-usage.ts", "enabled":true}]});
-        let event = ServerEvent::ExtensionsLoaded(serde_json::from_value(ext).unwrap());
-        rt.update(|s, _| s.take_backend_event(BackendEvent::Server(event)));
+        let result = Ok(serde_json::from_value(ext).unwrap());
+        rt.update(|s, _| s.take_backend_event(BackendEvent::FeaturesLoaded { load, result }));
         rt.frame(2.0);
         assert!(rt.find("usage-codex-check").is_some());
     }

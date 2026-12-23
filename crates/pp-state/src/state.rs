@@ -1959,7 +1959,6 @@ pub enum AppAction {
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
-    LoadExtensions,
     SetExtensionEnabled {
         file: String,
         enabled: bool,
@@ -2415,7 +2414,6 @@ impl std::fmt::Debug for AppAction {
                 .field("text", text)
                 .field("rev", rev)
                 .finish(),
-            Self::LoadExtensions => f.write_str("LoadExtensions"),
             Self::SetExtensionEnabled { file, enabled } => f
                 .debug_struct("SetExtensionEnabled")
                 .field("file", file)

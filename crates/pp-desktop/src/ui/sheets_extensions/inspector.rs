@@ -6,6 +6,7 @@ use rune::{
 use rune_kit::{Kit, headless};
 use serde_json::json;
 
+use crate::app_state::setup::switch_question;
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -183,7 +184,7 @@ fn render_module_inspector(
     // Controls bar (Enable/Disable + Reload)
     let file_cl = m.file.clone();
     let next_enabled = !m.enabled;
-    let confirm_reason = toggle_confirm_reason(m, next_enabled);
+    let confirm_reason = switch_question(m).map(|[reason, ..]| reason);
 
     let toggle_ctrl = if m.required {
         row()
@@ -604,25 +605,6 @@ fn render_module_inspector(
     body
 }
 
-fn toggle_confirm_reason(m: &ExtensionModuleRow, next_enabled: bool) -> Option<&'static str> {
-    if m.file == "guard.ts" && !next_enabled {
-        return Some(
-            "Turning off Lancet Guard stops automatic safety classification of shell commands and risky tool calls.",
-        );
-    }
-    if m.file == "anthropic-subscription.ts" && next_enabled {
-        return Some(
-            "Turning on Anthropic Subscription routes Claude requests through your personal subscription session rather than an API key.",
-        );
-    }
-    if is_drop_in(m) && next_enabled {
-        return Some(
-            "Drop-in extensions run directly inside your Pi Pocket server process with access to your workspace and environment.",
-        );
-    }
-    None
-}
-
 // ---------------------------------------------------------------------------
 // Gallery Share Eligibility & Module Entry Points (P-233, P-232)
 // ---------------------------------------------------------------------------
@@ -871,7 +853,12 @@ fn guard_card_status(guard: &GuardStatus, t: &PocketTokens) -> (&'static str, Co
 }
 
 fn render_guard_card(s: &DesktopState, ext: &ExtensionsResponse, k: &Kit, t: &PocketTokens) -> El {
-    let guard = &ext.guard;
+    // `ext.guard` is Pi's own setting: with the extension off, it checks nothing here.
+    let on_here = (ext.modules.iter()).any(|m| m.file == "guard.ts" && m.enabled);
+    let guard = &GuardStatus {
+        enabled: ext.guard.enabled && on_here,
+        ..ext.guard.clone()
+    };
     let is_active = guard.display_state() == GuardDisplayState::Active;
     let is_installed = guard.available || guard.ready;
     let (status_label, status_fg, status_bg) = guard_card_status(guard, t);
@@ -1231,9 +1218,25 @@ mod tests {
 
     #[inline(never)]
     fn t141_guard_card_texts(enabled: bool, available: bool, label: &str) -> Vec<String> {
+        guard_card_texts(enabled, available, true, label)
+    }
+
+    #[inline(never)]
+    fn guard_card_texts(
+        enabled: bool,
+        available: bool,
+        on_here: bool,
+        label: &str,
+    ) -> Vec<String> {
         let mut st = DesktopState::new_with_demo(None, None, false);
         st.app.extensions = Some(ExtensionsResponse {
-            modules: Vec::new(),
+            modules: vec![
+                serde_json::from_value(json!({
+                    "file": "guard.ts", "title": "Lancet Guard", "source": "built-in",
+                    "summary": "", "enabled": on_here, "required": false,
+                }))
+                .unwrap(),
+            ],
             guard: GuardStatus {
                 enabled,
                 available,
@@ -1358,6 +1361,10 @@ mod tests {
                 || t.to_ascii_lowercase().contains("failed")),
             "T-141: not-installed guard card must be distinct from off/active/failed; got {missing_texts:?}"
         );
+
+        // On in Pi's own settings, but the extension is off here: it checks nothing.
+        let here = guard_card_texts(true, true, false, "guard card off here");
+        assert!(here.iter().any(|t| t == "Off") && !here.iter().any(|t| t == "Active"));
 
         t141_assert_guard_card_colors();
     }

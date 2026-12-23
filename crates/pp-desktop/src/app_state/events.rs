@@ -69,12 +69,18 @@ impl DesktopState {
                 }
                 self.bump_file_viewer_ui();
             }
+            BackendEvent::Server(ServerEvent::ExtensionsChanged) => self.load_features(),
             BackendEvent::Server(sev) => {
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
+                let connection_ended = matches!(
+                    sev,
+                    ServerEvent::Reconnecting { .. }
+                        | ServerEvent::Disconnected { .. }
+                        | ServerEvent::Closing
+                );
                 let check_codex_access = matches!(
                     sev,
                     ServerEvent::Hello(_)
-                        | ServerEvent::ExtensionsLoaded(_)
                         | ServerEvent::Reconnecting { .. }
                         | ServerEvent::Disconnected { .. }
                         | ServerEvent::Closing
@@ -189,6 +195,12 @@ impl DesktopState {
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
                 self.drop_switch_notices();
+                // A `hello` also comes on the same connection, before a switch has its answer.
+                if connection_ended
+                    || (is_hello && self.app.connection_id != prev_connection_id)
+                {
+                    self.drop_setup_requests();
+                }
                 if check_codex_access {
                     self.recheck_codex_usage(
                         is_hello && self.app.connection_id != prev_connection_id,
@@ -1390,6 +1402,7 @@ impl DesktopState {
             }
             BackendEvent::FeaturesLoaded { load, result } => {
                 self.on_features_loaded(load, result);
+                self.recheck_codex_usage(false);
             }
             BackendEvent::FeatureSwitched {
                 file,

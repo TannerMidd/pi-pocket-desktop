@@ -514,10 +514,8 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         ServerEvent::ExtEvent(ext) => {
             ext::apply_ext_event(state, ext);
         }
-        ServerEvent::ExtensionsLoaded(ext) => {
-            state.guard = ext.guard.clone();
-            state.extensions = Some(ext);
-        }
+        // The window reads the list again, in order (`DesktopState::load_features`).
+        ServerEvent::ExtensionsChanged => {}
         ServerEvent::ExtensionSettingsLoaded { slug, schema } => {
             state.extension_settings.insert(slug, schema);
         }
