@@ -808,8 +808,8 @@ mod tests {
         assert_eq!(server_update_spec([]), Some(tested.clone()));
         assert_eq!(spec("0.36.1"), Some(tested), "never below the tested version");
         assert_eq!(
-            spec("0.37.0-beta.2").as_deref(),
-            Some("pi-pocket@>=0.37.0-beta.2 <0.38.0"),
+            spec("0.37.0-beta.99").as_deref(),
+            Some("pi-pocket@>=0.37.0-beta.99 <0.38.0"),
             "a beta never goes back to the stable release before it"
         );
         assert_eq!(spec("0.38.0"), None);

@@ -740,10 +740,13 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(pkg.join("bin").join("pi-pocket.js"), "").unwrap();
 
+        let tested = pp_protocol::compat::TESTED_SERVER_VERSION;
+        let tested = format!("pi-pocket@>={tested} <0.38.0");
+
         for (installed, config, expected) in [
-            ("0.37.0-beta.3", "{}", Some("pi-pocket@>=0.37.0-beta.3 <0.38.0")),
-            ("0.36.7", r#"{"cleanSlate":true}"#, Some("pi-pocket@>=0.37.0-beta.2 <0.38.0")),
-            ("0.36.7", "{", Some("pi-pocket@>=0.37.0-beta.2 <0.38.0")),
+            ("0.37.0-beta.99", "{}", Some("pi-pocket@>=0.37.0-beta.99 <0.38.0")),
+            ("0.36.7", r#"{"cleanSlate":true}"#, Some(tested.as_str())),
+            ("0.36.7", "{", Some(tested.as_str())),
             ("0.38.0", "{}", None),
         ] {
             let package = json!({ "name": "pi-pocket", "version": installed });
