@@ -264,6 +264,8 @@ pub(crate) struct Panes {
     pub saved: kept::Saved,
     /// The main window closed, so each own window closes with it. That is not the person's wish for the widget.
     pub app_closes: bool,
+    /// The texts of widgets that the person closed: the id, the name, and the texts. In memory only.
+    closed: Vec<(String, String, Value)>,
     pub quit_ask: Option<quit::QuitAsk>,
     quit_answer: quit::QuitAnswer,
     calls: HashMap<Uuid, (String, Call)>,
@@ -436,7 +438,12 @@ impl DesktopState {
             self.app.push_notice("error", "Close a widget first: 32 widgets are open.");
             return;
         }
-        self.panes.list.push(Pane::new(id.clone(), version, self.now_secs));
+        let mut pane = Pane::new(id.clone(), version, self.now_secs);
+        if let Some(at) = self.panes.closed.iter().position(|(closed, ..)| *closed == id) {
+            pane.drafts = self.panes.closed.swap_remove(at).2;
+            pane.carry_texts();
+        }
+        self.panes.list.push(pane);
         self.show_pane(&id);
         self.pane_call(&id, Call::Frame, Request::Frame { id: id.clone(), version });
     }
@@ -506,6 +513,10 @@ impl DesktopState {
         self.notify.withdraw(&format!("{}{id}", alerts::NOTICE));
         if let Some(at) = self.panes.list.iter().position(|p| p.id == id) {
             let pane = self.panes.list.remove(at);
+            if pane.has_drafts() {
+                // The person only closed it: it offers the text when it opens again.
+                self.panes.closed.push((pane.id.clone(), pane.title().to_owned(), pane.drafts.clone()));
+            }
             if let Some(window) = &pane.window {
                 window.close();
             }
@@ -728,6 +739,8 @@ impl DesktopState {
         let gone = matches!(&result, Err(e) if matches!(e.status, Some(401 | 403 | 404)));
         if gone && !matches!(call, Call::Send) {
             self.close_pane(&id);
+            // The person has no right to it now, so its text goes too.
+            self.panes.closed.retain(|(closed, ..)| *closed != id);
             self.app.push_notice("error", "The widget closed: it was deleted, or you have no access now.");
             return None;
         }

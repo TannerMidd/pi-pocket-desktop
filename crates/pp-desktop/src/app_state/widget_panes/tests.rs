@@ -709,6 +709,76 @@ fn an_own_window_that_closes_keeps_the_page_and_its_text() {
     assert!(frames(&mut rx).is_empty(), "no new page");
 }
 
+/// A page that put texts back into their fields: they wait there, so they are in both lists.
+fn waits(texts: &[(&str, Value, &str)]) -> Value {
+    let list = |aside: bool| -> Vec<Value> {
+        texts.iter().enumerate().map(|(i, (kind, value, words))| {
+            let mut one = json!({"way": format!("#f{i}"), "kind": kind, "value": value, "words": words, "base": 4});
+            if aside {
+                one["here"] = json!(true);
+                if words.is_empty() {
+                    one["words"] = json!("a change");
+                }
+            }
+            one
+        }).collect()
+    };
+    json!({"kind": "drafts", "value": {"drafts": list(false), "aside": list(true)}})
+}
+
+#[test]
+fn a_text_that_waits_in_its_field_is_offered_and_counts_1_time() {
+    use rune::{QuitReason, QuitResponse};
+    let (mut st, _rx) = running();
+    let mut tx = Tx::default();
+    hear(&mut st, A, waits(&[("text", json!("my text"), "my text"), ("mark", json!(true), ""), ("mark", json!(false), "")]));
+    assert_eq!(pane(&st, A).aside(), Some(("my text\n\na change".to_owned(), true)));
+    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Defer);
+    st.quit_anyway(&mut tx);
+    // Asleep, only the first list has it. It is the same text, so the answer still counts.
+    let mut left = waits(&[("text", json!("my text"), "my text")])["value"].clone();
+    left["aside"] = json!([]);
+    hear(&mut st, A, json!({"kind": "drafts", "value": left}));
+    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Quit);
+    // An empty field and a tick have no words to lose.
+    hear(&mut st, A, waits(&[("text", json!(""), ""), ("mark", json!(true), "")]));
+    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Quit);
+    // A long form waits after a wake: all of it can be kept.
+    let many: Vec<_> = (0..90).map(|_| ("text", json!("x"), "x")).collect();
+    hear(&mut st, A, waits(&many));
+    assert!(pane(&st, A).long().is_none());
+}
+
+#[test]
+fn a_closed_widget_offers_its_text_when_it_opens_again() {
+    use rune::{QuitReason, QuitResponse};
+    let close = || {
+        let (mut st, rx) = running();
+        hear(&mut st, A, waits(&[("text", json!("my text"), "my text")]));
+        st.close_pane(A);
+        (st, rx)
+    };
+    let (mut st, _rx) = close();
+    let mut tx = Tx::default();
+    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Defer, "a quit would lose it");
+    st.stay_open();
+    let kept = serde_json::to_string(&st.kept_scopes_for_prefs()).expect("JSON");
+    assert!(!kept.contains("my text"), "it is not stored");
+    st.open_pane(A.into(), None);
+    assert_eq!(pane(&st, A).carry.as_ref().map(|c| c["drafts"][0]["value"].clone()), Some(json!("my text")));
+    assert!(st.panes.closed.is_empty());
+    // Sign-out, and a widget that the person may not see now: the text goes.
+    let (mut st, _rx) = close();
+    st.forget_server_scope();
+    assert!(st.panes.closed.is_empty());
+    let (mut st, _rx) = running();
+    hear(&mut st, A, waits(&[("text", json!("my text"), "my text")]));
+    let ticket = Uuid::new_v4();
+    st.panes.calls.insert(ticket, (A.into(), Call::Watch));
+    st.pane_result(ticket, failed(403));
+    assert!(st.panes.list.is_empty() && st.panes.closed.is_empty());
+}
+
 // The quit -------------------------------------------------------------------------------------
 
 #[test]

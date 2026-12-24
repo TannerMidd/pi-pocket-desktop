@@ -22,11 +22,14 @@ pub(crate) struct QuitAnswer {
     stays: bool,
 }
 
-/// Typed words. A slider or a check mark is no text.
+/// Typed words. A slider or a check mark is no text. A text that waits in its field is in both lists, and an empty field
+/// has its true words only in the first one.
 fn words(drafts: &Value) -> Vec<&str> {
-    ["drafts", "aside"]
+    let list = |key: &str| drafts[key].as_array().map_or(&[][..], Vec::as_slice);
+    let waits = |d: &&Value| list("drafts").iter().any(|it| it["way"] == d["way"] && it["value"] == d["value"]);
+    list("drafts")
         .iter()
-        .flat_map(|key| drafts[*key].as_array().into_iter().flatten())
+        .chain(list("aside").iter().filter(|d| !waits(d)))
         .filter(|d| matches!(d["kind"].as_str(), Some("text" | "html")))
         .filter_map(|d| d["words"].as_str())
         .map(str::trim)
@@ -44,6 +47,13 @@ impl DesktopState {
             if !words.is_empty() || pane.long().is_some() {
                 ask.names.push(pane.title().to_owned());
                 ask.texts.push((pane.id.clone(), format!("{:?}{}", pane.long(), words.join("\n"))));
+            }
+        }
+        for (id, name, drafts) in &self.panes.closed {
+            let words = words(drafts);
+            if !words.is_empty() {
+                ask.names.push(name.clone());
+                ask.texts.push((id.clone(), format!("{:?}{}", None::<u64>, words.join("\n"))));
             }
         }
         if reason.is_session_end() || ask.texts.iter().all(|text| self.panes.quit_answer.agreed.contains(text)) {

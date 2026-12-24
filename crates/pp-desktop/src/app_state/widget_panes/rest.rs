@@ -77,12 +77,13 @@ fn draft(raw: &Value) -> Option<Value> {
     Some(out)
 }
 
-/// The texts that nothing saved, made again from the fields that they may have.
+/// The texts that nothing saved, made again from the fields that they may have. `aside` also has each text that waits
+/// in its field for the person (at most 100), beside the 20 that newer data kept out.
 pub(super) fn read_drafts(raw: &Value) -> Value {
     let clean = |key: &str, most: usize| -> Vec<Value> {
         raw[key].as_array().into_iter().flatten().filter_map(draft).take(most).collect()
     };
-    json!({"drafts": clean("drafts", 100), "aside": clean("aside", 20)})
+    json!({"drafts": clean("drafts", 100), "aside": clean("aside", 120)})
 }
 
 fn count(value: &Value, key: &str) -> usize {
@@ -178,6 +179,10 @@ impl Pane {
         self.typed && !self.tells
     }
 
+    pub(super) fn has_drafts(&self) -> bool {
+        drafts(&self.drafts) > 0
+    }
+
     pub(super) fn long(&self) -> Option<u64> {
         self.long
     }
@@ -227,7 +232,13 @@ impl Pane {
     /// The texts that newer data kept out of their fields, and whether the page can put them back.
     pub(crate) fn aside(&self) -> Option<(String, bool)> {
         let all = self.drafts["aside"].as_array().filter(|a| !a.is_empty() && self.live)?;
-        let words: Vec<&str> = all.iter().filter_map(|d| d["words"].as_str()).map(str::trim).collect();
+        let mut words: Vec<&str> = Vec::new();
+        for word in all.iter().filter_map(|d| d["words"].as_str()).map(str::trim) {
+            // Many ticks are "a change" each.
+            if !words.contains(&word) {
+                words.push(word);
+            }
+        }
         Some((words.join("\n\n"), all.iter().any(|d| d["here"] == true)))
     }
 }
