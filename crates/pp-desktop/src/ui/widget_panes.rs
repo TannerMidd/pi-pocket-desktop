@@ -12,7 +12,7 @@ use crate::app_state::widget_panes::places::{
     DOCKS, Grip, PEEK, Rect, Rooms, anchor, dock_rect, dock_size, docks_that_fit, first_float, float_rect,
     resize, time_left,
 };
-use crate::app_state::widget_panes::{Pane, Part, Place, now_ms, window_pane};
+use crate::app_state::widget_panes::{Loss, Pane, Part, Place, now_ms, window_pane};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 use rune::{Align, Anim, Color, Cursor, Cx, El, Icon, Key, KeyEvent, Phase, Shadow, Side, Tx, col, el, row, text};
@@ -522,18 +522,22 @@ fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, l
             t,
         ));
     }
-    if pane.asks_load {
+    if let Some(loss) = pane.asks_loss {
         let (yes, no) = (id.clone(), id.clone());
+        let (key, verb) = match loss {
+            Loss::Load => ("load", "Load"),
+            Loss::Close => ("close", "Close"),
+        };
         let ask = if pane.may_lose() {
-            "The app cannot keep what you typed if the widget did not save it. Load?"
+            format!("The app cannot keep what you typed if the widget did not save it. {verb}?")
         } else {
-            "Some of what you entered cannot be kept. Load and lose it?"
+            format!("Some of what you entered cannot be kept. {verb} and lose it?")
         };
         out = out.child(
             strip(t)
                 .child(text(ask).font(k.ty.small).color(t.text).flow().grow(1.0).min_w(0.0))
-                .child(compact_btn(format!("pane-load-no-{id}"), "Cancel", k, t, move |st| st.answer_load(&no, false)))
-                .child(compact_btn(format!("pane-load-yes-{id}"), "Load anyway", k, t, move |st| st.answer_load(&yes, true))),
+                .child(compact_btn(format!("pane-{key}-no-{id}"), "Cancel", k, t, move |st| st.answer_loss(&no, false)))
+                .child(compact_btn(format!("pane-{key}-yes-{id}"), &format!("{verb} anyway"), k, t, move |st| st.answer_loss(&yes, true))),
         );
     } else if pane.offer {
         let load = id.clone();
@@ -780,7 +784,7 @@ fn menu(pane: &Pane, alerts: Option<bool>, k: &Kit, t: &PocketTokens) -> El {
             st.panes.menu = None;
             st.reload_pane(&reload);
         })))
-        .child(item("close", "Close", false, Box::new(move |st, _| st.close_pane(&close))))
+        .child(item("close", "Close", false, Box::new(move |st, tx| st.ask_close(&close, tx))))
         .anchored(format!("pane-menu-{id}"), Side::Bottom, Align::End, 2.0);
     motion::menu(list, -4.0)
 }

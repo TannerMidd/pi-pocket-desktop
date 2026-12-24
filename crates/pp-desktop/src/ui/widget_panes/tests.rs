@@ -436,11 +436,16 @@ fn a_load_that_loses_something_asks_in_the_place_of_the_version_line() {
     app.open("a", Place::Right);
     app.0.update(|st, _| {
         let pane = st.pane_mut("a").expect("a pane");
-        (pane.offer, pane.asks_load) = (true, true);
+        (pane.offer, pane.asks_loss) = (true, Some(Loss::Load));
     });
     app.settle();
     assert!(app.rect("pane-version-a").is_none() && app.at("pane-load-yes-a").bottom() <= app.at("pane-page-a").y);
     app.0.click("pane-load-no-a");
     app.settle();
     assert!(app.rect("pane-load-no-a").is_none() && app.rect("pane-version-a").is_some());
+    app.0.update(|st, _| st.pane_mut("a").expect("a pane").asks_loss = Some(Loss::Close));
+    app.settle();
+    app.0.click("pane-close-yes-a");
+    app.settle();
+    assert!(app.rect("pane-page-a").is_none());
 }

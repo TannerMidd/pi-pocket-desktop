@@ -32,7 +32,7 @@ impl DesktopState {
                 ask.texts.push((pane.id.clone(), text));
             }
         }
-        for closed in self.panes.closed.iter().filter(|c| c.unsaved) {
+        for closed in &self.panes.closed {
             ask.names.push(closed.name.clone());
             ask.texts.push((closed.id.clone(), super::rest::words_of(&closed.drafts)));
         }

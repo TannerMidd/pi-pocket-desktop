@@ -20,6 +20,7 @@ mod kept;
 pub(crate) mod places;
 pub(crate) mod quit;
 mod rest;
+pub(crate) use rest::Loss;
 #[cfg(test)]
 mod tests;
 
@@ -148,8 +149,6 @@ struct Change {
     ops: Value,
     key: Uuid,
     revision: u64,
-    /// What the person typed before this moment is in it.
-    at: u64,
 }
 
 pub(crate) struct Pane {
@@ -197,12 +196,8 @@ pub(crate) struct Pane {
     pub offer: bool,
     /// The page has a text that the app cannot keep, because it is too long. The number changes with the text.
     long: Option<u64>,
-    /// Counts what the person types and what the page asks to save, in their order.
-    moment: u64,
-    typed_at: u64,
-    stored_at: u64,
-    /// The person wants a new start, which would lose something. They must say yes first.
-    pub asks_load: bool,
+    /// The person wants something that would lose a part of what they entered. They must say yes first.
+    pub asks_loss: Option<Loss>,
     /// The person typed in this page.
     typed: bool,
     /// The page says which texts nothing saved. A page of Pi Pocket 0.37 or older does not.
@@ -245,8 +240,8 @@ pub(crate) struct Pane {
 enum Call {
     Frame,
     Watch,
-    /// With the key and the moment of the change: the page that made it can be gone.
-    Change(Uuid, u64),
+    /// With the key of the change: the page that made it can be gone.
+    Change(Uuid),
     Send,
 }
 
@@ -255,7 +250,6 @@ struct Closed {
     id: String,
     name: String,
     drafts: Value,
-    unsaved: bool,
 }
 
 #[derive(Default)]
@@ -316,10 +310,7 @@ impl Pane {
             leaving: None,
             offer: false,
             long: None,
-            moment: 1,
-            typed_at: 0,
-            stored_at: 0,
-            asks_load: false,
+            asks_loss: None,
             typed: false,
             tells: false,
             carry: None,
@@ -389,7 +380,7 @@ impl Pane {
         self.ask = None;
         self.link = None;
         self.long = None;
-        self.asks_load = false;
+        self.asks_loss = None;
         self.typed = false;
         self.tells = false;
     }
@@ -459,7 +450,6 @@ impl DesktopState {
         if let Some(at) = self.panes.closed.iter().position(|c| c.id == id) {
             let closed = self.panes.closed.swap_remove(at);
             pane.drafts = closed.drafts;
-            pane.typed_at = u64::from(closed.unsaved);
             pane.carry_texts();
         }
         self.panes.list.push(pane);
@@ -527,6 +517,18 @@ impl DesktopState {
         self.start_pane(id);
     }
 
+    /// The person closes it. The text that can be kept waits for the next time. One that cannot needs a yes first.
+    pub(crate) fn ask_close(&mut self, id: &str, tx: &mut Tx) {
+        let Some(pane) = self.pane_mut(id).filter(|p| p.live && p.loses_text()) else {
+            self.close_pane(id);
+            return;
+        };
+        pane.asks_loss = Some(Loss::Close);
+        self.panes.menu = None;
+        self.show_pane(id);
+        tx.focus_when_shown(format!("pane-close-no-{id}"), true);
+    }
+
     pub(crate) fn close_pane(&mut self, id: &str) {
         self.panes.menu = None;
         self.notify.withdraw(&format!("{}{id}", alerts::NOTICE));
@@ -538,7 +540,6 @@ impl DesktopState {
                     id: pane.id.clone(),
                     name: pane.title().to_owned(),
                     drafts: pane.drafts.clone(),
-                    unsaved: pane.unsaved(),
                 });
             }
             if let Some(window) = &pane.window {
@@ -798,9 +799,8 @@ impl DesktopState {
                 }
             }
             // A save of a page that is gone. It does not answer for a change of the page that runs now.
-            (Call::Change(key, at), result) if pane.queue.front().is_none_or(|c| c.key != key) => match result {
+            (Call::Change(key), result) if pane.queue.front().is_none_or(|c| c.key != key) => match result {
                 Ok(Reply::Changed(state)) => {
-                    pane.stored_at = pane.stored_at.max(at);
                     if pane.state.as_ref().is_none_or(|old| old.revision < state.revision) {
                         pane.state = Some(state);
                         pane.show_state();
@@ -811,7 +811,6 @@ impl DesktopState {
             },
             (_, Ok(Reply::Changed(state))) => {
                 if let Some(done) = pane.queue.pop_front() {
-                    pane.stored_at = pane.stored_at.max(done.at);
                     pane.shown = Some(state.revision);
                     pane.say(json!({"kind": "state", "requestId": done.id, "revision": state.revision, "value": state.value}));
                     pane.say(json!({"kind": "changed", "id": done.id, "ok": true, "revision": state.revision}));
@@ -867,7 +866,7 @@ impl DesktopState {
             expected: next.revision,
             key: next.key.to_string(),
         };
-        let call = Call::Change(next.key, next.at);
+        let call = Call::Change(next.key);
         self.pane_call(id, call, request);
     }
 
@@ -921,8 +920,7 @@ impl DesktopState {
                     pane.say(json!({"kind": "changed", "id": to, "ok": false, "error": "Shared data changed. Check the latest value and try again."}));
                     return;
                 }
-                pane.moment += 1;
-                pane.queue.push_back(Change { id: to, ops: message["ops"].clone(), key: Uuid::new_v4(), revision: at, at: pane.moment });
+                pane.queue.push_back(Change { id: to, ops: message["ops"].clone(), key: Uuid::new_v4(), revision: at });
                 if pane.queue.len() == 1 {
                     self.send_next_change(id);
                 }
@@ -954,10 +952,11 @@ impl DesktopState {
             }
             (Some("left"), _) => {
                 pane.heard_left(&message["carry"], secs);
-                // At once: nothing can come between a last answer and the end of the page.
-                self.finish_leave(id, secs);
             }
-            (Some("drafts"), _) => pane.heard_drafts(&message["value"]),
+            (Some("drafts"), _) => {
+                pane.heard_more(secs);
+                pane.heard_drafts(&message["value"]);
+            }
             (Some("drawn"), _) => pane.arrive(),
             (Some("memory"), _) => {
                 if let Some(kept) = message["json"].as_str().filter(|v| v.len() <= 65_536).and_then(|v| serde_json::from_str(v).ok()) {
@@ -1126,6 +1125,7 @@ impl DesktopState {
             }
             Event::Typed => {
                 if let Some(pane) = self.pane_mut(id) {
+                    pane.heard_more(now);
                     pane.typed = true;
                 }
             }
