@@ -32,6 +32,7 @@ pub(crate) mod tab_list;
 pub mod topbar;
 pub mod transcript;
 pub mod usage_view;
+pub(crate) mod widget_panes;
 pub(crate) mod waveform;
 pub mod working_mark;
 pub(crate) mod workspaces;
@@ -354,6 +355,9 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     let rail = memo("rail", rail_ver, || rail::render_rail(s, &k));
     let rail_room = if buttons_over_rail && !tiled { RAIL_EDGE_ROOM } else { 0.0 };
     let window_w = window_w - rail_room;
+    let side = if s.app.sidebar_folded { 60.0 } else { 60.0 + s.sidebar_pane.width() };
+    let widget_dock = widget_panes::dock_width(s, window_w, side);
+    let window_w = window_w - widget_dock.map_or(0.0, |w| w + root_gap + 5.0);
     nav_window = nav_window.child(if buttons_over_rail {
         // Room for the window buttons.
         col()
@@ -778,7 +782,14 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         })));
     }
 
-    let mut overlay_layer = Vec::new();
+    if let Some(width) = widget_dock {
+        for part in widget_panes::render_dock(s, width, tiled, &k, &t) {
+            workspace = workspace.child(part);
+        }
+    }
+
+    // Widgets are above the workspace and below all menus, dialogs and PiP.
+    let mut overlay_layer = widget_panes::render_layer(s, cx, widget_dock.is_some(), &k, &t);
     // Floating PiP window sits beneath modals/launcher/overlays so Appearance & Model picker draw
     // cleanly above it while floating PiP stays above the workspace (`web/pip.js` z-index 18).
     if s.pip_float.open {

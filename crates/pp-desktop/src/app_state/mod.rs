@@ -48,6 +48,7 @@ mod slash;
 mod tests;
 mod viewer;
 mod workspaces;
+pub(crate) mod widget_panes;
 pub(crate) mod widgets;
 
 /// An unsaved shared-notes edit and the notes revision it started from (`web/notes-drafts.js`).
@@ -580,6 +581,8 @@ pub struct DesktopState {
     // Native Design Studio state (`InspectorTab::Design`)
     pub design: Box<DesignStudioState>,
     pub(crate) widgets: Box<widgets::WidgetLibrary>,
+    /// The widgets that run in the app. A session change does not touch them.
+    pub(crate) panes: Box<widget_panes::Panes>,
 
     // Resizable shell panes
     pub sidebar_pane: PaneState,
@@ -1111,6 +1114,7 @@ impl DesktopState {
             surface_confirm: None,
             design: Box::default(),
             widgets: Box::default(),
+            panes: Box::default(),
             sidebar_pane: PaneState::new(312.0).range(220.0, 480.0),
             inspector_pane: PaneState::new(460.0).range(280.0, 960.0),
             active_resize: None,
@@ -2091,6 +2095,7 @@ impl DesktopState {
         self.stash_kept_scope();
         pp_state::reset_server_scope(&mut self.app);
         *self.widgets = Default::default();
+        self.close_all_panes();
         // The sheet closes below, with every overlay of the old server.
         self.workspace_draft = None;
         self.quiet_expanded = false;

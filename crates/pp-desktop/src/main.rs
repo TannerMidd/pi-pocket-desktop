@@ -19,6 +19,7 @@ mod text_flow;
 mod theme_kit;
 mod ui;
 mod updater;
+mod webview;
 mod win_console;
 mod worker;
 #[cfg(test)]
@@ -146,6 +147,7 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     changed |= trace.note("tick_updates_poll", s.tick_updates_poll(now, tx));
     changed |= trace.note("tick_background_poll", s.tick_background_poll(now, tx));
     changed |= trace.note("tick_widgets", s.tick_widgets(now, tx));
+    changed |= trace.note("tick_panes", s.tick_panes(now, tx));
     crate::ui::transcript::observe_turn_exit(s);
     changed |= trace.note("tick_live_line", s.tick_live_line(now, tx));
     changed |= trace.note("tick_assistant_timers", s.tick_assistant_timers());
@@ -427,6 +429,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
             let is_demo = demo_scene.is_some();
             let mut st = DesktopState::new_with_demo(Some(cmd_tx.clone()), Some(ev_rx), is_demo);
             let waker: Waker = Arc::new(move || wake_handle.wake());
+            st.panes.waker = Some(waker.clone());
             st.init_image_cache(waker);
             st.app.tab_id = tab_id_for_state.clone();
             // Tests and demo runs keep the recording notifier: they never post.

@@ -1,0 +1,330 @@
+//! `WKWebView`.
+#![allow(unsafe_code)]
+
+use super::{Event, FRAME_SCRIPT, HOST_SCRIPT, Page, SCHEME, SHELL_CSP, shell};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor,
+    NSEvent, NSEventMask, NSEventModifierFlags, NSView,
+};
+use objc2_foundation::{
+    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSString, NSURL,
+    NSURLRequest, ns_string,
+};
+use objc2_web_kit::{
+    WKContentWorld, WKFrameInfo, WKInactiveSchedulingPolicy, WKMediaCaptureType, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKPermissionDecision, WKScriptMessage,
+    WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore,
+};
+use rune::NativeView;
+use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+struct Ivars {
+    page: Page,
+    shell_sent: Cell<bool>,
+    page_sent: Cell<bool>,
+    on: Rc<dyn Fn(Event)>,
+}
+
+define_class!(
+    // SAFETY: `NSObject` has no subclassing requirements, and `Host` does not implement `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Ivars]
+    struct Host;
+
+    unsafe impl NSObjectProtocol for Host {}
+
+    unsafe impl WKURLSchemeHandler for Host {
+        #[unsafe(method(webView:startURLSchemeTask:))]
+        fn start(&self, _view: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
+            let Some(url) = (unsafe { task.request() }).URL() else { return };
+            let at = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
+            let iv = self.ivars();
+            let base = format!("{SCHEME}://page");
+            let (status, body, csp) = match at.strip_prefix(&base) {
+                Some("/") if !iv.shell_sent.replace(true) => (200, shell(&iv.page), SHELL_CSP),
+                Some(path) if path == iv.page.path && !iv.page_sent.replace(true) => {
+                    (200, iv.page.html.clone(), iv.page.csp.as_str())
+                }
+                _ => (404, String::new(), "default-src 'none'"),
+            };
+            let headers = NSDictionary::from_slices(
+                &[
+                    ns_string!("Content-Type"),
+                    ns_string!("Content-Security-Policy"),
+                    ns_string!("Cache-Control"),
+                    ns_string!("X-Content-Type-Options"),
+                    ns_string!("Referrer-Policy"),
+                ],
+                &[
+                    ns_string!("text/html; charset=utf-8"),
+                    &*NSString::from_str(csp),
+                    ns_string!("no-store"),
+                    ns_string!("nosniff"),
+                    ns_string!("no-referrer"),
+                ],
+            );
+            let Some(response) = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
+                NSHTTPURLResponse::alloc(), &url, status, Some(ns_string!("HTTP/1.1")), Some(&headers),
+            ) else { return };
+            unsafe {
+                task.didReceiveResponse(&response);
+                task.didReceiveData(&NSData::with_bytes(body.as_bytes()));
+                task.didFinish();
+            }
+        }
+
+        #[unsafe(method(webView:stopURLSchemeTask:))]
+        fn stop(&self, _view: &WKWebView, _task: &ProtocolObject<dyn WKURLSchemeTask>) {}
+    }
+
+    unsafe impl WKScriptMessageHandler for Host {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn message(&self, _c: &WKUserContentController, message: &WKScriptMessage) {
+            let main = unsafe { message.frameInfo().isMainFrame() };
+            let Ok(body) = (unsafe { message.body() }).downcast::<NSDictionary>() else { return };
+            let text = |key: &NSString| {
+                body.objectForKey(key).and_then(|v| v.downcast::<NSString>().ok()).map(|v| v.to_string())
+            };
+            let (Some(kind), Some(data)) = (text(ns_string!("kind")), text(ns_string!("data"))) else {
+                return;
+            };
+            match (kind.as_str(), main) {
+                ("ready", true) => (self.ivars().on)(Event::Ready(data)),
+                ("message", true) => (self.ivars().on)(Event::Message(data)),
+                ("link", false) => (self.ivars().on)(Event::Link(data)),
+                _ => {}
+            }
+        }
+    }
+
+    unsafe impl WKNavigationDelegate for Host {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide(
+            &self,
+            _view: &WKWebView,
+            action: &WKNavigationAction,
+            decision: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            let at = (unsafe { action.request() })
+                .URL()
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let iv = self.ivars();
+            let ours = at.strip_prefix(&format!("{SCHEME}://page")).is_some_and(|path| {
+                (path == "/" && !iv.shell_sent.get()) || (path == iv.page.path && !iv.page_sent.get())
+            });
+            decision.call((if ours {
+                WKNavigationActionPolicy::Allow
+            } else {
+                WKNavigationActionPolicy::Cancel
+            },));
+            if !ours {
+                (iv.on)(Event::Blocked(at));
+            }
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn ended(&self, _view: &WKWebView) {
+            (self.ivars().on)(Event::Crashed);
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn failed(&self, _view: &WKWebView, _nav: Option<&AnyObject>, error: &NSError) {
+            tracing::warn!("widget page did not load: {}", error.code());
+        }
+    }
+
+    unsafe impl WKUIDelegate for Host {
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn capture(
+            &self,
+            _view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            _kind: WKMediaCaptureType,
+            decision: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            decision.call((WKPermissionDecision::Deny,));
+        }
+    }
+);
+
+/// A live page, and who hears its events.
+type Live = (objc2::rc::Weak<WKWebView>, Rc<dyn Fn(Event)>);
+
+thread_local! {
+    /// The live pages, to know which one has the keyboard.
+    static LIVE: RefCell<Vec<Live>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Gives the app its shortcuts back while a page has the keyboard. Text editing keys stay in the page.
+fn watch_keys() {
+    thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
+    if ON.replace(true) {
+        return;
+    }
+    let handler = block2::RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit gives a live event on the main thread.
+        let ev = unsafe { event.as_ref() };
+        let flags = ev.modifierFlags();
+        let key = ev.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
+        if let (true, Some(key)) = (flags.contains(NSEventModifierFlags::Command), key)
+            && !matches!(key.to_ascii_lowercase(), 'a' | 'c' | 'v' | 'x' | 'z')
+            && let Some(first) = MainThreadMarker::new().and_then(|m| ev.window(m)).and_then(|w| w.firstResponder())
+        {
+            let on = LIVE.with_borrow(|live| {
+                live.iter().find_map(|(view, on)| {
+                    let view = view.load()?;
+                    let inside = first.downcast_ref::<NSView>().is_some_and(|f| f.isDescendantOf(&view));
+                    inside.then(|| on.clone())
+                })
+            });
+            if let Some(on) = on {
+                on(Event::Shortcut(key, flags.contains(NSEventModifierFlags::Shift)));
+                return std::ptr::null_mut();
+            }
+        }
+        event.as_ptr()
+    });
+    // SAFETY: the monitor and its block live as long as the app.
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler) };
+    std::mem::forget(monitor);
+}
+
+/// One running page. It keeps running when it moves to another slot or window.
+pub struct WebView {
+    view: Retained<WKWebView>,
+    world: Retained<WKContentWorld>,
+    _host: Retained<Host>,
+}
+
+impl WebView {
+    /// `None` off the main thread.
+    pub fn new(page: Page, on: impl Fn(Event) + 'static) -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        watch_keys();
+        let on: Rc<dyn Fn(Event)> = Rc::new(on);
+        let host = Host::alloc(mtm).set_ivars(Ivars {
+            page,
+            shell_sent: Cell::new(false),
+            page_sent: Cell::new(false),
+            on: on.clone(),
+        });
+        // SAFETY: `NSObject`'s `init`.
+        let host: Retained<Host> = unsafe { msg_send![super(host), init] };
+        // SAFETY: documented WebKit calls on the main thread, with live objects.
+        unsafe {
+            let world = WKContentWorld::worldWithName(ns_string!("pocket"), mtm);
+            let config = WKWebViewConfiguration::new(mtm);
+            config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+            config.setURLSchemeHandler_forURLScheme(
+                Some(ProtocolObject::from_ref(&*host)),
+                &NSString::from_str(SCHEME),
+            );
+            let prefs = config.preferences();
+            prefs.setTabFocusesLinks(true);
+            prefs.setJavaScriptCanOpenWindowsAutomatically(false);
+            // A widget that is folded or in the back keeps its timers.
+            prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
+            let content = config.userContentController();
+            content.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*host),
+                &world,
+                ns_string!("pocket"),
+            );
+            for script in [HOST_SCRIPT, FRAME_SCRIPT] {
+                content.addUserScript(&WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(script),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    false,
+                    &world,
+                ));
+            }
+            let view = WKWebView::initWithFrame_configuration(
+                WKWebView::alloc(mtm),
+                objc2_foundation::NSRect::ZERO,
+                &config,
+            );
+            view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*host)));
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*host)));
+            view.setAllowsBackForwardNavigationGestures(false);
+            view.setAllowsLinkPreview(false);
+            view.setInspectable(false);
+            let url = NSURL::URLWithString(&NSString::from_str(&format!("{SCHEME}://page/")))?;
+            view.loadRequest(&NSURLRequest::requestWithURL(&url));
+            LIVE.with_borrow_mut(|live| live.push((objc2::rc::Weak::from_retained(&view), on)));
+            Some(Self { view, world, _host: host })
+        }
+    }
+
+    /// The colour behind the page until it draws.
+    #[allow(dead_code)]
+    pub fn set_background(&self, [r, g, b]: [f64; 3]) {
+        let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0);
+        unsafe { self.view.setUnderPageBackgroundColor(Some(&color)) };
+    }
+
+    /// The page's `prefers-color-scheme` follows the app's theme, not the system's.
+    pub fn set_dark(&self, dark: bool) {
+        // SAFETY: AppKit's constant names.
+        let name = unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+        self.view.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    }
+
+    /// Puts the page in `slot`. It leaves the slot where it was, with no new load.
+    pub fn attach(&self, slot: &NativeView) -> bool {
+        let Ok(handle) = slot.window_handle() else { return false };
+        let RawWindowHandle::AppKit(raw) = handle.as_raw() else { return false };
+        // SAFETY: the slot owns this live `NSView`, on the main thread.
+        let host = unsafe { raw.ns_view.cast::<NSView>().as_ref() };
+        self.view.setFrame(host.bounds());
+        host.addSubview(&self.view);
+        true
+    }
+
+    /// Sends a bridge message (JSON) to the page.
+    pub fn reply(&self, json: &str) {
+        self.run_in(json, &self.world);
+    }
+
+    fn run_in(&self, json: &str, world: &WKContentWorld) {
+        let text = NSString::from_str(json);
+        let args = NSDictionary::from_slices(&[ns_string!("text")], &[text.as_ref() as &AnyObject]);
+        // SAFETY: the script is a constant; the message is an argument, not source text.
+        unsafe {
+            self.view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                ns_string!("pocketReply(text)"),
+                Some(&args),
+                None,
+                world,
+                None,
+            );
+        }
+    }
+}
+
+impl Drop for WebView {
+    fn drop(&mut self) {
+        // SAFETY: main-thread WebKit calls; the content controller keeps the handler alive until now.
+        unsafe {
+            self.view.stopLoading();
+            let content = self.view.configuration().userContentController();
+            content.removeAllScriptMessageHandlers();
+            content.removeAllUserScripts();
+        }
+        self.view.removeFromSuperview();
+        let gone: *const WKWebView = &*self.view;
+        LIVE.with_borrow_mut(|live| live.retain(|(v, _)| v.load().is_some_and(|v| !std::ptr::eq(&*v, gone))));
+    }
+}
