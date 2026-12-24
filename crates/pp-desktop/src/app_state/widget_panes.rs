@@ -148,6 +148,8 @@ struct Change {
     ops: Value,
     key: Uuid,
     revision: u64,
+    /// What the person typed before this moment is in it.
+    at: u64,
 }
 
 pub(crate) struct Pane {
@@ -195,6 +197,10 @@ pub(crate) struct Pane {
     pub offer: bool,
     /// The page has a text that the app cannot keep, because it is too long. The number changes with the text.
     long: Option<u64>,
+    /// Counts what the person types and what the page asks to save, in their order.
+    moment: u64,
+    typed_at: u64,
+    stored_at: u64,
     /// The person wants a new start, which would lose something. They must say yes first.
     pub asks_load: bool,
     /// The person typed in this page.
@@ -239,9 +245,17 @@ pub(crate) struct Pane {
 enum Call {
     Frame,
     Watch,
-    /// With the key of the change: the page that made it can be gone.
-    Change(Uuid),
+    /// With the key and the moment of the change: the page that made it can be gone.
+    Change(Uuid, u64),
     Send,
+}
+
+/// What a widget offers when the person opens it again.
+struct Closed {
+    id: String,
+    name: String,
+    drafts: Value,
+    unsaved: bool,
 }
 
 #[derive(Default)]
@@ -264,8 +278,8 @@ pub(crate) struct Panes {
     pub saved: kept::Saved,
     /// The main window closed, so each own window closes with it. That is not the person's wish for the widget.
     pub app_closes: bool,
-    /// The texts of widgets that the person closed: the id, the name, and the texts. In memory only.
-    closed: Vec<(String, String, Value)>,
+    /// The texts of widgets that the person closed. In memory only.
+    closed: Vec<Closed>,
     pub quit_ask: Option<quit::QuitAsk>,
     quit_answer: quit::QuitAnswer,
     calls: HashMap<Uuid, (String, Call)>,
@@ -302,6 +316,9 @@ impl Pane {
             leaving: None,
             offer: false,
             long: None,
+            moment: 1,
+            typed_at: 0,
+            stored_at: 0,
             asks_load: false,
             typed: false,
             tells: false,
@@ -439,8 +456,10 @@ impl DesktopState {
             return;
         }
         let mut pane = Pane::new(id.clone(), version, self.now_secs);
-        if let Some(at) = self.panes.closed.iter().position(|(closed, ..)| *closed == id) {
-            pane.drafts = self.panes.closed.swap_remove(at).2;
+        if let Some(at) = self.panes.closed.iter().position(|c| c.id == id) {
+            let closed = self.panes.closed.swap_remove(at);
+            pane.drafts = closed.drafts;
+            pane.typed_at = u64::from(closed.unsaved);
             pane.carry_texts();
         }
         self.panes.list.push(pane);
@@ -515,7 +534,12 @@ impl DesktopState {
             let pane = self.panes.list.remove(at);
             if pane.has_drafts() {
                 // The person only closed it: it offers the text when it opens again.
-                self.panes.closed.push((pane.id.clone(), pane.title().to_owned(), pane.drafts.clone()));
+                self.panes.closed.push(Closed {
+                    id: pane.id.clone(),
+                    name: pane.title().to_owned(),
+                    drafts: pane.drafts.clone(),
+                    unsaved: pane.unsaved(),
+                });
             }
             if let Some(window) = &pane.window {
                 window.close();
@@ -740,7 +764,7 @@ impl DesktopState {
         if gone && !matches!(call, Call::Send) {
             self.close_pane(&id);
             // The person has no right to it now, so its text goes too.
-            self.panes.closed.retain(|(closed, ..)| *closed != id);
+            self.panes.closed.retain(|c| c.id != id);
             self.app.push_notice("error", "The widget closed: it was deleted, or you have no access now.");
             return None;
         }
@@ -774,16 +798,20 @@ impl DesktopState {
                 }
             }
             // A save of a page that is gone. It does not answer for a change of the page that runs now.
-            (Call::Change(key), result) if pane.queue.front().is_none_or(|c| c.key != key) => match result {
-                Ok(Reply::Changed(state)) if pane.state.as_ref().is_none_or(|old| old.revision < state.revision) => {
-                    pane.state = Some(state);
-                    pane.show_state();
+            (Call::Change(key, at), result) if pane.queue.front().is_none_or(|c| c.key != key) => match result {
+                Ok(Reply::Changed(state)) => {
+                    pane.stored_at = pane.stored_at.max(at);
+                    if pane.state.as_ref().is_none_or(|old| old.revision < state.revision) {
+                        pane.state = Some(state);
+                        pane.show_state();
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => pane.notice = Some(error.message),
             },
             (_, Ok(Reply::Changed(state))) => {
                 if let Some(done) = pane.queue.pop_front() {
+                    pane.stored_at = pane.stored_at.max(done.at);
                     pane.shown = Some(state.revision);
                     pane.say(json!({"kind": "state", "requestId": done.id, "revision": state.revision, "value": state.value}));
                     pane.say(json!({"kind": "changed", "id": done.id, "ok": true, "revision": state.revision}));
@@ -796,7 +824,7 @@ impl DesktopState {
                     pane.say(json!({"kind": "sent", "id": ask.reply_to, "ok": true}));
                 }
             }
-            (Call::Change(_), Err(error)) => {
+            (Call::Change(..), Err(error)) => {
                 // Every later change of the page depends on this one.
                 let first = pane.queue.pop_front();
                 pane.queue.clear();
@@ -839,7 +867,7 @@ impl DesktopState {
             expected: next.revision,
             key: next.key.to_string(),
         };
-        let call = Call::Change(next.key);
+        let call = Call::Change(next.key, next.at);
         self.pane_call(id, call, request);
     }
 
@@ -893,7 +921,8 @@ impl DesktopState {
                     pane.say(json!({"kind": "changed", "id": to, "ok": false, "error": "Shared data changed. Check the latest value and try again."}));
                     return;
                 }
-                pane.queue.push_back(Change { id: to, ops: message["ops"].clone(), key: Uuid::new_v4(), revision: at });
+                pane.moment += 1;
+                pane.queue.push_back(Change { id: to, ops: message["ops"].clone(), key: Uuid::new_v4(), revision: at, at: pane.moment });
                 if pane.queue.len() == 1 {
                     self.send_next_change(id);
                 }

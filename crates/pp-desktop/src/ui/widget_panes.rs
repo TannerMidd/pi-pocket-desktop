@@ -573,9 +573,7 @@ fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, l
             strip(t)
                 .child(text(format!("Not saved: {words}")).font(k.ty.small).color(t.text).truncate().grow(1.0).min_w(0.0))
                 .child(keep_it)
-                .child(button(format!("pane-text-drop-{id}"), "Drop this text", &icons::CLOSE, k, t, move |st, _| {
-                    st.answer_aside(&away, false);
-                })),
+                .child(compact_btn(format!("pane-text-drop-{id}"), "Drop", k, t, move |st| st.answer_aside(&away, false))),
         );
     }
     if let Some(notice) = &pane.notice {

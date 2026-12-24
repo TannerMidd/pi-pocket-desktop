@@ -27,7 +27,7 @@ The page is in a process of its own, with no cookies and no storage. It never ge
 
 **After a quit**, each widget comes back in its place, with its size, its tab, and its fold. Its own window comes back on a screen that is there. Nothing takes the keyboard, and a page needs a click before it can play a sound. The app keeps the places and the device memory of each widget in its settings file, for each server and person. Sign-out removes them. The app does not store a text that a widget did not save. When you close a widget and open it again, it offers the text, until you quit. Before a quit or an app update that would lose one, it names the widget and asks.
 
-**A new version** loads by itself only when the page has nothing to lose. When you typed something, or when the page saves, plays, or does not answer, the old page stays and shows **New version ready**. **Load** changes it and takes your text along. When something cannot go along, such as a password, a recording, or a text above 20,000 characters, the app asks before it loads. **Run** with another version of an open widget works the same way.
+**A new version** loads by itself only when the page has nothing to lose. When a text is not saved, or when the page saves, plays, or does not answer, the old page stays and shows **New version ready**. **Load** changes it, and your text waits in the line **Not saved**. When something cannot go along, such as a password, a recording, or a text above 20,000 characters, the app asks before it loads. **Run** with another version of an open widget works the same way.
 
 **Messages to Pi.** A widget can ask to send a message. The question names the session on the screen, and says when it is archived. With a board or the home screen open there is no target: open the session that gets the message. Nothing goes before your click.
 
@@ -35,7 +35,9 @@ The page is in a process of its own, with no cookies and no storage. It never ge
 
 **Alerts.** A widget can ask for you: its pill or its tab gets a mark. The first time, the app asks if that widget may alert you with a sound. After **Allow**, the app plays a short sound, at most 1 time in 10 seconds, and shows a notification while another app is in front. The text has at most 120 characters. The menu of the widget can change your answer.
 
-**Sleep.** At most 10 pages run. Above that, the hidden widget that you did not look at for the longest time sleeps: its page closes, and its pill keeps the value and the time. It starts again when you open it. A page stays awake while it played a sound in the last minute, saves, asks you something, or holds a recording, a password or a file. A wake writes nothing. The widget first shows the newest shared data, and then gets your text back in its field. A line above the widget offers the text: **Put back** tells the widget about it. Until then, or until you type there or save, nothing stores it. If the data changed in the meantime, the text waits only in that line: **Put back** or **Copy**. With a server that does not have this function, no page sleeps.
+**Sleep.** At most 10 pages run. Above that, the hidden widget that you did not look at for the longest time sleeps: its page closes, and its pill keeps the value and the time. It starts again when you open it. A page stays awake while it played a sound in the last minute, saves, asks you something, or holds a text that is not saved, a recording, a password or a file. With a server that does not have this function, no page sleeps.
+
+**Not saved.** After a wake, a new version, a reload, or a close, a widget starts with the shared data only. A text of yours that it does not show waits in a line above it. **Put back** gives it to the widget, as if you typed it now. **Drop** deletes it. When its field is gone, the line has **Copy**. Ticks and choices that the widget did not save are not kept.
 
 ### Private WebKit settings
 

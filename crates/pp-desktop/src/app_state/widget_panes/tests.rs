@@ -370,6 +370,25 @@ fn leaves(words: &str, held: bool) -> Value {
         "focus": null, "caret": null, "x": 0, "y": 12, "held": held, "lost": held}})
 }
 
+/// A text that nothing saved: the page wants to stay, and the text can go along.
+fn unsaved(words: &str) -> Value {
+    let mut left = leaves(words, false);
+    left["carry"]["held"] = json!(true);
+    left
+}
+
+/// The page tells the texts in its fields.
+fn types(words: &str) -> Value {
+    json!({"kind": "drafts", "value": leaves(words, false)["carry"]})
+}
+
+/// Texts that wait in the line.
+fn waits(words: &[&str], here: bool) -> Value {
+    let aside: Vec<Value> = words.iter().enumerate()
+        .map(|(i, w)| json!({"way": format!("#f{i}"), "kind": "text", "value": w, "words": w, "base": 4, "here": here})).collect();
+    json!({"kind": "drafts", "value": {"drafts": [], "aside": aside}})
+}
+
 fn sleeping(st: &DesktopState) -> Vec<&str> {
     st.panes.list.iter().filter(|p| p.asleep).map(|p| p.id.as_str()).collect()
 }
@@ -419,7 +438,7 @@ fn a_wake_never_writes_and_shows_the_newest_value_before_the_old_text() {
     assert!(!heard(&st, "w0").contains(&"arrive".to_owned()), "only 1 time");
     let wrote = requests(&mut rx).iter().any(|(_, r)| matches!(r, Request::Change { .. } | Request::Send { .. }));
     assert!(!wrote, "the app wrote nothing");
-    // The page kept the text out of its field, because the data changed. The person decides.
+    // The page shows the shared data only, and gives the text to the app. The person decides.
     let aside = json!({"way": "#note", "kind": "text", "value": "my text", "words": "my text", "base": 4, "here": true});
     hear(&mut st, "w0", json!({"kind": "drafts", "value": {"drafts": [], "aside": [aside]}}));
     assert_eq!(pane(&st, "w0").aside(), Some(("my text".into(), true)));
@@ -481,13 +500,11 @@ fn a_new_version_comes_by_itself_only_to_a_page_with_nothing_in_it() {
     let (mut st, mut rx) = running();
     st.now_secs = 10.0;
     newer_version(&mut st);
-    hear(&mut st, A, leaves("", false));
-    assert!(frames(&mut rx).is_empty(), "the page has a moment to say more");
-    at(&mut st, 10.3);
-    assert_eq!(heard(&st, A).iter().filter(|k| *k == "leave").count(), 2, "it says it again at the end");
-    hear(&mut st, A, leaves("", false));
+    // A text that the widget saved stands in its field: it goes along, and the page finds out that it is no news.
+    hear(&mut st, A, leaves("saved", false));
     assert_eq!(frames(&mut rx), [None]);
-    assert!(!pane(&st, A).offer);
+    let now = pane(&st, A);
+    assert!(!now.offer && now.carry.as_ref().is_some_and(|c| c["drafts"][0]["value"] == "saved"));
 }
 
 /// The old page stays, and only a click changes it. `after`: what the page does.
@@ -506,12 +523,15 @@ fn stays(why: &str, after: impl Fn(&mut DesktopState)) -> (DesktopState, Command
 #[test]
 fn a_new_version_waits_for_a_click_when_something_can_be_lost() {
     stays("no answer", newer_version);
-    for (why, words, held) in [("a text", "my text", false), ("a recording", "", true)] {
-        stays(why, |st| {
-            newer_version(st);
-            hear(st, A, leaves(words, held));
-        });
-    }
+    stays("a recording", |st| {
+        newer_version(st);
+        hear(st, A, leaves("", true));
+    });
+    // The page says `held` for a text that nothing saved.
+    stays("a text", |st| {
+        newer_version(st);
+        hear(st, A, unsaved("my text"));
+    });
     stays("a part that cannot go along", |st| {
         newer_version(st);
         let mut left = leaves("", false);
@@ -526,20 +546,14 @@ fn a_new_version_waits_for_a_click_when_something_can_be_lost() {
         hear(st, A, json!({"kind": "change", "id": "c", "revision": 4, "ops": [["s", ["a"], 1]]}));
         newer_version(st);
     });
-    stays("a text after the first answer", |st| {
+    let (mut st, mut rx) = stays("a text that comes with the answer", |st| {
         newer_version(st);
-        hear(st, A, leaves("", false));
-        hear(st, A, json!({"kind": "drafts", "value": leaves("late", false)["carry"]}));
-    });
-    let (mut st, mut rx) = stays("a text in the last answer", |st| {
-        newer_version(st);
-        hear(st, A, leaves("", false));
-        at(st, 100.4);
+        hear(st, A, types("late"));
         hear(st, A, leaves("late", false));
     });
     // The click changes the page, and the text goes along.
     st.reload_pane(A);
-    hear(&mut st, A, leaves("late", false));
+    hear(&mut st, A, unsaved("late"));
     assert_eq!(frames(&mut rx), [None]);
     assert_eq!(pane(&st, A).carry.as_ref().map(|c| c["drafts"][0]["value"].clone()), Some(json!("late")));
 }
@@ -567,8 +581,6 @@ fn run_opens_the_chosen_version_of_an_open_widget() {
     st.open_pane(A.into(), Some(1));
     assert!(!pane(&st, A).folded && pane(&st, A).pinned == Some(1) && pane(&st, A).leaving.is_none(), "it runs already");
     st.open_pane(A.into(), Some(3));
-    hear(&mut st, A, leaves("", false));
-    at(&mut st, 10.3);
     hear(&mut st, A, leaves("", false));
     assert_eq!(frames(&mut rx), [Some(3)]);
     let (mut st, mut rx) = running();
@@ -615,7 +627,7 @@ fn a_new_start_asks_1_time_before_it_loses_a_text_that_is_too_long() {
     st.answer_load(A, true);
     at(&mut st, 12.3);
     assert_eq!(frames(&mut rx), [None]);
-    assert!(!pane(&st, A).asks_load && pane(&st, A).long().is_none());
+    assert!(!pane(&st, A).asks_load && pane(&st, A).long.is_none());
 }
 
 #[test]
@@ -709,44 +721,50 @@ fn an_own_window_that_closes_keeps_the_page_and_its_text() {
     assert!(frames(&mut rx).is_empty(), "no new page");
 }
 
-/// A page that put texts back into their fields: they wait there, so they are in both lists.
-fn waits(texts: &[(&str, Value, &str)]) -> Value {
-    let list = |aside: bool| -> Vec<Value> {
-        texts.iter().enumerate().map(|(i, (kind, value, words))| {
-            let mut one = json!({"way": format!("#f{i}"), "kind": kind, "value": value, "words": words, "base": 4});
-            if aside {
-                one["here"] = json!(true);
-                if words.is_empty() {
-                    one["words"] = json!("a change");
-                }
-            }
-            one
-        }).collect()
-    };
-    json!({"kind": "drafts", "value": {"drafts": list(false), "aside": list(true)}})
-}
-
 #[test]
-fn a_text_that_waits_in_its_field_is_offered_and_counts_1_time() {
+fn a_quit_asks_for_the_texts_in_the_line_and_for_what_no_save_covers() {
     use rune::{QuitReason, QuitResponse};
-    let (mut st, _rx) = running();
-    let mut tx = Tx::default();
-    hear(&mut st, A, waits(&[("text", json!("my text"), "my text"), ("mark", json!(true), ""), ("mark", json!(false), "")]));
-    assert_eq!(pane(&st, A).aside(), Some(("my text\n\na change".to_owned(), true)));
-    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Defer);
-    st.quit_anyway(&mut tx);
-    // Asleep, only the first list has it. It is the same text, so the answer still counts.
-    let mut left = waits(&[("text", json!("my text"), "my text")])["value"].clone();
-    left["aside"] = json!([]);
-    hear(&mut st, A, json!({"kind": "drafts", "value": left}));
-    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Quit);
-    // An empty field and a tick have no words to lose.
-    hear(&mut st, A, waits(&[("text", json!(""), ""), ("mark", json!(true), "")]));
-    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Quit);
-    // A long form waits after a wake: all of it can be kept.
-    let many: Vec<_> = (0..90).map(|_| ("text", json!("x"), "x")).collect();
-    hear(&mut st, A, waits(&many));
-    assert!(pane(&st, A).long().is_none());
+    let quit = |st: &mut DesktopState| {
+        let answer = st.ask_quit(QuitReason::User, &mut Tx::default());
+        st.stay_open();
+        answer
+    };
+    let save = |st: &mut DesktopState, rx: &mut Commands, revision: u64, answer: Option<u16>| {
+        hear(st, A, json!({"kind": "change", "id": "c", "revision": revision, "ops": [["s", ["a"], "my text"]]}));
+        let (ticket, _) = requests(rx).remove(0);
+        let ok = Ok(Box::new(Reply::Changed(State { revision: revision + 1, value: json!({"a": "my text"}) })));
+        st.pane_result(ticket, answer.map_or(ok, failed));
+    };
+    let (mut st, mut rx) = running();
+    hear(&mut st, A, types("my text"));
+    assert_eq!(quit(&mut st), QuitResponse::Defer);
+    // The text stands in its field after the save too.
+    save(&mut st, &mut rx, 4, None);
+    assert_eq!(quit(&mut st), QuitResponse::Quit, "saved");
+    hear(&mut st, A, types("my text and more"));
+    assert_eq!(quit(&mut st), QuitResponse::Defer, "typed after the save");
+    save(&mut st, &mut rx, 5, Some(500));
+    assert_eq!(quit(&mut st), QuitResponse::Defer, "a save that failed covers nothing");
+    // The line.
+    let (mut st, mut rx) = running();
+    hear(&mut st, A, waits(&["one", "two"], true));
+    assert_eq!(pane(&st, A).aside(), Some(("one\n\ntwo".to_owned(), true)));
+    assert_eq!(quit(&mut st), QuitResponse::Defer);
+    // Put back: the widget saves at once, and tells its fields after that.
+    st.answer_aside(A, true);
+    save(&mut st, &mut rx, 4, None);
+    hear(&mut st, A, json!({"kind": "drafts", "value": {"drafts": waits(&["one", "two"], true)["value"]["aside"], "aside": []}}));
+    assert_eq!(quit(&mut st), QuitResponse::Quit);
+    // Put back in a widget that saves only by a button.
+    hear(&mut st, A, waits(&["one"], true));
+    st.answer_aside(A, true);
+    hear(&mut st, A, json!({"kind": "drafts", "value": {"drafts": waits(&["one"], true)["value"]["aside"], "aside": []}}));
+    assert_eq!(quit(&mut st), QuitResponse::Defer);
+    hear(&mut st, A, waits(&["one"], false));
+    assert_eq!(pane(&st, A).aside(), Some(("one".to_owned(), false)), "only to copy");
+    // After a new start, all texts of a long form can wait.
+    hear(&mut st, A, waits(&vec!["x"; 110], true));
+    assert!(pane(&st, A).long.is_none());
 }
 
 #[test]
@@ -754,7 +772,7 @@ fn a_closed_widget_offers_its_text_when_it_opens_again() {
     use rune::{QuitReason, QuitResponse};
     let close = || {
         let (mut st, rx) = running();
-        hear(&mut st, A, waits(&[("text", json!("my text"), "my text")]));
+        hear(&mut st, A, types("my text"));
         st.close_pane(A);
         (st, rx)
     };
@@ -772,7 +790,7 @@ fn a_closed_widget_offers_its_text_when_it_opens_again() {
     st.forget_server_scope();
     assert!(st.panes.closed.is_empty());
     let (mut st, _rx) = running();
-    hear(&mut st, A, waits(&[("text", json!("my text"), "my text")]));
+    hear(&mut st, A, types("my text"));
     let ticket = Uuid::new_v4();
     st.panes.calls.insert(ticket, (A.into(), Call::Watch));
     st.pane_result(ticket, failed(403));
@@ -786,11 +804,7 @@ fn a_quit_asks_only_when_a_text_is_not_saved_and_1_time() {
     use rune::{QuitReason, QuitResponse};
     let (mut st, _rx) = running();
     let mut tx = Tx::default();
-    let mut slider = leaves("50", false)["carry"].clone();
-    slider["drafts"][0]["kind"] = json!("pick");
-    hear(&mut st, A, json!({"kind": "drafts", "value": slider}));
-    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Quit, "a slider is no text");
-    let types = |st: &mut DesktopState, words: &str| hear(st, A, json!({"kind": "drafts", "value": leaves(words, false)["carry"]}));
+    let types = |st: &mut DesktopState, words: &str| hear(st, A, types(words));
     types(&mut st, "my text");
     assert_eq!(st.ask_quit(QuitReason::SessionEnd, &mut tx), QuitResponse::Quit);
     for reason in [QuitReason::User, QuitReason::Update] {
@@ -808,6 +822,7 @@ fn a_quit_asks_only_when_a_text_is_not_saved_and_1_time() {
     for size in [20_001, 20_002] {
         let mut long = leaves("x", false)["carry"].clone();
         long["drafts"][0]["value"] = json!("x".repeat(size));
+        long["drafts"][0]["words"] = json!("x".repeat(size));
         hear(&mut st, A, json!({"kind": "drafts", "value": long}));
         assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Defer);
         st.quit_anyway(&mut tx);

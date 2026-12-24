@@ -4,7 +4,6 @@
 
 use crate::app_state::DesktopState;
 use rune::{QuitReason, QuitResponse, Tx};
-use serde_json::Value;
 
 /// The question, and the texts that it is about.
 pub(crate) struct QuitAsk {
@@ -22,39 +21,20 @@ pub(crate) struct QuitAnswer {
     stays: bool,
 }
 
-/// Typed words. A slider or a check mark is no text. A text that waits in its field is in both lists, and an empty field
-/// has its true words only in the first one.
-fn words(drafts: &Value) -> Vec<&str> {
-    let list = |key: &str| drafts[key].as_array().map_or(&[][..], Vec::as_slice);
-    let waits = |d: &&Value| list("drafts").iter().any(|it| it["way"] == d["way"] && it["value"] == d["value"]);
-    list("drafts")
-        .iter()
-        .chain(list("aside").iter().filter(|d| !waits(d)))
-        .filter(|d| matches!(d["kind"].as_str(), Some("text" | "html")))
-        .filter_map(|d| d["words"].as_str())
-        .map(str::trim)
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
 impl DesktopState {
     /// Command+Q, the red button, the menu, or an app update wants to end the app. The end of the login session
     /// does not wait for an answer.
     pub(crate) fn ask_quit(&mut self, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
         let mut ask = QuitAsk { names: Vec::new(), texts: Vec::new() };
         for pane in &self.panes.list {
-            let words = words(&pane.drafts);
-            if !words.is_empty() || pane.long().is_some() {
+            if let Some(text) = pane.unsaved_texts() {
                 ask.names.push(pane.title().to_owned());
-                ask.texts.push((pane.id.clone(), format!("{:?}{}", pane.long(), words.join("\n"))));
+                ask.texts.push((pane.id.clone(), text));
             }
         }
-        for (id, name, drafts) in &self.panes.closed {
-            let words = words(drafts);
-            if !words.is_empty() {
-                ask.names.push(name.clone());
-                ask.texts.push((id.clone(), format!("{:?}{}", None::<u64>, words.join("\n"))));
-            }
+        for closed in self.panes.closed.iter().filter(|c| c.unsaved) {
+            ask.names.push(closed.name.clone());
+            ask.texts.push((closed.id.clone(), super::rest::words_of(&closed.drafts)));
         }
         if reason.is_session_end() || ask.texts.iter().all(|text| self.panes.quit_answer.agreed.contains(text)) {
             self.panes.quit_ask = None;

@@ -1,8 +1,8 @@
 //! Sleep: at most 10 pages run. A page that sleeps is closed, and its next page starts with what it left.
 //!
 //! The rules are those of `restPages` in `web/widget-layer.js` of the server. A page says what it leaves
-//! (`leave`, `left`), and its next one takes it (`arrive`). A wake writes nothing: the page gets the newest shared
-//! data first, and a text whose data changed in the meantime waits beside it for the person.
+//! (`leave`, `left`), and its next one takes it (`arrive`). A new page starts with the shared data only. The person's
+//! texts wait in a line above it, and only a click on "Put back" gives them to the widget.
 
 use super::{Call, Pane};
 use crate::app_state::DesktopState;
@@ -39,14 +39,14 @@ pub(crate) struct Leaving {
     first: f64,
     at: f64,
     left: Option<Left>,
-    /// The page goes with this answer. At a new start: the person agreed to lose what cannot be kept.
+    /// The person agreed to lose what cannot be kept.
     last: bool,
 }
 
 struct Left {
     at: f64,
     carry: Value,
-    /// It has a password, a file, or something that the page holds.
+    /// It has a password, a file, a text that is not saved, or something that the page holds.
     held: bool,
     /// A part cannot go along.
     lost: bool,
@@ -61,9 +61,8 @@ fn draft(raw: &Value) -> Option<Value> {
     let value = &raw["value"];
     let kind = raw["kind"].as_str()?;
     let fits = match kind {
-        "mark" => value.is_boolean(),
         "html" => text(value, 200_000),
-        "text" | "pick" => text(value, 20_000),
+        "text" => text(value, 20_000),
         _ => false,
     };
     let base = raw["base"].as_u64()?;
@@ -77,8 +76,8 @@ fn draft(raw: &Value) -> Option<Value> {
     Some(out)
 }
 
-/// The texts that nothing saved, made again from the fields that they may have. `aside` also has each text that waits
-/// in its field for the person (at most 100), beside the 20 that newer data kept out.
+/// The person's texts, made again from the fields that they may have. `drafts` stand in their fields, saved or not.
+/// `aside` waits for the person's click: after a new start that can be all the texts of the last page.
 pub(super) fn read_drafts(raw: &Value) -> Value {
     let clean = |key: &str, most: usize| -> Vec<Value> {
         raw[key].as_array().into_iter().flatten().filter_map(draft).take(most).collect()
@@ -86,8 +85,18 @@ pub(super) fn read_drafts(raw: &Value) -> Value {
     json!({"drafts": clean("drafts", 100), "aside": clean("aside", 120)})
 }
 
+fn each<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    value[key].as_array().into_iter().flatten()
+}
+
 fn count(value: &Value, key: &str) -> usize {
-    value[key].as_array().map_or(0, Vec::len)
+    each(value, key).count()
+}
+
+/// The words of all texts.
+pub(super) fn words_of(drafts: &Value) -> String {
+    let words: Vec<&str> = ["drafts", "aside"].iter().flat_map(|key| each(drafts, key)).filter_map(|d| d["words"].as_str()).collect();
+    words.join("\n")
 }
 
 fn drafts(value: &Value) -> usize {
@@ -96,39 +105,26 @@ fn drafts(value: &Value) -> usize {
 
 /// What a page takes that starts with only the texts.
 fn carry_of(drafts: &Value) -> Value {
-    json!({
-        "drafts": drafts["drafts"], "aside": drafts["aside"], "revision": -1, "scrolled": [], "tabs": [],
-        "focus": null, "caret": null, "x": 0, "y": 0, "held": false, "lost": false,
-    })
+    json!({"drafts": drafts["drafts"], "aside": drafts["aside"], "scrolled": [], "x": 0, "y": 0})
 }
 
 /// What a page left, made again from the fields that it may have. `None`: this is not an answer.
 fn read_left(raw: &Value, at: f64) -> Option<Left> {
-    if !["drafts", "aside", "scrolled", "tabs"].iter().all(|key| raw[*key].is_array()) {
+    if !["drafts", "aside", "scrolled"].iter().all(|key| raw[*key].is_array()) {
         return None;
     }
     let mut carry = read_drafts(raw);
     // A text that the app cannot read is a text that would go.
     let short = ["drafts", "aside"].iter().any(|key| count(&carry, key) != count(raw, key));
-    let list = |key: &str| raw[key].as_array().into_iter().flatten().take(20);
     let number = |key: &str| raw[key].as_f64().unwrap_or(0.0);
-    let scrolled: Vec<&Value> = list("scrolled")
+    let scrolled = raw["scrolled"].as_array().into_iter().flatten().take(20);
+    let scrolled: Vec<&Value> = scrolled
         .filter(|e| e.as_array().is_some_and(|e| e.len() == 2) && text(&e[0], 2000) && e[1].is_number())
         .collect();
-    // They count by their place: with a wrong one, none goes along.
-    let tabs: Vec<&Value> = if list("tabs").all(|t| text(t, 200)) { list("tabs").collect() } else { Vec::new() };
-    let caret = raw["caret"].as_array().filter(|c| c.len() == 2 && c.iter().all(Value::is_u64));
     carry["scrolled"] = json!(scrolled);
-    carry["tabs"] = json!(tabs);
-    carry["revision"] = raw["revision"].as_u64().map_or(json!(-1), |n| json!(n));
-    carry["focus"] = if text(&raw["focus"], 2000) { raw["focus"].clone() } else { Value::Null };
-    carry["caret"] = json!(caret);
     carry["x"] = json!(number("x"));
     carry["y"] = json!(number("y"));
-    let (held, lost) = (raw["held"] == true, raw["lost"] != false || short);
-    carry["held"] = json!(held);
-    carry["lost"] = json!(lost);
-    Some(Left { at, carry, held, lost })
+    Some(Left { at, carry, held: raw["held"] == true, lost: raw["lost"] != false || short })
 }
 
 impl Pane {
@@ -144,7 +140,7 @@ impl Pane {
 
     /// Nothing in the page needs it: no input that is not saved, no save, no question, and no sound in the last minute.
     fn idle(&self, now: f64) -> bool {
-        drafts(&self.drafts) == 0 && self.long.is_none() && self.carry.is_none() && !self.busy() && now >= self.sound_at + TRY_AGAIN
+        !self.unsaved() && self.carry.is_none() && !self.busy() && now >= self.sound_at + TRY_AGAIN
     }
 
     fn can_rest(&self, now: f64) -> bool {
@@ -162,16 +158,39 @@ impl Pane {
         self.say(json!({"kind": "leave"}));
     }
 
-    /// The texts that nothing saved. One that is too long to keep still counts for each question to the person.
+    /// The person's texts. One that is too long to keep still counts for each question to the person.
     pub(super) fn heard_drafts(&mut self, raw: &Value) {
         self.tells = true;
-        self.drafts = read_drafts(raw);
+        let old = std::mem::replace(&mut self.drafts, read_drafts(raw));
+        let was_long = self.long;
         let short = ["drafts", "aside"].iter().any(|key| count(&self.drafts, key) != count(raw, key));
         self.long = (short || raw["long"].is_u64()).then(|| {
             let mut hash = DefaultHasher::new();
-            raw.to_string().hash(&mut hash);
+            // Not `base`: it can change with no change of the text.
+            (words_of(raw), raw["long"].as_u64()).hash(&mut hash);
             hash.finish()
         });
+        let had = |d: &Value| ["drafts", "aside"].iter().flat_map(|key| each(&old, key)).any(|o| o["way"] == d["way"] && o["words"] == d["words"]);
+        let new = each(&self.drafts, "drafts").any(|d| !had(d));
+        if new || (self.long.is_some() && self.long != was_long) {
+            self.typed_now();
+        }
+    }
+
+    fn typed_now(&mut self) {
+        self.moment += 1;
+        self.typed_at = self.moment;
+    }
+
+    /// Whether a quit would lose a text. The page does not say which text it saved, but each save goes through the app:
+    /// as in the page (`storedAt`), a save covers what the person typed before the page asked for it.
+    pub(super) fn unsaved(&self) -> bool {
+        count(&self.drafts, "aside") > 0 || (self.typed_at > self.stored_at && (count(&self.drafts, "drafts") > 0 || self.long.is_some()))
+    }
+
+    /// The texts that a quit would lose, to tell one question from another.
+    pub(super) fn unsaved_texts(&self) -> Option<String> {
+        self.unsaved().then(|| format!("{:?}{}", self.long, words_of(&self.drafts)))
     }
 
     /// The person typed, and the page cannot say whether the text is saved.
@@ -181,10 +200,6 @@ impl Pane {
 
     pub(super) fn has_drafts(&self) -> bool {
         drafts(&self.drafts) > 0
-    }
-
-    pub(super) fn long(&self) -> Option<u64> {
-        self.long
     }
 
     /// `left`: what the page has that nothing saved.
@@ -222,6 +237,7 @@ impl Pane {
     #[cfg(test)]
     pub(crate) fn keep_text(&mut self, words: &str) {
         self.drafts = json!({"drafts": [{"kind": "text", "words": words}], "aside": []});
+        self.typed_at = self.stored_at + 1;
     }
 
     #[cfg(test)]
@@ -229,16 +245,10 @@ impl Pane {
         self.drafts = json!({"drafts": [], "aside": [{"words": words, "here": true}]});
     }
 
-    /// The texts that newer data kept out of their fields, and whether the page can put them back.
+    /// The texts that wait for the person, and whether the page can put them back.
     pub(crate) fn aside(&self) -> Option<(String, bool)> {
         let all = self.drafts["aside"].as_array().filter(|a| !a.is_empty() && self.live)?;
-        let mut words: Vec<&str> = Vec::new();
-        for word in all.iter().filter_map(|d| d["words"].as_str()).map(str::trim) {
-            // Many ticks are "a change" each.
-            if !words.contains(&word) {
-                words.push(word);
-            }
-        }
+        let words: Vec<&str> = all.iter().filter_map(|d| d["words"].as_str()).map(str::trim).collect();
         Some((words.join("\n\n"), all.iter().any(|d| d["here"] == true)))
     }
 }
@@ -335,20 +345,11 @@ impl DesktopState {
                     pane.asleep = true;
                 }
             }
-            // The change comes with no click, so it needs a page with nothing in it.
-            Why::Version if !safe || drafts(&left.carry) > 0 || !pane.idle(now) => {
+            // The change comes with no click, so nothing in the page may need it. The page says so, also while the
+            // person is in a field.
+            Why::Version if !safe || !pane.idle(now) => {
                 pane.leaving = None;
                 pane.offer = true;
-            }
-            Why::Version if last => self.next_page(id),
-            Why::Version if now < at + SETTLE => return Some(at + SETTLE),
-            // The person can type at any time: the page says it again, and goes with that answer.
-            Why::Version => {
-                pane.ask_leave(why, now);
-                if let Some(leaving) = pane.leaving.as_mut() {
-                    leaving.last = true;
-                }
-                return Some(now + ANSWER);
             }
             Why::Reload if !last && (left.lost || pane.long.is_some()) => {
                 pane.leaving = None;
@@ -367,7 +368,7 @@ impl DesktopState {
                 }
                 return Some(now + ANSWER);
             }
-            Why::Reload => {
+            Why::Version | Why::Reload => {
                 pane.carry = pane.leaving.take().and_then(|l| l.left).map(|l| l.carry);
                 self.next_page(id);
             }
@@ -435,9 +436,13 @@ impl DesktopState {
         self.pane_call(id, Call::Frame, Request::Frame { id: id.to_owned(), version });
     }
 
-    /// The person answers for a text that newer data kept out: it goes in now, or away.
+    /// The person answers for the texts that wait: they go in now, or away.
     pub(crate) fn answer_aside(&mut self, id: &str, put_back: bool) {
         if let Some(pane) = self.pane_mut(id) {
+            if put_back {
+                // The widget gets it as if the person typed it now.
+                pane.typed_now();
+            }
             pane.say(json!({"kind": if put_back { "put-back" } else { "forget" }}));
         }
     }
