@@ -1,6 +1,6 @@
 # Install
 
-Download your platform's file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each package and archive holds the app, Node.js v26.15.1, and Pi Pocket server 0.37.0-beta.3. Each also holds `LICENSE` (MIT) and `THIRD-PARTY-NOTICES`, the licences of the fonts, libraries and Node.js that it ships; `install.sh` puts both in `~/.local/share/pi-pocket-desktop/`.
+Download your platform's file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each package and archive holds the app, Node.js v26.15.1, and Pi Pocket server 0.37.0-beta.5. Each also holds `LICENSE` (MIT) and `THIRD-PARTY-NOTICES`, the licences of the fonts, libraries and Node.js that it ships; `install.sh` puts both in `~/.local/share/pi-pocket-desktop/`.
 
 > [!IMPORTANT]
 > The app uses the same data folder as Pi Pocket: `~/.pi-pocket` (`%USERPROFILE%\.pi-pocket` on Windows). Make a copy of that folder before the first start.
@@ -43,7 +43,7 @@ The server inside the AppImage is read-only. A newer Pi Pocket Desktop brings a 
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-sudo apt install ./pi-pocket-desktop_0.1.0-alpha.14_amd64.deb
+sudo apt install ./pi-pocket-desktop_0.1.0-alpha.15_amd64.deb
 pi-pocket-desktop
 ```
 
