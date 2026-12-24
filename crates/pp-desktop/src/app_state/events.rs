@@ -1055,6 +1055,7 @@ impl DesktopState {
             | BackendEvent::AppUpdateChecked { .. }
             | BackendEvent::AppUpdateProgress { .. }
             | BackendEvent::AppUpdateInstalling
+            | BackendEvent::AppUpdateStopped
             | BackendEvent::AppUpdateRestarting
             | BackendEvent::AppUpdateManual { .. }
             | BackendEvent::AppUpdateFailed { .. }

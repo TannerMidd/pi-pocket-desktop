@@ -335,6 +335,7 @@ impl DesktopState {
             self.app.found_token_origins.remove(orig);
         }
 
+        self.forget_widgets();
         self.forget_server_scope();
         self.app.user = Default::default();
         self.account_ui.name_edit.clear();

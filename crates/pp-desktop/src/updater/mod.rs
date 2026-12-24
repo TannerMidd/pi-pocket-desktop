@@ -18,7 +18,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use serde_json::Value;
 
-pub(crate) use self::wiring::{AppUpdateState, ManualSteps, Worker};
+pub(crate) use self::wiring::{AppUpdateState, ManualSteps, Quit, Worker};
 
 /// The version of this build.
 pub(crate) const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");

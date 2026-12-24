@@ -76,18 +76,38 @@ impl AppUpdateState {
     }
 }
 
+/// What the updater wants of the app's quit.
+pub(crate) enum Quit {
+    /// May the app quit? The person can have a widget with a text that is not saved. The app stays open for now.
+    Ask(Box<dyn FnOnce(bool) + Send>),
+    /// The app does not quit now, after a yes.
+    Cancel,
+    Now,
+}
+
+pub(crate) type Quitter = Arc<dyn Fn(Quit) + Send + Sync>;
+
+/// `false` also when nobody can answer.
+pub(super) async fn may_quit(quit: &Quitter) -> bool {
+    let (tell, answer) = tokio::sync::oneshot::channel();
+    quit(Quit::Ask(Box::new(move |yes| {
+        let _ = tell.send(yes);
+    })));
+    answer.await.unwrap_or(false)
+}
+
 /// The worker's side: what each command does. The worker runs it without a server connection.
 pub(crate) struct Worker {
     enabled: Arc<AtomicBool>,
     started: AtomicBool,
     emit: Arc<dyn Fn(BackendEvent) + Send + Sync>,
-    quit: Arc<dyn Fn() + Send + Sync>,
+    quit: Quitter,
 }
 
 impl Worker {
     pub(crate) fn new(
         emit: Arc<dyn Fn(BackendEvent) + Send + Sync>,
-        quit: Arc<dyn Fn() + Send + Sync>,
+        quit: Quitter,
     ) -> Arc<Self> {
         Arc::new(Self {
             enabled: Arc::new(AtomicBool::new(true)),
@@ -154,11 +174,28 @@ async fn check_and_emit(emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>) {
 /// steps for a person, or the error. A failure leaves the installed app as it was.
 async fn update(
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
-    quit: &Arc<dyn Fn() + Send + Sync>,
+    quit: &Quitter,
     release: Release,
 ) {
-    let outcome = download_and_apply(emit, &release).await;
-    finish(outcome, emit.as_ref(), quit.as_ref(), &start_detached);
+    let Some(outcome) = download_and_apply(emit, quit, &release).await else {
+        emit(BackendEvent::AppUpdateStopped);
+        return;
+    };
+    // The install takes some seconds: a new text needs a new question.
+    if matches!(outcome, Ok(ApplyOutcome::RestartInto(_))) && !may_quit(quit).await {
+        emit(BackendEvent::AppUpdateManual {
+            steps: ManualSteps {
+                reason: "The new version is installed. It starts the next time you open Pi Pocket.".into(),
+                command: None,
+                url: release.notes_url.clone(),
+            },
+        });
+        return;
+    }
+    if !matches!(outcome, Ok(ApplyOutcome::RestartInto(_) | ApplyOutcome::QuitForHelper)) {
+        quit(Quit::Cancel);
+    }
+    finish(outcome, emit.as_ref(), &|| quit(Quit::Now), &start_detached);
 }
 
 /// What the app does with the result of an install:
@@ -202,15 +239,40 @@ pub(crate) fn finish(
     }
 }
 
+/// `None`: the person did not want to quit, so nothing is installed.
 async fn download_and_apply(
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
+    quit: &Quitter,
     release: &Release,
-) -> Result<ApplyOutcome, UpdateError> {
+) -> Option<Result<ApplyOutcome, UpdateError>> {
     let kind = super::detect_install_kind();
+    let file = match download(emit, &kind, release).await {
+        Ok(file) => file,
+        Err(error) => return Some(Err(error)),
+    };
     if kind == InstallKind::Other {
-        return super::apply(&kind, std::path::Path::new(""), release);
+        return Some(super::apply(&kind, &file, release));
     }
-    let asset = super::asset_for(&kind, Arch::current(), release)
+    // Before the install: on Windows, a helper waits for the end of the app after it.
+    if !may_quit(quit).await {
+        return None;
+    }
+    emit(BackendEvent::AppUpdateInstalling);
+    let release = release.clone();
+    let done = tokio::task::spawn_blocking(move || apply_or_discard(&kind, &file, &release)).await;
+    Some(done.map_err(|e| UpdateError::Io(e.to_string())).and_then(|outcome| outcome))
+}
+
+/// The verified file. An installation that cannot update itself downloads nothing.
+async fn download(
+    emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
+    kind: &InstallKind,
+    release: &Release,
+) -> Result<std::path::PathBuf, UpdateError> {
+    if *kind == InstallKind::Other {
+        return Ok(std::path::PathBuf::new());
+    }
+    let asset = super::asset_for(kind, Arch::current(), release)
         .ok_or(UpdateError::NoAsset)?
         .clone();
     let cache = super::cache_dir()?;
@@ -224,12 +286,7 @@ async fn download_and_apply(
             emit(BackendEvent::AppUpdateProgress { done, total });
         }
     };
-    let file = super::download_verified(&asset, release, &cache, &progress).await?;
-    emit(BackendEvent::AppUpdateInstalling);
-    let release = release.clone();
-    tokio::task::spawn_blocking(move || apply_or_discard(&kind, &file, &release))
-        .await
-        .map_err(|e| UpdateError::Io(e.to_string()))?
+    super::download_verified(&asset, release, &cache, &progress).await
 }
 
 /// Installs `file`; a refused file is deleted, so it never stays in the cache. `Manual` keeps it,
@@ -336,6 +393,10 @@ impl DesktopState {
             BackendEvent::AppUpdateInstalling => {
                 u.progress = None;
                 u.installing = true;
+            }
+            BackendEvent::AppUpdateStopped => {
+                u.progress = None;
+                u.installing = false;
             }
             BackendEvent::AppUpdateRestarting => {
                 u.progress = None;

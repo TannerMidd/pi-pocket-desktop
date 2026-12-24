@@ -180,6 +180,7 @@ impl DesktopState {
                 self.pending_attachments.show(self.app.active_session);
             }
             kept_look = kept.look;
+            self.restore_widgets(kept.widgets);
             self.setup.step = kept.setup_step;
             self.app.show_workspace(kept.workspace);
         }
@@ -292,6 +293,7 @@ impl DesktopState {
             closed_groups,
             setup_step: self.kept_setup_step(),
             workspace: self.app.workspace.clone(),
+            widgets: self.kept_widgets(),
             ..ScopedPrefs::default()
         }
     }
@@ -389,7 +391,7 @@ impl DesktopState {
                     .iter()
                     .filter(|k| k.starts_with(pp_state::SIDEBAR_GROUP_KEY_PREFIX)),
             ),
-            self.quiet_expanded,
+            (self.quiet_expanded, self.panes.saved.mark),
             &self.kept.live,
         ))
     }

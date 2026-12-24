@@ -346,9 +346,9 @@ fn detail(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         _ => {}
     }
     let mut tools = actions();
-    if widgets_run_from(&s.app.server_url) {
+    if crate::webview::AVAILABLE || widgets_run_from(&s.app.server_url) {
         let id = id.clone();
-        tools = tools.child(compact_btn("widget-run", "Run in browser", k, t, move |st| {
+        tools = tools.child(compact_btn("widget-run", if crate::webview::AVAILABLE { "Run" } else { "Run in browser" }, k, t, move |st| {
             st.run_widget(&id);
         }));
     }
@@ -387,7 +387,11 @@ fn detail(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         }));
     }
     body = body.child(tools).child(note(
-        "Only the signed-in browser runs HTML. Widgets can connect to HTTPS sites.",
+        if crate::webview::AVAILABLE {
+            "A widget runs in the app and cannot read your sign-in. It can connect to HTTPS sites."
+        } else {
+            "This system has no web view for widgets yet, so they run in the browser. They can connect to HTTPS sites."
+        },
         k,
         t,
     ));

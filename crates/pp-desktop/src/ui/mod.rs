@@ -33,6 +33,7 @@ pub mod topbar;
 pub mod transcript;
 pub mod usage_view;
 pub(crate) mod waveform;
+pub(crate) mod widget_panes;
 pub mod working_mark;
 pub(crate) mod workspaces;
 
@@ -271,6 +272,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         if !s.app.notices.is_empty() {
             layer.push(topbar::render_notices(s, &k));
         }
+        layer.extend(widget_panes::render_quit(s, &k, &t));
         return rune_kit::root(
             window_frame(screen, titlebar_band, desk_surface(&t), is_macos),
             layer,
@@ -376,7 +378,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
             .min(sb_max)
     });
-    let insp_place = s.app.inspector.is_open().then(|| {
+    let place_inspector = |window_w: f32| {
         place_inspector_with_tiling(
             window_w,
             sb_width,
@@ -384,6 +386,41 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             inspector_max_width(s.app.inspector),
             tiled,
         )
+    };
+    let insp_place = s.app.inspector.is_open().then(|| place_inspector(window_w));
+
+    // The docks of widgets stand around the conversation and its panels. They give way first.
+    let list_x = root_pad + rail_room + NAV_RAIL_W;
+    let widget_shell = widget_panes::shell(
+        s,
+        cx,
+        &widget_panes::Columns {
+            main_x: list_x + root_gap + sb_width.map_or(0.0, |w| w + root_gap + GUTTER_W),
+            top: root_top_pad + titlebar_band.map_or(0.0, |b| b.height),
+            pad: root_pad,
+            gap: root_gap,
+            list: sb_width.map(|w| (list_x, w)),
+            panel: insp_place
+                .filter(|place| !place.overlay)
+                .map_or(0.0, |place| place.width + GUTTER_W + 2.0 * root_gap),
+            buttons: if is_macos { overlay_top } else { 0.0 },
+        },
+        tiled,
+    );
+    let beside = widget_shell.as_ref().map_or(0.0, |shell| {
+        shell.taken(widget_panes::LEFT) + shell.taken(widget_panes::RIGHT)
+    });
+    // The conversation and its panels end above the bottom dock.
+    let above_dock = |el: El| match widget_shell.as_ref().filter(|shell| shell.room(widget_panes::BOTTOM) > 0.0) {
+        Some(shell) => el.h(shell.high()),
+        None => el.h_full(),
+    };
+    let window_w = window_w - beside;
+    let insp_place = insp_place.map(|place| {
+        if place.overlay && beside > 0.0 {
+            return place_inspector(window_w);
+        }
+        InspectorPlace { max_width: (place.max_width - beside).max(place.width), ..place }
     });
 
     let show_peeks = s.peeks_enabled
@@ -426,6 +463,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                 .w(sb_width)
                 .h_full()
                 .min_h(0.0)
+                .pb(widget_shell.as_ref().map_or(0.0, |shell| shell.room(widget_panes::SIDEBAR)))
                 .child(memo("sidebar-panel", sidebar_ver, || {
                     sidebar::render_sidebar(s, &k, width_bucket as f32 * 8.0)
                 })),
@@ -497,6 +535,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         }));
     }
 
+    let mut pills = widget_panes::render_pills(s, widget_shell.as_ref(), &k, &t);
     if let Some(board) = s.workspace_board.as_ref() {
         main_pane = main_pane.child(boards::render_workspace_board(s, board, &k));
     } else if let Some(room) = s.app.active_room() {
@@ -638,10 +677,17 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             .child(transcript_area)
             .child(memo(format!("team-bar-wrap-{rid}"), team_bar_ver, || {
                 boards::render_team_bar(s, room, &k)
-            }))
-            .child(composer::render_composer(s, room, &k));
+            }));
+        if let Some(pills) = pills.take() {
+            main_pane = main_pane.child(pills);
+        }
+        main_pane = main_pane.child(composer::render_composer(s, room, &k));
     } else {
         main_pane = main_pane.child(home::render_home(s, &k));
+    }
+
+    if let Some(pills) = pills {
+        main_pane = main_pane.child(pills.pb(8.0));
     }
 
     let active_room_ref = s.app.active_room();
@@ -733,11 +779,14 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
             let top = edge + if peek_strip { peeks::STRIP_HEIGHT } else { 0.0 };
             main_pane = main_pane.child(slot.pin(None, Some(top), Some(edge), Some(edge)));
         } else {
-            docked_inspector = Some((slot.h_full(), place.max_width));
+            docked_inspector = Some((above_dock(slot), place.max_width));
         }
     }
 
-    workspace = workspace.child(main_pane);
+    if let Some(slot) = widget_shell.as_ref().and_then(|shell| shell.slot(widget_panes::LEFT)) {
+        workspace = workspace.child(slot);
+    }
+    workspace = workspace.child(above_dock(main_pane));
 
     if let Some((slot, fit_max)) = docked_inspector {
         workspace = workspace
@@ -764,7 +813,6 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         let mut panel = col()
             .key("peeks-column")
             .w(place.width)
-            .h_full()
             .min_h(0.0)
             .fill(t.panel);
         if tiled {
@@ -773,12 +821,17 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
                 .border(1.0, t.window_border)
                 .clip_rounded(t.r_window);
         }
-        workspace = workspace.child(panel.child(memo("peeks-tab", peek_version, || {
+        workspace = workspace.child(above_dock(panel).child(memo("peeks-tab", peek_version, || {
             peeks::render_peeks_tab(s, &k, &t)
         })));
     }
 
-    let mut overlay_layer = Vec::new();
+    if let Some(slot) = widget_shell.as_ref().and_then(|shell| shell.slot(widget_panes::RIGHT)) {
+        workspace = workspace.child(slot);
+    }
+
+    // Widgets are above the workspace and below all menus, dialogs and PiP.
+    let mut overlay_layer = widget_panes::render_layer(s, widget_shell.as_ref(), &k, &t);
     // Floating PiP window sits beneath modals/launcher/overlays so Appearance & Model picker draw
     // cleanly above it while floating PiP stays above the workspace (`web/pip.js` z-index 18).
     if s.pip_float.open {
@@ -815,6 +868,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     if !s.app.notices.is_empty() || !s.undo_archive_ids.is_empty() {
         overlay_layer.push(topbar::render_notices(s, &k));
     }
+    overlay_layer.extend(widget_panes::render_quit(s, &k, &t));
     if let Some(guide) = s.active_resize {
         let guide_top = titlebar_band.map_or(ROOT_PAD, |b| b.height + root_top_pad);
         overlay_layer.push(render_resize_guide_overlay_at(guide, guide_top, &k, &t));

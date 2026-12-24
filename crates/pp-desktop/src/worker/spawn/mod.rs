@@ -565,7 +565,11 @@ pub(crate) fn spawn_backend_worker_with_store(
             // UPD: the app's own update runs without a server connection.
             let app_updater = crate::updater::Worker::new(emit.clone(), {
                 let ui = ui.clone();
-                Arc::new(move || ui.quit())
+                Arc::new(move |step| match step {
+                    crate::updater::Quit::Ask(answer) => ui.request_quit_then(rune::QuitReason::Update, answer),
+                    crate::updater::Quit::Cancel => ui.cancel_quit(),
+                    crate::updater::Quit::Now => ui.quit(),
+                })
             });
             // `true` while the connected server is one this app installed (bundled or managed):
             // its own updater must not move it outside the supported version range (X-01).

@@ -194,7 +194,8 @@ fn widget_share_access_labels_expiry_and_https_only_actions() {
         version: 2,
         html: "HTML".into(),
     }));
-    assert!(n.has("widget-history") && !n.has("widget-run"));
+    // Only the browser needs HTTPS for a widget.
+    assert!(n.has("widget-history") && n.has("widget-run") == crate::webview::AVAILABLE);
 }
 
 #[test]

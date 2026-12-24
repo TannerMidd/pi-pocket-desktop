@@ -14,6 +14,7 @@ GET_/api/artifacts [].group                               X-03 NEW: artifacts ov
 GET_/api/artifacts [].kind                                X-03 NEW: artifacts overview groups and kinds (web/sheets/all-artifacts.js) have no ISSUES row
 GET_/api/c/*/browser viewport                             X-13 browser viewport fit
 GET_/api/fs drives                                        P-185 folder picker Windows drives
+GET_/api/me widgetLayouts                                 n/a: another device of the person has open widgets in the web app; the desktop keeps its own places
 GET_/api/running/board sessions[].approval                n/a: what the waiting session asks; the desktop board shows only how many approvals wait
 GET_/api/running/board sessions[].prompt                  P-193 running board search (session prompt)
 GET_/api/running/board sessions[].runAt                   n/a: when the current run started; the desktop board does not show it
@@ -30,4 +31,5 @@ GET_/api/x/gallery/index fetchedAt                        P-237 gallery index so
 GET_/api/x/gallery/index hidden                           P-237 gallery index source (hidden entries)
 GET_/api/x/updates/status packages                        P-186 updates sheet (package list)
 sse:browser viewport                                      X-13 browser viewport fit
+sse:hello widgetLayouts                                   n/a: another device of the person has open widgets in the web app; the desktop keeps its own places
 sse:sessions [].worktreeAutoReleaseDisqualified           P-018 automatic worktree clean-up

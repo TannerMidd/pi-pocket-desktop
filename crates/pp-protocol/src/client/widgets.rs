@@ -126,13 +126,34 @@ pub enum Request {
     Delete {
         id: String,
     },
+    /// One signed page to run in the app, with the shared state that it starts from.
+    Frame {
+        id: String,
+        version: Option<u64>,
+    },
+    /// The live part of an open widget: shared state, people and the newest version.
+    Watch {
+        id: String,
+    },
+    /// A state change that the running page asked for.
+    Change {
+        id: String,
+        ops: Value,
+        expected: u64,
+        key: String,
+    },
 }
 
 impl Request {
     pub fn is_read(&self) -> bool {
         matches!(
             self,
-            Self::List | Self::Open { .. } | Self::Access { .. } | Self::Poll { .. }
+            Self::List
+                | Self::Open { .. }
+                | Self::Access { .. }
+                | Self::Poll { .. }
+                | Self::Frame { .. }
+                | Self::Watch { .. }
         )
     }
 }
@@ -160,6 +181,22 @@ pub enum Reply {
     AccessUpdated,
     Sent,
     Deleted,
+    Frame {
+        detail: Box<Detail>,
+        version: u64,
+        /// The page's path and its ticket for 1 use, without the server address.
+        path: String,
+        html: String,
+        /// The server's content policy for the page. The page does not run without it.
+        csp: String,
+        state: State,
+    },
+    Watch {
+        detail: Box<Detail>,
+        state: State,
+        people: Value,
+    },
+    Changed(State),
 }
 
 // Do not print source, state, sends or share tokens in worker diagnostics.
@@ -382,6 +419,71 @@ impl PocketClient {
                     &json!({"version":version,"conversationId":session,"requestId":key,"json":json})).await?;
                 Reply::Sent
             }
+            Request::Frame { id, version } => {
+                #[derive(Deserialize)]
+                struct Signed {
+                    url: String,
+                }
+                let detail = self.get_widget_detail(&id).await?;
+                let version = version.unwrap_or(detail.thing.newest_version);
+                let at = percent_encode_segment(&id);
+                let state: State = self.get_json(&format!("/api/things/{at}/state")).await?;
+                let signed: Signed = self
+                    .post_json(&format!("/api/things/{at}/frame"), &json!({"version": version}))
+                    .await?;
+                // Only this widget's page on this server, never a different address.
+                let (path, ticket) = signed.url.split_once("?t=").ok_or_else(mismatch)?;
+                let plain = !ticket.is_empty()
+                    && ticket.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+                if path != format!("/widget/frame/{at}/{version}") || !plain {
+                    return Err(mismatch());
+                }
+                let url = self.build_url(path, &[("t", ticket)])?;
+                let resp = self
+                    .send_limited_request(Method::GET, url, false, false, None, RequestLimit::Normal)
+                    .await?;
+                let csp = resp
+                    .headers()
+                    .get("content-security-policy")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|csp| csp.contains("sandbox allow-scripts") && !csp.contains("allow-same-origin"))
+                    .ok_or_else(mismatch)?
+                    .to_owned();
+                let html = super::read_body_capped(resp, super::MAX_JSON_BODY_BYTES).await?;
+                Reply::Frame {
+                    detail,
+                    version,
+                    path: format!("{path}?t={ticket}"),
+                    html: String::from_utf8(html).map_err(|_| mismatch())?,
+                    csp,
+                    state,
+                }
+            }
+            Request::Watch { id } => {
+                let path = percent_encode_segment(&id);
+                let (detail, state, presence): (_, State, Value) = tokio::try_join!(
+                    self.get_widget_detail(&id),
+                    async { self.get_json(&format!("/api/things/{path}/state")).await },
+                    async { self.get_json(&format!("/api/things/{path}/presence")).await },
+                )?;
+                Reply::Watch {
+                    detail,
+                    state,
+                    people: presence["people"].clone(),
+                }
+            }
+            Request::Change {
+                id,
+                ops,
+                expected,
+                key,
+            } => Reply::Changed(
+                self.post_json(
+                    &format!("/api/things/{}/state", percent_encode_segment(&id)),
+                    &json!({"ops": ops, "expectedRevision": expected, "requestId": key}),
+                )
+                .await?,
+            ),
             Request::Delete { id } => {
                 let _: Value = self
                     .delete_json(&format!("/api/things/{}", percent_encode_segment(&id)))

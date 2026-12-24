@@ -766,6 +766,14 @@ impl NotifyCenter {
         }
     }
 
+    /// The alert of a widget that the person allowed. It has no sound: the app plays its own.
+    pub fn post_widget(&mut self, id: &str, title: &str, text: &str) {
+        let notice = OsNotice::new(id, title, text, None);
+        if self.notifier.post_notice(&notice) {
+            self.posted.insert(notice.id, Posted { kind: NotifyKind::Other, conversation_id: None });
+        }
+    }
+
     /// Takes back notification `id` (for example [`approval_tag`] when the approval is answered).
     pub fn withdraw(&mut self, id: &str) {
         if self.posted.remove(id).is_some() {

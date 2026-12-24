@@ -103,8 +103,17 @@ impl DesktopState {
         self.request_widget(Request::Open { id, version });
     }
 
-    /// Runs the widget that is open. Today that is in the system browser.
+    /// Runs the widget that is open: in the app, or in the system browser where the app has no web view.
     pub(crate) fn run_widget(&mut self, id: &str) {
+        if crate::webview::AVAILABLE {
+            self.open_pane(id.to_owned(), self.widgets.pinned);
+            self.app.active_modal = None;
+            return;
+        }
+        self.run_widget_in_browser(id);
+    }
+
+    fn run_widget_in_browser(&mut self, id: &str) {
         let path = widget_path(id, self.widgets.pinned, self.app.active_session);
         crate::ext_ui::open_web_path(self, path);
     }
@@ -222,6 +231,9 @@ impl DesktopState {
     }
 
     pub(super) fn widget_result(&mut self, ticket: Uuid, result: Result<Box<Reply>, WidgetError>) {
+        let Some(result) = self.pane_result(ticket, result) else {
+            return;
+        };
         if self.app.active_modal != Some(ActiveModal::Widgets) {
             return;
         }
@@ -308,6 +320,8 @@ impl DesktopState {
                 self.app.push_notice("info", "Widget sent to this session.");
             }
             Reply::Deleted => self.open_widgets(),
+            // Only a running widget asks for these.
+            Reply::Frame { .. } | Reply::Watch { .. } | Reply::Changed(_) => {}
         }
     }
 
@@ -435,7 +449,7 @@ mod tests {
         let mut st = DesktopState::new_with_demo(Some(tx), None, false);
         st.app.user.role = "owner".into();
         st.widgets.pinned = Some(2);
-        st.run_widget("notes");
+        st.run_widget_in_browser("notes");
         let sent = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|cmd| match cmd {
             BackendCommand::OpenInWebApp { target, owner } => Some((target, owner)),
             _ => None,

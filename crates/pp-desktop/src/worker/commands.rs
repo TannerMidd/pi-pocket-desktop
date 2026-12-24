@@ -1715,6 +1715,8 @@ pub enum BackendEvent {
     },
     /// The app update is verified and installs (UPD).
     AppUpdateInstalling,
+    /// The person did not want to quit for the app update; the installed app is as it was (UPD).
+    AppUpdateStopped,
     /// The app update is in place: the app quits and starts again (UPD).
     AppUpdateRestarting,
     /// The app cannot install the update itself: the steps for a person (UPD).

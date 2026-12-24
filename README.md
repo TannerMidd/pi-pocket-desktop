@@ -19,7 +19,7 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
 - Streams the transcript: Markdown, tables, code, and tool steps. Approvals, Reply, and Ask PiP work in place.
 - Shows linked sessions under their lead session. The team bar lists the subagents, jobs, and approvals of the open session.
 - Has the Running, Subagents, and Family boards.
-- On servers with the Things API, [All widgets](docs/widgets.md) manages reusable HTML, versions and access. **Run in browser** opens the signed-in web app.
+- On servers with the Things API, [All widgets](docs/widgets.md) manages reusable HTML, versions and access. On macOS, **Run** opens a widget in the app: at the left, the right or the bottom, below the session list, floating, or in its own window. On other systems, **Run in browser** opens the signed-in web app.
 - Has the inspector tabs of the web app: Files, Changes, People, Peeks, Agents, Web, and PiP.
 - Opens sessions, actions, and themes from one launcher (<kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>Cmd</kbd>+<kbd>K</kbd> on macOS).
 - Uses the server's looks and palettes, and bundles the theme fonts.
@@ -88,7 +88,7 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Current pre-release: [v0.1.0-alpha.14](https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.1.0-alpha.14).
+Current pre-release: [v0.1.0-alpha.15](https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.1.0-alpha.15).
 
 Linux x86_64 is tested live. An isolated test showed an in-app update from the published `v0.1.0-alpha.2` AppImage to `v0.1.0-alpha.3` on Linux. One person ran `v0.1.0-alpha.2` on a Windows 10 work PC: it installed, drew its window, connected to a remote server, and streamed. The macOS and Windows builds pass their tests on CI. Not tested: the Windows taskbar icon (alpha.3 adds one), the macOS `.dmg`, updates on Windows and macOS, Smart App Control, real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 

@@ -4,6 +4,7 @@
 
 mod app_state;
 mod assistant_shortcut;
+mod chime;
 mod dictation;
 mod ext_ui;
 mod file_dialogs;
@@ -19,6 +20,9 @@ mod text_flow;
 mod theme_kit;
 mod ui;
 mod updater;
+// Only macOS has a web view: other systems keep its types and never run a page.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod webview;
 mod win_console;
 mod worker;
 #[cfg(test)]
@@ -146,6 +150,7 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     changed |= trace.note("tick_updates_poll", s.tick_updates_poll(now, tx));
     changed |= trace.note("tick_background_poll", s.tick_background_poll(now, tx));
     changed |= trace.note("tick_widgets", s.tick_widgets(now, tx));
+    changed |= trace.note("tick_panes", s.tick_panes(now, tx));
     crate::ui::transcript::observe_turn_exit(s);
     changed |= trace.note("tick_live_line", s.tick_live_line(now, tx));
     changed |= trace.note("tick_assistant_timers", s.tick_assistant_timers());
@@ -242,7 +247,9 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
 /// server hears it as this tab's visibility (P-046, P-047).
 fn on_focus(s: &mut DesktopState, focused: bool, _tx: &mut Tx) {
     s.set_window_focused(focused);
-    if !focused {
+    if focused {
+        s.panes.app_closes = false;
+    } else {
         s.handle_assistant_blur();
         if s.alt_held {
             s.alt_held = false;
@@ -404,6 +411,8 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
         .on_key_up_capture(on_key_up_capture)
         .on_focus(on_focus)
         .on_modifiers(on_modifiers)
+        .on_quit_request_with_reason(DesktopState::ask_quit)
+        .on_close(|st, _| st.panes.app_closes = true)
         .on_quit_cleanup(
             QUIT_SERVER_WAIT + Duration::from_secs(1),
             |st, cleanup, _| {
@@ -427,6 +436,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
             let is_demo = demo_scene.is_some();
             let mut st = DesktopState::new_with_demo(Some(cmd_tx.clone()), Some(ev_rx), is_demo);
             let waker: Waker = Arc::new(move || wake_handle.wake());
+            st.panes.waker = Some(waker.clone());
             st.init_image_cache(waker);
             st.app.tab_id = tab_id_for_state.clone();
             // Tests and demo runs keep the recording notifier: they never post.
