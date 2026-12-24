@@ -1094,7 +1094,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                     el().key(format!("home-row-div-{idx}"))
                         .w_full()
                         .h(1.0)
-                        .fill(t.hair.alpha(0.65)),
+                        .fill(t.hair),
                 );
             }
         }
