@@ -43,7 +43,7 @@ The server inside the AppImage is read-only. A newer Pi Pocket Desktop brings a 
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-sudo apt install ./pi-pocket-desktop_0.1.0-alpha.13_amd64.deb
+sudo apt install ./pi-pocket-desktop_0.1.0-alpha.14_amd64.deb
 pi-pocket-desktop
 ```
 
