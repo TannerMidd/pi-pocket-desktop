@@ -449,3 +449,37 @@ fn a_load_that_loses_something_asks_in_the_place_of_the_version_line() {
     app.settle();
     assert!(app.rect("pane-page-a").is_none());
 }
+
+/// The page cannot show through a frame that fades. Only a real press starts a fade.
+#[test]
+fn a_widget_shows_its_page_at_once_when_it_opens_and_while_it_moves() {
+    let places = [Place::Left, Place::Right, Place::Bottom, Place::Sidebar, Place::Float];
+    for tiled in [true, false] {
+        for place in places {
+            let mut app = App::new((1700.0, 1000.0), tiled);
+            app.0.update(|st, _| st.app.motion = pp_state::MotionPref::Full);
+            app.open("a", place);
+            app.0.update(|st, tx| st.fold_pane("a", true, tx));
+            app.settle();
+            assert!(app.0.native_views().is_empty());
+            let pill = app.at("pane-pill-a");
+            app.down(pill.x + 20.0, pill.y + 15.0);
+            app.0.frame(0.016);
+            app.up();
+            for frame in 0..60 {
+                app.0.frame(0.016);
+                assert_eq!(app.0.native_views().len(), 1, "tiled {tiled}, {place:?}, frame {frame}");
+            }
+            for to in places {
+                app.0.update(move |st, tx| {
+                    st.place_pane("a", to, tx);
+                    tx.animated();
+                });
+                for frame in 0..60 {
+                    app.0.frame(0.016);
+                    assert_eq!(app.0.native_views().len(), 1, "tiled {tiled}, {place:?} to {to:?}, frame {frame}");
+                }
+            }
+        }
+    }
+}

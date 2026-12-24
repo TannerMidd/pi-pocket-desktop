@@ -421,6 +421,7 @@ fn bar(pane: &Pane, rect: Rect, tab: (usize, usize), rooms: Rooms, held_tab: boo
         .label(pane.title().to_owned())
         .focusable(true)
         .on_key(move |st: &mut DesktopState, ev, tx| bar_key(st, &keys, ev, tx))
+        .mount_whole()
         .frame_motion(glide())
         .child(title);
     if tabs > 1 {
@@ -629,6 +630,8 @@ fn frame(s: &DesktopState, pane: &Pane, place: Place, rect: Rect, tiled: bool, k
         .size(rect.w, rect.h)
         .fill(ground(t, sidebar))
         .hit()
+        // A page below the drawing cannot show through a frame that fades in.
+        .mount_whole()
         .frame_motion(glide());
     out = match place {
         Place::Float => {
