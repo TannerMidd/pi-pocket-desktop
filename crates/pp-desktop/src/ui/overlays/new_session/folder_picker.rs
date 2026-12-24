@@ -71,13 +71,16 @@ pub(crate) fn open_workspace_folder(st: &mut DesktopState) {
 
 /// Whether the picker is open for the workspace sheet.
 fn picks_for_workspace(st: &DesktopState) -> bool {
-    st.workspace_draft.as_deref().is_some_and(|draft| draft.picking)
+    st.overlay == Some(crate::app_state::Overlay::Workspace)
+        && st.workspace_draft.as_deref().is_some_and(|draft| draft.picking)
 }
 
 /// Closes the change-folder picker overlay and clears its transient state. One that the workspace
 /// sheet opened goes back to that sheet.
 pub(crate) fn close_change_folder(st: &mut DesktopState) {
-    if let Some(draft) = st.workspace_draft.as_deref_mut().filter(|draft| draft.picking) {
+    if picks_for_workspace(st)
+        && let Some(draft) = st.workspace_draft.as_deref_mut()
+    {
         draft.picking = false;
         st.surface_text_edits.remove(KEY_NEW_FOLDER);
         clear_picker_state(st);
@@ -1338,7 +1341,9 @@ fn confirm_picker_target(st: &mut DesktopState, chosen: Option<&str>) {
             Some(path) => path.to_string(),
             None => {
                 let raw = st.new_session_cwd_edit.text.trim().to_string();
-                resolve_typed_path(st, &raw)
+                // The server takes whole paths alone, and `~` is its home, not this computer's.
+                let home = st.app.server_meta.home.as_deref();
+                paths::from_home(&resolve_typed_path(st, &raw), home)
             }
         };
 

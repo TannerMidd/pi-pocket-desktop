@@ -82,7 +82,7 @@ async fn handle_command(
         // ── end of sessions.actions lane header ──
         cmd @ (BackendCommand::SetFolderFavorite { .. }
         | BackendCommand::CreateFolder { .. }
-        | BackendCommand::SaveWorkspace(_)
+        | BackendCommand::SaveWorkspace { .. }
         | BackendCommand::DeleteWorkspace { .. }
         | BackendCommand::RestoreWorkspace(_)) => {
             cmd_sessions::handle(client, emit, emit_srv, cmd).await?;

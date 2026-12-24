@@ -1,7 +1,9 @@
 //! Workspaces in the window: which one shows, what the New and Edit sheet changed, and the saves (web `workspaces.js`).
 //! What a workspace is: `pp_state::workspaces`.
 
-use pp_protocol::types::{PersonWorkspaces, WorkspaceChange, WorkspaceDeleted};
+use pp_protocol::types::{
+    DeletedWorkspace, PersonWorkspaces, WorkspaceChange, WorkspaceDeleted,
+};
 use pp_state::paths::name_of;
 use pp_state::{ActiveModal, AppAction, UiNoticeAction, Workspace, WorkspaceList, used_folders};
 
@@ -14,8 +16,9 @@ use crate::worker::BackendCommand;
 pub(crate) struct WorkspaceDraft {
     /// The workspace as it was when the sheet opened; none for a new one.
     pub(crate) opened: Option<Workspace>,
-    /// The id of a workspace that is not made yet.
-    made: String,
+    /// The id of a workspace that is not made yet. Each opening of the sheet has its own, so it also names the draft:
+    /// an answer to an earlier save leaves this one alone.
+    pub(crate) made: String,
     pub(crate) add: Vec<String>,
     pub(crate) remove: Vec<String>,
     /// How many places the person moved it.
@@ -108,6 +111,7 @@ impl DesktopState {
         let cwd_text = folder.clone().unwrap_or_default();
 
         self.overlay = None;
+        self.workspace_draft = None;
         self.app.new_session_cwd = cwd_text.clone();
         self.new_session_cwd_edit.replace_text(&cwd_text);
         self.new_session_title_edit.clear();
@@ -287,38 +291,50 @@ impl DesktopState {
         }
 
         draft.busy = true;
-        self.send_command(BackendCommand::SaveWorkspace(Box::new(change)));
+        let draft = draft.made.clone();
+        self.send_command(BackendCommand::SaveWorkspace {
+            draft,
+            change: Box::new(change),
+        });
     }
 
-    /// The server's answer to a save. A refused one leaves the sheet as it was.
+    /// The server's answer to a save. A refused one leaves the sheet as it was. The names on the screen come from the
+    /// server's `workspaces` event alone: this answer can be older than the newest event, so only the notice uses it.
     pub(crate) fn on_workspace_saved(
         &mut self,
+        draft: &str,
         change: &WorkspaceChange,
         result: Result<PersonWorkspaces, String>,
     ) {
+        // The person can have closed this sheet, and opened another.
+        let open = self.workspace_draft.as_deref_mut().filter(|open| open.made == draft);
+        let still_open = open.is_some();
         let now = match result {
             Ok(now) => now,
             Err(error) => {
-                if let Some(draft) = self.workspace_draft.as_deref_mut() {
-                    draft.busy = false;
+                if let Some(open) = open {
+                    open.busy = false;
                 }
                 self.app.push_notice("error", error);
                 return;
             }
         };
 
-        self.app.set_workspaces(Some(now));
-        self.app.show_workspace(Some(change.id.clone()));
+        if still_open {
+            if self.overlay == Some(Overlay::Workspace) {
+                self.close_workspace_overlay();
+            } else {
+                self.workspace_draft = None;
+            }
 
-        if self.overlay == Some(Overlay::Workspace) {
-            self.close_workspace_overlay();
+            self.app.show_workspace(Some(change.id.clone()));
+
+            if change.create && change.replaces.is_none() {
+                self.dispatch(AppAction::SwitchSession(None));
+            }
         }
 
-        if change.create && change.replaces.is_none() {
-            self.dispatch(AppAction::SwitchSession(None));
-        }
-
-        let all = self.app.workspace_list();
+        let all = self.app.workspace_list_with(Some(&now));
         let Some(item) = all.get(&change.id) else {
             return;
         };
@@ -359,11 +375,14 @@ impl DesktopState {
         folders: &[String],
         answer: WorkspaceDeleted,
     ) {
-        self.app.set_workspaces(Some(answer.workspaces));
-        self.app.show_workspace(None);
+        let gone = answer.deleted.as_ref().map(|deleted| deleted.id.as_str());
+
+        if gone.is_none() || self.app.workspace.as_deref() == gone {
+            self.app.show_workspace(None);
+        }
 
         let folders = answer.deleted.as_ref().map_or(folders, |deleted| &deleted.folders);
-        let places = self.app.workspace_list().names_for(folders);
+        let places = self.app.workspace_list_with(Some(&answer.workspaces)).names_for(folders);
         let mut text = format!("Deleted {name}.");
 
         if !places.is_empty() {
@@ -373,12 +392,27 @@ impl DesktopState {
         match answer.deleted {
             // One that another device deleted first is that device's to put back.
             None => self.app.push_notice("info", text),
-            Some(deleted) => self.app.push_labeled_typed_notice(
-                "info",
-                text,
-                "Undo",
-                UiNoticeAction::RestoreWorkspace(Box::new(deleted)),
-            ),
+            Some(deleted) => self.offer_workspace_undo("info", text, Box::new(deleted)),
+        }
+    }
+
+    fn offer_workspace_undo(&mut self, level: &str, text: String, deleted: Box<DeletedWorkspace>) {
+        let undo = UiNoticeAction::RestoreWorkspace(deleted);
+        self.app.push_labeled_typed_notice(level, text, "Undo", undo);
+    }
+
+    /// The answer to Undo. One that failed can be tried again: the notice has all that is left of the workspace.
+    pub(crate) fn on_workspace_restored(
+        &mut self,
+        deleted: Box<DeletedWorkspace>,
+        result: Result<(), String>,
+    ) {
+        match result {
+            Ok(()) => self.app.show_workspace(Some(deleted.id)),
+            Err(error) => {
+                let text = format!("{} is not back. {error}", deleted.name);
+                self.offer_workspace_undo("error", text, deleted);
+            }
         }
     }
 }

@@ -182,7 +182,8 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
 
     let (list_inner, first_visible) =
         render_grouped_sessions_list(s, workspaces.as_ref(), family, by_id, ref_now_ms, t, k);
-    let (search_row, active_tag_pills) = render_search_and_filters(s, first_visible, t, k, width);
+    let in_workspace = workspaces.as_ref().is_some_and(|view| view.current.is_some());
+    let (search_row, active_tag_pills) = render_search_and_filters(s, in_workspace, first_visible, t, k, width);
     let compact = width < 264.0;
 
     // 4 grouping tabs in a sleek segmented control: a keyboard tab list (AY-02, web

@@ -1929,15 +1929,21 @@ impl DesktopState {
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.
             // ── end of agy lane header ──
-            BackendEvent::WorkspaceSaved { change, result } => {
-                self.on_workspace_saved(&change, result);
+            BackendEvent::WorkspaceSaved {
+                draft,
+                change,
+                result,
+            } => {
+                self.on_workspace_saved(&draft, &change, result);
             }
             BackendEvent::WorkspaceDeleted {
                 name,
                 folders,
                 answer,
             } => self.on_workspace_deleted(&name, &folders, *answer),
-            BackendEvent::WorkspaceRestored { id } => self.app.show_workspace(Some(id)),
+            BackendEvent::WorkspaceRestored { deleted, result } => {
+                self.on_workspace_restored(deleted, result);
+            }
             BackendEvent::AgyCatalogsLoaded { models, agents } => {
                 self.apply_agy_catalogs(models, agents);
             }

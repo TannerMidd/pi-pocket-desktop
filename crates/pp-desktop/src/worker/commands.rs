@@ -63,7 +63,11 @@ pub enum BackendCommand {
         path: String,
     },
     /// Makes or changes one of the person's workspaces.
-    SaveWorkspace(Box<pp_protocol::types::WorkspaceChange>),
+    SaveWorkspace {
+        /// The sheet that it comes from.
+        draft: String,
+        change: Box<pp_protocol::types::WorkspaceChange>,
+    },
     /// Takes the name of a workspace away.
     DeleteWorkspace {
         id: String,
@@ -1109,7 +1113,7 @@ impl BackendCommand {
             | Self::CleanupAutoStatus => true,
             Self::SetFolderFavorite { .. }
             | Self::CreateFolder { .. }
-            | Self::SaveWorkspace(_)
+            | Self::SaveWorkspace { .. }
             | Self::DeleteWorkspace { .. }
             | Self::RestoreWorkspace(_)
             | Self::UpdateSessionTags { .. }
@@ -1396,6 +1400,7 @@ pub enum BackendEvent {
     // ── end of sessions.list lane header ──
     /// The answer to a workspace's save: all of the person's workspaces, or why not.
     WorkspaceSaved {
+        draft: String,
         change: Box<pp_protocol::types::WorkspaceChange>,
         result: Result<pp_protocol::types::PersonWorkspaces, String>,
     },
@@ -1405,7 +1410,8 @@ pub enum BackendEvent {
         answer: Box<pp_protocol::types::WorkspaceDeleted>,
     },
     WorkspaceRestored {
-        id: String,
+        deleted: Box<pp_protocol::types::DeletedWorkspace>,
+        result: Result<(), String>,
     },
     /// The Antigravity model and agent catalogs for the defaults sheet (P-229).
     AgyCatalogsLoaded {

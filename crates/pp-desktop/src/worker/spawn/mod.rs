@@ -1695,6 +1695,8 @@ pub(crate) fn spawn_backend_worker_with_store(
                                 let Some(client) = active_client.clone() else {
                                     if let Some(event) = super::cmd_design::offline(&other) {
                                         (scope.emit)(event);
+                                    } else if let Some(event) = super::cmd_sessions::offline(&other) {
+                                        (scope.emit)(event);
                                     } else if let BackendCommand::Widget { ticket, .. } = &other {
                                         (scope.emit)(BackendEvent::Widget {
                                             ticket: *ticket,

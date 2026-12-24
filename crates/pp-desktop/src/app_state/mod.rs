@@ -2091,6 +2091,8 @@ impl DesktopState {
         self.stash_kept_scope();
         pp_state::reset_server_scope(&mut self.app);
         *self.widgets = Default::default();
+        // The sheet closes below, with every overlay of the old server.
+        self.workspace_draft = None;
         self.quiet_expanded = false;
         self.forget_server_notices();
         self.composer_edit.replace_text("");

@@ -1,9 +1,9 @@
 //! Workspaces on the screen: the mark, the sidebar's title, the line for sessions elsewhere that need the person, the 2
 //! menus, and the sheet for New and Edit (web `workspaces.js` and `sheets/workspaces.js`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use pp_protocol::types::{ConversationId, SessionListItem};
+use pp_protocol::types::ConversationId;
 use pp_state::paths::short_path;
 use pp_state::{Priority, RailDestination, Workspace, WorkspaceList, workspace_letter};
 use rune::{Align, Color, Cursor, El, HasPopup, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, col, el, row, text};
@@ -91,12 +91,6 @@ fn mark_tile(size: f32, fill: Color) -> El {
         .radius(5.0)
         .fill(fill)
         .a11y_hidden()
-}
-
-fn needing<'a>(priority: &Priority<'_>, sessions: impl Iterator<Item = &'a SessionListItem>) -> usize {
-    sessions
-        .filter(|session| !session.is_archived() && priority.need_of(session).is_some())
-        .count()
 }
 
 /// The sidebar's title: what it shows, and the way to another workspace.
@@ -385,6 +379,16 @@ pub(crate) fn push_switcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         return;
     };
     let priority = Priority::new(&s.app);
+    // How many sessions of each workspace need the person.
+    let mut needs_in: HashMap<&str, usize> = HashMap::new();
+    for session in &s.app.sessions {
+        if !session.is_archived()
+            && priority.need_of(session).is_some()
+            && let Some(id) = view.all.id_of(session.id)
+        {
+            *needs_in.entry(id).or_default() += 1;
+        }
+    }
     let query = find_text(s);
     let current = view.current.as_ref().map(|item| item.id.as_str());
     let found: Vec<&Workspace> = view
@@ -462,13 +466,12 @@ pub(crate) fn push_switcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
     if query.is_empty() {
         let all_mark = mark_tile(18.0, t.muted.alpha(0.16))
             .child(icons::svg(&icons::GRID, 11.0, t.muted));
-        list.push(line(None, "All sessions", needing(&priority, s.app.sessions.iter()), all_mark));
+        list.push(line(None, "All sessions", needs_in.values().sum(), all_mark));
         list.push(el().w_full().py(5.0).px(9.0).child(el().w_full().h(1.0).fill(t.hair)));
     }
 
     for each in &found {
-        let sessions = each.sessions.iter().filter_map(|id| s.app.session_by_id(*id));
-        let needs = needing(&priority, sessions);
+        let needs = needs_in.get(each.id.as_str()).copied().unwrap_or(0);
         list.push(line(Some(&each.id), &each.name, needs, view.mark(s, each, 18.0, k)));
     }
 
@@ -978,12 +981,16 @@ pub(crate) fn push_sheet(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
 
 #[cfg(test)]
 mod tests {
-    use pp_protocol::types::{PersonWorkspaces, NamedWorkspace};
-    use pp_state::SidebarTab;
+    use pp_protocol::types::{
+        DeletedWorkspace, NamedWorkspace, PersonWorkspaces, SessionListItem, WorkspaceChange,
+    };
+    use pp_state::{SidebarTab, UiNoticeAction};
     use rune::{Env, Runtime};
 
     use super::*;
+    use crate::app_state::Overlay;
     use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::worker::BackendCommand;
 
     fn state() -> DesktopState {
         let mut st = DesktopState::new_with_demo(None, None, true);
@@ -1118,5 +1125,126 @@ mod tests {
         let mut st = state();
         st.open_workspace_sheet(Some("dir:/dev/garden"));
         assert!(!has(&run(st), "workspace-delete"), "a folder has no name to delete");
+    }
+
+    fn names(items: &[(&str, &str)]) -> PersonWorkspaces {
+        PersonWorkspaces {
+            items: items
+                .iter()
+                .map(|(name, folder)| NamedWorkspace {
+                    id: format!("ws:{name}"),
+                    name: (*name).into(),
+                    folders: vec![(*folder).into()],
+                })
+                .collect(),
+            order: vec![],
+        }
+    }
+
+    /// The state with a worker to send to, and what the sheet's Save sent.
+    fn saving(st: &mut DesktopState, id: Option<&str>, folder: &str) -> (String, WorkspaceChange) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        st.cmd_tx = Some(tx);
+        st.app.demo_mode = false;
+        st.open_workspace_sheet(id);
+        st.toggle_workspace_folder(folder);
+        st.save_workspace();
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .find_map(|sent| match sent {
+                BackendCommand::SaveWorkspace { draft, change } => Some((draft, *change)),
+                _ => None,
+            })
+            .expect("a save")
+    }
+
+    #[test]
+    fn a_late_answer_does_not_replace_a_newer_list() {
+        let mut st = state();
+        let (draft, change) = saving(&mut st, None, "/dev/garden");
+        let made = |name: &str| NamedWorkspace {
+            id: change.id.clone(),
+            name: name.into(),
+            folders: vec!["/dev/garden".into()],
+        };
+        let newer = PersonWorkspaces {
+            items: vec![made("Renamed on the web")],
+            order: vec![],
+        };
+        let older = PersonWorkspaces {
+            items: vec![made("garden")],
+            order: vec![],
+        };
+        st.app.set_workspaces(Some(newer.clone()));
+        st.on_workspace_saved(&draft, &change, Ok(older.clone()));
+
+        assert_eq!(st.app.workspaces, Some(newer.clone()));
+        assert_eq!(st.app.current_workspace().unwrap().name, "Renamed on the web");
+        assert!(st.overlay.is_none() && st.workspace_draft.is_none());
+
+        // The same for a delete.
+        st.on_workspace_deleted(
+            "Other",
+            &[],
+            pp_protocol::types::WorkspaceDeleted {
+                deleted: Some(DeletedWorkspace {
+                    id: "ws:other".into(),
+                    name: "Other".into(),
+                    folders: vec![],
+                    order: vec![],
+                }),
+                workspaces: older,
+            },
+        );
+        assert_eq!(st.app.workspaces, Some(newer));
+    }
+
+    #[test]
+    fn an_answer_leaves_a_sheet_that_opened_later() {
+        for result in [Ok(names(&[("garden", "/dev/garden")])), Err("No".to_string())] {
+            let mut st = state();
+            let (draft, change) = saving(&mut st, None, "/dev/garden");
+            st.close_workspace_overlay();
+            st.open_workspace_sheet(Some("ws:shop"));
+            st.toggle_workspace_folder("/dev/garden");
+            st.on_workspace_saved(&draft, &change, result);
+
+            assert!(st.overlay == Some(Overlay::Workspace), "the second sheet stays open");
+            let edit = st.workspace_draft.as_deref().expect("its draft");
+            assert_eq!(edit.add, ["/dev/garden"]);
+        }
+    }
+
+    #[test]
+    fn another_server_leaves_no_draft() {
+        let mut st = state();
+        st.open_workspace_sheet(None);
+        open_workspace_folder(&mut st);
+        st.forget_server_scope();
+        assert!(st.workspace_draft.is_none());
+    }
+
+    #[test]
+    fn a_failed_undo_can_be_tried_again() {
+        let mut st = state();
+        let deleted = Box::new(DeletedWorkspace {
+            id: "ws:old".into(),
+            name: "Old".into(),
+            folders: vec!["/dev/garden".into()],
+            order: vec![],
+        });
+        st.on_workspace_restored(deleted.clone(), Err("No connection.".into()));
+
+        let again = UiNoticeAction::RestoreWorkspace(deleted);
+        let notice = st.app.notices.iter().find(|notice| notice.action.as_ref() == Some(&again));
+        assert_eq!(notice.expect("the notice").message, "Old is not back. No connection.");
+    }
+
+    #[test]
+    fn new_session_works_after_the_folder_picker_of_a_sheet() {
+        let mut st = state();
+        st.open_workspace_sheet(None);
+        open_workspace_folder(&mut st);
+        st.open_new_session_in(Some("/dev/shop".into()));
+        assert!(st.workspace_draft.is_none());
     }
 }
