@@ -236,6 +236,8 @@ pub enum ServerEvent {
         preview: WorktreePreview,
     },
     FolderFavorites(Vec<String>),
+    /// The person's own workspaces, after a change on any of their devices.
+    Workspaces(PersonWorkspaces),
     // ── lane: sessions.find ───────────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──

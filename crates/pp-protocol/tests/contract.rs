@@ -1255,6 +1255,7 @@ fn decode_sse(event: &str, data: &str) -> Option<Result<Value, String>> {
         "users" => typed::<Vec<PersonSummary>>(data),
         "models" => typed::<Vec<ModelSummary>>(data),
         "folder-favorites" => typed::<Vec<String>>(data),
+        "workspaces" => typed::<PersonWorkspaces>(data),
         "seen" => typed::<HashMap<String, u64>>(data),
         "usage" => {
             let raw: Value = serde_json::from_str(data).map_err(|e| e.to_string()).ok()?;

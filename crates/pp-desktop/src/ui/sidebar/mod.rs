@@ -11,7 +11,7 @@ mod tools_page;
 
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::RailDestination;
-use rune::{Color, Cursor, El, TextStyle, col, row, text};
+use rune::{Color, Cursor, El, TextStyle, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
@@ -89,10 +89,17 @@ pub(super) fn render_group_head(
     color: Color,
     t: &PocketTokens,
 ) -> El {
-    head_line(key, count, t, text(title.to_uppercase()).font(GROUP_LABEL).color(color), None)
+    let name = text(title.to_uppercase()).font(GROUP_LABEL).color(color);
+    head_line(key, Some(count), t, name, None)
 }
 
-fn head_line(key: String, count: usize, t: &PocketTokens, name: El, open: Option<bool>) -> El {
+fn head_line(
+    key: String,
+    count: Option<usize>,
+    t: &PocketTokens,
+    name: El,
+    open: Option<bool>,
+) -> El {
     let count_key = format!("badge-{key}");
     row()
         .key(key)
@@ -112,12 +119,12 @@ fn head_line(key: String, count: usize, t: &PocketTokens, name: El, open: Option
             icons::svg(chevron, 14.0, t.muted).a11y_hidden()
         }))
         .child(name.truncate().shrink().min_w(0.0))
-        .child(
+        .children(count.map(|count| {
             text(count.to_string())
                 .key(count_key)
                 .font(GROUP_COUNT)
-                .color(t.muted),
-        )
+                .color(t.muted)
+        }))
 }
 
 /// A group's head that folds the group: a keyboard disclosure button (web `group-head`,
@@ -132,7 +139,8 @@ pub(super) fn render_fold_head(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let name = text(title.to_uppercase()).font(GROUP_LABEL).color(t.body);
-    fold_button(head_line(key, count, t, name, Some(open)), title, count, open, t, k, on_press)
+    let line = head_line(key, Some(count), t, name, Some(open));
+    fold_button(line, format!("{title} {count}"), open, t, k, on_press)
 }
 
 /// The head of a folder's group: its path as it is written.
@@ -146,13 +154,70 @@ pub(super) fn render_folder_head(
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let name = text(title).font(FOLDER_LABEL).color(t.text);
-    fold_button(head_line(key, count, t, name, Some(open)), title, count, open, t, k, on_press)
+    let line = head_line(key, Some(count), t, name, Some(open));
+    fold_button(line, format!("{title} {count}"), open, t, k, on_press)
+}
+
+/// The head of a workspace's group: its mark and name, and the way to show only it. `trouble` says
+/// what a folded group hides: a session that waits, or one that failed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_workspace_head(
+    key: String,
+    item: &pp_state::Workspace,
+    mark: El,
+    folders: String,
+    open: bool,
+    trouble: Option<(&'static str, Color)>,
+    t: &PocketTokens,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let title = &item.name;
+    let name = row()
+        .gap(8.0)
+        .items_center()
+        .child(mark)
+        .child(
+            text(title)
+                .font(FOLDER_LABEL)
+                .color(t.text)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
+        .children(trouble.map(|(_, color)| t.status_dot(7.0, color).a11y_hidden()));
+    let label = match trouble {
+        Some((words, _)) => format!("{title}. {words}"),
+        None => title.clone(),
+    };
+    let line = head_line(key.clone(), None, t, name, Some(open)).help(folders);
+    let head = fold_button(line, label, open, t, k, on_press);
+    let id = item.id.clone();
+    let only = format!("Show only {title}");
+
+    row()
+        .key(format!("bar-{key}"))
+        .w_full()
+        .items_center()
+        .child(head.grow(1.0).shrink().min_w(0.0))
+        .child(sheet_button(
+            el().key(format!("only-{key}"))
+                .size(28.0, 28.0)
+                .center()
+                .radius(t.r_row)
+                .hover_fill(crate::ui::row_hover(t))
+                .help(only.clone())
+                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.muted).a11y_hidden()),
+            only,
+            false,
+            k,
+            move |st: &mut DesktopState| st.app.show_workspace(Some(id.clone())),
+        ))
 }
 
 fn fold_button(
     line: El,
-    title: &str,
-    count: usize,
+    label: String,
     open: bool,
     t: &PocketTokens,
     k: &Kit,
@@ -164,7 +229,7 @@ fn fold_button(
         .cursor(Cursor::Pointer)
         .hit();
     headless::Button::new(kit_focus_ring(line, k))
-        .label(format!("{title} {count}"))
+        .label(label)
         .expanded(open)
         .press_on_return(true)
         .on_press(on_press)

@@ -8,7 +8,7 @@ use pp_protocol::types::{
     DesktopTheme, ExtensionSettingsSchema, ExtensionsResponse, FileViewResponse, FsBrowseResponse,
     GalleryIndexResponse, GalleryUpdatePreview, GoalState, GuardStatus, HeldItem, HooksResponse,
     InboxItem, InviteResponse, MemoryView, ModelRef, ModelSummary, NotesEvent, NoticeLink,
-    PeekSummary, PersonSummary, PiCliSessionItem, PinItem, PipStatus, PlanState, PresencePerson,
+    PeekSummary, PersonSummary, PersonWorkspaces, PiCliSessionItem, PinItem, PipStatus, PlanState, PresencePerson,
     ProjectTrust, PromptTemplate, ProviderRow, RunningBoard, ScheduleItem, ServerMeta,
     SessionArtifact, SessionListItem, SharesResponse, SpendSummary, SubagentBoardEntry,
     SubagentSummary, SurfaceView, TurnsState, UpdatesStatus, UsageSnapshot, UserInfo, WatchState,
@@ -352,6 +352,8 @@ pub enum UiNoticeAction {
     ShowInFolder { path: std::path::PathBuf },
     /// Copy text (such as a refused userinfo link) to the clipboard (X-235).
     CopyText { text: String },
+    /// Put a deleted workspace back.
+    RestoreWorkspace(Box<pp_protocol::types::DeletedWorkspace>),
 }
 
 /// Ephemeral floating toast notice shown in the UI.
@@ -638,6 +640,14 @@ pub struct AppState {
     pub guard: GuardStatus,
     pub server_meta: Box<ServerMeta>,
     pub folder_favorites: Vec<String>,
+    /// What this person named (`crate::workspaces`); `None` when the server has no workspaces.
+    pub workspaces: Option<PersonWorkspaces>,
+    /// The id of the workspace that the sidebar shows; `None` for all sessions.
+    pub workspace: Option<String>,
+    /// The open session that the shown workspace followed last.
+    pub workspace_followed: Option<ConversationId>,
+    /// Group the session list by workspace, not by folder (web `sessionsBy`).
+    pub group_by_workspace: bool,
     pub usage_summary: Option<String>,
 
     pub sessions: Vec<SessionListItem>,
@@ -938,6 +948,10 @@ impl Default for AppState {
             guard: GuardStatus::default(),
             server_meta: Box::default(),
             folder_favorites: Vec::new(),
+            workspaces: None,
+            workspace: None,
+            workspace_followed: None,
+            group_by_workspace: false,
             usage_summary: None,
 
             sessions: Vec::new(),

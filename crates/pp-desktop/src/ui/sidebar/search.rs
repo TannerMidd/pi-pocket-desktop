@@ -158,6 +158,7 @@ pub(super) fn render_find_in_session_handoff(
 
 pub(super) fn render_search_and_filters(
     s: &DesktopState,
+    in_workspace: bool,
     first_visible: Option<(ConversationId, String)>,
     t: &PocketTokens,
     k: &Kit,
@@ -171,6 +172,11 @@ pub(super) fn render_search_and_filters(
         &cmd_chord,
         k.ty.ui_compact.size,
     );
+    let placeholder = if placeholder.ends_with("folders") && in_workspace {
+        "Search all sessions"
+    } else {
+        placeholder
+    };
     let has_find_handoff =
         !s.app.sidebar_search.trim().is_empty() && s.app.active_session.is_some();
 

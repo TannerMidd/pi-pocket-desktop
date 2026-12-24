@@ -75,6 +75,31 @@ pub(super) fn render_layout_controls(s: &DesktopState, k: &Kit, t: &PocketTokens
         ],
     ));
 
+    // An older server has no workspaces.
+    if s.app.workspaces_available() {
+        let on = s.app.group_by_workspace;
+        let choose = |by_workspace: bool| {
+            Box::new(move |st: &mut DesktopState| {
+                st.app.group_by_workspace = by_workspace;
+                // The tab that shows it.
+                st.app.sidebar_tab = pp_state::SidebarTab::Folders;
+                st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                st.save_prefs();
+            }) as Box<dyn Fn(&mut DesktopState)>
+        };
+        rows.push(keyed_segmented_setting_row(
+            "appearance-group-sessions",
+            "Group sessions by",
+            Some(crate::ui::workspaces::WHAT),
+            k,
+            t,
+            [
+                ("appearance-group-folder", "Folder", !on, choose(false)),
+                ("appearance-group-workspace", "Workspace", on, choose(true)),
+            ],
+        ));
+    }
+
     rows.push(keyed_toggle_setting_row(
         "appearance-session-details",
         "Session details",

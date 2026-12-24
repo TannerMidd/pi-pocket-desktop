@@ -486,6 +486,7 @@ mod tests {
                 server,
                 folder_favorites: Vec::new(),
                 themes: Vec::new(),
+                workspaces: None,
             },
         ))));
 

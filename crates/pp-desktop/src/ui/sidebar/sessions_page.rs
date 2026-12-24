@@ -13,8 +13,9 @@ use crate::ui::boards::SessionIndexState;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::ui::tab_list::{TabNav, tab_list};
+use crate::ui::workspaces::{WorkspaceView, title};
 
-use super::groups::{prefetch_local_tz, render_grouped_sessions_list};
+use super::groups::{prefetch_local_tz, render_grouped_sessions_list, shown_tab};
 use super::search::render_search_and_filters;
 use super::select_bar::render_bulk_select_bar;
 
@@ -86,7 +87,21 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
     if !has_test_tz {
         prefetch_local_tz();
     }
-    let needs_you_count = s.app.needs_you_count();
+    let workspaces = WorkspaceView::of(s);
+    // A search looks everywhere, whichever workspace shows.
+    let here = workspaces
+        .as_ref()
+        .filter(|_| s.app.sidebar_search.trim().is_empty());
+    let needs_you_count = match here.filter(|view| view.current.is_some()) {
+        None => s.app.needs_you_count(),
+        Some(view) => {
+            let priority = Priority::new(&s.app);
+            let needs = |x: &&SessionListItem| {
+                !x.is_archived() && view.shows(x.id) && priority.need_of(x).is_some()
+            };
+            s.app.sessions.iter().filter(needs).count()
+        }
+    };
     let total_visible = if s.app.sidebar_tab == SidebarTab::Archived {
         s.app.sessions.iter().filter(|x| x.is_archived()).count()
     } else {
@@ -115,23 +130,29 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
         .h(super::super::topbar::BAR_H + 4.0)
         .pb(4.0)
         .gap(8.0)
-        .items_center()
-        .child(
-            text("Sessions")
-                .font(TextStyle::new(19.0, 700.0).lh(23.0).tracking(-0.5))
-                .color(t.text),
-        )
-        .child(
-            el().px(5.0)
-                .py(1.0)
-                .radius(t.r_row)
-                .fill(t.body.alpha(0.07))
-                .child(
-                    text(total_visible.to_string())
-                        .font(TextStyle::new(12.0, 550.0).lh(17.0))
-                        .color(t.body),
-                ),
-        )
+        .items_center();
+    let header = match &workspaces {
+        // The title says which workspace shows, and is the way to another.
+        Some(view) => header.pl(6.0).child(title(s, view, k, t)),
+        None => header
+            .child(
+                text("Sessions")
+                    .font(TextStyle::new(19.0, 700.0).lh(23.0).tracking(-0.5))
+                    .color(t.text),
+            )
+            .child(
+                el().px(5.0)
+                    .py(1.0)
+                    .radius(t.r_row)
+                    .fill(t.body.alpha(0.07))
+                    .child(
+                        text(total_visible.to_string())
+                            .font(TextStyle::new(12.0, 550.0).lh(17.0))
+                            .color(t.body),
+                    ),
+            ),
+    };
+    let header = header
         .child(el().grow(1.0))
         .child(sheet_button(
             row()
@@ -160,14 +181,24 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
         ));
 
     let (list_inner, first_visible) =
-        render_grouped_sessions_list(s, family, by_id, ref_now_ms, t, k);
-    let (search_row, active_tag_pills) = render_search_and_filters(s, first_visible, t, k, width);
+        render_grouped_sessions_list(s, workspaces.as_ref(), family, by_id, ref_now_ms, t, k);
+    let in_workspace = workspaces.as_ref().is_some_and(|view| view.current.is_some());
+    let (search_row, active_tag_pills) = render_search_and_filters(s, in_workspace, first_visible, t, k, width);
     let compact = width < 264.0;
 
     // 4 grouping tabs in a sleek segmented control: a keyboard tab list (AY-02, web
     // `role="tablist"` "Session views").
+    let shown_tab = shown_tab(s, workspaces.as_ref());
+    let current = workspaces.as_ref().and_then(|view| view.current.as_ref());
+    // In a workspace the third tab has its folders, when there is more than one.
+    let tabs: Vec<SidebarTab> = SidebarTab::ALL
+        .iter()
+        .copied()
+        .filter(|tab| *tab != SidebarTab::Folders || current.is_none_or(|x| x.folders.len() > 1))
+        .collect();
+    let by_workspace = workspaces.is_some() && current.is_none();
     let tab_nav = TabNav::new(
-        SidebarTab::ALL
+        tabs
             .iter()
             .map(|tab| format!("sidebar-tab-{}", tab.label())),
     );
@@ -179,8 +210,13 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
         .radius(t.r_control)
         .fill(tabs_fill);
 
-    for (index, &tab) in SidebarTab::ALL.iter().enumerate() {
-        let active = s.app.sidebar_tab == tab;
+    for (index, &tab) in tabs.iter().enumerate() {
+        let active = shown_tab == tab;
+        let label = if tab == SidebarTab::Folders && by_workspace {
+            "Workspaces"
+        } else {
+            tab.label()
+        };
         let mut btn = row()
             .key(format!("sidebar-tab-{}", tab.label()))
             .min_w(24.0)
@@ -203,7 +239,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
         } else {
             let size = if compact { 11.0 } else { 12.5 };
             btn.grow(1.0).shrink().child(
-                text(tab.label())
+                text(label)
                     .font(TextStyle::new(size, if active { 600.0 } else { 500.0 }).lh(18.0))
                     .color(ink)
                     .truncate()
@@ -213,14 +249,15 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
 
         let name = if tab == SidebarTab::Priority && needs_you_count > 0 {
             let verb = if needs_you_count == 1 { "needs" } else { "need" };
-            format!("{}, {needs_you_count} {verb} you", tab.label())
+            format!("{label}, {needs_you_count} {verb} you")
         } else {
-            tab.label().to_string()
+            label.to_string()
         };
 
         // The list below says it on Priority (its first group) and on Recent (a link), and the
         // rail always does. A search hides both.
-        let said_below = matches!(s.app.sidebar_tab, SidebarTab::Priority | SidebarTab::Recent)
+        let said_below = (shown_tab == SidebarTab::Priority
+            || (shown_tab == SidebarTab::Recent && workspaces.is_none()))
             && s.app.sidebar_search.trim().is_empty();
         if tab == SidebarTab::Priority && needs_you_count > 0 && !said_below {
             btn = btn.child(
@@ -303,7 +340,10 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit, 
                 .pb(7.0)
                 .child(search_btn),
         )
-    } else if s.app.sidebar_tab == SidebarTab::Recent && !s.app.sessions.is_empty() {
+    } else if shown_tab == SidebarTab::Recent
+        && workspaces.is_none()
+        && !s.app.sessions.is_empty()
+    {
         let priority = Priority::new(&s.app);
         let counts = index_scope_counts(&s.app, &priority);
 

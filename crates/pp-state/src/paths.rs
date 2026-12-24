@@ -78,6 +78,19 @@ pub fn typed_path(text: &str, folder: Option<&str>) -> String {
     }
 }
 
+/// `path` with a leading `~` as the server's `home`, when that is known.
+pub fn from_home(path: &str, home: Option<&str>) -> String {
+    let rest = path
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']));
+
+    match (rest, home.filter(|home| !home.is_empty())) {
+        (Some(rest), Some(home)) if rest.len() < 2 => home.to_string(),
+        (Some(rest), Some(home)) => format!("{}{rest}", home.trim_end_matches(['/', '\\'])),
+        _ => path.to_string(),
+    }
+}
+
 /// Whether a failure says a folder is not there yet, and so could be made: only a whole path, as the server makes
 /// no other.
 pub fn not_there(status: u16, message: &str, target: &str) -> bool {
@@ -563,6 +576,19 @@ mod tests {
         assert_eq!(parent_of("a/b").as_deref(), Some("a"));
         assert_eq!(parent_of("a"), None);
         assert_eq!(parent_of(""), None);
+    }
+
+    #[test]
+    fn a_tilde_is_the_home_of_the_server() {
+        let home = Some("/home/me");
+
+        assert_eq!(from_home("~/project", home), "/home/me/project");
+        assert_eq!(from_home("~\\project", Some("C:\\Users\\me")), "C:\\Users\\me\\project");
+        assert_eq!(from_home("~", home), "/home/me");
+        assert_eq!(from_home("~/", home), "/home/me");
+        assert_eq!(from_home("~other/a", home), "~other/a");
+        assert_eq!(from_home("/srv/~", home), "/srv/~");
+        assert_eq!(from_home("~/project", None), "~/project");
     }
 
     #[test]

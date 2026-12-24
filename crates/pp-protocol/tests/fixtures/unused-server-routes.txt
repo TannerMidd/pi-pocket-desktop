@@ -33,6 +33,8 @@ POST /api/things/:param/state                     n/a: only a running widget cha
 GET /api/things/:param/stream                     n/a: live state for a running widget; the desktop polls every 6 seconds
 GET /api/things/:param/versions                   n/a: the desktop lists the versions from the widget's details
 GET /api/x/relay-triage/status                    n/a: the web app does not call it either
+POST /api/x/session-cleanup/old-worktrees-closed  n/a: closes that bar in the web app
+GET /api/x/session-cleanup/old-worktrees          n/a: the web app's bar about old finished worktrees that the server will remove; the desktop has no such bar yet
 ANY /                                             n/a: the web app page
 ANY /app-icon.png                                 n/a: P-260 web app icon; the desktop has its own native icon
 GET /apple-touch-icon.png                         n/a: phone home-screen icon

@@ -36,6 +36,7 @@ mod launcher;
 mod notices;
 mod peeks;
 pub(crate) use peeks::PeekTarget;
+pub(crate) use workspaces::WorkspaceDraft;
 pub(crate) use reply_images::{is_reply_image, reply_image_key};
 mod prefs_saver;
 mod reply_images;
@@ -46,6 +47,7 @@ mod slash;
 #[cfg(test)]
 mod tests;
 mod viewer;
+mod workspaces;
 pub(crate) mod widgets;
 
 /// An unsaved shared-notes edit and the notes revision it started from (`web/notes-drafts.js`).
@@ -357,6 +359,12 @@ pub enum Overlay {
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
     ClassifierHub,
+    /// The menu under the sidebar's title: which workspace shows.
+    Workspaces,
+    /// Where a new session of a workspace starts. `home`: Home's button opened it.
+    WorkspaceStart { id: String, home: bool },
+    /// New and Edit (`DesktopState::workspace_draft`).
+    Workspace,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -415,6 +423,8 @@ pub struct DesktopState {
     pub show_hidden_folders: bool,
     /// Open new sessions in the server's default workspace (P-021).
     pub always_default_folder: bool,
+    /// What the person changed in the New or Edit workspace sheet.
+    pub(crate) workspace_draft: Option<Box<WorkspaceDraft>>,
     /// Per-session inspector tab memory, oldest first (P-044).
     pub session_inspectors: Vec<(ConversationId, pp_state::InspectorTab)>,
     /// Shortcut ids pinned to the rail, in pin order (P-040).
@@ -979,6 +989,7 @@ impl DesktopState {
             overlay: None,
             show_hidden_folders: false,
             always_default_folder: false,
+            workspace_draft: None,
             session_inspectors: Vec::new(),
             rail_pins: pp_state::default_rail_pins(),
             last_left_session: None,
@@ -1497,6 +1508,7 @@ impl DesktopState {
         self.peeks_enabled = prefs.peeks;
         self.app.sidebar_folded = prefs.sidebar_folded;
         self.app.session_details = prefs.session_details;
+        self.app.group_by_workspace = prefs.group_by_workspace;
         self.app.fold_activity = prefs.fold_activity;
         self.app.motion = prefs.motion;
         self.app.tool_calls = prefs.tool_calls;
@@ -1786,6 +1798,7 @@ impl DesktopState {
             peeks: self.peeks_enabled,
             sidebar_folded: self.app.sidebar_folded,
             session_details: self.app.session_details,
+            group_by_workspace: self.app.group_by_workspace,
             fold_activity: self.app.fold_activity,
             motion: self.app.motion,
             tool_calls: self.app.tool_calls,
@@ -2078,6 +2091,8 @@ impl DesktopState {
         self.stash_kept_scope();
         pp_state::reset_server_scope(&mut self.app);
         *self.widgets = Default::default();
+        // The sheet closes below, with every overlay of the old server.
+        self.workspace_draft = None;
         self.quiet_expanded = false;
         self.forget_server_notices();
         self.composer_edit.replace_text("");
@@ -2278,6 +2293,7 @@ impl DesktopState {
                     self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
                     self.app.people_quote = None;
                 }
+                self.app.follow_open_session();
                 if let Some(cid) = *id {
                     self.app.seen_clock.opened(cid);
                     self.app.mark_session_seen(cid);
@@ -2389,6 +2405,7 @@ impl DesktopState {
                     self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
                     self.app.people_quote = None;
                 }
+                self.app.follow_open_session();
                 if let Some(cid) = *id {
                     self.app.seen_clock.opened(cid);
                     self.app.mark_session_seen(cid);

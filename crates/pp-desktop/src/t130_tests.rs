@@ -145,6 +145,7 @@ fn connected_rig() -> Rig {
                 .expect("server meta"),
             folder_favorites: Vec::new(),
             themes: Vec::new(),
+            workspaces: None,
         },
     ))));
     let mut archived = session_item(4, "Legacy", CONNECTED + 1_000);

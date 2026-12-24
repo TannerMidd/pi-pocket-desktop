@@ -78,6 +78,8 @@ lucide!(ARROW_RIGHT, "arrow-right", "M5 12h14M12 5l7 7-7 7");
 lucide!(CHEVRON_RIGHT, "chevron-right", "M9 6l6 6-6 6");
 lucide!(CHEVRON_DOWN, "chevron-down", "M6 9l6 6 6-6");
 lucide!(EXTERNAL, "external", "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5");
+lucide!(ARROW_UP, "arrow-up", "M12 19V5M5 12l7-7 7 7");
+lucide!(ARROW_DOWN, "arrow-down", "M12 5v14M5 12l7 7 7-7");
 lucide!(ARROW_UP_RIGHT, "arrow-up-right", "M7 17L17 7M8 7h9v9");
 
 // Workspace & tools

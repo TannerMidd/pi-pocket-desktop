@@ -14,7 +14,9 @@ GET_/api/artifacts [].group                               X-03 NEW: artifacts ov
 GET_/api/artifacts [].kind                                X-03 NEW: artifacts overview groups and kinds (web/sheets/all-artifacts.js) have no ISSUES row
 GET_/api/c/*/browser viewport                             X-13 browser viewport fit
 GET_/api/fs drives                                        P-185 folder picker Windows drives
+GET_/api/running/board sessions[].approval                n/a: what the waiting session asks; the desktop board shows only how many approvals wait
 GET_/api/running/board sessions[].prompt                  P-193 running board search (session prompt)
+GET_/api/running/board sessions[].runAt                   n/a: when the current run started; the desktop board does not show it
 GET_/api/running/board sessions[].tasks[].since           P-195 running board timeline (task start)
 GET_/api/sessions [].worktreeAutoReleaseDisqualified      P-018 automatic worktree clean-up
 GET_/api/x/gallery/index entries[].author                 P-236 gallery entry details and source

@@ -7,7 +7,7 @@ use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, LocalDateBucket};
 use pp_state::{
     Priority, PriorityItem, SidebarTab, Slot, family_items, filter_sessions, first_items,
-    group_sessions_priority, priority_rows, row_count,
+    SessionMark, group_sessions_priority, priority_rows, row_count,
 };
 use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::Kit;
@@ -18,12 +18,13 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::boards::local_date_bucket;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::workspaces::{WorkspaceView, needs_elsewhere};
 use crate::worker::cmd_schedules::{TzData, local_tz};
 
 use super::row::{render_family_more_row, render_lead_row, render_session_row_with_priority};
 use super::{
     matches_tag_filter, render_empty_list, render_fold_head, render_folder_head,
-    render_group_head, render_show_more_btn, toggle_sidebar_group,
+    render_group_head, render_show_more_btn, render_workspace_head, toggle_sidebar_group,
 };
 
 /// Tracks which Priority slot held the open session before it was opened, matching web
@@ -581,6 +582,7 @@ fn render_ready_head(
 
 pub(super) fn render_grouped_sessions_list(
     s: &DesktopState,
+    workspaces: Option<&WorkspaceView>,
     family: FamilyIndex,
     by_id: HashMap<ConversationId, &SessionListItem>,
     ref_now_ms: u64,
@@ -604,7 +606,7 @@ pub(super) fn render_grouped_sessions_list(
     let flat = searching || !s.app.tag_filter.is_empty();
     let is_open = |key: &str| flat || !s.app.expanded_groups.contains(key);
     let priority = Priority::new(&s.app);
-    let view = ListView {
+    let rows_view = ListView {
         s,
         priority: &priority,
         family: &family,
@@ -614,8 +616,18 @@ pub(super) fn render_grouped_sessions_list(
         k,
     };
     let limit = s.sidebar_limit;
+    // A search looks everywhere, whichever workspace shows.
+    let here = workspaces.filter(|_| !searching);
+    let matches_filters = |sess: &SessionListItem| {
+        matches_tag_filter(s, sess) && here.is_none_or(|view| view.shows(sess.id))
+    };
+    let tab = shown_tab(s, workspaces);
 
-    match s.app.sidebar_tab {
+    if let Some(view) = here.filter(|_| tab != SidebarTab::Archived) {
+        list_inner = list_inner.children(needs_elsewhere(s, view, &priority, k, t));
+    }
+
+    match tab {
         SidebarTab::Priority => {
             let buckets = group_sessions_priority(&s.app);
             let [mut needs_you, mut ready_to_read, mut working, mut quiet] = [
@@ -625,7 +637,7 @@ pub(super) fn render_grouped_sessions_list(
                 buckets.quiet,
             ]
             .map(|mut list| {
-                list.retain(|sess| matches_tag_filter(s, sess));
+                list.retain(|sess| matches_filters(sess));
                 list
             });
 
@@ -703,7 +715,7 @@ pub(super) fn render_grouped_sessions_list(
                             &items,
                             "needs",
                             &mut note_first,
-                            &view,
+                            &rows_view,
                         ))
                         .child(el().key("sidebar-needs-gap").h(12.0));
                 }
@@ -726,7 +738,7 @@ pub(super) fn render_grouped_sessions_list(
                         let kept = first_items(&items, limit);
                         let more = ready_to_read.len().saturating_sub(row_count(&kept));
                         list_inner =
-                            render_priority_items(list_inner, &kept, "ready", &mut note_first, &view);
+                            render_priority_items(list_inner, &kept, "ready", &mut note_first, &rows_view);
                         if more > 0 {
                             list_inner =
                                 list_inner.child(render_show_more_btn("more-ready", more, t, k));
@@ -751,7 +763,7 @@ pub(super) fn render_grouped_sessions_list(
                             &items,
                             "working",
                             &mut note_first,
-                            &view,
+                            &rows_view,
                         );
                     }
                 }
@@ -773,7 +785,7 @@ pub(super) fn render_grouped_sessions_list(
                         let kept = first_items(&items, limit);
                         let more = quiet.len().saturating_sub(row_count(&kept));
                         list_inner =
-                            render_priority_items(list_inner, &kept, "quiet", &mut note_first, &view);
+                            render_priority_items(list_inner, &kept, "quiet", &mut note_first, &rows_view);
                         if more > 0 {
                             list_inner =
                                 list_inner.child(render_show_more_btn("more-quiet", more, t, k));
@@ -785,7 +797,7 @@ pub(super) fn render_grouped_sessions_list(
                         // L-019: the open session stays in sight while Quiet is folded, under the
                         // Quiet head, so it never reads as a row of the group above (SC-07).
                         note_first(open.id, "quiet");
-                        list_inner = list_inner.child(view.row(open, "quiet", ""));
+                        list_inner = list_inner.child(rows_view.row(open, "quiet", ""));
                     }
                 }
             }
@@ -793,7 +805,7 @@ pub(super) fn render_grouped_sessions_list(
         SidebarTab::Recent => {
             let matching: Vec<&SessionListItem> = filter_sessions(&s.app)
                 .into_iter()
-                .filter(|sess| matches_tag_filter(s, sess))
+                .filter(|sess| matches_filters(sess))
                 .collect();
             let filtered = fold_linked_children(matching, &family, &by_id, s, flat);
 
@@ -828,7 +840,7 @@ pub(super) fn render_grouped_sessions_list(
                         &mut room,
                         &mut hidden,
                         &mut note_first,
-                        &view,
+                        &rows_view,
                     );
                 }
                 for (bucket, rows) in &buckets {
@@ -852,7 +864,7 @@ pub(super) fn render_grouped_sessions_list(
                         move |st: &mut DesktopState| toggle_sidebar_group(st, &collapse_key),
                     ));
                     if open {
-                        let (list, shown) = view.rows(
+                        let (list, shown) = rows_view.rows(
                             list_inner,
                             rows,
                             &format!("recent-{id}"),
@@ -870,14 +882,28 @@ pub(super) fn render_grouped_sessions_list(
             }
         }
         SidebarTab::Folders => {
-            let mut folders: Vec<(&str, Vec<&SessionListItem>)> = Vec::new();
+            // With every workspace, a group for each: a linked session is in its lead's. In one
+            // workspace, its folders.
+            let by_workspace = workspaces.filter(|view| view.current.is_none());
+            let mut folders: Vec<(&str, Vec<&SessionListItem>)> = by_workspace
+                .filter(|_| !flat)
+                .map(|view| view.all.list.iter().map(|item| (item.id.as_str(), Vec::new())))
+                .into_iter()
+                .flatten()
+                .collect();
             for sess in filter_sessions(&s.app)
                 .into_iter()
-                .filter(|sess| matches_tag_filter(s, sess))
+                .filter(|sess| matches_filters(sess))
             {
-                match folders.iter_mut().find(|(cwd, _)| *cwd == sess.cwd) {
+                let place = match (by_workspace, workspaces) {
+                    (Some(view), _) => view.all.id_of(sess.id),
+                    (None, Some(view)) => view.all.folder_of(sess.id),
+                    (None, None) => None,
+                }
+                .unwrap_or(&sess.cwd);
+                match folders.iter_mut().find(|(cwd, _)| *cwd == place) {
                     Some((_, rows)) => rows.push(sess),
-                    None => folders.push((&sess.cwd, vec![sess])),
+                    None => folders.push((place, vec![sess])),
                 }
             }
             if folders.is_empty() {
@@ -907,21 +933,65 @@ pub(super) fn render_grouped_sessions_list(
                         &mut room,
                         &mut hidden,
                         &mut note_first,
-                        &view,
+                        &rows_view,
                     );
                 }
                 for (at, (cwd, rows)) in folders
                     .iter()
-                    .filter(|(_, rows)| !rows.is_empty())
+                    .filter(|(_, rows)| !rows.is_empty() || (by_workspace.is_some() && !flat))
                     .enumerate()
                 {
-                    let collapse_key = format!("sb-folder:{cwd}");
+                    let workspace = by_workspace
+                        .and_then(|view| view.all.get(cwd).map(|item| (view, item)));
+                    let collapse_key = if workspace.is_some() {
+                        format!("sb-workspace:{cwd}")
+                    } else {
+                        format!("sb-folder:{cwd}")
+                    };
                     let open = is_open(&collapse_key);
                     if room == 0 {
                         hidden += if open { rows.len() } else { 0 };
                         continue;
                     }
-                    let short = pp_state::paths::short_path(cwd, s.app.server_meta.home.as_deref());
+                    let home = s.app.server_meta.home.as_deref();
+                    if let Some((view, item)) = workspace {
+                        let marks: Vec<SessionMark> =
+                            rows.iter().map(|sess| priority.session_mark(sess)).collect();
+                        let trouble = if open {
+                            None
+                        } else if marks.contains(&SessionMark::Waiting) {
+                            Some(("A session is waiting", t.warn))
+                        } else if marks.contains(&SessionMark::Failed) {
+                            Some(("A session failed", t.err))
+                        } else {
+                            None
+                        };
+                        let paths: Vec<String> = item
+                            .folders
+                            .iter()
+                            .map(|folder| pp_state::paths::short_path(folder, home))
+                            .collect();
+                        list_inner = list_inner.child(render_workspace_head(
+                            format!("sec-workspace-{cwd}"),
+                            item,
+                            view.mark(s, item, 18.0, k),
+                            paths.join("\n"),
+                            open,
+                            trouble,
+                            t,
+                            k,
+                            move |st: &mut DesktopState| toggle_sidebar_group(st, &collapse_key),
+                        ));
+                        if open {
+                            let (list, shown) =
+                                rows_view.rows(list_inner, rows, "folder", room, &mut note_first);
+                            list_inner = list;
+                            room -= shown;
+                            hidden += rows.len() - shown;
+                        }
+                        continue;
+                    }
+                    let short = pp_state::paths::short_path(cwd, home);
                     let base = rows[0].folder_basename();
                     let label = if short != *cwd {
                         short.as_str()
@@ -941,7 +1011,7 @@ pub(super) fn render_grouped_sessions_list(
                     ));
                     if open {
                         let (list, shown) =
-                            view.rows(list_inner, rows, "folder", room, &mut note_first);
+                            rows_view.rows(list_inner, rows, "folder", room, &mut note_first);
                         list_inner = list;
                         room -= shown;
                         hidden += rows.len() - shown;
@@ -956,7 +1026,7 @@ pub(super) fn render_grouped_sessions_list(
         SidebarTab::Archived => {
             let archived: Vec<&SessionListItem> = filter_sessions(&s.app)
                 .into_iter()
-                .filter(|sess| matches_tag_filter(s, sess))
+                .filter(|sess| matches_filters(sess))
                 .collect();
             if archived.is_empty() {
                 list_inner = list_inner.child(render_empty_list("No archived sessions", t, k));
@@ -969,7 +1039,7 @@ pub(super) fn render_grouped_sessions_list(
                     t,
                 ));
                 let (list, shown) =
-                    view.rows(list_inner, &archived, "archived", limit, &mut note_first);
+                    rows_view.rows(list_inner, &archived, "archived", limit, &mut note_first);
                 list_inner = list;
                 if archived.len() > shown {
                     list_inner = list_inner.child(render_show_more_btn(
@@ -988,6 +1058,14 @@ pub(super) fn render_grouped_sessions_list(
     }
 
     (list_inner, first_visible)
+}
+
+/// The tab that shows. In a workspace the third one has its folders, when there is more than one.
+pub(super) fn shown_tab(s: &DesktopState, workspaces: Option<&WorkspaceView>) -> SidebarTab {
+    match (s.app.sidebar_tab, workspaces.and_then(|view| view.current.as_ref())) {
+        (SidebarTab::Folders, Some(item)) if item.folders.len() < 2 => SidebarTab::Recent,
+        (tab, _) => tab,
+    }
 }
 
 /// The Pinned group at the top of Recent and Folders. Takes the rows it draws from `room`, and

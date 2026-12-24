@@ -560,7 +560,7 @@ mod tests {
                 "welcome",
                 "provider",
                 "features:Agents & automation",
-                "features:Workspace",
+                "features:Work & safety",
                 "features:Other features",
                 "look",
                 "device",
@@ -571,7 +571,7 @@ mod tests {
         st.setup_forward();
         st.setup_forward();
         st.setup_forward();
-        assert_eq!(st.setup.step.as_deref(), Some("features:Workspace"));
+        assert_eq!(st.setup.step.as_deref(), Some("features:Work & safety"));
         st.setup_back();
         assert_eq!(st.setup.step.as_deref(), Some("features:Agents & automation"));
 
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn a_failed_switch_shows_the_real_state() {
         let (mut st, mut rx) = new_profile();
-        st.go_to_step("features:Workspace");
+        st.go_to_step("features:Work & safety");
         drain(&mut rx);
         st.switch_feature("plan.ts", true);
         st.switch_feature("plan.ts", false);

@@ -47,7 +47,51 @@ pub(super) async fn handle(
                 emit_srv(ServerEvent::FsLoaded(fs));
             }
         }
+        BackendCommand::SaveWorkspace { draft, change } => {
+            let result = client
+                .save_workspace(&change)
+                .await
+                .map_err(|err| super::user_facing_error(&err));
+            emit(BackendEvent::WorkspaceSaved {
+                draft,
+                change,
+                result,
+            });
+        }
+        BackendCommand::DeleteWorkspace { id, name, folders } => {
+            let answer = Box::new(client.delete_workspace(&id).await?);
+            emit(BackendEvent::WorkspaceDeleted {
+                name,
+                folders,
+                answer,
+            });
+        }
+        BackendCommand::RestoreWorkspace(deleted) => {
+            let result = client
+                .restore_workspace(&deleted)
+                .await
+                .map_err(|err| super::user_facing_error(&err));
+            emit(BackendEvent::WorkspaceRestored { deleted, result });
+        }
         other => unreachable!("cmd_sessions got a command of another area: {other:?}"),
     }
     Ok(())
+}
+
+/// The answer to a command that needs a connection when there is none, so what waits for it goes on.
+pub(super) fn offline(cmd: &BackendCommand) -> Option<BackendEvent> {
+    let error = || "Not connected to a Pi Pocket server".to_string();
+
+    match cmd {
+        BackendCommand::SaveWorkspace { draft, change } => Some(BackendEvent::WorkspaceSaved {
+            draft: draft.clone(),
+            change: change.clone(),
+            result: Err(error()),
+        }),
+        BackendCommand::RestoreWorkspace(deleted) => Some(BackendEvent::WorkspaceRestored {
+            deleted: deleted.clone(),
+            result: Err(error()),
+        }),
+        _ => None,
+    }
 }

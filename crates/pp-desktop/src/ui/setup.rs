@@ -66,7 +66,7 @@ fn group_lead(group: &str) -> &'static str {
             "Let Pi share out its work, run it in the background, or start it later."
         }
         "Communication" => "How Pi asks you things, and where else you can reach it.",
-        "Workspace" => "What Pi can use while it works, and what keeps it in check.",
+        "Work & safety" => "What Pi can use while it works, and what keeps it in check.",
         "Creation & display" => "What Pi can show you besides text.",
         "Tools & system" => "How Pi uses its tools, and how Pi Pocket looks after itself.",
         _ => "The rest of what comes with Pi Pocket.",

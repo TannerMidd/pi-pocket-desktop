@@ -120,6 +120,11 @@ pub fn render_parity_overlay(s: &DesktopState, k: &Kit, geometry: OverlayGeometr
         Overlay::ClassifierHub => {
             crate::ext_ui::classifier_hub::push_classifier_hub(&mut overlays, s, k, &t);
         }
+        Overlay::Workspaces => crate::ui::workspaces::push_switcher(&mut overlays, s, k, &t),
+        Overlay::WorkspaceStart { id, home } => {
+            crate::ui::workspaces::push_start(&mut overlays, s, id, *home, k, &t);
+        }
+        Overlay::Workspace => crate::ui::workspaces::push_sheet(&mut overlays, s, k, &t),
     }
 
     overlays

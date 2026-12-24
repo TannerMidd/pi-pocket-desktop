@@ -72,6 +72,7 @@ impl DesktopState {
             BackendEvent::Server(ServerEvent::ExtensionsChanged) => self.load_features(),
             BackendEvent::Server(sev) => {
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
+                let is_list = matches!(sev, ServerEvent::Sessions(_));
                 let connection_ended = matches!(
                     sev,
                     ServerEvent::Reconnecting { .. }
@@ -254,9 +255,13 @@ impl DesktopState {
                     self.live_resync_asked = true;
                     self.send_command(BackendCommand::Resync);
                 }
+                if is_list {
+                    self.app.follow_open_session();
+                }
                 if is_hello {
                     self.migrate_legacy_drafts_once();
                     self.restore_kept_scope();
+                    self.app.follow_open_session();
                     self.sync_setup_after_hello();
                     if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
                         self.app.server_meta.access = prev_detected_access;
@@ -1924,6 +1929,21 @@ impl DesktopState {
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.
             // ── end of agy lane header ──
+            BackendEvent::WorkspaceSaved {
+                draft,
+                change,
+                result,
+            } => {
+                self.on_workspace_saved(&draft, &change, result);
+            }
+            BackendEvent::WorkspaceDeleted {
+                name,
+                folders,
+                answer,
+            } => self.on_workspace_deleted(&name, &folders, *answer),
+            BackendEvent::WorkspaceRestored { deleted, result } => {
+                self.on_workspace_restored(deleted, result);
+            }
             BackendEvent::AgyCatalogsLoaded { models, agents } => {
                 self.apply_agy_catalogs(models, agents);
             }

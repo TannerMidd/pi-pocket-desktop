@@ -2,7 +2,7 @@
   "groups": [
     "Agents & automation",
     "Communication",
-    "Workspace",
+    "Work & safety",
     "Creation & display",
     "Tools & system",
     "Other features",
@@ -142,7 +142,7 @@
     },
     {
       "file": "guard.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "shield",
       "line": "Check risky tool calls before they run.",
       "does": "Checks Pi's commands and file changes before they run. Risky ones wait until someone allows or denies them.",
@@ -151,7 +151,7 @@
     },
     {
       "file": "gondolin.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "shield",
       "line": "Run sessions in isolated virtual machines.",
       "does": "Runs a session inside a small virtual Linux machine, with a copy of your project. Your real files change only after you review and apply the result.",
@@ -160,7 +160,7 @@
     },
     {
       "file": "plan.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "eye",
       "line": "Explore a plan without changing files.",
       "does": "Adds a Plan button. While it is on, Pi reads and explores but does not change your files, then proposes a plan for you to approve.",
@@ -169,7 +169,7 @@
     },
     {
       "file": "memory.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "pin",
       "line": "Keep lessons across sessions.",
       "does": "Keeps short lessons that Pi reads in later sessions, for one project or for all of them. Pi can suggest a lesson, and the owner approves it.",
@@ -178,7 +178,7 @@
     },
     {
       "file": "transcript-recall.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "search",
       "line": "Look up earlier messages in a long session.",
       "does": "In a long session, older messages are shortened to a summary. This lets Pi look up the original words when it needs them.",
@@ -187,7 +187,7 @@
     },
     {
       "file": "browser.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "globe",
       "line": "Open and inspect pages with Pi.",
       "does": "Pi can open web pages in a real browser on this machine, click, type, and take screenshots. You can watch and use the same page.",
@@ -196,7 +196,7 @@
     },
     {
       "file": "session-tags.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "star",
       "line": "Organize sessions with shared labels.",
       "does": "Lets you put labels on sessions and filter the session list by them.",
@@ -205,7 +205,7 @@
     },
     {
       "file": "session-cleanup.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "archive",
       "line": "Clean up archived sessions and their worktrees.",
       "does": "Removes archived sessions and the files Pi Pocket kept for them, or only their git worktrees (separate copies of a project).",
@@ -214,7 +214,7 @@
     },
     {
       "file": "hush.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "mic",
       "line": "Dictate with speech recognised on this server.",
       "does": "Turns your speech into text in the message box. The speech is recognized on this server, not by an outside service.",
@@ -223,7 +223,7 @@
     },
     {
       "file": "pippen-voice.ts",
-      "group": "Workspace",
+      "group": "Work & safety",
       "icon": "pulse",
       "line": "Speak PiP’s replies aloud on this server.",
       "does": "Reads PiP's answers aloud when you talk to PiP in Assistant mode. The voice is made on this server.",

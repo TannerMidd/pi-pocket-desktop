@@ -614,8 +614,13 @@ impl<'a> Priority<'a> {
     /// others newest first). A sidebar search does not change it (web `workspaceOrder`).
     pub fn workspace_order(&self) -> Vec<&'a SessionListItem> {
         let state = self.state;
-        let mut current: Vec<&'a SessionListItem> =
-            state.sessions.iter().filter(|s| !s.is_archived()).collect();
+        // Those of the workspace that shows, as in the sidebar.
+        let here = state.workspace_scope();
+        let mut current: Vec<&'a SessionListItem> = state
+            .sessions
+            .iter()
+            .filter(|s| !s.is_archived() && here.as_ref().is_none_or(|ids| ids.contains(&s.id)))
+            .collect();
         current.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
 
         let by_id: HashMap<ConversationId, &'a SessionListItem> =

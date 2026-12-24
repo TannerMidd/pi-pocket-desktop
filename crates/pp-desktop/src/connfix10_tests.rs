@@ -98,6 +98,7 @@ fn hello(user: &str) -> BackendEvent {
             server: pp_protocol::types::ServerMeta::default(),
             folder_favorites: Vec::new(),
             themes: Vec::new(),
+            workspaces: None,
         },
     )))
 }

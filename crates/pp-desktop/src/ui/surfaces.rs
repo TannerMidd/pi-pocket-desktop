@@ -737,7 +737,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .py(9.0)
             .radius(ctx.t.r_control)
             .fill(ctx.t.well.alpha(0.5))
-            .border(1.0, ctx.t.hair.alpha(0.6))
+            .border(1.0, ctx.t.hair)
             .child(
                 text(label)
                     .font(ctx.k.ty.small_medium)
@@ -989,7 +989,7 @@ fn link_chip(
 
 fn button_palette(style: &str, enabled: bool, t: &PocketTokens) -> (Color, Color, Color) {
     if !enabled {
-        return (t.well.alpha(0.50), t.hair.alpha(0.60), t.faint.alpha(0.72));
+        return (t.well.alpha(0.50), t.hair, t.faint.alpha(0.72));
     }
     match style {
         "primary" => (t.brand_fill, t.brand_fill, t.brand_fill_ink),
@@ -1262,7 +1262,7 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
             } else {
                 (
                     ctx.t.well.alpha(0.50),
-                    ctx.t.hair.alpha(0.60),
+                    ctx.t.hair,
                     ctx.t.faint.alpha(0.72),
                 )
             };

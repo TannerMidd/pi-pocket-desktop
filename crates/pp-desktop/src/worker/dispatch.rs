@@ -80,7 +80,11 @@ async fn handle_command(
         // ── lane: sessions.actions ────────────────────────────────────────
         //    sessions.actions: add new items at the end of this lane.
         // ── end of sessions.actions lane header ──
-        cmd @ (BackendCommand::SetFolderFavorite { .. } | BackendCommand::CreateFolder { .. }) => {
+        cmd @ (BackendCommand::SetFolderFavorite { .. }
+        | BackendCommand::CreateFolder { .. }
+        | BackendCommand::SaveWorkspace { .. }
+        | BackendCommand::DeleteWorkspace { .. }
+        | BackendCommand::RestoreWorkspace(_)) => {
             cmd_sessions::handle(client, emit, emit_srv, cmd).await?;
         }
         cmd @ (BackendCommand::LoadSessionTags
