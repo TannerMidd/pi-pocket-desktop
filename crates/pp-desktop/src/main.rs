@@ -20,6 +20,8 @@ mod text_flow;
 mod theme_kit;
 mod ui;
 mod updater;
+// Only macOS has a web view: other systems keep its types and never run a page.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod webview;
 mod win_console;
 mod worker;
