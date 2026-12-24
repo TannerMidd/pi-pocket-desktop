@@ -61,6 +61,8 @@ pub enum Event {
     Message(String),
     /// The person clicked a link to another site. Nothing opened.
     Link(String),
+    /// The person typed or pasted a text in this page. Works with each server.
+    Typed,
     /// The page tried to leave. The app stopped it.
     Blocked(String),
     /// A key with Command that is not for text editing: it belongs to the app, not to the page.
@@ -111,7 +113,8 @@ const HOST_SCRIPT: &str = r#"(() => {
     globalThis.pocketReply = (text) => port?.postMessage(JSON.parse(text));
 })()"#;
 
-/// Also in the app's script world, in the page's frame: reports a real click on a link.
+/// Also in the app's script world, in the page's frame: reports a real click on a link, and 1 time that the person
+/// typed or pasted a text. It never reports the text.
 const FRAME_SCRIPT: &str = r#"(() => {
     if (top === window) return;
     addEventListener("click", (event) => {
@@ -121,4 +124,11 @@ const FRAME_SCRIPT: &str = r#"(() => {
         event.preventDefault();
         webkit.messageHandlers.pocket.postMessage({ kind: "link", data: link.href });
     });
+    const typed = (event) => {
+        // A slider or a check mark sends an event of another class.
+        if (!event.isTrusted || !(event instanceof InputEvent)) return;
+        removeEventListener("input", typed, true);
+        webkit.messageHandlers.pocket.postMessage({ kind: "typed", data: "" });
+    };
+    addEventListener("input", typed, true);
 })()"#;

@@ -524,9 +524,14 @@ fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, l
     }
     if pane.asks_load {
         let (yes, no) = (id.clone(), id.clone());
+        let ask = if pane.may_lose() {
+            "The app cannot keep what you typed if the widget did not save it. Load?"
+        } else {
+            "Some of what you entered cannot be kept. Load and lose it?"
+        };
         out = out.child(
             strip(t)
-                .child(text("Some of what you entered cannot be kept. Load and lose it?").font(k.ty.small).color(t.text).flow().grow(1.0).min_w(0.0))
+                .child(text(ask).font(k.ty.small).color(t.text).flow().grow(1.0).min_w(0.0))
                 .child(compact_btn(format!("pane-load-no-{id}"), "Cancel", k, t, move |st| st.answer_load(&no, false)))
                 .child(compact_btn(format!("pane-load-yes-{id}"), "Load anyway", k, t, move |st| st.answer_load(&yes, true))),
         );

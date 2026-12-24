@@ -163,6 +163,7 @@ impl Pane {
 
     /// The texts that nothing saved. One that is too long to keep still counts for each question to the person.
     pub(super) fn heard_drafts(&mut self, raw: &Value) {
+        self.tells = true;
         self.drafts = read_drafts(raw);
         let short = ["drafts", "aside"].iter().any(|key| count(&self.drafts, key) != count(raw, key));
         self.long = (short || raw["long"].is_u64()).then(|| {
@@ -172,12 +173,18 @@ impl Pane {
         });
     }
 
+    /// The person typed, and the page cannot say whether the text is saved.
+    pub(crate) fn may_lose(&self) -> bool {
+        self.typed && !self.tells
+    }
+
     pub(super) fn long(&self) -> Option<u64> {
         self.long
     }
 
     /// `left`: what the page has that nothing saved.
     pub(super) fn heard_left(&mut self, raw: &Value, now: f64) {
+        self.tells = true;
         if let Some(leaving) = self.leaving.as_mut() {
             leaving.left = read_left(raw, now);
         }
@@ -286,7 +293,7 @@ impl DesktopState {
             match why {
                 Why::Sleep => pane.stay_until = now + TRY_AGAIN,
                 Why::Version => pane.offer = true,
-                Why::Reload if pane.long.is_some() && !last => pane.asks_load = true,
+                Why::Reload if (pane.long.is_some() || pane.may_lose()) && !last => pane.asks_load = true,
                 Why::Reload => {
                     pane.carry_texts();
                     self.next_page(id);

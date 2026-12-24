@@ -197,6 +197,10 @@ pub(crate) struct Pane {
     long: Option<u64>,
     /// The person wants a new start, which would lose something. They must say yes first.
     pub asks_load: bool,
+    /// The person typed in this page.
+    typed: bool,
+    /// The page says which texts nothing saved. A page of Pi Pocket 0.37 or older does not.
+    tells: bool,
     /// What the last page left for the next one, and when that one takes it at the latest.
     carry: Option<Value>,
     arrive_at: Option<f64>,
@@ -297,6 +301,8 @@ impl Pane {
             offer: false,
             long: None,
             asks_load: false,
+            typed: false,
+            tells: false,
             carry: None,
             arrive_at: None,
             drafts: Value::Null,
@@ -365,6 +371,8 @@ impl Pane {
         self.link = None;
         self.long = None;
         self.asks_load = false;
+        self.typed = false;
+        self.tells = false;
     }
 }
 
@@ -1071,6 +1079,11 @@ impl DesktopState {
             Event::Link(url) => {
                 if let Some(pane) = self.pane_mut(id) {
                     pane.link = crate::links::safe_web_url(&url).map(|u| u.to_string());
+                }
+            }
+            Event::Typed => {
+                if let Some(pane) = self.pane_mut(id) {
+                    pane.typed = true;
                 }
             }
             Event::Blocked(_) => {

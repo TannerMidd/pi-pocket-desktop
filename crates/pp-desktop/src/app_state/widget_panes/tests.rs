@@ -619,6 +619,36 @@ fn a_new_start_asks_1_time_before_it_loses_a_text_that_is_too_long() {
 }
 
 #[test]
+fn with_an_older_server_a_load_asks_only_after_the_person_typed() {
+    // The page of such a server never answers.
+    let load = |typed: bool| {
+        let (mut st, mut rx) = running();
+        st.now_secs = 10.0;
+        if typed {
+            st.pane_event(A, Event::Typed, &mut Tx::default());
+            assert_eq!(st.ask_quit(rune::QuitReason::User, &mut Tx::default()), rune::QuitResponse::Quit, "a quit does not ask");
+        }
+        st.reload_pane(A);
+        at(&mut st, 11.1);
+        assert_eq!((pane(&st, A).asks_load, frames(&mut rx).len()), (typed, usize::from(!typed)));
+        (st, rx)
+    };
+    load(false);
+    let (mut st, mut rx) = load(true);
+    st.answer_load(A, true);
+    at(&mut st, 12.3);
+    assert_eq!(frames(&mut rx), [None], "1 question");
+    assert!(!pane(&st, A).may_lose(), "the next page starts with nothing typed");
+    // A page that tells its texts gets no question for a saved one.
+    let (mut st, mut rx) = running();
+    st.now_secs = 10.0;
+    st.pane_event(A, Event::Typed, &mut Tx::default());
+    st.reload_pane(A);
+    hear(&mut st, A, leaves("", false));
+    assert_eq!(frames(&mut rx), [None]);
+}
+
+#[test]
 fn a_save_of_an_old_page_does_not_answer_for_the_new_one() {
     for late in [Ok(Box::new(Reply::Changed(State { revision: 5, value: json!({"a": 1}) }))), failed(500)] {
         let (mut st, mut rx) = running();

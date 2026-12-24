@@ -101,6 +101,7 @@ define_class!(
                 ("ready", true) => (self.ivars().on)(Event::Ready(data)),
                 ("message", true) => (self.ivars().on)(Event::Message(data)),
                 ("link", false) => (self.ivars().on)(Event::Link(data)),
+                ("typed", false) => (self.ivars().on)(Event::Typed),
                 _ => {}
             }
         }

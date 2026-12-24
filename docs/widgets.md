@@ -31,7 +31,7 @@ The page is in a process of its own, with no cookies and no storage. It never ge
 
 **Messages to Pi.** A widget can ask to send a message. The question names the session on the screen, and says when it is archived. With a board or the home screen open there is no target: open the session that gets the message. Nothing goes before your click.
 
-**With an older server.** The page script comes from the server. A server before the release with widget places does not report typed text. Then no widget sleeps, a new version always waits for **Load**, and **Load** and a quit lose a text that the widget did not save, with no question.
+**With an older server.** The page script comes from the server. Pi Pocket 0.37 and older do not report which text is not saved. Then no widget sleeps, and a new version always waits for **Load**. If you typed in the page since it loaded, **Load** and **Reload** ask 1 time, also when the widget saved the text. Limit: a quit does not ask, because the app cannot know whether the text is saved. A text that the widget did not save is then lost.
 
 **Alerts.** A widget can ask for you: its pill or its tab gets a mark. The first time, the app asks if that widget may alert you with a sound. After **Allow**, the app plays a short sound, at most 1 time in 10 seconds, and shows a notification while another app is in front. The text has at most 120 characters. The menu of the widget can change your answer.
 
