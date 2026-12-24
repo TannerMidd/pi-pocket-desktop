@@ -390,3 +390,57 @@ fn the_question_before_a_quit_names_the_widget() {
     app.settle();
     app.0.update(|st, tx| assert_eq!(st.ask_quit(rune::QuitReason::User, tx), rune::QuitResponse::Quit));
 }
+
+#[test]
+fn the_question_before_a_quit_shows_above_each_full_layer() {
+    let shows = |open: fn(&mut DesktopState)| {
+        let mut app = App::new((1000.0, 700.0), true);
+        app.open("a", Place::Right);
+        app.0.update(move |st, _| open(st));
+        app.settle();
+        app.0.update(|st, tx| {
+            st.pane_mut("a").expect("a pane").keep_text("my text");
+            st.ask_quit(rune::QuitReason::User, tx);
+        });
+        app.settle();
+        let setup = app.0.state.setup_shown();
+        app.0.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+        app.settle();
+        assert!(app.0.state.panes.quit_ask.is_none() && app.0.state.setup_shown() == setup, "Escape closes only the question");
+        app.0.update(|st, tx| {
+            st.ask_quit(rune::QuitReason::User, tx);
+        });
+        app.settle();
+        // A layer above it would take the click.
+        app.0.click("widget-quit-cancel");
+        app.settle();
+        assert!(app.0.state.panes.quit_ask.is_none());
+        setup
+    };
+    assert!(shows(|st| {
+        st.app.user.role = "owner".into();
+        st.setup.open = true;
+    }));
+    for open in [
+        |st: &mut DesktopState| st.app.active_modal = Some(pp_state::ActiveModal::Settings),
+        |st: &mut DesktopState| st.app.active_modal = Some(pp_state::ActiveModal::Connect),
+        |st: &mut DesktopState| st.app.launcher_open = true,
+    ] {
+        assert!(!shows(open));
+    }
+}
+
+#[test]
+fn a_load_that_loses_something_asks_in_the_place_of_the_version_line() {
+    let mut app = App::new((1700.0, 1000.0), true);
+    app.open("a", Place::Right);
+    app.0.update(|st, _| {
+        let pane = st.pane_mut("a").expect("a pane");
+        (pane.offer, pane.asks_load) = (true, true);
+    });
+    app.settle();
+    assert!(app.rect("pane-version-a").is_none() && app.at("pane-load-yes-a").bottom() <= app.at("pane-page-a").y);
+    app.0.click("pane-load-no-a");
+    app.settle();
+    assert!(app.rect("pane-load-no-a").is_none() && app.rect("pane-version-a").is_some());
+}

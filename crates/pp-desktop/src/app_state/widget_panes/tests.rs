@@ -578,6 +578,76 @@ fn run_opens_the_chosen_version_of_an_open_widget() {
     assert!(pane(&st, A).offer && pane(&st, A).live && frames(&mut rx).is_empty());
 }
 
+#[test]
+fn a_new_start_asks_1_time_before_it_loses_a_text_that_is_too_long() {
+    let both = || {
+        let mut left = leaves("my text", false);
+        let mut long = left["carry"]["drafts"][0].clone();
+        long["value"] = json!("x".repeat(20_001));
+        left["carry"]["drafts"].as_array_mut().expect("a list").push(long);
+        left["carry"]["lost"] = json!(true);
+        left
+    };
+    let (mut st, mut rx) = running();
+    st.now_secs = 10.0;
+    hear(&mut st, A, json!({"kind": "drafts", "value": both()["carry"]}));
+    newer_version(&mut st);
+    assert!(pane(&st, A).offer);
+    st.reload_pane(A);
+    hear(&mut st, A, both());
+    assert!(pane(&st, A).asks_load && pane(&st, A).live && frames(&mut rx).is_empty());
+    st.answer_load(A, false);
+    assert!(!pane(&st, A).asks_load && pane(&st, A).offer && pane(&st, A).live && frames(&mut rx).is_empty());
+    st.reload_pane(A);
+    hear(&mut st, A, both());
+    st.answer_load(A, true);
+    hear(&mut st, A, both());
+    assert_eq!(frames(&mut rx), [None], "no second question");
+    let kept = pane(&st, A).carry.as_ref().map(|c| c["drafts"].clone());
+    assert_eq!(kept.map(|d| (d.as_array().map(Vec::len), d[0]["value"].clone())), Some((Some(1), json!("my text"))));
+    // The page is too full to answer: the app still knows of the text.
+    let (mut st, mut rx) = running();
+    st.now_secs = 10.0;
+    hear(&mut st, A, json!({"kind": "drafts", "value": {"long": 3_000_000}}));
+    st.reload_pane(A);
+    at(&mut st, 11.1);
+    assert!(pane(&st, A).asks_load && pane(&st, A).live && frames(&mut rx).is_empty());
+    st.answer_load(A, true);
+    at(&mut st, 12.3);
+    assert_eq!(frames(&mut rx), [None]);
+    assert!(!pane(&st, A).asks_load && pane(&st, A).long().is_none());
+}
+
+#[test]
+fn a_save_of_an_old_page_does_not_answer_for_the_new_one() {
+    for late in [Ok(Box::new(Reply::Changed(State { revision: 5, value: json!({"a": 1}) }))), failed(500)] {
+        let (mut st, mut rx) = running();
+        let change = |id: &str| json!({"kind": "change", "id": id, "revision": 4, "ops": [["s", ["a"], 1]]});
+        hear(&mut st, A, change("old"));
+        let (old, _) = requests(&mut rx).remove(0);
+        let pane_now = st.pane_mut(A).expect("a widget");
+        pane_now.drop_page();
+        pane_now.live = true;
+        pane_now.shown = Some(4);
+        hear(&mut st, A, change("new"));
+        pane(&st, A).said.take();
+        st.pane_result(old, late);
+        assert_eq!(pane(&st, A).queue.len(), 1, "the new change still waits for its own answer");
+        assert!(!heard(&st, A).contains(&"changed".to_owned()));
+    }
+}
+
+#[test]
+fn an_own_window_that_closes_keeps_the_page_and_its_text() {
+    let (mut st, mut rx) = running();
+    st.place_pane(A, Place::Window, &mut Tx::default());
+    hear(&mut st, A, json!({"kind": "drafts", "value": leaves("last words", false)["carry"]}));
+    st.window_closed(A);
+    let now = pane(&st, A);
+    assert!(now.place == Place::Right && now.live && now.drafts["drafts"][0]["value"] == "last words");
+    assert!(frames(&mut rx).is_empty(), "no new page");
+}
+
 // The quit -------------------------------------------------------------------------------------
 
 #[test]
@@ -603,6 +673,17 @@ fn a_quit_asks_only_when_a_text_is_not_saved_and_1_time() {
     assert_eq!(st.ask_quit(QuitReason::Update, &mut tx), QuitResponse::Quit, "the yes counts for the install and the quit");
     types(&mut st, "more text");
     assert_eq!(st.ask_quit(QuitReason::Update, &mut tx), QuitResponse::Defer, "but not for another text");
+    // A text that is too long to keep counts too, and each one is a new question.
+    for size in [20_001, 20_002] {
+        let mut long = leaves("x", false)["carry"].clone();
+        long["drafts"][0]["value"] = json!("x".repeat(size));
+        hear(&mut st, A, json!({"kind": "drafts", "value": long}));
+        assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Defer);
+        st.quit_anyway(&mut tx);
+        assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Quit);
+    }
+    types(&mut st, "more text");
+    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Defer);
     // A widget that sleeps still has its text.
     st.stay_open();
     st.pane_mut(A).expect("a widget").drop_page();

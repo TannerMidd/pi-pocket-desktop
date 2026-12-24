@@ -101,7 +101,10 @@ const HOST_SCRIPT: &str = r#"(() => {
         port.onmessage = ({ data }) => {
             let text;
             try { text = JSON.stringify(data); } catch { return; }
-            if (typeof text === "string" && text.length <= 2200000) post("message", text);
+            if (typeof text !== "string") return;
+            if (text.length <= 2200000) post("message", text);
+            // Too much to pass on, but the app must know that it is there.
+            else if (data?.kind === "drafts") post("message", JSON.stringify({ channel: data.channel, kind: "drafts", value: { long: text.length } }));
         };
         post("ready", JSON.stringify(data));
     });

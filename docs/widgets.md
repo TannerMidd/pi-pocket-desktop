@@ -27,9 +27,11 @@ The page is in a process of its own, with no cookies and no storage. It never ge
 
 **After a quit**, each widget comes back in its place, with its size, its tab, and its fold. Its own window comes back on a screen that is there. Nothing takes the keyboard, and a page needs a click before it can play a sound. The app keeps the places and the device memory of each widget in its settings file, for each server and person. Sign-out removes them. The app does not store a text that a widget did not save. Before a quit or an app update that would lose one, it names the widget and asks.
 
-**A new version** loads by itself only when the page has nothing to lose. When you typed something, or when the page saves, plays, or does not answer, the old page stays and shows **New version ready**. **Load** changes it and takes your text along. **Run** with another version of an open widget works the same way.
+**A new version** loads by itself only when the page has nothing to lose. When you typed something, or when the page saves, plays, or does not answer, the old page stays and shows **New version ready**. **Load** changes it and takes your text along. When something cannot go along, such as a password, a recording, or a text above 20,000 characters, the app asks before it loads. **Run** with another version of an open widget works the same way.
 
 **Messages to Pi.** A widget can ask to send a message. The question names the session on the screen, and says when it is archived. With a board or the home screen open there is no target: open the session that gets the message. Nothing goes before your click.
+
+**With an older server.** The page script comes from the server. A server before the release with widget places does not report typed text. Then no widget sleeps, a new version always waits for **Load**, and **Load** and a quit lose a text that the widget did not save, with no question.
 
 **Alerts.** A widget can ask for you: its pill or its tab gets a mark. The first time, the app asks if that widget may alert you with a sound. After **Allow**, the app plays a short sound, at most 1 time in 10 seconds, and shows a notification while another app is in front. The text has at most 120 characters. The menu of the widget can change your answer.
 

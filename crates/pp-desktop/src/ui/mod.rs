@@ -272,6 +272,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
         if !s.app.notices.is_empty() {
             layer.push(topbar::render_notices(s, &k));
         }
+        layer.extend(widget_panes::render_quit(s, &k, &t));
         return rune_kit::root(
             window_frame(screen, titlebar_band, desk_surface(&t), is_macos),
             layer,

@@ -522,7 +522,15 @@ fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, l
             t,
         ));
     }
-    if pane.offer {
+    if pane.asks_load {
+        let (yes, no) = (id.clone(), id.clone());
+        out = out.child(
+            strip(t)
+                .child(text("Some of what you entered cannot be kept. Load and lose it?").font(k.ty.small).color(t.text).flow().grow(1.0).min_w(0.0))
+                .child(compact_btn(format!("pane-load-no-{id}"), "Cancel", k, t, move |st| st.answer_load(&no, false)))
+                .child(compact_btn(format!("pane-load-yes-{id}"), "Load anyway", k, t, move |st| st.answer_load(&yes, true))),
+        );
+    } else if pane.offer {
         let load = id.clone();
         let label = pane.pinned.map_or_else(|| "New version ready".to_owned(), |v| format!("Version {v} is ready"));
         out = out.child(

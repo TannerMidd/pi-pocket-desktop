@@ -193,6 +193,10 @@ pub(crate) struct Pane {
     leaving: Option<rest::Leaving>,
     /// Another version waits for the person's click: the page has something that a change could lose.
     pub offer: bool,
+    /// The page has a text that the app cannot keep, because it is too long. The number changes with the text.
+    long: Option<u64>,
+    /// The person wants a new start, which would lose something. They must say yes first.
+    pub asks_load: bool,
     /// What the last page left for the next one, and when that one takes it at the latest.
     carry: Option<Value>,
     arrive_at: Option<f64>,
@@ -231,7 +235,8 @@ pub(crate) struct Pane {
 enum Call {
     Frame,
     Watch,
-    Change,
+    /// With the key of the change: the page that made it can be gone.
+    Change(Uuid),
     Send,
 }
 
@@ -290,6 +295,8 @@ impl Pane {
             sound_at: f64::NEG_INFINITY,
             leaving: None,
             offer: false,
+            long: None,
+            asks_load: false,
             carry: None,
             arrive_at: None,
             drafts: Value::Null,
@@ -356,6 +363,8 @@ impl Pane {
         self.queue.clear();
         self.ask = None;
         self.link = None;
+        self.long = None;
+        self.asks_load = false;
     }
 }
 
@@ -743,6 +752,15 @@ impl DesktopState {
                     self.change_version(&id);
                 }
             }
+            // A save of a page that is gone. It does not answer for a change of the page that runs now.
+            (Call::Change(key), result) if pane.queue.front().is_none_or(|c| c.key != key) => match result {
+                Ok(Reply::Changed(state)) if pane.state.as_ref().is_none_or(|old| old.revision < state.revision) => {
+                    pane.state = Some(state);
+                    pane.show_state();
+                }
+                Ok(_) => {}
+                Err(error) => pane.notice = Some(error.message),
+            },
             (_, Ok(Reply::Changed(state))) => {
                 if let Some(done) = pane.queue.pop_front() {
                     pane.shown = Some(state.revision);
@@ -757,7 +775,7 @@ impl DesktopState {
                     pane.say(json!({"kind": "sent", "id": ask.reply_to, "ok": true}));
                 }
             }
-            (Call::Change, Err(error)) => {
+            (Call::Change(_), Err(error)) => {
                 // Every later change of the page depends on this one.
                 let first = pane.queue.pop_front();
                 pane.queue.clear();
@@ -800,7 +818,8 @@ impl DesktopState {
             expected: next.revision,
             key: next.key.to_string(),
         };
-        self.pane_call(id, Call::Change, request);
+        let call = Call::Change(next.key);
+        self.pane_call(id, call, request);
     }
 
     /// Where a widget's message can go: only to a session that the person sees. A board, the home screen, and the
@@ -888,7 +907,7 @@ impl DesktopState {
                 // At once: nothing can come between a last answer and the end of the page.
                 self.finish_leave(id, secs);
             }
-            (Some("drafts"), _) => pane.drafts = rest::read_drafts(&message["value"]),
+            (Some("drafts"), _) => pane.heard_drafts(&message["value"]),
             (Some("drawn"), _) => pane.arrive(),
             (Some("memory"), _) => {
                 if let Some(kept) = message["json"].as_str().filter(|v| v.len() <= 65_536).and_then(|v| serde_json::from_str(v).ok()) {

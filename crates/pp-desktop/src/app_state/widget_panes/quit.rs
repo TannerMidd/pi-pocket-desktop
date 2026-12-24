@@ -41,9 +41,9 @@ impl DesktopState {
         let mut ask = QuitAsk { names: Vec::new(), texts: Vec::new() };
         for pane in &self.panes.list {
             let words = words(&pane.drafts);
-            if !words.is_empty() {
+            if !words.is_empty() || pane.long().is_some() {
                 ask.names.push(pane.title().to_owned());
-                ask.texts.push((pane.id.clone(), words.join("\n")));
+                ask.texts.push((pane.id.clone(), format!("{:?}{}", pane.long(), words.join("\n"))));
             }
         }
         if reason.is_session_end() || ask.texts.iter().all(|text| self.panes.quit_answer.agreed.contains(text)) {

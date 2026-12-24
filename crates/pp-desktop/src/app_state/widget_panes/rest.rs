@@ -8,6 +8,7 @@ use super::{Call, Pane};
 use crate::app_state::DesktopState;
 use pp_protocol::client::widgets::Request;
 use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// How many pages run. Above it, the hidden ones that nobody looked at for the longest time sleep.
 pub(crate) const AWAKE: usize = 10;
@@ -38,7 +39,7 @@ pub(crate) struct Leaving {
     first: f64,
     at: f64,
     left: Option<Left>,
-    /// The page goes with this answer.
+    /// The page goes with this answer. At a new start: the person agreed to lose what cannot be kept.
     last: bool,
 }
 
@@ -142,7 +143,7 @@ impl Pane {
 
     /// Nothing in the page needs it: no input that is not saved, no save, no question, and no sound in the last minute.
     fn idle(&self, now: f64) -> bool {
-        drafts(&self.drafts) == 0 && self.carry.is_none() && !self.busy() && now >= self.sound_at + TRY_AGAIN
+        drafts(&self.drafts) == 0 && self.long.is_none() && self.carry.is_none() && !self.busy() && now >= self.sound_at + TRY_AGAIN
     }
 
     fn can_rest(&self, now: f64) -> bool {
@@ -158,6 +159,21 @@ impl Pane {
     pub(super) fn ask_leave(&mut self, why: Why, now: f64) {
         self.leaving = Some(Leaving { why, first: now, at: now, left: None, last: false });
         self.say(json!({"kind": "leave"}));
+    }
+
+    /// The texts that nothing saved. One that is too long to keep still counts for each question to the person.
+    pub(super) fn heard_drafts(&mut self, raw: &Value) {
+        self.drafts = read_drafts(raw);
+        let short = ["drafts", "aside"].iter().any(|key| count(&self.drafts, key) != count(raw, key));
+        self.long = (short || raw["long"].is_u64()).then(|| {
+            let mut hash = DefaultHasher::new();
+            raw.to_string().hash(&mut hash);
+            hash.finish()
+        });
+    }
+
+    pub(super) fn long(&self) -> Option<u64> {
+        self.long
     }
 
     /// `left`: what the page has that nothing saved.
@@ -270,6 +286,7 @@ impl DesktopState {
             match why {
                 Why::Sleep => pane.stay_until = now + TRY_AGAIN,
                 Why::Version => pane.offer = true,
+                Why::Reload if pane.long.is_some() && !last => pane.asks_load = true,
                 Why::Reload => {
                     pane.carry_texts();
                     self.next_page(id);
@@ -306,6 +323,10 @@ impl DesktopState {
                 }
                 return Some(now + ANSWER);
             }
+            Why::Reload if !last && (left.lost || pane.long.is_some()) => {
+                pane.leaving = None;
+                pane.asks_load = true;
+            }
             // The person wants it now, but not without what the page still saves.
             Why::Reload if !pane.queue.is_empty() && now < leaving.first + SAVES => {
                 if now < at + SETTLE {
@@ -315,6 +336,7 @@ impl DesktopState {
                 pane.ask_leave(why, now);
                 if let Some(leaving) = pane.leaving.as_mut() {
                     leaving.first = first;
+                    leaving.last = last;
                 }
                 return Some(now + ANSWER);
             }
@@ -324,6 +346,18 @@ impl DesktopState {
             }
         }
         None
+    }
+
+    /// The answer to the question before a new start that loses something. What can be kept still goes along.
+    pub(crate) fn answer_load(&mut self, id: &str, yes: bool) {
+        let now = self.now_secs;
+        let Some(pane) = self.pane_mut(id) else { return };
+        if std::mem::take(&mut pane.asks_load) && yes && pane.live {
+            pane.ask_leave(Why::Reload, now);
+            if let Some(leaving) = pane.leaving.as_mut() {
+                leaving.last = true;
+            }
+        }
     }
 
     fn next_page(&mut self, id: &str) {
