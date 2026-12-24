@@ -25,11 +25,17 @@ fn detail() -> Detail {
     .expect("a widget")
 }
 
+/// The session on the screen.
+fn see(st: &mut DesktopState, id: u64) {
+    st.app.rooms.entry(id).or_default().header.id = id;
+    st.app.active_session = Some(id);
+}
+
 /// A widget that said `ready`, with the shared state at revision 4.
 fn running() -> (DesktopState, Commands) {
     let (tx, mut rx) = unbounded_channel();
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
-    st.app.active_session = Some(7);
+    see(&mut st, 7);
     st.open_pane("thg_a".into(), None);
     let ticket = requests(&mut rx)[0].0;
     let left = st.pane_result(
@@ -77,7 +83,7 @@ fn nothing_is_sent_before_the_person_says_yes_and_the_session_stays_the_same() {
     let send = json!({"channel": CHANNEL, "kind": "send", "id": "a", "json": "{\"n\":1}"});
     say(&mut st, send.clone());
     assert!(requests(&mut rx).is_empty());
-    st.app.active_session = Some(8);
+    see(&mut st, 8);
     say(&mut st, json!({"channel": CHANNEL, "kind": "send", "id": "b", "json": "{\"n\":2}"}));
     st.answer_ask("thg_a", true);
     st.answer_ask("thg_a", true);
@@ -141,6 +147,51 @@ fn a_crash_can_reload_and_lost_access_closes() {
     assert!(matches!(again[0].1, Request::Frame { .. }));
     st.pane_result(again[0].0, failed(403));
     assert!(st.panes.list.is_empty());
+}
+
+#[test]
+fn a_message_goes_only_to_a_session_that_the_person_sees() {
+    let send = json!({"channel": CHANNEL, "kind": "send", "id": "a", "json": "1"});
+    let (mut st, mut rx) = running();
+    st.workspace_board = Some(crate::app_state::WorkspaceBoard::Running);
+    say(&mut st, send.clone());
+    st.tick_panes(1.0, &mut Tx::default());
+    st.answer_ask("thg_a", true);
+    assert!(sends(&mut rx).is_empty() && pane(&st, "thg_a").ask.is_some(), "the session is behind the board");
+    // The person opens a session: it is the target, and stays it.
+    st.workspace_board = None;
+    see(&mut st, 8);
+    st.tick_panes(2.0, &mut Tx::default());
+    see(&mut st, 7);
+    st.tick_panes(3.0, &mut Tx::default());
+    st.answer_ask("thg_a", true);
+    assert_eq!(sends(&mut rx), [8]);
+    // The home screen has none.
+    let (mut st, _rx) = running();
+    st.app.active_session = None;
+    say(&mut st, send);
+    assert_eq!(pane(&st, "thg_a").ask.as_ref().map(|a| a.session), Some(None));
+}
+
+fn sends(rx: &mut Commands) -> Vec<u64> {
+    requests(rx).into_iter().filter_map(|(_, r)| if let Request::Send { session, .. } = r { Some(session) } else { None }).collect()
+}
+
+#[test]
+fn the_question_names_the_session_as_the_list_does() {
+    let (mut st, _rx) = running();
+    st.app.sessions.clear();
+    assert_eq!(st.send_target(7), ("New session".to_owned(), false));
+    let room = st.app.rooms.get_mut(&7).expect("a room");
+    room.header.title = "Old work".into();
+    room.header.archived = true;
+    assert_eq!(st.send_target(7), ("Old work".to_owned(), true), "an archived one is not in the list");
+    let item = |title: &str| serde_json::from_value(json!({"id": 7, "title": title, "archived": false})).expect("a session");
+    st.app.sessions = vec![item(" ")];
+    assert_eq!(st.send_target(7), ("New session".to_owned(), false));
+    st.app.sessions = vec![item("Plan")];
+    assert_eq!(st.send_target(7).0, "Plan");
+    assert_eq!(st.send_target(9).0, "Session 9");
 }
 
 #[test]

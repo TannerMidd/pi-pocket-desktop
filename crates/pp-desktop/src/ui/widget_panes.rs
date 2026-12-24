@@ -481,17 +481,18 @@ fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, l
     let id = &pane.id;
     let mut out = col().w_full().grow(1.0).min_h(0.0);
     if let Some(ask) = &pane.ask {
-        let title = ask.session.map(|n| {
-            s.app.sessions.iter().find(|it| it.id == n).and_then(|it| it.title.clone()).unwrap_or_else(|| format!("session {n}"))
+        let title = ask.session.map(|n| match s.send_target(n) {
+            (name, true) => format!("Send to Pi in the archived session “{name}”?"),
+            (name, false) => format!("Send to Pi in “{name}”?"),
         });
         let (yes, no) = (id.clone(), id.clone());
         let send = if ask.session.is_some() && !ask.busy {
             compact_btn(format!("pane-send-{id}"), "Send to Pi", k, t, move |st| st.answer_ask(&yes, true))
         } else {
-            text(if ask.busy { "Sending…" } else { "Open a session first" }).font(k.ty.small).color(t.muted)
+            text(if ask.busy { "Sending…" } else { "Open the session that gets it" }).font(k.ty.small).color(t.muted)
         };
         out = out.child(question(
-            title.map_or("Send this message?".into(), |t| format!("Send to Pi in {t}?")),
+            title.unwrap_or_else(|| "Send this message?".into()),
             Some(&ask.json),
             send,
             compact_btn(format!("pane-cancel-{id}"), "Cancel", k, t, move |st| st.answer_ask(&no, false)),

@@ -202,7 +202,13 @@ fn system_key(event: &NSEvent, key: char, flags: NSEventModifierFlags) -> bool {
     window.is_some()
 }
 
-/// Gives the app its shortcuts back while a page has the keyboard. Text editing keys stay in the page.
+/// A Command key that the app itself uses. All others go on to the page and the system.
+fn app_key(key: char, flags: NSEventModifierFlags) -> bool {
+    !flags.intersects(NSEventModifierFlags::Option | NSEventModifierFlags::Control)
+        && crate::keys::APP_COMMANDS.contains(&key.to_ascii_lowercase())
+}
+
+/// Gives the app its shortcuts back while a page has the keyboard.
 fn watch_keys() {
     thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
     if ON.replace(true) {
@@ -214,7 +220,6 @@ fn watch_keys() {
         let flags = ev.modifierFlags();
         let key = ev.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
         if let (true, Some(key)) = (flags.contains(NSEventModifierFlags::Command), key)
-            && !matches!(key.to_ascii_lowercase(), 'a' | 'c' | 'v' | 'x' | 'z')
             && let Some(first) = MainThreadMarker::new().and_then(|m| ev.window(m)).and_then(|w| w.firstResponder())
         {
             let on = LIVE.with_borrow(|live| {
@@ -228,8 +233,10 @@ fn watch_keys() {
                 if system_key(ev, key, flags) {
                     return std::ptr::null_mut();
                 }
-                on(Event::Shortcut(key, flags.contains(NSEventModifierFlags::Shift)));
-                return std::ptr::null_mut();
+                if app_key(key, flags) {
+                    on(Event::Shortcut(key, flags.contains(NSEventModifierFlags::Shift)));
+                    return std::ptr::null_mut();
+                }
             }
         }
         event.as_ptr()
@@ -237,6 +244,16 @@ fn watch_keys() {
     // SAFETY: the monitor and its block live as long as the app.
     let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler) };
     std::mem::forget(monitor);
+}
+
+/// `WKPreferences.inactiveSchedulingPolicy`, which is there from macOS 14. The app supports 13.5. `false`: it is not there.
+fn keep_running(prefs: &NSObject) -> bool {
+    let there = prefs.respondsToSelector(objc2::sel!(setInactiveSchedulingPolicy:));
+    if there {
+        // SAFETY: the object answers this setter, which takes 1 `WKInactiveSchedulingPolicy`.
+        let () = unsafe { msg_send![prefs, setInactiveSchedulingPolicy: WKInactiveSchedulingPolicy::None] };
+    }
+    there
 }
 
 /// `WKPreferences._hiddenPageDOMTimerThrottlingEnabled` off. The setter is not in the public headers, so a system can be
@@ -290,7 +307,9 @@ impl WebView {
             prefs.setTabFocusesLinks(true);
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
             // A widget that is folded or in the back keeps its timers.
-            prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
+            if !keep_running(&prefs) {
+                tracing::info!("this system has no setting for a hidden widget: it can pause (macOS 13)");
+            }
             // WebKit slows the timers of a page out of view to 1 each second: folded music would stop and start.
             // The web app's folded widgets keep their speed too.
             if !keep_hidden_timers(&prefs) {
@@ -419,6 +438,11 @@ mod tests {
                 self.ivars().set(Some(on));
             }
 
+            #[unsafe(method(setInactiveSchedulingPolicy:))]
+            fn policy(&self, policy: WKInactiveSchedulingPolicy) {
+                assert_eq!(policy, WKInactiveSchedulingPolicy::None);
+            }
+
             #[unsafe(method(_isPlayingAudio))]
             fn plays(&self) -> bool {
                 true
@@ -427,22 +451,26 @@ mod tests {
     );
 
     #[test]
-    fn command_w_closes_the_window_and_the_other_keys_go_to_the_app() {
+    fn the_app_takes_only_its_own_keys_from_a_page() {
         let command = NSEventModifierFlags::Command;
         assert!(closes('w', command) && closes('W', command | NSEventModifierFlags::CapsLock));
         assert!(!closes('w', command | NSEventModifierFlags::Shift));
         assert!(!['m', ',', 'k'].iter().any(|key| closes(*key, command)));
+        assert!(['k', 'K', 'm', 'n', '/'].iter().all(|key| app_key(*key, command)));
+        // Quit, close, hide, settings, the text keys, Return, and an arrow.
+        assert!(!['q', 'w', 'h', ',', 'a', 'c', 'v', 'x', 'z', 's', '\r', '\u{f700}'].iter().any(|key| app_key(*key, command)));
+        assert!(!app_key('k', command | NSEventModifierFlags::Option));
     }
 
     #[test]
-    fn a_system_without_the_private_settings_goes_on() {
+    fn a_system_without_the_newer_or_private_settings_goes_on() {
         let old = NSObject::new();
-        assert!(!keep_hidden_timers(&old));
+        assert!(!keep_running(&old) && !keep_hidden_timers(&old));
         assert_eq!(plays_sound(&old), None);
         let new = NewSystem::alloc().set_ivars(Cell::new(None));
         // SAFETY: `NSObject`'s `init`.
         let new: Retained<NewSystem> = unsafe { msg_send![super(new), init] };
-        assert!(keep_hidden_timers(&new));
+        assert!(keep_running(&new) && keep_hidden_timers(&new));
         assert_eq!((new.ivars().get(), plays_sound(&new)), (Some(false), Some(true)));
     }
 }

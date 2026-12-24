@@ -137,7 +137,7 @@ pub(crate) struct Held {
 pub(crate) struct Ask {
     pub reply_to: String,
     pub json: String,
-    /// The session on the screen when the widget asked. It does not change after that.
+    /// The session on the screen when the widget asked, or the first one after that. Then it does not change.
     pub session: Option<u64>,
     pub key: Uuid,
     pub busy: bool,
@@ -520,7 +520,7 @@ impl DesktopState {
             window.close();
         }
         if place == Place::Window && pane.window.is_none() {
-            pane.window = Some(tx.open_shared_window(window_spec(pane, &[])));
+            pane.window = Some(tx.open_shared_window(window_spec(pane, &Self::screens())));
         }
         pane.place = place;
         if place != Place::Window {
@@ -803,13 +803,44 @@ impl DesktopState {
         self.pane_call(id, Call::Change, request);
     }
 
+    /// Where a widget's message can go: only to a session that the person sees. A board, the home screen, and the
+    /// setup have none.
+    fn session_on_screen(&self) -> Option<u64> {
+        if self.workspace_board.is_some() || self.setup_shown() {
+            return None;
+        }
+        self.app.active_room().map(|room| room.header.id)
+    }
+
+    /// The name of the session that gets a message, as in the list, and whether it is archived.
+    pub(crate) fn send_target(&self, session: u64) -> (String, bool) {
+        let room = self.app.rooms.get(&session).filter(|room| room.header.id == session);
+        match (self.app.session_by_id(session), room) {
+            (Some(it), _) => (it.display_title().to_owned(), it.is_archived()),
+            (None, Some(room)) => (room.display_title().to_owned(), room.header.archived),
+            (None, None) => (format!("Session {session}"), false),
+        }
+    }
+
+    /// A message with no session gets the one that the person opens.
+    fn aim_messages(&mut self) -> bool {
+        if !self.panes.list.iter().any(|p| p.ask.as_ref().is_some_and(|a| a.session.is_none())) {
+            return false;
+        }
+        let session = self.session_on_screen();
+        for ask in self.panes.list.iter_mut().filter_map(|p| p.ask.as_mut()) {
+            ask.session = ask.session.or(session);
+        }
+        session.is_some()
+    }
+
     /// A message from the page. It is not trusted: a wrong one does nothing.
     fn pane_message(&mut self, id: &str, text: &str, tx: &mut Tx) {
         let Ok(message) = serde_json::from_str::<Value>(text) else { return };
         if message["channel"] != CHANNEL {
             return;
         }
-        let session = self.app.active_session;
+        let session = self.session_on_screen();
         let (now, secs) = (now_ms(), self.now_secs);
         let Some(pane) = self.pane_mut(id) else { return };
         let reply_to = message["id"].as_str().filter(|v| !v.is_empty() && v.len() <= 200).map(str::to_owned);
@@ -897,7 +928,7 @@ impl DesktopState {
         let kit = crate::theme_kit::build_kit_cached_for_state(self);
         let looks = [false, true].map(|sidebar| crate::ui::widget_panes::page_look(&kit, sidebar));
         let clock = now_ms();
-        let mut changed = false;
+        let mut changed = self.aim_messages();
         let mut next = again.map_or(now + 2.0, |at| at.min(now + 2.0));
         if let Some(at) = self.rest_panes(now) {
             next = next.min(at);

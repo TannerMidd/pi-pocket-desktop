@@ -108,6 +108,10 @@ pub(crate) struct ShortcutEntry {
     pub(crate) phase: ShortcutPhase,
 }
 
+/// The letters with Command that the app uses while a widget's page has the keyboard. A test holds them to the table.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const APP_COMMANDS: [char; 7] = ['k', 'n', 'b', 'm', 'f', 'r', '/'];
+
 /// Single source of truth for global keyboard shortcuts and the Keyboard Shortcuts sheet (P-037).
 pub(crate) const SHORTCUT_TABLE: &[ShortcutEntry] = &[
     // Sessions
@@ -1471,6 +1475,22 @@ mod b225c_tests {
             Some(("/home/dev/shop-web".to_string(), true)),
             "P-023: second Mod+1 must dispatch worktree CreateSession for favorite #1"
         );
+    }
+
+    #[test]
+    fn a_page_gives_the_app_each_command_letter_of_the_table() {
+        let mut table: Vec<char> = SHORTCUT_TABLE
+            .iter()
+            .filter(|e| matches!(e.phase, super::ShortcutPhase::Capture | super::ShortcutPhase::CaptureAndBubble))
+            .flat_map(|e| e.keys.split(" or "))
+            .filter_map(|keys| keys.strip_prefix("Mod "))
+            .filter(|key| key.chars().count() == 1)
+            .filter_map(|key| key.to_ascii_lowercase().chars().next())
+            .collect();
+        let mut app = super::APP_COMMANDS.to_vec();
+        table.sort_unstable();
+        app.sort_unstable();
+        assert_eq!(app, table);
     }
 
     #[test]

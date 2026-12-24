@@ -29,6 +29,8 @@ The page is in a process of its own, with no cookies and no storage. It never ge
 
 **A new version** loads by itself only when the page has nothing to lose. When you typed something, or when the page saves, plays, or does not answer, the old page stays and shows **New version ready**. **Load** changes it and takes your text along. **Run** with another version of an open widget works the same way.
 
+**Messages to Pi.** A widget can ask to send a message. The question names the session on the screen, and says when it is archived. With a board or the home screen open there is no target: open the session that gets the message. Nothing goes before your click.
+
 **Alerts.** A widget can ask for you: its pill or its tab gets a mark. The first time, the app asks if that widget may alert you with a sound. After **Allow**, the app plays a short sound, at most 1 time in 10 seconds, and shows a notification while another app is in front. The text has at most 120 characters. The menu of the widget can change your answer.
 
 **Sleep.** At most 10 pages run. Above that, the hidden widget that you did not look at for the longest time sleeps: its page closes, and its pill keeps the value and the time. It starts again when you open it. A page stays awake while it played a sound in the last minute, saves, asks you something, or holds a recording, a password or a file. A wake writes nothing. The widget first shows the newest shared data, and then gets your text back. If the data changed in the meantime, your text waits above the widget: **Put back** or **Copy**. With a server that does not have this function, no page sleeps.
@@ -39,6 +41,8 @@ The app uses 2 names that are not in Apple's public headers. It asks the system 
 
 - `_setHiddenPageDOMTimerThrottlingEnabled:` of `WKPreferences`, set to off: a hidden widget keeps the speed of its timers. Without it, they run 1 time each second.
 - `_isPlayingAudio` of `WKWebView`: a widget that plays does not sleep. Without it, no widget sleeps.
+
+On macOS 13, WebKit also has no public setting that keeps a hidden page running (`inactiveSchedulingPolicy`, from macOS 14). A folded widget can pause there.
 
 ## Access
 
