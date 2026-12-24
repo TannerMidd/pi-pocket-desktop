@@ -5,3 +5,6 @@
 #
 # A line whose route stops being a gap fails the test: remove it.
 GET /api/x/subscription-usage/usage  n/a: Owner-only GET usage is registered by the optional pocket-subscription-usage gallery extension, not the pinned server.
+POST /api/workspaces  n/a: Server 0.37.0-beta.3 added it. The app calls it only when `hello` has `workspaces`.
+POST /api/workspaces/delete  n/a: Server 0.37.0-beta.3 added it. The app calls it only when `hello` has `workspaces`.
+POST /api/workspaces/restore  n/a: Server 0.37.0-beta.3 added it. The app calls it only when `hello` has `workspaces`.
