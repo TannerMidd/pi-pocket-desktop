@@ -19,7 +19,7 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
 - Streams the transcript: Markdown, tables, code, and tool steps. Approvals, Reply, and Ask PiP work in place.
 - Shows linked sessions under their lead session. The team bar lists the subagents, jobs, and approvals of the open session.
 - Has the Running, Subagents, and Family boards.
-- On servers with the Things API, [All widgets](docs/widgets.md) manages reusable HTML, versions and access. **Run in browser** opens the signed-in web app.
+- On servers with the Things API, [All widgets](docs/widgets.md) manages reusable HTML, versions and access. On macOS, **Run** opens a widget in the app: at the left, the right or the bottom, below the session list, floating, or in its own window. On other systems, **Run in browser** opens the signed-in web app.
 - Has the inspector tabs of the web app: Files, Changes, People, Peeks, Agents, Web, and PiP.
 - Opens sessions, actions, and themes from one launcher (<kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>Cmd</kbd>+<kbd>K</kbd> on macOS).
 - Uses the server's looks and palettes, and bundles the theme fonts.

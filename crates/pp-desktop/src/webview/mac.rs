@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSEvent, NSEventMask, NSEventModifierFlags, NSView,
 };
 use objc2_foundation::{
@@ -159,6 +159,21 @@ define_class!(
     }
 );
 
+define_class!(
+    // SAFETY: `WKWebView` can be subclassed, and `PageView` does not implement `Drop`.
+    #[unsafe(super(WKWebView))]
+    #[thread_kind = MainThreadOnly]
+    struct PageView;
+
+    impl PageView {
+        /// The first click in a window that is not in front already works, as in the rest of the app.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+    }
+);
+
 /// A live page, and who hears its events.
 type Live = (objc2::rc::Weak<WKWebView>, Rc<dyn Fn(Event)>);
 
@@ -236,6 +251,12 @@ impl WebView {
             prefs.setJavaScriptCanOpenWindowsAutomatically(false);
             // A widget that is folded or in the back keeps its timers.
             prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
+            // WebKit slows the timers of a page out of view to 1 each second: folded music would stop and start.
+            // The web app's folded widgets keep their speed too. The setter is not in the public headers, so the
+            // app asks first.
+            if prefs.respondsToSelector(objc2::sel!(_setHiddenPageDOMTimerThrottlingEnabled:)) {
+                let () = msg_send![&prefs, _setHiddenPageDOMTimerThrottlingEnabled: false];
+            }
             let content = config.userContentController();
             content.addScriptMessageHandler_contentWorld_name(
                 ProtocolObject::from_ref(&*host),
@@ -251,11 +272,11 @@ impl WebView {
                     &world,
                 ));
             }
-            let view = WKWebView::initWithFrame_configuration(
-                WKWebView::alloc(mtm),
-                objc2_foundation::NSRect::ZERO,
-                &config,
-            );
+            let view = PageView::alloc(mtm).set_ivars(());
+            let zero = objc2_foundation::NSRect::ZERO;
+            // SAFETY: `WKWebView`'s own `init`.
+            let view: Retained<PageView> = msg_send![super(view), initWithFrame: zero, configuration: &*config];
+            let view = view.into_super();
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*host)));
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*host)));
             view.setAllowsBackForwardNavigationGestures(false);
@@ -268,11 +289,10 @@ impl WebView {
         }
     }
 
-    /// The colour behind the page until it draws.
-    #[allow(dead_code)]
-    pub fn set_background(&self, [r, g, b]: [f64; 3]) {
-        let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0);
-        unsafe { self.view.setUnderPageBackgroundColor(Some(&color)) };
+    /// The size of the page, in points.
+    pub fn size(&self) -> (f64, f64) {
+        let size = self.view.bounds().size;
+        (size.width, size.height)
     }
 
     /// The page's `prefers-color-scheme` follows the app's theme, not the system's.

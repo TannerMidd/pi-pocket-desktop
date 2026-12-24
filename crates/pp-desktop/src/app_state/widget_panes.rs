@@ -7,28 +7,120 @@ use super::{BackendCommand, DesktopState};
 use crate::webview::{Event, Page, WebView};
 use crate::worker::WidgetError;
 use pp_protocol::client::widgets::{Reply, Request, State};
-use rune::{NativeView, SharedWindowSpec, Tx, WakeKey, Waker, WindowHandle, WindowOptions};
+use rune::{LiveRegion, NativeView, SharedWindowSpec, Tx, WakeKey, Waker, WindowHandle, WindowOptions};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use uuid::Uuid;
 
+pub(crate) mod places;
 #[cfg(test)]
 mod tests;
 
+use places::{Anchor, FLOAT, FLOAT_MIN, Rect, Rooms, Sizes, anchor, dock_at, dock_index, outside, snap};
+
 const CHANNEL: &str = "pocket-html-widget";
-pub(crate) const FLOAT_MIN: (f32, f32) = (220.0, 140.0);
-pub(crate) const DOCK_MIN: f32 = 260.0;
 /// The most widgets that are open at a time.
 const MAX_PANES: usize = 32;
 const WINDOW_PREFIX: &str = "widget:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
+    Left,
     Right,
+    Bottom,
+    Sidebar,
     Float,
     Window,
+}
+
+impl Place {
+    /// The name in the bridge and in the stored layout of the web app.
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+            Self::Sidebar => "sidebar",
+            Self::Float => "float",
+            Self::Window => "window",
+        }
+    }
+
+    /// What a screen reader hears after a move.
+    const fn said(self) -> &'static str {
+        match self {
+            Self::Left => "docked at the left",
+            Self::Right => "docked at the right",
+            Self::Bottom => "docked at the bottom",
+            Self::Sidebar => "docked in the sidebar",
+            Self::Float => "floating",
+            Self::Window => "in its own window",
+        }
+    }
+
+    pub(crate) fn is_dock(self) -> bool {
+        dock_index(self).is_some()
+    }
+}
+
+/// The short value of a widget, for its pill and its tab.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Short {
+    pub text: String,
+    /// `ok`, `warn` or `accent`.
+    pub tone: Option<&'static str>,
+    /// A time in milliseconds. The app counts down itself.
+    pub until: Option<f64>,
+}
+
+/// A value from a page is not trusted: 16 characters, a known tone, a real time.
+fn read_short(value: &Value) -> Option<Short> {
+    let text = value.as_str().or_else(|| value["text"].as_str()).unwrap_or_default();
+    let text: String = one_line(text).chars().take(16).collect();
+    let until = value["until"].as_f64().filter(|at| at.is_finite() && *at > 0.0);
+    if text.is_empty() && until.is_none() {
+        return None;
+    }
+    let tone = value["tone"].as_str();
+    let tone = ["ok", "warn", "accent"].into_iter().find(|t| Some(*t) == tone);
+    Some(Short { text, tone, until })
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+/// What the person took to move a widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Bar,
+    /// The name of a widget behind another one in its dock.
+    Tab,
+    Pill,
+}
+
+/// A widget under the pointer.
+pub(crate) struct Held {
+    pub id: String,
+    /// The part of the widget that the pointer holds.
+    grab: (f32, f32),
+    /// The room before the app opened a place for the widget: a place must not move away from the pointer.
+    rooms: Rooms,
+    pub rect: Rect,
+    pub dock: Option<Place>,
+    pub out: bool,
+    /// The part that has the pointer: it stays in the drawing until the end.
+    pub part: Part,
+    /// Before a move of 4 it is only a press.
+    pub moved: bool,
 }
 
 /// A message that the widget wants to send. Nothing goes before the person says yes.
@@ -57,11 +149,22 @@ pub(crate) struct Pane {
     /// The last place in the main window.
     pub back: Place,
     pub folded: bool,
-    pub at: (f32, f32),
-    /// Where a drag of the bar or the corner started.
-    pub grab: (f32, f32),
-    pub size: (f32, f32),
+    /// `None`: the person never placed it.
+    pub float: Option<Anchor>,
+    window_size: (f32, f32),
+    window_at: Option<(f64, f64)>,
     pub top: bool,
+    /// What the widget says of itself. It is text only, from an unsafe page.
+    title: Option<String>,
+    pub short: Option<Short>,
+    /// The widget wants the person. The mark goes away when the person sees the widget.
+    pub needs: bool,
+    /// The device memory: it lives as long as the widget is open.
+    kept: Value,
+    kit: bool,
+    /// Where the last drawing showed the page. `None`: folded, or behind another tab.
+    pub seen: Cell<Option<Place>>,
+    told: Option<(Option<Place>, (f64, f64))>,
     pub slot: NativeView,
     pub web: Option<WebView>,
     page: Option<Page>,
@@ -78,7 +181,7 @@ pub(crate) struct Pane {
     window: Option<WindowHandle>,
     due: f64,
     watching: bool,
-    look: Option<bool>,
+    look: Option<Value>,
 }
 
 enum Call {
@@ -92,13 +195,26 @@ enum Call {
 pub(crate) struct Panes {
     /// Floats draw in this order: the last one is in front.
     pub list: Vec<Pane>,
-    pub dock_width: Option<f32>,
+    /// The size that the person gave each dock.
+    pub sizes: Sizes,
+    active: [Option<String>; 4],
+    pub held: Option<Held>,
+    /// The last drag moved something: the press that ends it opens nothing.
+    dragged: bool,
+    /// Show each pill, also when there are more than 4.
+    pub all_pills: bool,
+    /// The room at the last drawing, for moves with the keyboard.
+    pub rooms: Cell<Rooms>,
     pub menu: Option<String>,
     calls: HashMap<Uuid, (String, Call)>,
     pub waker: Option<Waker>,
 }
 
 impl Pane {
+    pub(crate) fn title(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
+    }
+
     fn say(&self, mut message: Value) {
         message["channel"] = json!(CHANNEL);
         if let Some(web) = self.web.as_ref().filter(|_| self.live) {
@@ -140,13 +256,13 @@ impl DesktopState {
     pub(crate) fn open_pane(&mut self, id: String, version: Option<u64>) {
         if let Some(pane) = self.pane_mut(&id) {
             pane.folded = false;
+            self.raise_pane(&id);
             return;
         }
         if self.panes.list.len() >= MAX_PANES {
             self.app.push_notice("error", "Close a widget first: 32 widgets are open.");
             return;
         }
-        let n = self.panes.list.len() as f32;
         self.panes.list.push(Pane {
             id: id.clone(),
             name: "Widget".into(),
@@ -155,10 +271,17 @@ impl DesktopState {
             place: Place::Right,
             back: Place::Right,
             folded: false,
-            at: (420.0 + n * 28.0, 150.0 + n * 28.0),
-            grab: (0.0, 0.0),
-            size: (340.0, 420.0),
+            float: None,
+            window_size: FLOAT,
+            window_at: None,
             top: true,
+            title: None,
+            short: None,
+            needs: false,
+            kept: Value::Null,
+            kit: false,
+            seen: Cell::new(None),
+            told: None,
             slot: NativeView::new(),
             web: None,
             page: None,
@@ -176,7 +299,31 @@ impl DesktopState {
             watching: false,
             look: None,
         });
+        self.raise_pane(&id);
         self.pane_call(&id, Call::Frame, Request::Frame { id: id.clone(), version });
+    }
+
+    /// The tab in front of its dock, or the float in front of the others.
+    pub(crate) fn raise_pane(&mut self, id: &str) {
+        let Some(at) = self.panes.list.iter().position(|p| p.id == id) else { return };
+        let place = self.panes.list[at].place;
+        if let Some(active) = dock_index(place).and_then(|i| self.panes.active.get_mut(i)) {
+            *active = Some(id.to_owned());
+        } else {
+            let pane = self.panes.list.remove(at);
+            self.panes.list.push(pane);
+        }
+    }
+
+    pub(crate) fn fold_pane(&mut self, id: &str, folded: bool, tx: &mut Tx) {
+        self.panes.menu = None;
+        let Some(pane) = self.pane_mut(id) else { return };
+        pane.folded = folded;
+        let said = format!("{}, {}", pane.title(), if folded { "folded" } else { pane.place.said() });
+        tx.announce(said, LiveRegion::Polite);
+        if !folded {
+            self.raise_pane(id);
+        }
     }
 
     fn pane_call(&mut self, id: &str, call: Call, request: Request) {
@@ -218,12 +365,6 @@ impl DesktopState {
     /// Moves the live page. It does not load again.
     pub(crate) fn place_pane(&mut self, id: &str, place: Place, tx: &mut Tx) {
         self.panes.menu = None;
-        let Some(at) = self.panes.list.iter().position(|p| p.id == id) else { return };
-        if place == Place::Float {
-            // The newest float is in front.
-            let pane = self.panes.list.remove(at);
-            self.panes.list.push(pane);
-        }
         let Some(pane) = self.pane_mut(id) else { return };
         pane.folded = false;
         if pane.place == Place::Window && place != Place::Window && let Some(window) = pane.window.take() {
@@ -233,20 +374,146 @@ impl DesktopState {
             let spec = SharedWindowSpec::new(
                 format!("{WINDOW_PREFIX}{id}"),
                 pane.name.clone(),
-                pane.size,
+                pane.window_size,
                 crate::ui::widget_panes::render_window,
             )
             .options(WindowOptions::default().always_on_top(pane.top).min_size(FLOAT_MIN))
+            .on_placement(|st: &mut DesktopState, at, tx: &mut Tx| {
+                if let Some(pane) = tx.window_key().and_then(window_pane).and_then(|id| st.pane_mut(id)) {
+                    let (w, h) = (at.content_size.0 as f32, at.content_size.1 as f32);
+                    let scale = at.scale.max(0.1);
+                    pane.window_size = (w / scale as f32, h / scale as f32);
+                    pane.window_at = Some(at.logical_position());
+                }
+                false
+            })
             .on_close(|st: &mut DesktopState, tx: &mut Tx| {
                 if let Some(id) = tx.window_key().and_then(window_pane).map(str::to_owned) {
                     st.window_closed(&id);
                 }
             });
+            let spec = match pane.window_at {
+                Some(at) => spec.logical_position(at),
+                None => spec,
+            };
             pane.window = Some(tx.open_shared_window(spec));
         }
         pane.place = place;
         if place != Place::Window {
             pane.back = place;
+        }
+        tx.announce(format!("{}, {}", pane.title(), place.said()), LiveRegion::Polite);
+        self.raise_pane(id);
+    }
+
+    /// The widget in front of a dock. The others there are tabs.
+    pub(crate) fn active_pane(&self, dock: Place) -> Option<&str> {
+        let in_dock = |p: &&Pane| p.place == dock && !p.folded;
+        let kept = dock_index(dock).and_then(|i| self.panes.active.get(i)?.as_deref());
+        let list = &self.panes.list;
+        list.iter()
+            .filter(in_dock)
+            .find(|p| Some(p.id.as_str()) == kept)
+            .or_else(|| list.iter().rev().find(in_dock))
+            .map(|p| p.id.as_str())
+    }
+
+    /// The pointer went down on a bar, a tab or a pill. `part` is the pointer's place in it, `wide` its width.
+    pub(crate) fn press_pane(&mut self, id: &str, part: (f32, f32), wide: f32, rooms: Rooms, from: Part) {
+        self.panes.menu = None;
+        self.panes.dragged = false;
+        let Some(pane) = self.pane_mut(id) else { return };
+        let (w, h) = pane.float.map_or(FLOAT, |f| (f.w, f.h));
+        // The pointer keeps its part of the bar when a wide dock becomes a small float.
+        let grab = ((part.0 / wide.max(1.0) * w).min(w - 20.0), part.1.min(24.0));
+        self.panes.held = Some(Held {
+            id: id.to_owned(),
+            grab,
+            rooms,
+            rect: Rect::new(0.0, 0.0, w, h),
+            dock: None,
+            out: false,
+            part: from,
+            moved: false,
+        });
+    }
+
+    pub(crate) fn drag_pane(&mut self, at: (f32, f32), far: f32, free: bool) {
+        let Some(held) = self.panes.held.as_mut() else { return };
+        if !held.moved && far < 4.0 {
+            return;
+        }
+        held.moved = true;
+        held.out = outside(at, held.rooms.area);
+        held.dock = if held.out { None } else { dock_at(at, &held.rooms) };
+        let rect = Rect { x: at.0 - held.grab.0, y: at.1 - held.grab.1, ..held.rect };
+        held.rect = if free || held.out { rect } else { snap(rect, &held.rooms) };
+        self.panes.dragged = true;
+    }
+
+    /// The person lets go. `screen` is the pointer on the desktop, in points.
+    pub(crate) fn drop_pane(&mut self, screen: Option<(f64, f64)>, tx: &mut Tx) {
+        let Some(held) = self.panes.held.take().filter(|h| h.moved) else { return };
+        let place = match held.dock {
+            Some(dock) => dock,
+            None if held.out => Place::Window,
+            None => Place::Float,
+        };
+        let Some(pane) = self.pane_mut(&held.id) else { return };
+        if place == Place::Float {
+            pane.float = Some(anchor(held.rect, held.rooms.area));
+        }
+        if let Some((x, y)) = screen.filter(|_| place == Place::Window) {
+            pane.window_at = Some((x - f64::from(held.grab.0), y - f64::from(held.grab.1)));
+        }
+        self.place_pane(&held.id, place, tx);
+    }
+
+    /// A press on a pill or a tab. The end of a drag is not one.
+    pub(crate) fn press_tab(&mut self, id: &str, tx: &mut Tx) {
+        if !std::mem::take(&mut self.panes.dragged) {
+            // The pill or the tab goes away: the keyboard stays with the widget.
+            if tx.focused().is_some_and(|key| key.starts_with("pane-") && key.ends_with(id)) {
+                tx.focus_when_shown(format!("pane-bar-{id}"), true);
+            }
+            if self.pane_mut(id).is_some_and(|p| p.folded || p.seen.get().is_none()) {
+                self.fold_pane(id, false, tx);
+            } else {
+                self.raise_pane(id);
+            }
+        }
+    }
+
+    pub(crate) fn size_dock(&mut self, dock: Place, size: f32) {
+        if let Some(kept) = dock_index(dock).and_then(|i| self.panes.sizes.get_mut(i)) {
+            *kept = Some(size.round());
+        }
+    }
+
+    /// Alt+W: the bar of the next widget, and after the last one the message box.
+    pub(crate) fn next_pane(&mut self, tx: &mut Tx) -> bool {
+        // The focus is on a bar, a tab, a pill or the page itself: each key ends with the widget's id.
+        let now = tx.focused().map(str::to_owned).unwrap_or_default();
+        let ids: Vec<String> = self.panes.list.iter().filter(|p| p.place != Place::Window).map(|p| p.id.clone()).collect();
+        let at = ids.iter().position(|id| now.starts_with("pane-") && now.ends_with(id.as_str()));
+        match ids.get(at.map_or(0, |i| i + 1)) {
+            Some(id) => self.focus_pane(id, tx),
+            None if ids.is_empty() => return false,
+            None => tx.focus("composer-card-inner", false),
+        }
+        true
+    }
+
+    /// Gives the keyboard to the bar of a widget, or to its pill.
+    fn focus_pane(&mut self, id: &str, tx: &mut Tx) {
+        let pill = self.panes.list.iter().any(|p| {
+            p.id == id && (p.folded || p.seen.get().is_none() && self.active_pane(p.place) == Some(id))
+        });
+        if pill {
+            tx.focus_when_shown(format!("pane-pill-{id}"), true);
+        } else {
+            self.raise_pane(id);
+            tx.focus_when_shown(format!("pane-bar-{id}"), true);
         }
     }
 
@@ -325,7 +592,7 @@ impl DesktopState {
                 pane.name = detail.thing.name;
                 pane.version = version;
                 pane.state = Some(state);
-                pane.page = Some(Page { path, html, csp });
+                pane.page = Some(Page { path, html, csp, start: String::new(), ground: String::new() });
                 pane.due = now + 2.0;
             }
             (_, Ok(Reply::Watch { detail, state, people })) => {
@@ -405,12 +672,13 @@ impl DesktopState {
     }
 
     /// A message from the page. It is not trusted: a wrong one does nothing.
-    fn pane_message(&mut self, id: &str, text: &str) {
+    fn pane_message(&mut self, id: &str, text: &str, tx: &mut Tx) {
         let Ok(message) = serde_json::from_str::<Value>(text) else { return };
         if message["channel"] != CHANNEL {
             return;
         }
         let session = self.app.active_session;
+        let now = now_ms();
         let Some(pane) = self.pane_mut(id) else { return };
         let reply_to = message["id"].as_str().filter(|v| !v.is_empty() && v.len() <= 200).map(str::to_owned);
         match (message["kind"].as_str(), reply_to) {
@@ -430,6 +698,7 @@ impl DesktopState {
                 let json = message["json"].as_str().filter(|v| v.len() <= 65_536 && serde_json::from_str::<Value>(v).is_ok());
                 let refused = match json {
                     None => "Invalid widget JSON.",
+                    Some(_) if pane.seen.get().is_none() => "Open the widget first: only a widget in view can ask.",
                     Some(_) if pane.ask.is_some() => "Another message is awaiting review.",
                     Some(json) => {
                         pane.ask = Some(Ask { reply_to: to, json: json.to_owned(), session, key: Uuid::new_v4(), busy: false });
@@ -437,6 +706,24 @@ impl DesktopState {
                     }
                 };
                 pane.say(json!({"kind": "sent", "id": to, "ok": false, "error": refused}));
+            }
+            (Some("title"), _) => {
+                let text: String = one_line(message["text"].as_str().unwrap_or_default()).chars().take(60).collect();
+                pane.title = (!text.is_empty()).then_some(text);
+            }
+            (Some("short"), _) => pane.short = read_short(&message["value"]).filter(|s| s.until.is_none_or(|at| at > now)),
+            (Some("needs"), _) => pane.needs = message["on"] == true && pane.seen.get().is_none(),
+            (Some("alert"), _) => pane.needs = pane.seen.get().is_none(),
+            (Some("memory"), _) => {
+                if let Some(kept) = message["json"].as_str().filter(|v| v.len() <= 65_536).and_then(|v| serde_json::from_str(v).ok()) {
+                    pane.kept = kept;
+                }
+            }
+            // The page did not use the key: it is for the app. A page without the keyboard cannot move the focus.
+            (Some("key"), _) if tx.focused() != Some(format!("pane-page-{id}").as_str()) => {}
+            (Some("key"), _) if message["key"] == "Escape" => self.focus_pane(id, tx),
+            (Some("key"), _) => {
+                self.next_pane(tx);
             }
             (Some("error"), _) => {
                 if let Some(text) = message["text"].as_str() {
@@ -453,18 +740,26 @@ impl DesktopState {
         if self.panes.list.is_empty() {
             return false;
         }
+        // The press that ends a drag came before this.
+        self.panes.dragged &= self.panes.held.is_some();
         let online = self.widgets_online();
-        let dark = crate::theme_kit::build_kit_cached_for_state(self).dark;
+        let kit = crate::theme_kit::build_kit_cached_for_state(self);
+        let looks = [false, true].map(|sidebar| crate::ui::widget_panes::page_look(&kit, sidebar));
+        let clock = now_ms();
         let mut changed = false;
         let mut next = now + 2.0;
         for i in 0..self.panes.list.len() {
             let waker = self.panes.waker.clone();
             let Some(pane) = self.panes.list.get_mut(i) else { break };
             let id = pane.id.clone();
-            if let Some(page) = pane.page.clone().filter(|_| pane.web.is_none()) {
+            let look = &looks[usize::from(pane.place == Place::Sidebar)];
+            if let Some(mut page) = pane.page.clone().filter(|_| pane.web.is_none()) {
                 if pane.slot.in_window() {
                     let inbox = pane.inbox.clone();
                     inbox.borrow_mut().clear();
+                    page.start = json!({"channel": CHANNEL, "theme": look, "kept": pane.kept}).to_string();
+                    page.ground = look["vars"]["bg"].as_str().unwrap_or_default().to_owned();
+                    pane.kit = page.html.contains("id=\"pocket-kit\"");
                     pane.web = WebView::new(page, move |event| {
                         inbox.borrow_mut().push(event);
                         if let Some(wake) = &waker {
@@ -480,9 +775,34 @@ impl DesktopState {
                     next = next.min(now + 0.05);
                 }
             }
-            if pane.look != Some(dark) && let Some(web) = &pane.web {
-                pane.look = Some(dark);
-                web.set_dark(dark);
+            if pane.look.as_ref() != Some(look) && let Some(web) = &pane.web {
+                web.set_dark(kit.dark);
+                pane.say(json!({"kind": "theme", "value": look}));
+                // A page that is not ready yet has the look from its start.
+                pane.look = Some(look.clone());
+            }
+            if pane.live && let Some(web) = &pane.web {
+                let seen = pane.seen.get();
+                let size = web.size();
+                if pane.told != Some((seen, size)) {
+                    pane.told = Some((seen, size));
+                    pane.say(json!({"kind": "view", "value": {
+                        "place": seen.unwrap_or(pane.place).key(),
+                        "width": size.0.round(), "height": size.1.round(), "visible": seen.is_some(),
+                    }}));
+                }
+            }
+            if pane.needs && pane.seen.get().is_some() {
+                pane.needs = false;
+                changed = true;
+            }
+            if let Some(until) = pane.short.as_ref().and_then(|s| s.until) {
+                if until <= clock {
+                    pane.short = None;
+                    pane.needs = pane.seen.get().is_none();
+                }
+                changed = true;
+                next = next.min(now + 1.0);
             }
             if online && !pane.watching && pane.web.is_some() && now >= pane.due {
                 pane.watching = true;
@@ -510,10 +830,15 @@ impl DesktopState {
                     return;
                 }
                 pane.live = true;
+                pane.told = None;
+                if pane.kit {
+                    let faces = crate::ui::widget_panes::page_fonts();
+                    pane.say(json!({"kind": "fonts", "faces": faces}));
+                }
                 pane.show_state();
                 pane.say(json!({"kind": "presence", "people": pane.people}));
             }
-            Event::Message(text) => self.pane_message(id, &text),
+            Event::Message(text) => self.pane_message(id, &text, tx),
             Event::Link(url) => {
                 if let Some(pane) = self.pane_mut(id) {
                     pane.link = crate::links::safe_web_url(&url).map(|u| u.to_string());

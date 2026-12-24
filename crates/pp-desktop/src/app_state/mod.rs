@@ -47,9 +47,9 @@ mod slash;
 #[cfg(test)]
 mod tests;
 mod viewer;
-mod workspaces;
 pub(crate) mod widget_panes;
 pub(crate) mod widgets;
+mod workspaces;
 
 /// An unsaved shared-notes edit and the notes revision it started from (`web/notes-drafts.js`).
 #[derive(Debug, Clone, PartialEq, Eq)]

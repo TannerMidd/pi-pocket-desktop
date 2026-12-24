@@ -22,7 +22,9 @@ impl WebView {
     pub fn new(_: Page, _: impl Fn(Event) + 'static) -> Option<Self> {
         None
     }
-    pub fn set_background(&self, _: [f64; 3]) {}
+    pub fn size(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
     pub fn set_dark(&self, _: bool) {}
     pub fn attach(&self, _: &rune::NativeView) -> bool {
         false
@@ -41,6 +43,10 @@ pub struct Page {
     pub html: String,
     /// The server's `Content-Security-Policy` for the page. It has the sandbox.
     pub csp: String,
+    /// What the page gets at its first paint, as JSON in its frame's name: the look and the device memory.
+    pub start: String,
+    /// The colour behind the page, as CSS.
+    pub ground: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,15 +67,17 @@ pub enum Event {
 
 /// The app's own document around the page. It has no script.
 fn shell(page: &Page) -> String {
-    let src = page
-        .path
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;");
+    let safe = |text: &str| text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    // As the web app: a page of the kit draws its own ground, another one gets the system's.
+    let paper = if page.html.contains("id=\"pocket-kit\"") { "transparent" } else { "Canvas" };
+    let ground: String = page.ground.chars().filter(|c| !"<>;{}\"".contains(*c)).collect();
     format!(
         "<!doctype html><meta name=color-scheme content=\"light dark\"><style>html,body,iframe\
-         {{margin:0;border:0;width:100%;height:100%;display:block;overflow:hidden;background:transparent}}</style>\
-         <iframe sandbox=\"allow-scripts allow-modals\" referrerpolicy=no-referrer src=\"{SCHEME}://page{src}\"></iframe>"
+         {{margin:0;border:0;width:100%;height:100%;display:block;overflow:hidden}}\
+         html{{background:{ground}}}iframe{{background:{paper}}}</style>\
+         <iframe name=\"{}\" sandbox=\"allow-scripts allow-modals\" referrerpolicy=no-referrer src=\"{SCHEME}://page{}\"></iframe>",
+        safe(&page.start),
+        safe(&page.path),
     )
 }
 

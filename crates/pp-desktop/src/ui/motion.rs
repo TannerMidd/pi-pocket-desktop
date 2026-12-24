@@ -35,7 +35,7 @@ pub(crate) fn reduced() -> bool {
     is_reduced(CURRENT_MOTION.get())
 }
 
-fn ease(seconds: f32) -> Anim {
+pub(super) fn ease(seconds: f32) -> Anim {
     if reduced() {
         Anim::INSTANT
     } else {

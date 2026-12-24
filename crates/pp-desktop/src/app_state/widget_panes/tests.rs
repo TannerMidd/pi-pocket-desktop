@@ -50,6 +50,7 @@ fn running() -> (DesktopState, Commands) {
     assert!(!st.panes.list[0].live, "a page with another ticket is refused");
     st.pane_event("thg_a", ready("one"), &mut tx);
     assert!(st.panes.list[0].live);
+    st.panes.list[0].seen.set(Some(Place::Right));
     (st, rx)
 }
 
@@ -58,7 +59,7 @@ fn failed(status: u16) -> Result<Box<Reply>, WidgetError> {
 }
 
 fn say(st: &mut DesktopState, message: Value) {
-    st.pane_message("thg_a", &message.to_string());
+    st.pane_message("thg_a", &message.to_string(), &mut Tx::default());
 }
 
 #[test]
@@ -121,7 +122,7 @@ fn a_page_cannot_do_more_than_the_bridge() {
     ] {
         say(&mut st, bad);
     }
-    st.pane_message("thg_a", "{");
+    st.pane_message("thg_a", "{", &mut Tx::default());
     let mut tx = Tx::default();
     st.pane_event("thg_a", Event::Link("javascript:alert(1)".into()), &mut tx);
     assert!(st.panes.list[0].link.is_none());
@@ -140,4 +141,21 @@ fn a_crash_can_reload_and_lost_access_closes() {
     assert!(matches!(again[0].1, Request::Frame { .. }));
     st.pane_result(again[0].0, failed(403));
     assert!(st.panes.list.is_empty());
+}
+
+#[test]
+fn a_folded_widget_cannot_ask_and_its_values_are_made_safe() {
+    let (mut st, mut rx) = running();
+    st.panes.list[0].seen.set(None);
+    say(&mut st, json!({"channel": CHANNEL, "kind": "send", "id": "a", "json": "1"}));
+    assert!(st.panes.list[0].ask.is_none() && requests(&mut rx).is_empty());
+    say(&mut st, json!({"channel": CHANNEL, "kind": "title", "text": format!("Two\nlines {}", "x".repeat(90))}));
+    assert!(st.panes.list[0].title().starts_with("Two lines x") && st.panes.list[0].title().len() == 60);
+    say(&mut st, json!({"channel": CHANNEL, "kind": "title", "text": ""}));
+    assert_eq!(st.panes.list[0].title(), "List");
+    let short = read_short(&json!({"text": "a very long value of a page", "tone": "red"})).expect("a value");
+    assert_eq!((short.text.as_str(), short.tone, short.until), ("a very long valu", None, None));
+    assert_eq!(read_short(&json!({"text": 4})), None);
+    say(&mut st, json!({"channel": CHANNEL, "kind": "needs", "on": true}));
+    assert!(st.panes.list[0].needs);
 }

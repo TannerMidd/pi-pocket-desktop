@@ -72,6 +72,7 @@ pub(crate) enum ShortcutId {
     FolderModEnter,
     AltBrowser,
     AltFilesChanges,
+    AltWidget,
     AltPip,
     AltPeeks,
     AltThinking,
@@ -246,6 +247,14 @@ pub(crate) const SHORTCUT_TABLE: &[ShortcutEntry] = &[
         group: ShortcutGroup::Panels,
         keys: "Alt E",
         description: "Toggle Files & Changes panel",
+        phase: ShortcutPhase::Bubble,
+    },
+    ShortcutEntry {
+        id: ShortcutId::AltWidget,
+        key_id: "alt-widget",
+        group: ShortcutGroup::Panels,
+        keys: "Alt W",
+        description: "Go to the next widget",
         phase: ShortcutPhase::Bubble,
     },
     ShortcutEntry {
@@ -821,6 +830,7 @@ fn dispatch_bubble_entry(
             }
             false
         }
+        ShortcutId::AltWidget if alt_only => alt_key == Some('w') && s.next_pane(tx),
         ShortcutId::AltFilesChanges if alt_only => {
             if alt_key == Some('e') {
                 s.open_inspector(InspectorTab::Changes);

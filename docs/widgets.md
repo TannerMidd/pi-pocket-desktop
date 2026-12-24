@@ -9,8 +9,20 @@ Desktop requires a server with the Saved Widget Things API: Pi Pocket `0.37.0-be
 1. Choose **New widget** and paste HTML (up to 2 MiB). The widget starts private. Never put secrets in a widget, state or message.
 2. **Versions** opens a numbered version. **Latest** follows new versions. Only the newest version can be edited. **Save new version** checks the expected version so a stale edit cannot replace someone else's work. On conflict, copy your edits before returning to the latest version. Closing the sheet discards unsaved edits.
 3. The details show a source excerpt and a shared state excerpt. **Copy HTML** and **Copy JSON** copy the full values. While the details are visible, Desktop waits 6 seconds after each reply before it checks state, presence and permissions again. After reconnecting, it reloads the selected version without replaying changes. Version changes never roll back state. Desktop reads presence but does not identify itself as a live browser viewer. It does not publish presence or edit state.
-4. **Run in browser** needs an HTTPS server, or a server on this computer. **Copy link** needs an HTTPS server. **Run in browser** opens the server origin at `/?widget=ID`, with an optional pinned version and the current session ID. For an owner, Desktop asks the server for a one-time sign-in link, so the browser opens signed in; other people sign in there. The Desktop access key is never in the address. Desktop never executes this HTML, including in Design. Only the web app runs it in a sandboxed frame. The frame can contact HTTPS sites.
+4. On macOS, **Run** opens the widget in the app: see [Run a widget in the app](#run-a-widget-in-the-app-macos). On other systems, **Run in browser** needs an HTTPS server, or a server on this computer. **Copy link** needs an HTTPS server. **Run in browser** opens the server origin at `/?widget=ID`, with an optional pinned version and the current session ID. For an owner, Desktop asks the server for a one-time sign-in link, so the browser opens signed in; other people sign in there. The Desktop access key is never in the address. Desktop runs this HTML only on macOS and only after **Run**, in the system's web view. The web app runs it in a sandboxed frame. In both, the widget can contact HTTPS sites.
 5. With a session open, **Send JSON…** shows the destination before sending. A successful send produces a visible attributed entry and delivers the value to Pi. Retrying unchanged JSON in the same form reuses its request ID. The browser bridge is separate.
+
+## Run a widget in the app (macOS)
+
+A widget stays open when you change the session. It is in 1 of 6 places: left of the chat, right of it, below it, below the session list, floating in the app, or in its own window. A change of place moves the live page: it does not load again.
+
+- **Drag the bar** to a place, or out of the app for its own window. Escape puts the widget back. Option stops the snap of a float. The menu on the bar has the same places.
+- 2 or more widgets in 1 dock are tabs. Drag a tab to take it out.
+- **Fold** makes a pill above the message box. The widget runs on. When a dock does not fit beside the chat, its widgets show as pills until there is room.
+- The own window stays on top. Its menu can change that. When you close it, the widget goes back to its last place.
+- Option+W goes to the next widget. On a bar: Enter opens the menu, F folds, the arrows move a float or change the tab, and Shift with the arrows changes the size of a float. On the edge of a dock, the arrows change its size.
+
+The page is in a process of its own, with no cookies and no storage. It never gets the server address or your access key. A message to Pi and a link to another site need a yes from you. Sign-out closes all widgets. The places are not kept after you quit the app.
 
 ## Access
 
