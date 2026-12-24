@@ -90,6 +90,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         ServerEvent::FolderFavorites(favs) => {
             state.folder_favorites = favs;
         }
+        ServerEvent::Workspaces(workspaces) => state.set_workspaces(Some(workspaces)),
         ServerEvent::Seen(seen_map) => {
             let mut changed = false;
             for (k, ts) in seen_map {
@@ -731,6 +732,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 state.tag_filter.clear();
             }
             state.folder_favorites = hello.folder_favorites;
+            state.set_workspaces(hello.workspaces);
             state.server_themes = Some(crate::themes::server_themes_from_wire(
                 state.server_themes.take(),
                 &hello.themes,
@@ -883,6 +885,9 @@ pub fn reset_server_scope(state: &mut AppState) {
     state.guard = Default::default();
     *state.server_meta = Default::default();
     state.folder_favorites.clear();
+    state.workspaces = None;
+    state.workspace = None;
+    state.workspace_followed = None;
     state.usage_summary = None;
 
     state.sessions.clear();
@@ -961,6 +966,7 @@ mod t18_tests {
             server,
             folder_favorites: Vec::new(),
             themes: Vec::new(),
+            workspaces: None,
         }))
     }
 

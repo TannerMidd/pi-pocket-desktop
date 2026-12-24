@@ -47,6 +47,25 @@ pub(super) async fn handle(
                 emit_srv(ServerEvent::FsLoaded(fs));
             }
         }
+        BackendCommand::SaveWorkspace(change) => {
+            let result = client
+                .save_workspace(&change)
+                .await
+                .map_err(|err| super::user_facing_error(&err));
+            emit(BackendEvent::WorkspaceSaved { change, result });
+        }
+        BackendCommand::DeleteWorkspace { id, name, folders } => {
+            let answer = Box::new(client.delete_workspace(&id).await?);
+            emit(BackendEvent::WorkspaceDeleted {
+                name,
+                folders,
+                answer,
+            });
+        }
+        BackendCommand::RestoreWorkspace(deleted) => {
+            client.restore_workspace(&deleted).await?;
+            emit(BackendEvent::WorkspaceRestored { id: deleted.id });
+        }
         other => unreachable!("cmd_sessions got a command of another area: {other:?}"),
     }
     Ok(())

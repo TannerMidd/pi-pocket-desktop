@@ -62,6 +62,15 @@ pub enum BackendCommand {
     CreateFolder {
         path: String,
     },
+    /// Makes or changes one of the person's workspaces.
+    SaveWorkspace(Box<pp_protocol::types::WorkspaceChange>),
+    /// Takes the name of a workspace away.
+    DeleteWorkspace {
+        id: String,
+        name: String,
+        folders: Vec<String>,
+    },
+    RestoreWorkspace(Box<pp_protocol::types::DeletedWorkspace>),
     LoadSessionTags,
     UpdateSessionTags {
         ids: Vec<ConversationId>,
@@ -1100,6 +1109,9 @@ impl BackendCommand {
             | Self::CleanupAutoStatus => true,
             Self::SetFolderFavorite { .. }
             | Self::CreateFolder { .. }
+            | Self::SaveWorkspace(_)
+            | Self::DeleteWorkspace { .. }
+            | Self::RestoreWorkspace(_)
             | Self::UpdateSessionTags { .. }
             | Self::CleanupWorktrees { .. }
             | Self::CleanupRemove { .. }
@@ -1382,6 +1394,19 @@ pub enum BackendEvent {
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
     // ── end of sessions.list lane header ──
+    /// The answer to a workspace's save: all of the person's workspaces, or why not.
+    WorkspaceSaved {
+        change: Box<pp_protocol::types::WorkspaceChange>,
+        result: Result<pp_protocol::types::PersonWorkspaces, String>,
+    },
+    WorkspaceDeleted {
+        name: String,
+        folders: Vec<String>,
+        answer: Box<pp_protocol::types::WorkspaceDeleted>,
+    },
+    WorkspaceRestored {
+        id: String,
+    },
     /// The Antigravity model and agent catalogs for the defaults sheet (P-229).
     AgyCatalogsLoaded {
         models: pp_protocol::types::AgyModelsResponse,

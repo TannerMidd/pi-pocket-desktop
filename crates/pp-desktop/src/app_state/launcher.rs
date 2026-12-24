@@ -425,41 +425,7 @@ impl DesktopState {
             .active_modal
             .is_some_and(super::is_workspace_modal);
         match action_id {
-            "new-session" => {
-                // The folder is on the server, which can be another machine: only the
-                // server knows a good default. With none, the field stays empty and the
-                // browse asks the server for its own default folder.
-                let server_default = self
-                    .app
-                    .server_meta
-                    .default_cwd
-                    .clone()
-                    .filter(|p| !p.trim().is_empty());
-                let folder = if self.always_default_folder {
-                    server_default.clone()
-                } else {
-                    self.active_session_cwd()
-                        .filter(|p| !p.trim().is_empty())
-                        .or(server_default.clone())
-                }
-                .or_else(|| {
-                    self.app
-                        .server_meta
-                        .home
-                        .clone()
-                        .filter(|p| !p.trim().is_empty())
-                });
-                let cwd_text = folder.clone().unwrap_or_default();
-                self.app.new_session_cwd = cwd_text.clone();
-                self.new_session_cwd_edit.replace_text(&cwd_text);
-                self.new_session_title_edit.clear();
-                self.app.active_modal = Some(ActiveModal::NewSession);
-                let hidden = self.show_hidden_folders;
-                self.dispatch(AppAction::BrowseFs {
-                    path: folder,
-                    hidden,
-                });
-            }
+            "new-session" => self.start_new_session(false),
             "new-session-here" => {
                 if let Some(cwd) = self.active_session_cwd() {
                     self.dispatch(AppAction::CreateSession {

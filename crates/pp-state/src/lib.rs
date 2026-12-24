@@ -14,6 +14,7 @@ pub mod state;
 pub mod surfaces_expr;
 pub mod themes;
 pub mod view_cache;
+pub mod workspaces;
 
 pub use auth_flow::{AuthFlowDone, AuthFlowState};
 pub use changes_view::*;
@@ -38,6 +39,7 @@ pub use saved_connection::{
 pub use state::*;
 pub use surfaces_expr::*;
 pub use themes::*;
+pub use workspaces::*;
 
 #[cfg(test)]
 mod tests {

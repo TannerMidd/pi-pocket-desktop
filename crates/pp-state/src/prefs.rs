@@ -292,6 +292,9 @@ pub struct ScopedPrefs {
     /// The step of the first-run walkthrough that the owner of a new profile is at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_step: Option<String>,
+    /// The workspace that the sidebar shows (web `workspace`); none for all sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
@@ -330,6 +333,7 @@ impl ScopedPrefs {
             && self.look.is_none()
             && self.pinned_sessions.is_empty()
             && self.closed_groups.is_empty()
+            && self.workspace.is_none()
             && self.setup_step.is_none()
     }
 
@@ -1038,6 +1042,9 @@ pub struct LocalPrefs {
     /// Show the folder and the tags under each session's title in the sidebar.
     #[serde(default)]
     pub session_details: bool,
+    /// Group the session list by workspace, not by folder (`web/theme.js` `sessionsBy`).
+    #[serde(default)]
+    pub group_by_workspace: bool,
     /// Keep activity groups collapsed by default (`web/theme.js` `foldActivity`, P-054).
     #[serde(default = "default_true")]
     pub fold_activity: bool,
@@ -1229,6 +1236,7 @@ impl Default for LocalPrefs {
             peeks: false,
             sidebar_folded: false,
             session_details: false,
+            group_by_workspace: false,
             fold_activity: true,
             motion: MotionPref::default(),
             tool_calls: ToolCallsPref::default(),

@@ -336,6 +336,30 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 })
                 .build(),
         );
+    } else if let Some(UiNoticeAction::RestoreWorkspace(deleted)) = notice_action {
+        let body = row()
+            .key("notice-undo-workspace")
+            .min_w(24.0)
+            .min_h(24.0)
+            .center()
+            .px(8.0)
+            .py(2.0)
+            .radius(t.r_pill)
+            .fill(t.brand_soft)
+            .border(1.0, t.brand.alpha(0.48))
+            .hover_fill(t.brand.alpha(0.24))
+            .help("Put the workspace back")
+            .child(text("Undo").font(k.ty.small_medium).color(t.brand));
+        top_row = top_row.child(crate::ui::sheets_settings::widgets::sheet_button(
+            body,
+            "Undo",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                st.send_command(crate::worker::BackendCommand::RestoreWorkspace(deleted.clone()));
+                st.dismiss_notice_by_id(notice_id);
+            },
+        ));
     } else if is_undo {
         let body = kit_focus_ring(
             row()
@@ -869,6 +893,7 @@ mod tests {
                 },
                 folder_favorites: Vec::new(),
                 themes: Vec::new(),
+                workspaces: None,
             },
         )))
     }

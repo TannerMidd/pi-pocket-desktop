@@ -171,6 +171,11 @@ pub(super) fn render_search_and_filters(
         &cmd_chord,
         k.ty.ui_compact.size,
     );
+    let placeholder = if placeholder.ends_with("folders") && s.app.current_workspace().is_some() {
+        "Search all sessions"
+    } else {
+        placeholder
+    };
     let has_find_handoff =
         !s.app.sidebar_search.trim().is_empty() && s.app.active_session.is_some();
 

@@ -2,7 +2,7 @@ use crate::client::PocketClient;
 use crate::types::{
     AuthEventPayload, BrowserState, ChatEvent, ClientBlock, ClientEntry, ConversationId,
     EmbedderNotifyEvent, ExtSseEvent, HelloPayload, MissingEvent, ModelSummary, NotesEvent,
-    NoticeEvent, PeekSummary, PersonSummary, PipStatus, PresenceEvent, ServerEvent,
+    NoticeEvent, PeekSummary, PersonSummary, PersonWorkspaces, PipStatus, PresenceEvent, ServerEvent,
     SessionListItem, SubagentBoardEntry, SwitchedEvent, UsageSnapshot, ViewPayload,
 };
 use futures_util::{FutureExt, StreamExt};
@@ -461,6 +461,9 @@ pub fn parse_sse_event(event_name: &str, data: &str) -> Option<ServerEvent> {
             .map(ServerEvent::Themes),
         "folder-favorites" => {
             parse_json::<Vec<String>>(event_name, data).map(ServerEvent::FolderFavorites)
+        }
+        "workspaces" => {
+            parse_json::<PersonWorkspaces>(event_name, data).map(ServerEvent::Workspaces)
         }
         "seen" => parse_json::<HashMap<String, u64>>(event_name, data).map(ServerEvent::Seen),
         "usage" => parse_json::<Value>(event_name, data).map(|val| {

@@ -310,6 +310,69 @@ pub struct HelloPayload {
     pub folder_favorites: Vec<String>,
     #[serde(default, deserialize_with = "de_vec_tolerant")]
     pub themes: Vec<ThemeInfo>,
+    /// The person's own workspaces. `None` on a server older than 0.37.0-beta.3.
+    #[serde(default)]
+    pub workspaces: Option<PersonWorkspaces>,
+}
+
+/// The names one person gave to folders, and the order of their workspaces (event `workspaces`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonWorkspaces {
+    #[serde(default)]
+    pub items: Vec<NamedWorkspace>,
+    /// Ids (`ws:…`), and `dir:<path>` for a folder that has no name.
+    #[serde(default)]
+    pub order: Vec<String>,
+}
+
+/// A name for one or more folders.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedWorkspace {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub folders: Vec<String>,
+}
+
+/// What changed in one workspace (`POST /api/workspaces`): never the whole of it, so that two
+/// devices at once keep each other's changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceChange {
+    pub id: String,
+    pub create: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+    /// The folder's own workspace (`dir:<path>`) that this one takes the place of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+    /// The whole new order, made from `order_was`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_was: Option<Vec<String>>,
+}
+
+/// A deleted workspace with the order it was in: what `POST /api/workspaces/restore` takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedWorkspace {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub folders: Vec<String>,
+    #[serde(default)]
+    pub order: Vec<String>,
+}
+
+/// The answer to `POST /api/workspaces/delete`: `deleted` is `None` when another device was first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WorkspaceDeleted {
+    #[serde(default)]
+    pub deleted: Option<DeletedWorkspace>,
+    #[serde(default)]
+    pub workspaces: PersonWorkspaces,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

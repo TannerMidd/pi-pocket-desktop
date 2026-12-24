@@ -285,6 +285,31 @@ impl PocketClient {
         Ok(())
     }
 
+    /// POST `/api/workspaces`: makes a workspace or changes one, and answers all of the person's.
+    pub async fn save_workspace(
+        &self,
+        change: &WorkspaceChange,
+    ) -> Result<PersonWorkspaces, ProtocolError> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            workspaces: PersonWorkspaces,
+        }
+        let saved: Saved = self.post_json("/api/workspaces", change).await?;
+        Ok(saved.workspaces)
+    }
+
+    /// POST `/api/workspaces/delete` (`{ id }`): takes a name away; its sessions stay.
+    pub async fn delete_workspace(&self, id: &str) -> Result<WorkspaceDeleted, ProtocolError> {
+        self.post_json("/api/workspaces/delete", &serde_json::json!({ "id": id }))
+            .await
+    }
+
+    /// POST `/api/workspaces/restore`: puts a deleted workspace back.
+    pub async fn restore_workspace(&self, deleted: &DeletedWorkspace) -> Result<(), ProtocolError> {
+        let _: Value = self.post_json("/api/workspaces/restore", deleted).await?;
+        Ok(())
+    }
+
     /// POST `/api/fs` (`{ path }`)
     pub async fn create_folder(&self, path: &str) -> Result<(), ProtocolError> {
         let _: Value = self.post_json("/api/fs", &PathBody { path }).await?;

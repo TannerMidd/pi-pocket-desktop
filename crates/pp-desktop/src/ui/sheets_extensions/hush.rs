@@ -3395,6 +3395,7 @@ mod tests {
                     server: meta,
                     folder_favorites: Vec::new(),
                     themes: Vec::new(),
+                    workspaces: None,
                 },
             ))));
         });

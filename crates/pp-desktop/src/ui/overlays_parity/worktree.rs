@@ -49,7 +49,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
     if let (Some(target_cid), Some(active_cid)) = (s.change_folder_session, cid)
         && target_cid == active_cid
     {
-        push_change_folder_modal(overlays, s, active_cid, k, t);
+        push_change_folder_modal(overlays, s, Some(active_cid), k, t);
         return;
     }
 

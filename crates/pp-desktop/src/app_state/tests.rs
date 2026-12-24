@@ -303,6 +303,7 @@ fn extension_matching_handles_pocket_prefixed_names_and_triggers_on_hello() {
         },
         folder_favorites: Vec::new(),
         themes: Vec::new(),
+        workspaces: None,
     };
     st.apply_backend_event(BackendEvent::Server(ServerEvent::Hello(Box::new(hello))));
 
@@ -1095,6 +1096,7 @@ fn t18_hello(user: &str) -> BackendEvent {
             server: pp_protocol::types::ServerMeta::default(),
             folder_favorites: Vec::new(),
             themes: Vec::new(),
+            workspaces: None,
         },
     )))
 }
@@ -1242,6 +1244,7 @@ fn t19_hello(connection: &str, ui: Vec<pp_protocol::types::ExtensionUiModuleInfo
             },
             folder_favorites: Vec::new(),
             themes: Vec::new(),
+            workspaces: None,
         },
     )))
 }
@@ -3169,6 +3172,7 @@ fn t45_hello(user: &str, now: u64) -> BackendEvent {
             server,
             folder_favorites: Vec::new(),
             themes: Vec::new(),
+            workspaces: None,
         },
     )))
 }
@@ -4208,6 +4212,7 @@ fn t104_hello_with_themes(user: &str, now: u64, themes_json: &str) -> BackendEve
             server,
             folder_favorites: Vec::new(),
             themes,
+            workspaces: None,
         },
     )))
 }

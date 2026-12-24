@@ -720,6 +720,15 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         })
     });
 
+    let workspaces = crate::ui::workspaces::WorkspaceView::of(s);
+    let workspace = workspaces.as_ref().and_then(|view| view.current.as_ref());
+    // Where New starts: the workspace that shows, or the usual folder.
+    let start_in = match (&workspaces, workspace) {
+        (Some(_), None) => None,
+        (_, Some(item)) => Some(item.name.as_str()),
+        (None, None) => Some(default_folder),
+    };
+
     let new_session_pill = can_start.then(|| {
         let is_primary = !needs_provider;
         let (bg, border, hover_bg, hover_bdr, ink, detail_ink) = if is_primary {
@@ -756,14 +765,14 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                     .font(k.text(TextStyle::new(13.5, if is_primary { 620.0 } else { 540.0 }).lh(18.0).tracking(-0.08)))
                     .color(ink),
             )
-            .child(
+            .children(start_in.map(|place| {
                 el().max_w(110.0).fluid().child(
-                    text(default_folder)
+                    text(place)
                         .font(k.text(TextStyle::new(12.0, 480.0).mono().lh(16.0)))
                         .color(detail_ink)
                         .truncate(),
-                ),
-            )
+                )
+            }))
             .child(
                 text("Alt N")
                     .font(k.text(KEYCAP))
@@ -771,12 +780,10 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                     .a11y_hidden(),
             );
         headless::Button::new(kit_focus_ring(body.cursor(Cursor::Pointer).hit(), k))
-            .label(format!("New session {default_folder}"))
+            .label(format!("New session {}", start_in.unwrap_or_default()).trim_end())
             .shortcut("Alt+N")
             .press_on_return(true)
-            .on_press(|s: &mut DesktopState| {
-                s.run_named_action("new-session");
-            })
+            .on_press(|s: &mut DesktopState| s.start_new_session(true))
             .build()
     });
 
@@ -1014,12 +1021,24 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .gaps(4.0, 12.0)
         .items_center()
         .justify_between()
-        .child(
-            text("RECENT")
+        .child(match (&workspaces, workspace) {
+            (Some(view), Some(item)) => row()
+                .key("home-workspace")
+                .gap(10.0)
+                .min_w(0.0)
+                .items_center()
+                .child(view.mark(s, item, 24.0, k))
+                .child(
+                    text(&item.name)
+                        .font(k.text(TextStyle::new(19.0, 650.0).lh(26.0)))
+                        .color(t.text)
+                        .truncate(),
+                ),
+            _ => text("RECENT")
                 .font(k.text(TextStyle::new(11.0, 620.0).lh(14.0).tracking(1.1)))
                 .color(t.muted),
-        )
-        .child(header_right);
+        })
+        .children(workspace.is_none().then_some(header_right));
 
     let session_table = if sessions_loading(s, &counts) {
         row()
@@ -1030,6 +1049,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .center()
             .child(working_mark(WorkingKind::Spinner, 14.0, t.brand, "home-spinner", &t))
             .child(text("Loading sessions…").font(k.ty.ui_medium).color(t.muted))
+    } else if top_sessions.is_empty() && workspace.is_some() {
+        text("No sessions yet")
+            .key("home-workspace-empty")
+            .font(k.ty.ui)
+            .color(t.muted)
+            .py(18.0)
     } else if top_sessions.is_empty() {
         col()
             .key("home-jump-empty")

@@ -44,26 +44,69 @@ pub(crate) fn open_change_folder(st: &mut DesktopState, conv_id: ConversationId)
     });
 }
 
-/// Closes the change-folder picker overlay and clears its transient state.
+/// Opens the folder picker for the workspace sheet: Add gives the folder back to it.
+pub(crate) fn open_workspace_folder(st: &mut DesktopState) {
+    let Some(draft) = st.workspace_draft.as_deref_mut() else {
+        return;
+    };
+    draft.picking = true;
+
+    let initial = st
+        .app
+        .server_meta
+        .default_cwd
+        .clone()
+        .or_else(|| st.app.server_meta.home.clone())
+        .unwrap_or_else(|| "~".to_string());
+
+    st.change_folder_session = None;
+    st.app.new_session_cwd = initial.clone();
+    st.new_session_cwd_edit.replace_text(&initial);
+    st.surface_text_edits.remove(KEY_NEW_FOLDER);
+    st.dispatch(AppAction::BrowseFs {
+        path: Some(initial),
+        hidden: st.show_hidden_folders,
+    });
+}
+
+/// Whether the picker is open for the workspace sheet.
+fn picks_for_workspace(st: &DesktopState) -> bool {
+    st.workspace_draft.as_deref().is_some_and(|draft| draft.picking)
+}
+
+/// Closes the change-folder picker overlay and clears its transient state. One that the workspace
+/// sheet opened goes back to that sheet.
 pub(crate) fn close_change_folder(st: &mut DesktopState) {
+    if let Some(draft) = st.workspace_draft.as_deref_mut().filter(|draft| draft.picking) {
+        draft.picking = false;
+        st.surface_text_edits.remove(KEY_NEW_FOLDER);
+        clear_picker_state(st);
+        return;
+    }
+
     st.change_folder_session = None;
     st.surface_text_edits.remove(KEY_NEW_FOLDER);
     clear_picker_state(st);
     crate::ui::overlays_parity::close_parity_overlay(st);
 }
 
-/// Renders the folder picker modal in "change" mode, dispatching `Configure { cwd }` on confirm.
+/// Renders the folder picker modal: to move session `conv_id` (`Configure { cwd }` on confirm), or
+/// with none, to add a folder to the workspace sheet.
 pub(crate) fn push_change_folder_modal(
     overlays: &mut Vec<El>,
     s: &DesktopState,
-    conv_id: ConversationId,
+    conv_id: Option<ConversationId>,
     k: &Kit,
     t: &PocketTokens,
 ) {
     let header = modal_header_with_icon(
         &icons::FOLDER,
-        "Change working directory",
-        Some("Move this session to another folder."),
+        if conv_id.is_some() {
+            "Change working directory"
+        } else {
+            "Add a folder"
+        },
+        conv_id.map(|_| "Move this session to another folder."),
         k,
         t,
         close_change_folder,
@@ -198,9 +241,13 @@ pub(crate) fn push_change_folder_modal(
         .w_full()
         .gap(8.0)
         .child(
-            text("Working directory")
-                .font(k.ty.ui_medium)
-                .color(t.muted),
+            text(if conv_id.is_some() {
+                "Working directory"
+            } else {
+                "Folder"
+            })
+            .font(k.ty.ui_medium)
+            .color(t.muted),
         )
         .child(
             row()
@@ -215,10 +262,8 @@ pub(crate) fn push_change_folder_modal(
     let mut form_body = col().w_full().padding(28.0).gap(16.0).child(cwd_field);
     form_body = append_folder_picker_sections(form_body, s, &current_cwd, k, t);
 
-    let session_cwd = s
-        .app
-        .rooms
-        .get(&conv_id)
+    let session_cwd = conv_id
+        .and_then(|id| s.app.rooms.get(&id))
         .map(|r| {
             if !r.agent.cwd.is_empty() {
                 r.agent.cwd.as_str()
@@ -253,6 +298,11 @@ pub(crate) fn push_change_folder_modal(
         close_change_folder,
     );
 
+    let submit_label = if conv_id.is_some() {
+        "Change folder"
+    } else {
+        "Add"
+    };
     let submit_body = row()
         .key("change-folder-submit")
         .min_h(38.0)
@@ -266,7 +316,7 @@ pub(crate) fn push_change_folder_modal(
             .hover_fill(t.brand_fill_hover)
             .press_fill(t.brand_fill_pressed)
             .child(
-                text("Change folder")
+                text(submit_label)
                     .font(k.ty.ui_medium)
                     .color(t.brand_fill_ink),
             )
@@ -275,15 +325,15 @@ pub(crate) fn push_change_folder_modal(
             .fill(t.well)
             .border(1.0, t.hair)
             .cursor(Cursor::Default)
-            .child(text("Change folder").font(k.ty.ui_medium).color(t.muted))
+            .child(text(submit_label).font(k.ty.ui_medium).color(t.muted))
     };
     let submit_btn = sheet_button(
         submit_body,
-        "Change folder",
+        submit_label,
         !can_apply,
         k,
         move |st: &mut DesktopState| {
-            confirm_change_folder_for(st, conv_id, None);
+            confirm_picker_target(st, None);
         },
     );
 
@@ -1283,6 +1333,24 @@ pub(super) fn confirm_new_session(st: &mut DesktopState) {
 }
 
 fn confirm_picker_target(st: &mut DesktopState, chosen: Option<&str>) {
+    if picks_for_workspace(st) {
+        let path = match chosen {
+            Some(path) => path.to_string(),
+            None => {
+                let raw = st.new_session_cwd_edit.text.trim().to_string();
+                resolve_typed_path(st, &raw)
+            }
+        };
+
+        if !path.is_empty() {
+            if let Some(draft) = st.workspace_draft.as_deref_mut() {
+                draft.add_folder(&path);
+            }
+            close_change_folder(st);
+        }
+        return;
+    }
+
     if let Some(conv_id) = st.change_folder_session {
         confirm_change_folder_for(st, conv_id, chosen);
         return;
@@ -1350,7 +1418,10 @@ fn open_folder(st: &mut DesktopState, path: &str) {
 }
 
 fn maybe_reload_worktree_preview(st: &mut DesktopState, path: &str) {
-    if st.change_folder_session.is_none() && st.app.new_session_worktree {
+    if st.change_folder_session.is_none()
+        && !picks_for_workspace(st)
+        && st.app.new_session_worktree
+    {
         super::worktree::request_worktree_preview(st, path);
     }
 }

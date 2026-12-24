@@ -1974,6 +1974,7 @@ mod tests {
                     server: ServerMeta::default(),
                     folder_favorites: vec![],
                     themes: vec![],
+                    workspaces: None,
                 },
             ))));
         });

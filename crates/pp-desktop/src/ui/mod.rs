@@ -34,6 +34,7 @@ pub mod transcript;
 pub mod usage_view;
 pub(crate) mod waveform;
 pub mod working_mark;
+pub(crate) mod workspaces;
 
 use rune::{Cursor, Cx, El, col, el, memo, row, text};
 use rune_kit::Kit;

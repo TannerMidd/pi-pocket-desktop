@@ -181,6 +181,7 @@ impl DesktopState {
             }
             kept_look = kept.look;
             self.setup.step = kept.setup_step;
+            self.app.show_workspace(kept.workspace);
         }
         self.kept.live = Some(current);
         self.apply_kept_server_look(kept_look.or(pending_unscoped));
@@ -246,6 +247,7 @@ impl DesktopState {
         }
         self.app.set_sidebar_closed_groups(std::iter::empty());
         self.quiet_expanded = false;
+        self.app.show_workspace(None);
         self.theme_ui.server_look = None;
         if kept.is_empty() {
             self.kept.scopes.remove(&live);
@@ -289,6 +291,7 @@ impl DesktopState {
             pinned_sessions: self.app.pinned_sessions.clone(),
             closed_groups,
             setup_step: self.kept_setup_step(),
+            workspace: self.app.workspace.clone(),
             ..ScopedPrefs::default()
         }
     }
@@ -379,7 +382,7 @@ impl DesktopState {
             self.composer_input.history().rev(),
             diff_layout_name(self.app.diff_layout),
             self.theme_ui.server_look.as_deref(),
-            &self.app.pinned_sessions,
+            (&self.app.pinned_sessions, &self.app.workspace),
             hash_set(
                 self.app
                     .expanded_groups
