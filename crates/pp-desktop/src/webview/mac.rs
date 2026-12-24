@@ -208,6 +208,27 @@ fn app_key(key: char, flags: NSEventModifierFlags) -> bool {
         && crate::keys::APP_COMMANDS.contains(&key.to_ascii_lowercase())
 }
 
+/// Who gets a Command key first while a page has the keyboard.
+#[derive(Debug, PartialEq, Eq)]
+enum First {
+    App,
+    Page,
+    /// The menu, then the window. A key that they do not use goes to the page.
+    System,
+}
+
+/// The app comes before the menu, as in the rest of the app: the menu has Minimize on Command+M, the app's model picker.
+/// The page comes before the Edit menu, so it sees these keys too.
+fn first(key: char, flags: NSEventModifierFlags) -> First {
+    if app_key(key, flags) {
+        First::App
+    } else if matches!(key.to_ascii_lowercase(), 'a' | 'c' | 'v' | 'x' | 'z') {
+        First::Page
+    } else {
+        First::System
+    }
+}
+
 /// Gives the app its shortcuts back while a page has the keyboard.
 fn watch_keys() {
     thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
@@ -220,21 +241,25 @@ fn watch_keys() {
         let flags = ev.modifierFlags();
         let key = ev.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
         if let (true, Some(key)) = (flags.contains(NSEventModifierFlags::Command), key)
-            && let Some(first) = MainThreadMarker::new().and_then(|m| ev.window(m)).and_then(|w| w.firstResponder())
+            && let Some(focus) = MainThreadMarker::new().and_then(|m| ev.window(m)).and_then(|w| w.firstResponder())
         {
             let on = LIVE.with_borrow(|live| {
                 live.iter().find_map(|(view, on)| {
                     let view = view.load()?;
-                    let inside = first.downcast_ref::<NSView>().is_some_and(|f| f.isDescendantOf(&view));
+                    let inside = focus.downcast_ref::<NSView>().is_some_and(|f| f.isDescendantOf(&view));
                     inside.then(|| on.clone())
                 })
             });
             if let Some(on) = on {
-                if system_key(ev, key, flags) {
-                    return std::ptr::null_mut();
-                }
-                if app_key(key, flags) {
-                    on(Event::Shortcut(key, flags.contains(NSEventModifierFlags::Shift)));
+                let used = match first(key, flags) {
+                    First::App => {
+                        on(Event::Shortcut(key, flags.contains(NSEventModifierFlags::Shift)));
+                        true
+                    }
+                    First::Page => false,
+                    First::System => system_key(ev, key, flags),
+                };
+                if used {
                     return std::ptr::null_mut();
                 }
             }
@@ -460,6 +485,12 @@ mod tests {
         // Quit, close, hide, settings, the text keys, Return, and an arrow.
         assert!(!['q', 'w', 'h', ',', 'a', 'c', 'v', 'x', 'z', 's', '\r', '\u{f700}'].iter().any(|key| app_key(*key, command)));
         assert!(!app_key('k', command | NSEventModifierFlags::Option));
+        // The order. The menu has Minimize on Command+M, and the Edit keys.
+        let all = |keys: &[char], who: First| keys.iter().all(|key| first(*key, command) == who);
+        assert!(all(&crate::keys::APP_COMMANDS, First::App) && all(&['M'], First::App));
+        assert!(all(&['a', 'c', 'v', 'x', 'z', 'Z'], First::Page));
+        assert!(all(&['q', 'w', 'h', ',', 's', '\r'], First::System));
+        assert_eq!(first('h', command | NSEventModifierFlags::Option), First::System);
     }
 
     #[test]
