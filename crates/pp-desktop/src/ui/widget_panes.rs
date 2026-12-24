@@ -234,6 +234,11 @@ impl Shell {
                 let rect = pane.float.map_or_else(|| first_float(&self.rooms), |f| float_rect(f, self.rooms.area));
                 Some((Place::Float, rect))
             }
+            // No room, and the person wants to see it.
+            dock if pane.over.is_some() && !self.shows(dock) => {
+                let rect = pane.float.map_or_else(|| first_float(&self.rooms), |f| float_rect(f, self.rooms.area));
+                Some((Place::Float, rect))
+            }
             dock => (self.shows(dock) && s.active_pane(dock) == Some(&pane.id))
                 .then(|| self.rect(s, dock).map(|rect| (dock, rect)))?,
         }
@@ -242,7 +247,7 @@ impl Shell {
     fn is_pill(&self, s: &DesktopState, pane: &Pane) -> bool {
         // The pill that the person drags stays until the end: it has the pointer.
         let away = s.panes.held.as_ref().is_some_and(|h| h.moved && h.id == pane.id && h.part != Part::Pill);
-        pane.place != Place::Window && !away && (pane.folded || (pane.place.is_dock() && !self.shows(pane.place)))
+        pane.place != Place::Window && !away && (pane.folded || (pane.place.is_dock() && !self.shows(pane.place) && pane.over.is_none()))
     }
 }
 
@@ -349,6 +354,9 @@ fn bar_key(st: &mut DesktopState, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool 
         };
         pane.float = Some(anchor(next, rooms.area));
         return true;
+    }
+    if pane.over.is_some() {
+        return false;
     }
     let dock = pane.place;
     let tabs: Vec<String> = in_dock(st, dock).map(|p| p.id.clone()).collect();
@@ -512,6 +520,15 @@ fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, l
             k,
             t,
         ));
+    }
+    if pane.offer {
+        let load = id.clone();
+        let label = pane.pinned.map_or_else(|| "New version ready".to_owned(), |v| format!("Version {v} is ready"));
+        out = out.child(
+            strip(t)
+                .child(text(label).font(k.ty.small).color(t.text).flow().grow(1.0).min_w(0.0))
+                .child(compact_btn(format!("pane-version-{id}"), "Load", k, t, move |st| st.reload_pane(&load))),
+        );
     }
     if pane.asks_alert {
         let (yes, no) = (id.clone(), id.clone());
@@ -807,7 +824,7 @@ pub(crate) fn render_layer(s: &DesktopState, shell: Option<&Shell>, k: &Kit, t: 
     let mut seen: Vec<(&str, Option<Place>)> = Vec::new();
     let held = s.panes.held.as_ref().filter(|h| h.moved).map(|h| h.id.as_str());
     let held_tab = s.panes.held.as_ref().is_some_and(|h| h.part == Part::Tab);
-    let order = |p: &&Pane| if held == Some(p.id.as_str()) { 2 } else { u8::from(p.place == Place::Float) };
+    let order = |p: &&Pane| if held == Some(p.id.as_str()) { 4 } else { u8::from(p.place == Place::Float) + u8::from(p.over.is_some()) * 2 };
     let mut panes: Vec<&Pane> = s.panes.list.iter().collect();
     panes.sort_by_key(order);
     let marks = out.len();
@@ -830,7 +847,7 @@ pub(crate) fn render_layer(s: &DesktopState, shell: Option<&Shell>, k: &Kit, t: 
         }
         if place.is_dock() {
             out.push(dock_edge(s, shell, place, rect, t));
-        } else if held != Some(pane.id.as_str()) {
+        } else if held != Some(pane.id.as_str()) && pane.over.is_none() {
             out.extend(float_grips(&pane.id, rect, shell.rooms.area));
         }
     }
@@ -845,6 +862,33 @@ pub(crate) fn render_layer(s: &DesktopState, shell: Option<&Shell>, k: &Kit, t: 
     }
     tell_seen(s, &seen);
     out
+}
+
+/// Before a quit that would lose a text.
+pub(crate) fn render_quit(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<El> {
+    let ask = s.panes.quit_ask.as_ref()?;
+    let first = ask.names.first()?;
+    let (who, has) = match ask.names.len() {
+        1 => (format!("“{first}”"), "has"),
+        2 => (format!("“{first}” and 1 more widget"), "have"),
+        n => (format!("“{first}” and {} more widgets", n - 1), "have"),
+    };
+    let button = |key: &str, label: &str, press: Press| {
+        let body = row().key(key.to_owned()).px(14.0).min_h(38.0).items_center().radius(t.r_control).fill(t.card).border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover).cursor(Cursor::Pointer).hit().child(text(label.to_owned()).font(k.ty.ui_medium).color(t.text));
+        headless::Button::new(kit_focus_ring(body, k)).label(label.to_owned()).on_press(press).build()
+    };
+    let card = col()
+        .label("Quit Pi Pocket?")
+        .padding(20.0)
+        .gap(16.0)
+        .child(text(format!("{who} {has} text that is not saved. Quit and lose it?")).font(k.ty.body_medium).color(t.text).flow())
+        .child(
+            row().w_full().gap(8.0).justify_end()
+                .child(button("widget-quit-cancel", "Cancel", Box::new(|st, _| st.stay_open())))
+                .child(button("widget-quit-anyway", "Quit anyway", Box::new(|st, tx| st.quit_anyway(tx)))),
+        );
+    Some(super::modal::shell("widget-quit", 560.0, 240.0, false, t, card, DesktopState::stay_open))
 }
 
 /// The page hears soon where it is, and if anyone can see it.

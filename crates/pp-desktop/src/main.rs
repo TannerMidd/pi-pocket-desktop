@@ -409,6 +409,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
         .on_key_up_capture(on_key_up_capture)
         .on_focus(on_focus)
         .on_modifiers(on_modifiers)
+        .on_quit_request_with_reason(DesktopState::ask_quit)
         .on_close(|st, _| st.panes.app_closes = true)
         .on_quit_cleanup(
             QUIT_SERVER_WAIT + Duration::from_secs(1),

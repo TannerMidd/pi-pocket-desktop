@@ -70,7 +70,7 @@ impl DesktopState {
                 name: p.name.clone(),
                 place: p.place.key().into(),
                 back: p.back.key().into(),
-                folded: p.folded,
+                folded: p.over.unwrap_or(p.folded),
                 float: p.float.map(kept_float),
                 window: Some(KeptWindow { at: p.window_at, w: p.window_size.0, h: p.window_size.1, top: p.top }),
                 memory: (!p.kept.is_null()).then(|| p.kept.to_string()),
@@ -158,7 +158,7 @@ impl DesktopState {
         }
         let mut h = DefaultHasher::new();
         for p in &self.panes.list {
-            (&p.id, p.pinned, &p.name, p.place.key(), p.back.key(), p.folded, p.top, p.kept_at).hash(&mut h);
+            (&p.id, p.pinned, &p.name, p.place.key(), p.back.key(), p.over.unwrap_or(p.folded), p.top, p.kept_at).hash(&mut h);
             p.float.map(|f| (f.from_right, f.from_bottom, [f.dx, f.dy, f.w, f.h].map(f32::to_bits))).hash(&mut h);
             (p.window_size.0.to_bits(), p.window_size.1.to_bits()).hash(&mut h);
             p.window_at.map(|(x, y)| (x.to_bits(), y.to_bits())).hash(&mut h);

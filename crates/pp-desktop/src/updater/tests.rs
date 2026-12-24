@@ -984,3 +984,17 @@ fn upd_pr2_appimage_restart_keeps_the_launch_arguments() {
     assert!(!dir.join("x").exists() && !std::path::Path::new("x").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The app asks before an install. A no, or an app that cannot ask, installs nothing.
+#[tokio::test]
+async fn upd_an_install_waits_for_the_answer_about_the_quit() {
+    use super::wiring::{Quit, Quitter, may_quit};
+    for answer in [Some(true), Some(false), None] {
+        let quit: Quitter = Arc::new(move |step| {
+            if let (Quit::Ask(tell), Some(yes)) = (step, answer) {
+                tell(yes);
+            }
+        });
+        assert_eq!(may_quit(&quit).await, answer == Some(true));
+    }
+}

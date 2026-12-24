@@ -18,6 +18,7 @@ use uuid::Uuid;
 pub(crate) mod alerts;
 mod kept;
 pub(crate) mod places;
+pub(crate) mod quit;
 mod rest;
 #[cfg(test)]
 mod tests;
@@ -152,12 +153,15 @@ struct Change {
 pub(crate) struct Pane {
     pub id: String,
     pub name: String,
-    pinned: Option<u64>,
+    pub pinned: Option<u64>,
     pub version: u64,
     pub place: Place,
     /// The last place in the main window.
     pub back: Place,
     pub folded: bool,
+    /// Its dock has no room, and the person opened it: it floats until there is room, or until they fold it.
+    /// The value is `folded` from before.
+    pub over: Option<bool>,
     /// `None`: the person never placed it.
     pub float: Option<Anchor>,
     window_size: (f32, f32),
@@ -187,6 +191,8 @@ pub(crate) struct Pane {
     /// When its page last played a sound.
     sound_at: f64,
     leaving: Option<rest::Leaving>,
+    /// Another version waits for the person's click: the page has something that a change could lose.
+    pub offer: bool,
     /// What the last page left for the next one, and when that one takes it at the latest.
     carry: Option<Value>,
     arrive_at: Option<f64>,
@@ -249,6 +255,8 @@ pub(crate) struct Panes {
     pub saved: kept::Saved,
     /// The main window closed, so each own window closes with it. That is not the person's wish for the widget.
     pub app_closes: bool,
+    pub quit_ask: Option<quit::QuitAsk>,
+    quit_answer: quit::QuitAnswer,
     calls: HashMap<Uuid, (String, Call)>,
     pub waker: Option<Waker>,
 }
@@ -263,6 +271,7 @@ impl Pane {
             place: Place::Right,
             back: Place::Right,
             folded: false,
+            over: None,
             float: None,
             window_size: DesktopState::FIRST_WINDOW,
             window_at: None,
@@ -280,6 +289,7 @@ impl Pane {
             stay_until: 0.0,
             sound_at: f64::NEG_INFINITY,
             leaving: None,
+            offer: false,
             carry: None,
             arrive_at: None,
             drafts: Value::Null,
@@ -398,11 +408,11 @@ impl DesktopState {
         self.panes.list.iter_mut().find(|p| p.id == id)
     }
 
-    /// Opens a widget at the right. An open one comes to the front.
+    /// Opens a widget at the right. An open one comes to the front, with the version that the person chose now.
     pub(crate) fn open_pane(&mut self, id: String, version: Option<u64>) {
-        if let Some(pane) = self.pane_mut(&id) {
-            pane.folded = false;
-            self.raise_pane(&id);
+        if self.pane_mut(&id).is_some() {
+            self.show_pane(&id);
+            self.choose_version(&id, version);
             return;
         }
         if self.panes.list.len() >= MAX_PANES {
@@ -410,8 +420,25 @@ impl DesktopState {
             return;
         }
         self.panes.list.push(Pane::new(id.clone(), version, self.now_secs));
-        self.raise_pane(&id);
+        self.show_pane(&id);
         self.pane_call(&id, Call::Frame, Request::Frame { id: id.clone(), version });
+    }
+
+    /// Brings a widget into view. With no room in its dock it floats, and its place stays the same.
+    pub(crate) fn show_pane(&mut self, id: &str) {
+        for pane in &mut self.panes.list {
+            if pane.id == id {
+                pane.over = Some(pane.over.unwrap_or(pane.folded));
+                pane.folded = false;
+                if let Some(window) = &pane.window {
+                    window.open();
+                }
+            } else if let Some(folded) = pane.over.take() {
+                // 1 at a time: they would cover each other.
+                pane.folded = folded;
+            }
+        }
+        self.raise_pane(id);
     }
 
     /// The tab in front of its dock, or the float in front of the others.
@@ -429,11 +456,12 @@ impl DesktopState {
     pub(crate) fn fold_pane(&mut self, id: &str, folded: bool, tx: &mut Tx) {
         self.panes.menu = None;
         let Some(pane) = self.pane_mut(id) else { return };
-        pane.folded = folded;
-        let said = format!("{}, {}", pane.title(), if folded { "folded" } else { pane.place.said() });
-        tx.announce(said, LiveRegion::Polite);
-        if !folded {
-            self.raise_pane(id);
+        tx.announce(format!("{}, {}", pane.title(), if folded { "folded" } else { "open" }), LiveRegion::Polite);
+        if folded {
+            // One that only floats for now goes back to what it was.
+            pane.folded = pane.over.take().unwrap_or(true);
+        } else {
+            self.show_pane(id);
         }
     }
 
@@ -477,7 +505,9 @@ impl DesktopState {
                 window.close();
             }
         }
-        *self.panes = Panes { waker, ..Default::default() };
+        self.stay_open();
+        let quit_answer = std::mem::take(&mut self.panes.quit_answer);
+        *self.panes = Panes { waker, quit_answer, ..Default::default() };
     }
 
     /// Moves the live page. It does not load again.
@@ -485,6 +515,7 @@ impl DesktopState {
         self.panes.menu = None;
         let Some(pane) = self.pane_mut(id) else { return };
         pane.folded = false;
+        pane.over = None;
         if pane.place == Place::Window && place != Place::Window && let Some(window) = pane.window.take() {
             window.close();
         }
@@ -689,6 +720,7 @@ impl DesktopState {
             (_, Ok(Reply::Frame { detail, version, path, html, csp, state })) => {
                 pane.name = detail.thing.name;
                 pane.version = version;
+                pane.offer = false;
                 if pane.state.as_ref().is_none_or(|old| old.revision <= state.revision) {
                     pane.state = Some(state);
                 }
@@ -707,12 +739,8 @@ impl DesktopState {
                     pane.state = Some(state);
                 }
                 pane.show_state();
-                let newer = pane.pinned.is_none() && detail.thing.newest_version != pane.version && pane.version != 0;
-                // A page that holds something stays: the next look asks it again.
-                if newer && pane.live && pane.leaving.is_none() && pane.queue.is_empty() {
-                    pane.ask_leave(rest::Why::Version, now);
-                } else if newer && !pane.live && pane.web.is_none() && !pane.asleep {
-                    self.reload_pane(&id);
+                if pane.version != 0 && pane.pinned.unwrap_or(detail.thing.newest_version) != pane.version {
+                    self.change_version(&id);
                 }
             }
             (_, Ok(Reply::Changed(state))) => {
@@ -824,7 +852,11 @@ impl DesktopState {
                     self.ring(id, Some(&text));
                 }
             }
-            (Some("left"), _) => pane.heard_left(&message["carry"], secs),
+            (Some("left"), _) => {
+                pane.heard_left(&message["carry"], secs);
+                // At once: nothing can come between a last answer and the end of the page.
+                self.finish_leave(id, secs);
+            }
             (Some("drafts"), _) => pane.drafts = rest::read_drafts(&message["value"]),
             (Some("drawn"), _) => pane.arrive(),
             (Some("memory"), _) => {
@@ -852,6 +884,7 @@ impl DesktopState {
     pub(crate) fn tick_panes(&mut self, now: f64, tx: &mut Tx) -> bool {
         const WAKE: WakeKey = WakeKey::new(0x5749_4450_414e);
         let again = self.follow_places(now);
+        self.tell_quit_answer(tx);
         if self.panes.list.is_empty() {
             if let Some(at) = again {
                 tx.wake_at_key(WAKE, at);
@@ -924,6 +957,10 @@ impl DesktopState {
                     }}));
                 }
             }
+            if pane.over.is_some() && pane.seen.get() == Some(pane.place) {
+                // There is room in its dock.
+                pane.over = None;
+            }
             if pane.needs && pane.seen.get().is_some() {
                 pane.needs = false;
                 changed = true;
@@ -952,6 +989,9 @@ impl DesktopState {
                 changed = true;
                 self.pane_event(&id, event, tx);
             }
+        }
+        if self.panes.list.iter().any(|p| p.leaving.is_some()) {
+            next = next.min(now + 0.1);
         }
         tx.wake_at_key(WAKE, next);
         changed
@@ -993,6 +1033,12 @@ impl DesktopState {
                     pane.carry_texts();
                     pane.drop_page();
                     pane.notice = Some("The widget stopped. Reload it to continue.".into());
+                }
+            }
+            // In the main window, the app has this key. The own window has no other use for it.
+            Event::Shortcut('m', false) if self.pane_mut(id).is_some_and(|p| p.place == Place::Window) => {
+                if let Some(web) = self.pane_mut(id).and_then(|p| p.web.as_ref()) {
+                    web.minimize_window();
                 }
             }
             Event::Shortcut(key, shift) => {

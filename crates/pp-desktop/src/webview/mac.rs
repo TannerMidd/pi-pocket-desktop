@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSApplication, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSEvent, NSEventMask, NSEventModifierFlags, NSView,
 };
 use objc2_foundation::{
@@ -182,6 +182,26 @@ thread_local! {
     static LIVE: RefCell<Vec<Live>> = const { RefCell::new(Vec::new()) };
 }
 
+fn closes(key: char, flags: NSEventModifierFlags) -> bool {
+    let more = NSEventModifierFlags::Shift | NSEventModifierFlags::Option | NSEventModifierFlags::Control;
+    key.eq_ignore_ascii_case(&'w') && !flags.intersects(more)
+}
+
+/// The keys of the system stay as they are while a page has the keyboard: the app's menu first (quit, hide, and the
+/// others that it has), then the window. Command+W does what the red button does.
+fn system_key(event: &NSEvent, key: char, flags: NSEventModifierFlags) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let menu = NSApplication::sharedApplication(mtm).mainMenu();
+    if menu.is_some_and(|menu| menu.performKeyEquivalent(event)) {
+        return true;
+    }
+    let window = event.window(mtm).filter(|_| closes(key, flags));
+    if let Some(window) = &window {
+        window.performClose(None);
+    }
+    window.is_some()
+}
+
 /// Gives the app its shortcuts back while a page has the keyboard. Text editing keys stay in the page.
 fn watch_keys() {
     thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
@@ -205,6 +225,9 @@ fn watch_keys() {
                 })
             });
             if let Some(on) = on {
+                if system_key(ev, key, flags) {
+                    return std::ptr::null_mut();
+                }
                 on(Event::Shortcut(key, flags.contains(NSEventModifierFlags::Shift)));
                 return std::ptr::null_mut();
             }
@@ -332,6 +355,13 @@ impl WebView {
         true
     }
 
+    /// Command+M in an own window.
+    pub fn minimize_window(&self) {
+        if let Some(window) = self.view.window() {
+            window.performMiniaturize(None);
+        }
+    }
+
     /// Whether the page makes a sound now. `None`: the system does not say it.
     pub fn plays(&self) -> Option<bool> {
         plays_sound(&self.view)
@@ -395,6 +425,14 @@ mod tests {
             }
         }
     );
+
+    #[test]
+    fn command_w_closes_the_window_and_the_other_keys_go_to_the_app() {
+        let command = NSEventModifierFlags::Command;
+        assert!(closes('w', command) && closes('W', command | NSEventModifierFlags::CapsLock));
+        assert!(!closes('w', command | NSEventModifierFlags::Shift));
+        assert!(!['m', ',', 'k'].iter().any(|key| closes(*key, command)));
+    }
 
     #[test]
     fn a_system_without_the_private_settings_goes_on() {

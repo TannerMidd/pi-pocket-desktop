@@ -77,14 +77,4 @@ impl DesktopState {
             crate::chime::play();
         }
     }
-
-    /// A click on the notification of a widget.
-    pub(crate) fn show_pane(&mut self, id: &str) {
-        let Some(pane) = self.pane_mut(id) else { return };
-        pane.folded = false;
-        if let Some(window) = &pane.window {
-            window.focus();
-        }
-        self.raise_pane(id);
-    }
 }

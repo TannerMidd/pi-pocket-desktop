@@ -867,6 +867,7 @@ fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_maco
     if !s.app.notices.is_empty() || !s.undo_archive_ids.is_empty() {
         overlay_layer.push(topbar::render_notices(s, &k));
     }
+    overlay_layer.extend(widget_panes::render_quit(s, &k, &t));
     if let Some(guide) = s.active_resize {
         let guide_top = titlebar_band.map_or(ROOT_PAD, |b| b.height + root_top_pad);
         overlay_layer.push(render_resize_guide_overlay_at(guide, guide_top, &k, &t));

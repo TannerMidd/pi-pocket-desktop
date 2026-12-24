@@ -17,6 +17,8 @@ pub(super) const TRY_AGAIN: f64 = 60.0;
 const ANSWER: f64 = 1.0;
 /// A page that says more after `left` was not done.
 const SETTLE: f64 = 0.25;
+/// A new start waits this long for a page that still saves.
+const SAVES: f64 = 3.0;
 /// A page of an older server does not say when it has drawn.
 pub(super) const DRAWN: f64 = 0.7;
 
@@ -32,8 +34,12 @@ pub(crate) enum Why {
 /// A page that must go says first what nothing saved.
 pub(crate) struct Leaving {
     pub why: Why,
+    /// When the app asked the first time, and the last time.
+    first: f64,
     at: f64,
     left: Option<Left>,
+    /// The page goes with this answer.
+    last: bool,
 }
 
 struct Left {
@@ -80,6 +86,10 @@ pub(super) fn read_drafts(raw: &Value) -> Value {
 
 fn count(value: &Value, key: &str) -> usize {
     value[key].as_array().map_or(0, Vec::len)
+}
+
+fn drafts(value: &Value) -> usize {
+    count(value, "drafts") + count(value, "aside")
 }
 
 /// What a page takes that starts with only the texts.
@@ -130,6 +140,11 @@ impl Pane {
         !self.queue.is_empty() || self.ask.is_some() || self.link.is_some()
     }
 
+    /// Nothing in the page needs it: no input that is not saved, no save, no question, and no sound in the last minute.
+    fn idle(&self, now: f64) -> bool {
+        drafts(&self.drafts) == 0 && self.carry.is_none() && !self.busy() && now >= self.sound_at + TRY_AGAIN
+    }
+
     fn can_rest(&self, now: f64) -> bool {
         self.live
             && self.seen.get().is_none()
@@ -141,7 +156,7 @@ impl Pane {
     }
 
     pub(super) fn ask_leave(&mut self, why: Why, now: f64) {
-        self.leaving = Some(Leaving { why, at: now, left: None });
+        self.leaving = Some(Leaving { why, first: now, at: now, left: None, last: false });
         self.say(json!({"kind": "leave"}));
     }
 
@@ -154,7 +169,7 @@ impl Pane {
 
     /// The page still works after it said what it leaves: that was not all.
     pub(super) fn heard_more(&mut self, now: f64) {
-        if self.leaving.as_ref().is_some_and(|l| l.left.is_some()) {
+        if self.leaving.as_ref().is_some_and(|l| l.why == Why::Sleep && l.left.is_some()) {
             self.leaving = None;
             self.stay_until = now + TRY_AGAIN;
         }
@@ -162,7 +177,7 @@ impl Pane {
 
     /// The person's text that nothing saved, for the next page.
     pub(super) fn carry_texts(&mut self) {
-        if self.carry.is_none() && count(&self.drafts, "drafts") + count(&self.drafts, "aside") > 0 {
+        if self.carry.is_none() && drafts(&self.drafts) > 0 {
             self.carry = Some(carry_of(&self.drafts));
         }
     }
@@ -174,6 +189,11 @@ impl Pane {
             self.drafts = read_drafts(&carry);
             self.say(json!({"kind": "arrive", "carry": carry}));
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_text(&mut self, words: &str) {
+        self.drafts = json!({"drafts": [{"kind": "text", "words": words}], "aside": []});
     }
 
     #[cfg(test)]
@@ -236,40 +256,113 @@ impl DesktopState {
         next
     }
 
-    /// Closes the page when all of it can go along. Gives the time to look again.
-    fn finish_leave(&mut self, id: &str, now: f64) -> Option<f64> {
+    /// Goes on with a page that must go. Gives the time to look again.
+    pub(super) fn finish_leave(&mut self, id: &str, now: f64) -> Option<f64> {
         let pane = self.pane_mut(id)?;
         let leaving = pane.leaving.as_ref()?;
-        let why = leaving.why;
-        let done = match &leaving.left {
-            Some(left) if now < left.at + SETTLE => return Some(left.at + SETTLE),
-            None if now < leaving.at + ANSWER => return Some(leaving.at + ANSWER),
-            // No answer: only the person, or a new version, can end such a page.
-            None => why != Why::Sleep,
-            Some(left) => match why {
-                Why::Sleep => !left.held && !left.lost,
-                Why::Version => !left.held,
-                Why::Reload => true,
-            },
-        };
-        let hidden = pane.seen.get().is_none();
-        let quiet = why == Why::Reload || !pane.busy();
-        let left = pane.leaving.take().and_then(|l| l.left);
-        if !done || !quiet || (why == Why::Sleep && !hidden) {
-            pane.stay_until = now + TRY_AGAIN;
+        let (why, asked, last) = (leaving.why, leaving.at, leaving.last);
+        let Some(left) = &leaving.left else {
+            if now < asked + ANSWER {
+                return Some(asked + ANSWER);
+            }
+            // No answer. Only the person can end such a page.
+            pane.leaving = None;
+            match why {
+                Why::Sleep => pane.stay_until = now + TRY_AGAIN,
+                Why::Version => pane.offer = true,
+                Why::Reload => {
+                    pane.carry_texts();
+                    self.next_page(id);
+                }
+            }
             return None;
-        }
-        match left {
-            Some(left) => pane.carry = Some(left.carry),
-            None => pane.carry_texts(),
-        }
-        pane.drop_page();
-        if why == Why::Sleep {
-            pane.asleep = true;
-        } else {
-            self.start_pane(id);
+        };
+        let (at, safe) = (left.at, !left.held && !left.lost);
+        match why {
+            Why::Sleep if now < at + SETTLE => return Some(at + SETTLE),
+            Why::Sleep => {
+                let left = pane.leaving.take().and_then(|l| l.left);
+                if !safe || pane.busy() || pane.seen.get().is_some() {
+                    pane.stay_until = now + TRY_AGAIN;
+                } else if let Some(left) = left {
+                    pane.drafts = read_drafts(&left.carry);
+                    pane.carry = Some(left.carry);
+                    pane.drop_page();
+                    pane.asleep = true;
+                }
+            }
+            // The change comes with no click, so it needs a page with nothing in it.
+            Why::Version if !safe || drafts(&left.carry) > 0 || !pane.idle(now) => {
+                pane.leaving = None;
+                pane.offer = true;
+            }
+            Why::Version if last => self.next_page(id),
+            Why::Version if now < at + SETTLE => return Some(at + SETTLE),
+            // The person can type at any time: the page says it again, and goes with that answer.
+            Why::Version => {
+                pane.ask_leave(why, now);
+                if let Some(leaving) = pane.leaving.as_mut() {
+                    leaving.last = true;
+                }
+                return Some(now + ANSWER);
+            }
+            // The person wants it now, but not without what the page still saves.
+            Why::Reload if !pane.queue.is_empty() && now < leaving.first + SAVES => {
+                if now < at + SETTLE {
+                    return Some(at + SETTLE);
+                }
+                let first = leaving.first;
+                pane.ask_leave(why, now);
+                if let Some(leaving) = pane.leaving.as_mut() {
+                    leaving.first = first;
+                }
+                return Some(now + ANSWER);
+            }
+            Why::Reload => {
+                pane.carry = pane.leaving.take().and_then(|l| l.left).map(|l| l.carry);
+                self.next_page(id);
+            }
         }
         None
+    }
+
+    fn next_page(&mut self, id: &str) {
+        if let Some(pane) = self.pane_mut(id) {
+            pane.drop_page();
+            self.start_pane(id);
+        }
+    }
+
+    /// The page is not of the version that it must have. It changes with no click only when nothing can be lost.
+    pub(super) fn change_version(&mut self, id: &str) {
+        let now = self.now_secs;
+        let Some(pane) = self.pane_mut(id) else { return };
+        if pane.offer || pane.leaving.is_some() || pane.asleep {
+            return;
+        }
+        if !pane.live {
+            // It has no page, or one that did not start.
+            pane.carry_texts();
+            self.next_page(id);
+        } else if pane.idle(now) {
+            pane.ask_leave(Why::Version, now);
+        } else {
+            pane.offer = true;
+        }
+    }
+
+    /// The person ran a version of a widget that is open. `None`: the newest one, which the next look finds.
+    pub(super) fn choose_version(&mut self, id: &str, version: Option<u64>) {
+        let Some(pane) = self.pane_mut(id) else { return };
+        if pane.pinned == version {
+            return;
+        }
+        pane.pinned = version;
+        pane.offer = false;
+        pane.due = 0.0;
+        if version.is_some_and(|v| v != pane.version) {
+            self.change_version(id);
+        }
     }
 
     /// A new page with the newest shared data.

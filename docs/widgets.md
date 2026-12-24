@@ -18,13 +18,16 @@ A widget stays open when you change the session. It is in 1 of 6 places: left of
 
 - **Drag the bar** to a place, or out of the app for its own window. Escape puts the widget back. Option stops the snap of a float. The menu on the bar has the same places.
 - 2 or more widgets in 1 dock are tabs. Drag a tab to take it out.
-- **Fold** makes a pill above the message box. The widget runs on. When a dock does not fit beside the chat, its widgets show as pills until there is room.
+- **Fold** makes a pill above the message box. The widget runs on. When a dock does not fit beside the chat, its widgets show as pills until there is room. A click on such a pill opens the widget as a float for now. Its place stays the same.
 - The own window stays on top. Its menu can change that. When you close it, the widget goes back to its last place.
+- Command+W in an own window does what its red button does, and Command+M minimizes it.
 - Option+W goes to the next widget. On a bar: Enter opens the menu, F folds, the arrows move a float or change the tab, and Shift with the arrows changes the size of a float. On the edge of a dock, the arrows change its size.
 
 The page is in a process of its own, with no cookies and no storage. It never gets the server address or your access key. A message to Pi and a link to another site need a yes from you. Sign-out closes all widgets.
 
-**After a quit**, each widget comes back in its place, with its size, its tab, and its fold. Its own window comes back on a screen that is there. Nothing takes the keyboard, and a page needs a click before it can play a sound. The app keeps the places and the device memory of each widget in its settings file, for each server and person. Sign-out removes them. A text that a widget did not save goes away when you quit.
+**After a quit**, each widget comes back in its place, with its size, its tab, and its fold. Its own window comes back on a screen that is there. Nothing takes the keyboard, and a page needs a click before it can play a sound. The app keeps the places and the device memory of each widget in its settings file, for each server and person. Sign-out removes them. The app does not store a text that a widget did not save. Before a quit or an app update that would lose one, it names the widget and asks.
+
+**A new version** loads by itself only when the page has nothing to lose. When you typed something, or when the page saves, plays, or does not answer, the old page stays and shows **New version ready**. **Load** changes it and takes your text along. **Run** with another version of an open widget works the same way.
 
 **Alerts.** A widget can ask for you: its pill or its tab gets a mark. The first time, the app asks if that widget may alert you with a sound. After **Allow**, the app plays a short sound, at most 1 time in 10 seconds, and shows a notification while another app is in front. The text has at most 120 characters. The menu of the widget can change your answer.
 

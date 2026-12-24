@@ -318,3 +318,75 @@ fn a_question_about_alerts_and_a_kept_text_show_above_the_page() {
     app.settle();
     assert_eq!(app.0.state.panes.alerts.get("a"), Some(&false));
 }
+
+#[test]
+fn a_pill_without_room_in_its_dock_opens_as_a_float_for_now() {
+    let mut app = App::new((1000.0, 560.0), true);
+    app.open("r", Place::Right);
+    app.open("b", Place::Bottom);
+    app.0.click("pane-pill-r");
+    app.settle();
+    let float = app.at("pane-box-r");
+    assert!(app.rect("pane-pill-r").is_none() && float.right() <= 1000.0 && float.bottom() <= 560.0);
+    assert_eq!(app.place("r"), Place::Right);
+    // 1 at a time.
+    app.0.click("pane-pill-b");
+    app.settle();
+    assert!(app.rect("pane-box-b").is_some() && app.rect("pane-box-r").is_none() && app.rect("pane-pill-r").is_some());
+    app.0.update(|st, tx| st.fold_pane("b", true, tx));
+    app.settle();
+    let kept = |app: &App| app.0.state.kept_widgets().widgets.iter().map(|w| (w.place.clone(), w.folded)).collect::<Vec<_>>();
+    assert!(app.rect("pane-pill-b").is_some());
+    assert_eq!(kept(&app), [("right".to_owned(), false), ("bottom".to_owned(), false)]);
+    // With room, it is in its dock again, and stays a dock after that.
+    app.0.click("pane-pill-r");
+    app.settle();
+    app.0.set_viewport((1700.0, 1000.0), 1.0);
+    app.settle();
+    app.0.update(|st, tx| {
+        st.tick_panes(9.0, tx);
+    });
+    let dock = app.at("pane-box-r");
+    assert!(dock.right() > 1680.0 && dock.h > 600.0, "{dock:?}");
+    app.0.set_viewport((1000.0, 560.0), 1.0);
+    app.settle();
+    assert!(app.rect("pane-box-r").is_none() && app.rect("pane-pill-r").is_some());
+}
+
+#[test]
+fn a_new_version_has_1_quiet_line_with_a_button() {
+    let mut app = App::new((1700.0, 1000.0), true);
+    app.open("a", Place::Right);
+    app.0.update(|st, _| st.pane_mut("a").expect("a pane").offer = true);
+    app.settle();
+    assert!(app.at("pane-version-a").bottom() <= app.at("pane-page-a").y);
+}
+
+#[test]
+fn the_question_before_a_quit_names_the_widget() {
+    let mut app = App::new((1000.0, 700.0), true);
+    app.open("a", Place::Right);
+    let ask = |app: &mut App| {
+        app.0.update(|st, tx| {
+            st.pane_mut("a").expect("a pane").keep_text("my text");
+            assert_eq!(st.ask_quit(rune::QuitReason::User, tx), rune::QuitResponse::Defer);
+        });
+        app.settle();
+    };
+    ask(&mut app);
+    let texts: Vec<String> = app.0.elements().into_iter().filter_map(|e| e.text.map(|t| t.to_string())).collect();
+    assert!(texts.iter().any(|t| t == "“Widget” has text that is not saved. Quit and lose it?"), "{texts:?}");
+    let focused = |app: &App| app.0.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).unwrap_or_default().to_string();
+    assert_eq!(focused(&app), "widget-quit-cancel");
+    app.0.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+    app.settle();
+    assert!(app.0.state.panes.quit_ask.is_none() && app.rect("widget-quit-panel").is_none());
+    ask(&mut app);
+    app.0.click("widget-quit-cancel");
+    app.settle();
+    assert!(app.0.state.panes.quit_ask.is_none());
+    ask(&mut app);
+    app.0.click("widget-quit-anyway");
+    app.settle();
+    app.0.update(|st, tx| assert_eq!(st.ask_quit(rune::QuitReason::User, tx), rune::QuitResponse::Quit));
+}

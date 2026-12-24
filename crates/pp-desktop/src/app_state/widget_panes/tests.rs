@@ -409,27 +409,155 @@ fn a_text_that_cannot_go_along_keeps_the_page_awake() {
     assert!(pane(&st, "w0").stay_until > 160.0);
 }
 
-#[test]
-fn a_new_version_takes_the_text_along_and_waits_for_a_recording() {
-    let (mut st, mut rx) = running();
+/// The server says that version 2 is the newest one.
+fn newer_version(st: &mut DesktopState) {
     let mut newer = detail();
     newer.thing.newest_version = 2;
-    let watch = |st: &mut DesktopState| {
-        let ticket = Uuid::new_v4();
-        st.panes.calls.insert(ticket, ("thg_a".into(), Call::Watch));
-        let state = State { revision: 4, value: json!({}) };
-        st.pane_result(ticket, Ok(Box::new(Reply::Watch { detail: Box::new(newer.clone()), state, people: json!([]) })));
-    };
+    let ticket = Uuid::new_v4();
+    st.panes.calls.insert(ticket, ("thg_a".into(), Call::Watch));
+    let state = State { revision: 4, value: json!({}) };
+    st.pane_result(ticket, Ok(Box::new(Reply::Watch { detail: Box::new(newer), state, people: json!([]) })));
+}
+
+fn frames(rx: &mut Commands) -> Vec<Option<u64>> {
+    requests(rx).into_iter().filter_map(|(_, r)| if let Request::Frame { version, .. } = r { Some(version) } else { None }).collect()
+}
+
+const A: &str = "thg_a";
+
+#[test]
+fn a_new_version_comes_by_itself_only_to_a_page_with_nothing_in_it() {
+    let (mut st, mut rx) = running();
     st.now_secs = 10.0;
-    watch(&mut st);
-    say(&mut st, { let mut m = leaves("my text", true); m["channel"] = json!(CHANNEL); m });
-    at(&mut st, 11.0);
-    assert!(pane(&st, "thg_a").live && requests(&mut rx).is_empty());
-    watch(&mut st);
-    say(&mut st, { let mut m = leaves("my text", false); m["channel"] = json!(CHANNEL); m });
-    at(&mut st, 12.0);
-    assert!(matches!(requests(&mut rx)[0].1, Request::Frame { .. }));
-    assert_eq!(pane(&st, "thg_a").carry.as_ref().map(|c| c["drafts"][0]["value"].clone()), Some(json!("my text")));
+    newer_version(&mut st);
+    hear(&mut st, A, leaves("", false));
+    assert!(frames(&mut rx).is_empty(), "the page has a moment to say more");
+    at(&mut st, 10.3);
+    assert_eq!(heard(&st, A).iter().filter(|k| *k == "leave").count(), 2, "it says it again at the end");
+    hear(&mut st, A, leaves("", false));
+    assert_eq!(frames(&mut rx), [None]);
+    assert!(!pane(&st, A).offer);
+}
+
+/// The old page stays, and only a click changes it. `after`: what the page does.
+fn stays(why: &str, after: impl Fn(&mut DesktopState)) -> (DesktopState, Commands) {
+    let (mut st, mut rx) = running();
+    st.now_secs = 100.0;
+    after(&mut st);
+    for now in [100.5, 101.6, 103.0] {
+        at(&mut st, now);
+        newer_version(&mut st);
+    }
+    assert!(pane(&st, A).live && pane(&st, A).offer && frames(&mut rx).is_empty(), "{why}");
+    (st, rx)
+}
+
+#[test]
+fn a_new_version_waits_for_a_click_when_something_can_be_lost() {
+    stays("no answer", newer_version);
+    for (why, words, held) in [("a text", "my text", false), ("a recording", "", true)] {
+        stays(why, |st| {
+            newer_version(st);
+            hear(st, A, leaves(words, held));
+        });
+    }
+    stays("a part that cannot go along", |st| {
+        newer_version(st);
+        let mut left = leaves("", false);
+        left["carry"]["lost"] = json!(true);
+        hear(st, A, left);
+    });
+    stays("a sound", |st| {
+        st.panes.list[0].sound_at = 70.0;
+        newer_version(st);
+    });
+    stays("a save", |st| {
+        hear(st, A, json!({"kind": "change", "id": "c", "revision": 4, "ops": [["s", ["a"], 1]]}));
+        newer_version(st);
+    });
+    stays("a text after the first answer", |st| {
+        newer_version(st);
+        hear(st, A, leaves("", false));
+        hear(st, A, json!({"kind": "drafts", "value": leaves("late", false)["carry"]}));
+    });
+    let (mut st, mut rx) = stays("a text in the last answer", |st| {
+        newer_version(st);
+        hear(st, A, leaves("", false));
+        at(st, 100.4);
+        hear(st, A, leaves("late", false));
+    });
+    // The click changes the page, and the text goes along.
+    st.reload_pane(A);
+    hear(&mut st, A, leaves("late", false));
+    assert_eq!(frames(&mut rx), [None]);
+    assert_eq!(pane(&st, A).carry.as_ref().map(|c| c["drafts"][0]["value"].clone()), Some(json!("late")));
+}
+
+#[test]
+fn a_new_start_waits_for_a_page_that_saves() {
+    let (mut st, mut rx) = running();
+    st.now_secs = 10.0;
+    hear(&mut st, A, json!({"kind": "change", "id": "c", "revision": 4, "ops": [["s", ["a"], 1]]}));
+    let (saves, _) = requests(&mut rx).remove(0);
+    st.reload_pane(A);
+    hear(&mut st, A, leaves("", false));
+    at(&mut st, 10.4);
+    assert!(frames(&mut rx).is_empty() && pane(&st, A).live);
+    st.pane_result(saves, Ok(Box::new(Reply::Changed(State { revision: 5, value: json!({"a": 1}) }))));
+    hear(&mut st, A, leaves("", false));
+    assert_eq!(frames(&mut rx), [None]);
+}
+
+#[test]
+fn run_opens_the_chosen_version_of_an_open_widget() {
+    let (mut st, mut rx) = running();
+    st.now_secs = 10.0;
+    st.fold_pane(A, true, &mut Tx::default());
+    st.open_pane(A.into(), Some(1));
+    assert!(!pane(&st, A).folded && pane(&st, A).pinned == Some(1) && pane(&st, A).leaving.is_none(), "it runs already");
+    st.open_pane(A.into(), Some(3));
+    hear(&mut st, A, leaves("", false));
+    at(&mut st, 10.3);
+    hear(&mut st, A, leaves("", false));
+    assert_eq!(frames(&mut rx), [Some(3)]);
+    let (mut st, mut rx) = running();
+    st.now_secs = 10.0;
+    hear(&mut st, A, json!({"kind": "drafts", "value": leaves("my text", false)["carry"]}));
+    st.open_pane(A.into(), Some(3));
+    assert!(pane(&st, A).offer && pane(&st, A).live && frames(&mut rx).is_empty());
+}
+
+// The quit -------------------------------------------------------------------------------------
+
+#[test]
+fn a_quit_asks_only_when_a_text_is_not_saved_and_1_time() {
+    use rune::{QuitReason, QuitResponse};
+    let (mut st, _rx) = running();
+    let mut tx = Tx::default();
+    let mut slider = leaves("50", false)["carry"].clone();
+    slider["drafts"][0]["kind"] = json!("pick");
+    hear(&mut st, A, json!({"kind": "drafts", "value": slider}));
+    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Quit, "a slider is no text");
+    let types = |st: &mut DesktopState, words: &str| hear(st, A, json!({"kind": "drafts", "value": leaves(words, false)["carry"]}));
+    types(&mut st, "my text");
+    assert_eq!(st.ask_quit(QuitReason::SessionEnd, &mut tx), QuitResponse::Quit);
+    for reason in [QuitReason::User, QuitReason::Update] {
+        assert_eq!(st.ask_quit(reason, &mut tx), QuitResponse::Defer);
+        assert_eq!(st.panes.quit_ask.as_ref().map(|a| a.names.clone()), Some(vec!["List".to_owned()]));
+        st.stay_open();
+        assert!(st.panes.quit_ask.is_none());
+    }
+    st.ask_quit(QuitReason::Update, &mut tx);
+    st.quit_anyway(&mut tx);
+    assert_eq!(st.ask_quit(QuitReason::Update, &mut tx), QuitResponse::Quit, "the yes counts for the install and the quit");
+    types(&mut st, "more text");
+    assert_eq!(st.ask_quit(QuitReason::Update, &mut tx), QuitResponse::Defer, "but not for another text");
+    // A widget that sleeps still has its text.
+    st.stay_open();
+    st.pane_mut(A).expect("a widget").drop_page();
+    assert_eq!(st.ask_quit(QuitReason::User, &mut tx), QuitResponse::Defer);
+    let kept = serde_json::to_string(&st.kept_scopes_for_prefs()).expect("JSON");
+    assert!(!kept.contains("more text"), "the text is not stored");
 }
 
 #[test]

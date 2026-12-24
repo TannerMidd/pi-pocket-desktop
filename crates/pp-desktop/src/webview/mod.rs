@@ -30,6 +30,7 @@ impl WebView {
         false
     }
     pub fn reply(&self, _: &str) {}
+    pub fn minimize_window(&self) {}
     pub fn plays(&self) -> Option<bool> {
         None
     }
