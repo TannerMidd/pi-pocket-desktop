@@ -21,6 +21,7 @@ A widget stays open when you change the session. It is in 1 of 6 places: left of
 - **Fold** makes a pill above the message box. The widget runs on. When a dock does not fit beside the chat, its widgets show as pills until there is room. A click on such a pill opens the widget as a float for now. Its place stays the same.
 - The own window stays on top. Its menu can change that. When you close it, the widget goes back to its last place.
 - Command+W in an own window does what its red button does, and Command+M minimizes it.
+- A page gets each plain key, and Command+A, C, X, V, Z, and Shift+Z edit its text. A key that it does not use does nothing in the app.
 - Option+W goes to the next widget. On a bar: Enter opens the menu, F folds, the arrows move a float or change the tab, and Shift with the arrows changes the size of a float. On the edge of a dock, the arrows change its size.
 
 The page is in a process of its own, with no cookies and no storage. It never gets the server address or your access key. A message to Pi and a link to another site need a yes from you. Sign-out closes all widgets.

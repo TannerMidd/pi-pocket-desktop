@@ -3,15 +3,15 @@
 
 use super::{Event, FRAME_SCRIPT, HOST_SCRIPT, Page, SCHEME, SHELL_CSP, shell};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSEvent, NSEventMask, NSEventModifierFlags, NSView,
+    NSEvent, NSEventMask, NSEventModifierFlags, NSResponder, NSView,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSSize,
-    NSString, NSURL, NSURLRequest, ns_string,
+    NSString, NSURL, NSURLRequest, NSUndoManager, ns_string,
 };
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKContentWorld, WKFrameInfo, WKInactiveSchedulingPolicy, WKMediaCaptureType, WKNavigationAction,
@@ -175,6 +175,60 @@ define_class!(
     }
 );
 
+define_class!(
+    // SAFETY: `NSResponder` can be subclassed, and `KeyStop` does not implement `Drop`.
+    #[unsafe(super(NSResponder))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Retained<NSUndoManager>]
+    struct KeyStop;
+
+    // The chain of responders above a page: what of the keyboard must not come to Rune's view.
+    impl KeyStop {
+        /// WebKit asks the views above the page for a key that the page did not use, and looks for the answer at the end
+        /// of the chain. Rune's view takes each command and says nothing. Then WebKit believes that the key is used, and
+        /// Command+A, C, V, X and Z do not come to the menu. So this goes past Rune's view.
+        #[unsafe(method(doCommandBySelector:))]
+        fn command(&self, command: Sel) {
+            // SAFETY: AppKit's live responders, on the main thread.
+            unsafe {
+                let mut last = self.nextResponder();
+                while let Some(next) = last.as_ref().and_then(|l| l.nextResponder()) {
+                    last = Some(next);
+                }
+                if let Some(last) = last {
+                    let () = msg_send![&*last, doCommandBySelector: command];
+                }
+            }
+        }
+
+        /// A key that the page did not use ends here, with no sound. In the app, a "1" for a game would open a session.
+        /// The app's own Command keys do not come this way (`watch_keys`), and the page tells Escape and Option+W.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, _event: &NSEvent) {}
+
+        /// WebKit puts each change of a text here. Each page has its own list: Command+Z changes no other widget.
+        #[unsafe(method_id(undoManager))]
+        fn undo_manager(&self) -> Option<Retained<NSUndoManager>> {
+            Some(self.ivars().clone())
+        }
+
+        /// The menu's Undo and Redo. WebKit's view does not have them, and Rune's view would take them for its own fields.
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().canUndo() {
+                self.ivars().undo();
+            }
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().canRedo() {
+                self.ivars().redo();
+            }
+        }
+    }
+);
+
 /// A live page, and who hears its events.
 type Live = (objc2::rc::Weak<WKWebView>, Rc<dyn Fn(Event)>);
 
@@ -302,6 +356,8 @@ fn plays_sound(view: &NSObject) -> Option<bool> {
 /// One running page. It keeps running when it moves to another slot or window.
 pub struct WebView {
     view: Retained<WKWebView>,
+    /// Between the page and the views above it. A responder does not keep its next one.
+    keys: Retained<KeyStop>,
     world: Retained<WKContentWorld>,
     _host: Retained<Host>,
 }
@@ -372,7 +428,8 @@ impl WebView {
             let url = NSURL::URLWithString(&NSString::from_str(&format!("{SCHEME}://page/")))?;
             view.loadRequest(&NSURLRequest::requestWithURL(&url));
             LIVE.with_borrow_mut(|live| live.push((objc2::rc::Weak::from_retained(&view), on)));
-            Some(Self { view, world, _host: host })
+            let keys: Retained<KeyStop> = msg_send![super(KeyStop::alloc(mtm).set_ivars(NSUndoManager::new(mtm))), init];
+            Some(Self { view, keys, world, _host: host })
         }
     }
 
@@ -397,6 +454,11 @@ impl WebView {
         let host = unsafe { raw.ns_view.cast::<NSView>().as_ref() };
         self.view.setFrame(host.bounds());
         host.addSubview(&self.view);
+        // SAFETY: `host` lives as long as the page is in it, and `keys` as long as the page.
+        unsafe {
+            self.keys.setNextResponder(Some(host));
+            self.view.setNextResponder(Some(&self.keys));
+        }
         true
     }
 
@@ -443,6 +505,8 @@ impl Drop for WebView {
             content.removeAllUserScripts();
         }
         self.view.removeFromSuperview();
+        // SAFETY: `keys` goes away now.
+        unsafe { self.view.setNextResponder(None) };
         let gone: *const WKWebView = &*self.view;
         LIVE.with_borrow_mut(|live| live.retain(|(v, _)| v.load().is_some_and(|v| !std::ptr::eq(&*v, gone))));
     }
@@ -475,6 +539,45 @@ mod tests {
             }
         }
     );
+
+    define_class!(
+        // SAFETY: `NSResponder` can be subclassed, and `Heard` does not implement `Drop`.
+        #[unsafe(super(NSResponder))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = Cell<usize>]
+        struct Heard;
+
+        impl Heard {
+            #[unsafe(method(doCommandBySelector:))]
+            fn command(&self, _command: Sel) {
+                self.ivars().set(self.ivars().get() + 1);
+            }
+
+            #[unsafe(method(keyDown:))]
+            fn key_down(&self, _event: &NSEvent) {
+                self.ivars().set(self.ivars().get() + 1);
+            }
+        }
+    );
+
+    #[test]
+    fn a_command_goes_past_the_app_to_the_end_of_the_chain() {
+        // SAFETY: the test uses its own responders, with no view and no window.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let new = || -> Retained<Heard> { unsafe { msg_send![super(Heard::alloc(mtm).set_ivars(Cell::new(0))), init] } };
+        let (app, end) = (new(), new());
+        let keys: Retained<KeyStop> = unsafe { msg_send![super(KeyStop::alloc(mtm).set_ivars(NSUndoManager::new(mtm))), init] };
+        unsafe {
+            keys.setNextResponder(Some(&app));
+            app.setNextResponder(Some(&end));
+            let () = msg_send![&*keys, doCommandBySelector: objc2::sel!(noop:)];
+        }
+        assert_eq!((app.ivars().get(), end.ivars().get()), (0, 1));
+        // Undo belongs to the page.
+        let undo: Option<Retained<NSUndoManager>> = unsafe { msg_send![&*keys, undoManager] };
+        assert!(undo.is_some_and(|u| std::ptr::eq(&*u, &**keys.ivars())));
+        assert!([objc2::sel!(undo:), objc2::sel!(redo:)].iter().all(|s| keys.respondsToSelector(*s)));
+    }
 
     #[test]
     fn the_app_takes_only_its_own_keys_from_a_page() {
