@@ -268,3 +268,53 @@ fn a_pill_of_a_dock_without_room_can_go_to_a_place_too() {
     app.drag("pane-pill-a", &[(900.0, 400.0), (800.0, 300.0)], true);
     assert_eq!(app.place("a"), Place::Float);
 }
+
+#[test]
+fn widgets_come_back_after_a_start_and_the_message_box_keeps_the_keyboard() {
+    let mut app = App::new((1700.0, 1000.0), true);
+    app.0.update(|_, tx| tx.focus("composer-card-inner", false));
+    app.settle();
+    let focused = |app: &App| app.0.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).unwrap_or_default().to_string();
+    let before = focused(&app);
+    assert!(!before.is_empty());
+    let kept: pp_state::KeptWidgets = serde_json::from_value(json!({
+        "widgets": [
+            {"id": "a", "name": "Desk", "place": "bottom"},
+            {"id": "b", "name": "Notes", "place": "right", "folded": true},
+            {"id": "c", "name": "Far", "place": "float", "float": {"x": "left", "dx": 9000, "y": "top", "dy": 9000, "w": 400, "h": 300}},
+        ],
+        "docks": {"bottom": {"size": 300, "active": "a"}},
+    }))
+    .expect("a layout");
+    app.0.update(move |st, _| st.restore_widgets(kept));
+    app.settle();
+    assert_eq!(app.at("pane-box-a").h.round(), 300.0);
+    assert!(app.rect("pane-pill-b").is_some() && app.rect("pane-box-b").is_none());
+    let far = app.at("pane-box-c");
+    assert!(far.right() <= 1700.0 && far.bottom() <= 1000.0 && far.w == 400.0, "{far:?}");
+    assert_eq!(focused(&app), before);
+}
+
+#[test]
+fn a_question_about_alerts_and_a_kept_text_show_above_the_page() {
+    let mut app = App::new((1700.0, 1000.0), true);
+    app.open("a", Place::Right);
+    app.0.update(|st, _| {
+        let pane = st.pane_mut("a").expect("a pane");
+        pane.asks_alert = true;
+        pane.live = true;
+        pane.keep_aside("my text");
+    });
+    app.settle();
+    let (ask, back, page) = (app.at("pane-alert-yes-a"), app.at("pane-text-back-a"), app.at("pane-page-a"));
+    assert!(ask.bottom() <= back.y && back.bottom() <= page.y);
+    app.0.click("pane-alert-yes-a");
+    app.settle();
+    assert!(app.rect("pane-alert-yes-a").is_none());
+    assert_eq!(app.0.state.panes.alerts.get("a"), Some(&true));
+    app.0.click("pane-menu-a");
+    app.settle();
+    app.0.click("pane-alerts-a");
+    app.settle();
+    assert_eq!(app.0.state.panes.alerts.get("a"), Some(&false));
+}

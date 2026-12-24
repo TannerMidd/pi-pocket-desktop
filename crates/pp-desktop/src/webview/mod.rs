@@ -30,6 +30,9 @@ impl WebView {
         false
     }
     pub fn reply(&self, _: &str) {}
+    pub fn plays(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// The scheme that only this module answers.

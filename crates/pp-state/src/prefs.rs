@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use pp_protocol::types::ConversationId;
 use serde::{Deserialize, Serialize};
 
+use crate::kept_widgets::KeptWidgets;
 use crate::themes::{ColumnWidth, Density, ThemeLook, ThinkingMode};
 
 /// Maximum number of sent prompts persisted in `LocalPrefs::sent_history`.
@@ -295,6 +296,13 @@ pub struct ScopedPrefs {
     /// The workspace that the sidebar shows (web `workspace`); none for all sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// The widgets that are open, and where.
+    #[serde(
+        default,
+        deserialize_with = "crate::kept_widgets::readable",
+        skip_serializing_if = "KeptWidgets::is_empty"
+    )]
+    pub widgets: KeptWidgets,
 }
 
 fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
@@ -335,6 +343,7 @@ impl ScopedPrefs {
             && self.closed_groups.is_empty()
             && self.workspace.is_none()
             && self.setup_step.is_none()
+            && self.widgets.is_empty()
     }
 
     /// `true` when `origin` is a bare `scheme://host:port` origin and `person` is set, so the
@@ -357,6 +366,7 @@ impl ScopedPrefs {
         keep_last(&mut self.viewed_diff_keys, MAX_SCOPED_VIEWED);
         dedup_pinned_in_order(&mut self.pinned_sessions);
         trim_closed_groups(&mut self.closed_groups);
+        self.widgets.trim();
         self.attachments.retain(|_, list| {
             list.retain(|a| !a.path.is_empty());
             !list.is_empty()

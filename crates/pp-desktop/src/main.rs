@@ -4,6 +4,7 @@
 
 mod app_state;
 mod assistant_shortcut;
+mod chime;
 mod dictation;
 mod ext_ui;
 mod file_dialogs;
@@ -244,7 +245,9 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
 /// server hears it as this tab's visibility (P-046, P-047).
 fn on_focus(s: &mut DesktopState, focused: bool, _tx: &mut Tx) {
     s.set_window_focused(focused);
-    if !focused {
+    if focused {
+        s.panes.app_closes = false;
+    } else {
         s.handle_assistant_blur();
         if s.alt_held {
             s.alt_held = false;
@@ -406,6 +409,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
         .on_key_up_capture(on_key_up_capture)
         .on_focus(on_focus)
         .on_modifiers(on_modifiers)
+        .on_close(|st, _| st.panes.app_closes = true)
         .on_quit_cleanup(
             QUIT_SERVER_WAIT + Duration::from_secs(1),
             |st, cleanup, _| {

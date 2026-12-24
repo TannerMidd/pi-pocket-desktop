@@ -10,11 +10,11 @@ use objc2_app_kit::{
     NSEvent, NSEventMask, NSEventModifierFlags, NSView,
 };
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSString, NSURL,
-    NSURLRequest, ns_string,
+    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSSize,
+    NSString, NSURL, NSURLRequest, ns_string,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKFrameInfo, WKInactiveSchedulingPolicy, WKMediaCaptureType, WKNavigationAction,
+    WKAudiovisualMediaTypes, WKContentWorld, WKFrameInfo, WKInactiveSchedulingPolicy, WKMediaCaptureType, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKPermissionDecision, WKScriptMessage,
     WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask,
     WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
@@ -216,6 +216,23 @@ fn watch_keys() {
     std::mem::forget(monitor);
 }
 
+/// `WKPreferences._hiddenPageDOMTimerThrottlingEnabled` off. The setter is not in the public headers, so a system can be
+/// without it: then nothing happens, and the page has slow timers while it is hidden. `false`: it is not there.
+fn keep_hidden_timers(prefs: &NSObject) -> bool {
+    let there = prefs.respondsToSelector(objc2::sel!(_setHiddenPageDOMTimerThrottlingEnabled:));
+    if there {
+        // SAFETY: the object answers this setter, which takes 1 `BOOL` in each WebKit that has it.
+        let () = unsafe { msg_send![prefs, _setHiddenPageDOMTimerThrottlingEnabled: false] };
+    }
+    there
+}
+
+/// `WKWebView._isPlayingAudio`, also not in the public headers. `None`: this system does not have it.
+fn plays_sound(view: &NSObject) -> Option<bool> {
+    // SAFETY: the object answers this getter, which gives a `BOOL` in each WebKit that has it.
+    view.respondsToSelector(objc2::sel!(_isPlayingAudio)).then(|| unsafe { msg_send![view, _isPlayingAudio] })
+}
+
 /// One running page. It keeps running when it moves to another slot or window.
 pub struct WebView {
     view: Retained<WKWebView>,
@@ -252,11 +269,12 @@ impl WebView {
             // A widget that is folded or in the back keeps its timers.
             prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
             // WebKit slows the timers of a page out of view to 1 each second: folded music would stop and start.
-            // The web app's folded widgets keep their speed too. The setter is not in the public headers, so the
-            // app asks first.
-            if prefs.respondsToSelector(objc2::sel!(_setHiddenPageDOMTimerThrottlingEnabled:)) {
-                let () = msg_send![&prefs, _setHiddenPageDOMTimerThrottlingEnabled: false];
+            // The web app's folded widgets keep their speed too.
+            if !keep_hidden_timers(&prefs) {
+                tracing::info!("this system has no setting for the timers of a hidden widget: they are slow");
             }
+            // No sound starts by itself, also after a start of the app: it needs a click in the page.
+            config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::All);
             let content = config.userContentController();
             content.addScriptMessageHandler_contentWorld_name(
                 ProtocolObject::from_ref(&*host),
@@ -273,7 +291,8 @@ impl WebView {
                 ));
             }
             let view = PageView::alloc(mtm).set_ivars(());
-            let zero = objc2_foundation::NSRect::ZERO;
+            // The size of a page that starts folded.
+            let zero = objc2_foundation::NSRect::new(NSPoint::ZERO, NSSize::new(340.0, 390.0));
             // SAFETY: `WKWebView`'s own `init`.
             let view: Retained<PageView> = msg_send![super(view), initWithFrame: zero, configuration: &*config];
             let view = view.into_super();
@@ -313,6 +332,11 @@ impl WebView {
         true
     }
 
+    /// Whether the page makes a sound now. `None`: the system does not say it.
+    pub fn plays(&self) -> Option<bool> {
+        plays_sound(&self.view)
+    }
+
     /// Sends a bridge message (JSON) to the page.
     pub fn reply(&self, json: &str) {
         self.run_in(json, &self.world);
@@ -346,5 +370,41 @@ impl Drop for WebView {
         self.view.removeFromSuperview();
         let gone: *const WKWebView = &*self.view;
         LIVE.with_borrow_mut(|live| live.retain(|(v, _)| v.load().is_some_and(|v| !std::ptr::eq(&*v, gone))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    define_class!(
+        // SAFETY: `NSObject` has no subclassing requirements, and `NewSystem` does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[ivars = Cell<Option<bool>>]
+        struct NewSystem;
+
+        impl NewSystem {
+            #[unsafe(method(_setHiddenPageDOMTimerThrottlingEnabled:))]
+            fn set(&self, on: bool) {
+                self.ivars().set(Some(on));
+            }
+
+            #[unsafe(method(_isPlayingAudio))]
+            fn plays(&self) -> bool {
+                true
+            }
+        }
+    );
+
+    #[test]
+    fn a_system_without_the_private_settings_goes_on() {
+        let old = NSObject::new();
+        assert!(!keep_hidden_timers(&old));
+        assert_eq!(plays_sound(&old), None);
+        let new = NewSystem::alloc().set_ivars(Cell::new(None));
+        // SAFETY: `NSObject`'s `init`.
+        let new: Retained<NewSystem> = unsafe { msg_send![super(new), init] };
+        assert!(keep_hidden_timers(&new));
+        assert_eq!((new.ivars().get(), plays_sound(&new)), (Some(false), Some(true)));
     }
 }

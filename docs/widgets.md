@@ -22,7 +22,20 @@ A widget stays open when you change the session. It is in 1 of 6 places: left of
 - The own window stays on top. Its menu can change that. When you close it, the widget goes back to its last place.
 - Option+W goes to the next widget. On a bar: Enter opens the menu, F folds, the arrows move a float or change the tab, and Shift with the arrows changes the size of a float. On the edge of a dock, the arrows change its size.
 
-The page is in a process of its own, with no cookies and no storage. It never gets the server address or your access key. A message to Pi and a link to another site need a yes from you. Sign-out closes all widgets. The places are not kept after you quit the app.
+The page is in a process of its own, with no cookies and no storage. It never gets the server address or your access key. A message to Pi and a link to another site need a yes from you. Sign-out closes all widgets.
+
+**After a quit**, each widget comes back in its place, with its size, its tab, and its fold. Its own window comes back on a screen that is there. Nothing takes the keyboard, and a page needs a click before it can play a sound. The app keeps the places and the device memory of each widget in its settings file, for each server and person. Sign-out removes them. A text that a widget did not save goes away when you quit.
+
+**Alerts.** A widget can ask for you: its pill or its tab gets a mark. The first time, the app asks if that widget may alert you with a sound. After **Allow**, the app plays a short sound, at most 1 time in 10 seconds, and shows a notification while another app is in front. The text has at most 120 characters. The menu of the widget can change your answer.
+
+**Sleep.** At most 10 pages run. Above that, the hidden widget that you did not look at for the longest time sleeps: its page closes, and its pill keeps the value and the time. It starts again when you open it. A page stays awake while it played a sound in the last minute, saves, asks you something, or holds a recording, a password or a file. A wake writes nothing. The widget first shows the newest shared data, and then gets your text back. If the data changed in the meantime, your text waits above the widget: **Put back** or **Copy**. With a server that does not have this function, no page sleeps.
+
+### Private WebKit settings
+
+The app uses 2 names that are not in Apple's public headers. It asks the system for each one before it uses it.
+
+- `_setHiddenPageDOMTimerThrottlingEnabled:` of `WKPreferences`, set to off: a hidden widget keeps the speed of its timers. Without it, they run 1 time each second.
+- `_isPlayingAudio` of `WKWebView`: a widget that plays does not sleep. Without it, no widget sleeps.
 
 ## Access
 

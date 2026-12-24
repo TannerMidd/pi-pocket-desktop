@@ -369,7 +369,7 @@ fn in_dock(s: &DesktopState, dock: Place) -> impl Iterator<Item = &Pane> {
 /// `front`: the name of 1 of several tabs that shows now. `behind`: the page is not in view, so its short value helps.
 fn name(pane: &Pane, front: bool, behind: bool, k: &Kit, t: &PocketTokens) -> El {
     let mut out = row().h_full().w_full().min_w(0.0).gap(6.0).items_center();
-    if pane.needs {
+    if pane.wants() {
         out = out.child(dot(t, t.brand));
     }
     let label = text(pane.title().to_owned()).font(k.ty.small).truncate().min_w(0.0);
@@ -463,6 +463,11 @@ fn question(title: String, body: Option<&str>, yes: El, no: El, k: &Kit, t: &Poc
     card.child(row().w_full().gap(6.0).child(no).child(yes))
 }
 
+/// A line above the page with something for the person.
+fn strip(t: &PocketTokens) -> El {
+    row().w_full().pl(12.0).pr(6.0).py(6.0).gap(6.0).items_center().fill(t.card_raised).border_sides([1.0, 0.0, 1.0, 0.0], t.hair)
+}
+
 /// All of a pane below its bar: questions to the person, a notice, and the page.
 fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, line: [f32; 3]) -> El {
     let id = &pane.id;
@@ -507,6 +512,40 @@ fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, l
             k,
             t,
         ));
+    }
+    if pane.asks_alert {
+        let (yes, no) = (id.clone(), id.clone());
+        out = out.child(
+            strip(t)
+                .child(text("Let it alert you with a sound?").font(k.ty.small).color(t.text).flow().grow(1.0).min_w(0.0))
+                .child(compact_btn(format!("pane-alert-no-{id}"), "No", k, t, move |st| st.allow_alerts(&no, false)))
+                .child(compact_btn(format!("pane-alert-yes-{id}"), "Allow", k, t, move |st| st.allow_alerts(&yes, true))),
+        );
+    }
+    if let Some((words, here)) = pane.aside() {
+        let (keep, away, copy) = (id.clone(), id.clone(), words.clone());
+        let keep_it = if here {
+            compact_btn(format!("pane-text-back-{id}"), "Put back", k, t, move |st| st.answer_aside(&keep, true))
+        } else {
+            headless::Button::new(
+                row().key(format!("pane-text-copy-{id}")).px(10.0).h(26.0).items_center().radius(t.r_control).border(1.0, t.hair_strong)
+                    .hover_fill(k.c.hover).cursor(Cursor::Pointer).hit().child(text("Copy").font(k.ty.small_medium).color(t.text)),
+            )
+            .label("Copy")
+            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                tx.copy(copy.clone());
+                st.answer_aside(&keep, false);
+            })
+            .build()
+        };
+        out = out.child(
+            strip(t)
+                .child(text(format!("Not saved: {words}")).font(k.ty.small).color(t.text).truncate().grow(1.0).min_w(0.0))
+                .child(keep_it)
+                .child(button(format!("pane-text-drop-{id}"), "Drop this text", &icons::CLOSE, k, t, move |st, _| {
+                    st.answer_aside(&away, false);
+                })),
+        );
     }
     if let Some(notice) = &pane.notice {
         let (again, hide) = (id.clone(), id.clone());
@@ -670,7 +709,8 @@ fn float_grips(id: &str, rect: Rect, area: Rect) -> Vec<El> {
         .collect()
 }
 
-fn menu(pane: &Pane, k: &Kit, t: &PocketTokens) -> El {
+/// `alerts`: whether it may alert with a sound, when the person said so.
+fn menu(pane: &Pane, alerts: Option<bool>, k: &Kit, t: &PocketTokens) -> El {
     let id = &pane.id;
     let item = |key: &str, label: &str, on: bool, press: Press| {
         let body = row().key(format!("pane-{key}-{id}")).w_full().h(30.0).px(8.0).gap(8.0).items_center().radius(t.r_control)
@@ -697,6 +737,10 @@ fn menu(pane: &Pane, k: &Kit, t: &PocketTokens) -> El {
         .border(1.0, t.hair_strong).box_shadow(t.overlay_shadow(2.0)).child(places).child(line());
     if pane.place == Place::Window {
         list = list.child(item("stay", "Stay on top", pane.top, Box::new(move |st, _| st.pane_on_top(&top, on_top))));
+    }
+    if let Some(on) = alerts {
+        let id = id.clone();
+        list = list.child(item("alerts", "Alerts with sound", on, Box::new(move |st, _| st.allow_alerts(&id, !on))));
     }
     let list = list
         .child(item("more", "Versions, share, edit…", false, Box::new(move |st, _| {
@@ -797,7 +841,7 @@ pub(crate) fn render_layer(s: &DesktopState, shell: Option<&Shell>, k: &Kit, t: 
     }
     if let Some(pane) = s.panes.menu.as_ref().and_then(|id| s.panes.list.iter().find(|p| p.id == *id && p.place != Place::Window)) {
         out.push(menu_scrim());
-        out.push(menu(pane, k, t));
+        out.push(menu(pane, s.panes.alerts.get(&pane.id).copied(), k, t));
     }
     tell_seen(s, &seen);
     out
@@ -843,7 +887,7 @@ pub(crate) fn render_pills(s: &DesktopState, shell: Option<&Shell>, k: &Kit, t: 
     for pane in folded.iter().rev().filter(|_| !many || s.panes.all_pills) {
         let held = s.panes.held.as_ref().is_some_and(|h| h.moved && h.id == pane.id);
         let tone = match pane.short.as_ref().and_then(|s| s.tone) {
-            _ if pane.needs => t.brand,
+            _ if pane.wants() => t.brand,
             Some("ok") => t.ok,
             Some("warn") => t.warn,
             Some("accent") => t.brand,
@@ -924,7 +968,7 @@ pub(crate) fn render_window(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     let mut layer = Vec::new();
     if s.panes.menu.as_ref() == Some(id) {
         layer.push(menu_scrim());
-        layer.push(menu(pane, &k, &t));
+        layer.push(menu(pane, s.panes.alerts.get(id).copied(), &k, &t));
     }
     rune_kit::root(root.child(bar).child(body(s, pane, &k, &t, 0.0, [0.0; 3])), layer)
 }

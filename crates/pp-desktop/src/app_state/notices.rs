@@ -280,6 +280,10 @@ impl DesktopState {
     pub fn on_notify_click(&mut self, click: NotifyClick) {
         // The system took the notification away.
         self.notify.withdraw(&click.id);
+        if let Some(widget) = click.id.strip_prefix(super::widget_panes::alerts::NOTICE) {
+            self.show_pane(widget);
+            return;
+        }
         if let Some((approval_id, allow)) = click.answer() {
             self.dispatch(AppAction::RespondApproval { approval_id, allow });
             return;

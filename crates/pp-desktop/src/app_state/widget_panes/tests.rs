@@ -153,9 +153,355 @@ fn a_folded_widget_cannot_ask_and_its_values_are_made_safe() {
     assert!(st.panes.list[0].title().starts_with("Two lines x") && st.panes.list[0].title().len() == 60);
     say(&mut st, json!({"channel": CHANNEL, "kind": "title", "text": ""}));
     assert_eq!(st.panes.list[0].title(), "List");
-    let short = read_short(&json!({"text": "a very long value of a page", "tone": "red"})).expect("a value");
+    let short = read_short(&json!({"text": "a very long value of a page", "tone": "red"}), 0.0).expect("a value");
     assert_eq!((short.text.as_str(), short.tone, short.until), ("a very long valu", None, None));
-    assert_eq!(read_short(&json!({"text": 4})), None);
+    assert_eq!(read_short(&json!({"text": 4}), 0.0), None);
     say(&mut st, json!({"channel": CHANNEL, "kind": "needs", "on": true}));
     assert!(st.panes.list[0].needs);
+}
+
+// The places after a quit ----------------------------------------------------------------------
+
+fn signed_in(kept: &[pp_state::ScopedPrefs]) -> (DesktopState, Commands) {
+    let (tx, rx) = unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.load_kept_prefs(&pp_state::LocalPrefs { scopes: kept.to_vec(), ..Default::default() });
+    st.app.server_url = "http://127.0.0.1:4000".into();
+    st.app.user.id = "person".into();
+    st.restore_kept_scope();
+    (st, rx)
+}
+
+fn pane<'a>(st: &'a DesktopState, id: &str) -> &'a Pane {
+    st.panes.list.iter().find(|p| p.id == id).expect("a widget")
+}
+
+/// What a real quit writes and the next start reads.
+fn after_a_quit(st: &DesktopState) -> (DesktopState, Commands) {
+    let folder = std::env::temp_dir().join(format!("pp-panes-{}", Uuid::new_v4()));
+    let path = folder.join("prefs.json");
+    let prefs = pp_state::LocalPrefs { scopes: st.kept_scopes_for_prefs(), ..Default::default() };
+    prefs.save_to(&path).expect("saves");
+    let again = signed_in(&pp_state::LocalPrefs::load_from(&path).scopes);
+    let _ = std::fs::remove_dir_all(folder);
+    again
+}
+
+#[test]
+fn each_widget_comes_back_in_its_place_after_a_quit() {
+    let (mut st, _rx) = signed_in(&[]);
+    let mut tx = Tx::default();
+    let places = [("l", Place::Left), ("r", Place::Right), ("r2", Place::Right), ("b", Place::Bottom), ("s", Place::Sidebar), ("f", Place::Float), ("w", Place::Window)];
+    for (id, place) in places {
+        st.open_pane(id.into(), (id == "l").then_some(3));
+        st.place_pane(id, place, &mut tx);
+    }
+    st.raise_pane("r");
+    st.size_dock(Place::Right, 402.0);
+    let at = Anchor { from_right: true, dx: 30.0, from_bottom: false, dy: 44.0, w: 300.0, h: 260.0 };
+    st.pane_mut("f").expect("f").float = Some(at);
+    st.pane_mut("b").expect("b").folded = true;
+    let own = st.pane_mut("w").expect("w");
+    (own.window_size, own.window_at, own.top, own.back) = ((512.0, 300.0), Some((-900.0, 60.0)), false, Place::Bottom);
+    st.pane_message("s", &json!({"channel": CHANNEL, "kind": "memory", "json": "{\"bpm\":92}"}).to_string(), &mut tx);
+    st.allow_alerts("f", true);
+
+    let (st, mut rx) = after_a_quit(&st);
+    let order: Vec<&str> = st.panes.list.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(order.len(), 7);
+    for (id, place) in places {
+        assert_eq!(pane(&st, id).place, place, "{id}");
+    }
+    assert_eq!((pane(&st, "l").pinned, pane(&st, "b").folded, pane(&st, "r").folded), (Some(3), true, false));
+    assert_eq!((st.active_pane(Place::Right), st.panes.sizes[1]), (Some("r"), Some(402.0)));
+    assert_eq!(pane(&st, "f").float, Some(at));
+    let own = pane(&st, "w");
+    assert_eq!((own.window_size, own.window_at, own.top, own.back), ((512.0, 300.0), Some((-900.0, 60.0)), false, Place::Bottom));
+    assert_eq!((&pane(&st, "s").kept, st.panes.alerts.get("f")), (&json!({"bpm": 92}), Some(&true)));
+    assert_eq!(requests(&mut rx).iter().filter(|(_, r)| matches!(r, Request::Frame { .. })).count(), 7);
+}
+
+#[test]
+fn a_quit_keeps_an_own_window_and_the_person_can_close_it() {
+    let (mut st, _rx) = signed_in(&[]);
+    st.open_pane("w".into(), None);
+    st.place_pane("w", Place::Bottom, &mut Tx::default());
+    st.place_pane("w", Place::Window, &mut Tx::default());
+    st.panes.app_closes = true;
+    st.window_closed("w");
+    assert_eq!(pane(&after_a_quit(&st).0, "w").place, Place::Window);
+    st.panes.app_closes = false;
+    st.window_closed("w");
+    assert_eq!(pane(&after_a_quit(&st).0, "w").place, Place::Bottom);
+}
+
+#[test]
+fn sign_out_forgets_the_widgets_and_another_server_keeps_them() {
+    let (mut st, _rx) = signed_in(&[]);
+    st.open_pane("a".into(), None);
+    st.allow_alerts("a", true);
+    st.forget_server_scope();
+    assert!(st.panes.list.is_empty());
+    st.app.server_url = "http://127.0.0.1:4000".into();
+    st.app.user.id = "person".into();
+    st.restore_kept_scope();
+    assert_eq!(st.panes.list.len(), 1, "back at the first server");
+    st.complete_sign_out();
+    let (st, _rx) = after_a_quit(&st);
+    assert!(st.panes.list.is_empty() && st.panes.alerts.is_empty());
+}
+
+#[test]
+fn a_change_of_a_place_is_saved_after_it_is_quiet() {
+    let (mut st, _rx) = signed_in(&[]);
+    let mark = |st: &DesktopState| st.panes.saved.mark;
+    assert_eq!(st.follow_places(9.0), None, "with no widget, the app stays asleep");
+    let first = mark(&st);
+    st.open_pane("a".into(), None);
+    assert_eq!(st.follow_places(20.0), Some(21.0));
+    st.size_dock(Place::Right, 300.0);
+    assert_eq!(st.follow_places(20.9), Some(21.9));
+    assert_eq!((st.follow_places(21.5), mark(&st)), (Some(21.9), first));
+    assert_eq!(st.follow_places(22.0), None);
+    assert_ne!(mark(&st), first);
+}
+
+#[test]
+fn an_own_window_fits_the_screens_there_are() {
+    assert_eq!(kept::window_size((3000.0, 1400.0), &[(1440.0, 900.0), (1080.0, 1300.0)]), (1440.0, 1300.0));
+    assert_eq!(kept::window_size((10.0, 10.0), &[]), FLOAT_MIN);
+}
+
+// Sleep ----------------------------------------------------------------------------------------
+
+/// 12 widgets with a live page. Only the last one is in view, and `w0` was not in view for the longest time.
+fn many() -> (DesktopState, Commands) {
+    let (mut st, mut rx) = signed_in(&[]);
+    for n in 0..12 {
+        let id = format!("w{n}");
+        st.open_pane(id.clone(), None);
+        give_page(&mut st, &mut rx, 4, json!({"n": 4}));
+        let pane = st.pane_mut(&id).expect("a widget");
+        pane.last_seen = f64::from(n);
+    }
+    st.panes.list[11].seen.set(Some(Place::Right));
+    (st, rx)
+}
+
+/// Answers each `Frame` request, and the page says `ready`.
+fn give_page(st: &mut DesktopState, rx: &mut Commands, revision: u64, value: Value) {
+    for (ticket, request) in requests(rx) {
+        let Request::Frame { id, .. } = request else { continue };
+        let path = ["", "widget", "frame", &id, "1?t=one"].join("/");
+        let state = State { revision, value: value.clone() };
+        st.pane_result(ticket, Ok(Box::new(Reply::Frame { detail: Box::new(detail()), version: 1, path, html: String::new(), csp: String::new(), state })));
+        st.pane_event(&id, Event::Ready(json!({"ticket": "one", "thing": id, "version": 1}).to_string()), &mut Tx::default());
+    }
+}
+
+fn hear(st: &mut DesktopState, id: &str, mut message: Value) {
+    message["channel"] = json!(CHANNEL);
+    st.pane_message(id, &message.to_string(), &mut Tx::default());
+}
+
+fn at(st: &mut DesktopState, now: f64) {
+    st.now_secs = now;
+    st.rest_panes(now);
+}
+
+fn heard(st: &DesktopState, id: &str) -> Vec<String> {
+    pane(st, id).said.take().iter().map(|m| m["kind"].as_str().unwrap_or_default().to_owned()).collect()
+}
+
+fn leaves(words: &str, held: bool) -> Value {
+    let drafts = if words.is_empty() { json!([]) } else { json!([{"way": "#note", "kind": "text", "value": words, "words": words, "base": 4}]) };
+    json!({"kind": "left", "carry": {"drafts": drafts, "aside": [], "revision": 4, "scrolled": [], "tabs": [],
+        "focus": null, "caret": null, "x": 0, "y": 12, "held": held, "lost": held}})
+}
+
+fn sleeping(st: &DesktopState) -> Vec<&str> {
+    st.panes.list.iter().filter(|p| p.asleep).map(|p| p.id.as_str()).collect()
+}
+
+#[test]
+fn above_10_pages_the_oldest_hidden_one_sleeps() {
+    let (mut st, _rx) = many();
+    at(&mut st, 100.0);
+    assert!(heard(&st, "w0").contains(&"leave".to_owned()));
+    hear(&mut st, "w0", leaves("", false));
+    at(&mut st, 100.1);
+    assert!(sleeping(&st).is_empty(), "the page has a moment to say more");
+    at(&mut st, 100.4);
+    assert_eq!(sleeping(&st), ["w0"]);
+    assert!(heard(&st, "w1").contains(&"leave".to_owned()));
+    // No answer, as from a server without this message: the page stays, and the next one is asked.
+    at(&mut st, 102.0);
+    at(&mut st, 102.1);
+    assert_eq!(sleeping(&st), ["w0"]);
+    assert!(pane(&st, "w1").live && heard(&st, "w2").contains(&"leave".to_owned()));
+    hear(&mut st, "w2", leaves("", false));
+    at(&mut st, 103.0);
+    at(&mut st, 104.0);
+    assert_eq!(sleeping(&st), ["w0", "w2"]);
+    assert!(st.panes.list.iter().all(|p| p.leaving.is_none()), "10 pages may run");
+}
+
+#[test]
+fn a_wake_never_writes_and_shows_the_newest_value_before_the_old_text() {
+    let (mut st, mut rx) = many();
+    at(&mut st, 100.0);
+    hear(&mut st, "w0", leaves("my text", false));
+    at(&mut st, 101.0);
+    assert_eq!(sleeping(&st), ["w0"]);
+    heard(&st, "w0");
+    // In the meantime, someone else wrote revision 9.
+    pane(&st, "w0").seen.set(Some(Place::Right));
+    at(&mut st, 200.0);
+    give_page(&mut st, &mut rx, 9, json!({"n": 9}));
+    let first = pane(&st, "w0").said.borrow().first().cloned().expect("the shared data");
+    assert_eq!((&first["kind"], &first["revision"], &first["value"]), (&json!("state"), &json!(9), &json!({"n": 9})));
+    assert!(!heard(&st, "w0").contains(&"arrive".to_owned()), "the page has not drawn yet");
+    hear(&mut st, "w0", json!({"kind": "drawn"}));
+    let said = pane(&st, "w0").said.take();
+    assert_eq!((&said[0]["kind"], &said[0]["carry"]["drafts"][0]["value"], &said[0]["carry"]["y"]), (&json!("arrive"), &json!("my text"), &json!(12.0)));
+    at(&mut st, 202.0);
+    assert!(!heard(&st, "w0").contains(&"arrive".to_owned()), "only 1 time");
+    let wrote = requests(&mut rx).iter().any(|(_, r)| matches!(r, Request::Change { .. } | Request::Send { .. }));
+    assert!(!wrote, "the app wrote nothing");
+    // The page kept the text out of its field, because the data changed. The person decides.
+    let aside = json!({"way": "#note", "kind": "text", "value": "my text", "words": "my text", "base": 4, "here": true});
+    hear(&mut st, "w0", json!({"kind": "drafts", "value": {"drafts": [], "aside": [aside]}}));
+    assert_eq!(pane(&st, "w0").aside(), Some(("my text".into(), true)));
+    st.answer_aside("w0", true);
+    assert_eq!(heard(&st, "w0"), ["put-back"]);
+}
+
+#[test]
+fn a_page_that_works_does_not_sleep() {
+    let (mut st, mut rx) = many();
+    // w0 plays a sound, w1 saves, w2 asks the person, w3 holds a recording.
+    st.panes.list[0].sound_at = 90.0;
+    hear(&mut st, "w1", json!({"kind": "change", "id": "c", "revision": 4, "ops": [["s", ["a"], 1]]}));
+    st.panes.list[2].link = Some("https://example.com".into());
+    at(&mut st, 100.0);
+    hear(&mut st, "w3", leaves("", true));
+    at(&mut st, 101.0);
+    assert!(sleeping(&st).is_empty());
+    // w4 writes after it said what it leaves.
+    assert!(heard(&st, "w4").contains(&"leave".to_owned()));
+    hear(&mut st, "w4", leaves("", false));
+    hear(&mut st, "w4", json!({"kind": "change", "id": "c", "revision": 4, "ops": [["s", ["a"], 1]]}));
+    at(&mut st, 102.0);
+    assert!(sleeping(&st).is_empty() && pane(&st, "w4").live);
+    assert_eq!(requests(&mut rx).iter().filter(|(_, r)| matches!(r, Request::Change { .. })).count(), 2);
+    hear(&mut st, "w5", leaves("", false));
+    at(&mut st, 103.0);
+    assert_eq!(sleeping(&st), ["w5"]);
+}
+
+#[test]
+fn a_text_that_cannot_go_along_keeps_the_page_awake() {
+    let (mut st, _rx) = many();
+    at(&mut st, 100.0);
+    hear(&mut st, "w0", leaves(&"x".repeat(20_001), false));
+    at(&mut st, 101.0);
+    assert!(sleeping(&st).is_empty() && pane(&st, "w0").live);
+    assert!(pane(&st, "w0").stay_until > 160.0);
+}
+
+#[test]
+fn a_new_version_takes_the_text_along_and_waits_for_a_recording() {
+    let (mut st, mut rx) = running();
+    let mut newer = detail();
+    newer.thing.newest_version = 2;
+    let watch = |st: &mut DesktopState| {
+        let ticket = Uuid::new_v4();
+        st.panes.calls.insert(ticket, ("thg_a".into(), Call::Watch));
+        let state = State { revision: 4, value: json!({}) };
+        st.pane_result(ticket, Ok(Box::new(Reply::Watch { detail: Box::new(newer.clone()), state, people: json!([]) })));
+    };
+    st.now_secs = 10.0;
+    watch(&mut st);
+    say(&mut st, { let mut m = leaves("my text", true); m["channel"] = json!(CHANNEL); m });
+    at(&mut st, 11.0);
+    assert!(pane(&st, "thg_a").live && requests(&mut rx).is_empty());
+    watch(&mut st);
+    say(&mut st, { let mut m = leaves("my text", false); m["channel"] = json!(CHANNEL); m });
+    at(&mut st, 12.0);
+    assert!(matches!(requests(&mut rx)[0].1, Request::Frame { .. }));
+    assert_eq!(pane(&st, "thg_a").carry.as_ref().map(|c| c["drafts"][0]["value"].clone()), Some(json!("my text")));
+}
+
+#[test]
+fn above_10_widgets_the_hidden_ones_come_back_asleep() {
+    let (mut st, _rx) = many();
+    for n in 0..8 {
+        st.pane_mut(&format!("w{n}")).expect("a widget").folded = true;
+    }
+    let (st, mut rx) = after_a_quit(&st);
+    assert_eq!(sleeping(&st), ["w0", "w1"]);
+    assert_eq!(requests(&mut rx).len(), 10);
+}
+
+// Alerts ---------------------------------------------------------------------------------------
+
+#[test]
+fn an_alert_makes_a_sound_only_after_a_yes_and_1_time_in_10_seconds() {
+    let posted = std::sync::Arc::new(crate::notify::FakeNotifier::new());
+    let (mut st, _rx) = running();
+    st.notify = crate::notify::NotifyCenter::new(posted.clone());
+    st.window_focused = false;
+    let alert = json!({"channel": CHANNEL, "kind": "alert", "text": format!("Time\nfor a break {}", "x".repeat(200))});
+    say(&mut st, json!({"channel": CHANNEL, "kind": "alert", "text": " "}));
+    assert!(!pane(&st, "thg_a").wants());
+    say(&mut st, alert.clone());
+    let asked = pane(&st, "thg_a");
+    assert!(asked.asks_alert && asked.wants() && asked.rang_at == 0.0 && posted.posted().is_empty());
+    st.allow_alerts("thg_a", false);
+    say(&mut st, alert.clone());
+    assert!(!pane(&st, "thg_a").asks_alert && posted.posted().is_empty());
+    st.allow_alerts("thg_a", true);
+    say(&mut st, alert.clone());
+    say(&mut st, alert.clone());
+    let notices = posted.posted();
+    assert_eq!(notices.len(), 1, "a page in a loop is 1 alert");
+    assert_eq!(notices[0].body.chars().count(), 120);
+    assert!(notices[0].body.starts_with("Time for a break") && !notices[0].urgent, "the app plays its own sound");
+    // The mark stays until the person is here.
+    assert!(!st.see_alert("thg_a"));
+    st.window_focused = true;
+    assert!(st.see_alert("thg_a") && !pane(&st, "thg_a").wants());
+    assert_eq!(posted.withdrawn(), ["widget-thg_a"]);
+    // With the app in front, there is no notification.
+    st.pane_mut("thg_a").expect("a widget").rang_at = 0.0;
+    say(&mut st, alert);
+    assert!(pane(&st, "thg_a").rang_at > 0.0 && posted.posted().is_empty());
+}
+
+#[test]
+fn the_app_rings_at_the_time_of_a_widget_that_sleeps() {
+    let (mut st, _rx) = running();
+    st.allow_alerts("thg_a", true);
+    let short = |until: f64| json!({"channel": CHANNEL, "kind": "short", "value": {"until": until, "alert": "Tea"}});
+    say(&mut st, short(now_ms() + 30.0));
+    let widget = st.pane_mut("thg_a").expect("a widget");
+    widget.drop_page();
+    widget.asleep = true;
+    widget.seen.set(None);
+    st.tick_panes(50.0, &mut Tx::default());
+    assert!(!pane(&st, "thg_a").wants());
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    st.tick_panes(51.0, &mut Tx::default());
+    let widget = pane(&st, "thg_a");
+    assert!(widget.wants() && widget.rang_at > 0.0 && widget.short.is_none() && widget.asleep);
+    assert!(read_short(&json!({"until": 2.0 * alerts::LONGEST_MS}), 0.0).is_some_and(|s| !s.rings));
+}
+
+#[test]
+fn a_click_on_the_notification_opens_the_widget() {
+    let (mut st, _rx) = running();
+    st.pane_mut("thg_a").expect("a widget").folded = true;
+    let session = st.app.active_session;
+    st.on_notify_click(crate::notify::NotifyClick { id: "widget-thg_a".into(), ..Default::default() });
+    assert!(!pane(&st, "thg_a").folded && st.app.active_session == session);
 }
