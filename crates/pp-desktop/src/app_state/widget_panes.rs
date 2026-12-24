@@ -957,9 +957,9 @@ impl DesktopState {
         let clock = now_ms();
         let mut changed = self.aim_messages();
         let mut next = again.map_or(now + 2.0, |at| at.min(now + 2.0));
-        if let Some(at) = self.rest_panes(now) {
-            next = next.min(at);
-        }
+        let (rested, at) = self.rest_panes(now);
+        changed |= rested;
+        next = at.map_or(next, |at| next.min(at));
         for i in 0..self.panes.list.len() {
             let waker = self.panes.waker.clone();
             let Some(pane) = self.panes.list.get_mut(i) else { break };
@@ -1018,6 +1018,7 @@ impl DesktopState {
             if pane.over.is_some() && pane.seen.get() == Some(pane.place) {
                 // There is room in its dock.
                 pane.over = None;
+                changed = true;
             }
             if pane.needs && pane.seen.get().is_some() {
                 pane.needs = false;

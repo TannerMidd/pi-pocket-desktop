@@ -233,8 +233,17 @@ impl Pane {
 }
 
 impl DesktopState {
-    /// The pages that go, and those that come back. Gives the time to look again.
-    pub(super) fn rest_panes(&mut self, now: f64) -> Option<f64> {
+    /// The pages that go, and those that come back. Says whether the drawing changes, and gives the time to look again.
+    pub(super) fn rest_panes(&mut self, now: f64) -> (bool, Option<f64>) {
+        let drawn = |st: &Self| -> Vec<_> {
+            st.panes.list.iter().map(|p| (p.offer, p.asks_load, p.asleep, p.live, p.notice.is_some(), p.aside())).collect()
+        };
+        let before = drawn(self);
+        let next = self.rest_now(now);
+        (before != drawn(self), next)
+    }
+
+    fn rest_now(&mut self, now: f64) -> Option<f64> {
         let mut next: Option<f64> = None;
         let mut soon = |at: f64| next = Some(next.map_or(at, |n: f64| n.min(at)));
         let mut wake = Vec::new();

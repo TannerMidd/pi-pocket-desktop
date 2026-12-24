@@ -649,6 +649,37 @@ fn with_an_older_server_a_load_asks_only_after_the_person_typed() {
 }
 
 #[test]
+fn a_timeout_that_shows_something_draws_it_at_once() {
+    // The page never answers. `changed` of the tick is what makes the app draw.
+    let tick = |st: &mut DesktopState, now: f64| {
+        st.now_secs = now;
+        st.tick_panes(now, &mut Tx::default())
+    };
+    let ready = || {
+        let (mut st, rx) = running();
+        tick(&mut st, 10.0);
+        assert!(!tick(&mut st, 10.1), "a quiet widget draws nothing");
+        (st, rx)
+    };
+    let (mut st, _rx) = ready();
+    st.pane_event(A, Event::Typed, &mut Tx::default());
+    st.reload_pane(A);
+    assert!(!tick(&mut st, 10.5));
+    assert!(tick(&mut st, 11.2) && pane(&st, A).asks_load, "the question");
+    assert!(!tick(&mut st, 11.3));
+    let (mut st, _rx) = ready();
+    newer_version(&mut st);
+    assert!(!tick(&mut st, 10.5));
+    assert!(tick(&mut st, 11.2) && pane(&st, A).offer, "the version line");
+    let (mut st, _rx) = ready();
+    st.reload_pane(A);
+    assert!(tick(&mut st, 11.2) && !pane(&st, A).live, "the new start");
+    let (mut st, _rx) = ready();
+    st.pane_mut(A).expect("a widget").over = Some(true);
+    assert!(tick(&mut st, 10.2) && pane(&st, A).over.is_none(), "room in its dock");
+}
+
+#[test]
 fn a_save_of_an_old_page_does_not_answer_for_the_new_one() {
     for late in [Ok(Box::new(Reply::Changed(State { revision: 5, value: json!({"a": 1}) }))), failed(500)] {
         let (mut st, mut rx) = running();
