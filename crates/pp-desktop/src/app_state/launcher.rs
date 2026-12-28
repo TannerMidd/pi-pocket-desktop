@@ -3,7 +3,7 @@
 use pp_protocol::{NoticeEvent, ServerEvent};
 use pp_state::{
     ActiveModal, AppAction, InspectorTab, LauncherItemKind, PeopleTab, ThemeLook, ThinkingMode,
-    palette_by_id, query_launcher,
+    palette_by_id, query_launcher_with_widgets,
 };
 
 use crate::worker::{BackendCommand, BackendEvent};
@@ -135,6 +135,7 @@ impl DesktopState {
 
     pub fn open_launcher(&mut self, prefix: &str) {
         self.dismiss_standalone_branch_picker_for_launcher();
+        self.load_widget_index(false);
         let (scope, text) = parse_launcher_query(prefix);
         self.app.launcher_open = true;
         self.app.launcher_query = prefix.to_string();
@@ -321,12 +322,16 @@ impl DesktopState {
     }
 
     pub fn execute_launcher_item(&mut self, idx: usize) {
-        let items = query_launcher(&self.app, &self.app.launcher_query);
+        let items = query_launcher_with_widgets(&self.app, &self.app.launcher_query, self.widget_shortcuts());
         let Some(item) = items.get(idx).cloned() else {
             self.close_launcher(false);
             return;
         };
         match item.kind {
+            LauncherItemKind::Widget(id) => {
+                self.close_launcher(false);
+                self.open_widget(id, None);
+            }
             LauncherItemKind::Session(id) => {
                 self.close_launcher(false);
                 self.select_session(id);

@@ -170,6 +170,10 @@ pub(super) fn rail_version(s: &DesktopState) -> u64 {
     .hash(&mut h);
     (s.app.inspector as u8).hash(&mut h);
     s.rail_pins.hash(&mut h);
+    for widget in s.rail_widgets() {
+        widget.hash(&mut h);
+        s.panes.list.iter().any(|pane| pane.id == widget.id).hash(&mut h);
+    }
     [
         pp_state::ActiveModal::Extensions,
         pp_state::ActiveModal::Artifacts,

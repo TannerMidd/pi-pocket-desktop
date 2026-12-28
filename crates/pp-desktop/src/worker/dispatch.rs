@@ -189,21 +189,11 @@ async fn handle_command(
         cmd @ BackendCommand::DownloadArtifact { .. } => {
             super::cmd_artifacts::handle(client, emit, cmd).await?;
         }
-        BackendCommand::Widget { ticket, request } => {
-            let result = client.widget(*request).await.map(Box::new).map_err(|err| {
-                let status = match &err {
-                    pp_protocol::ProtocolError::Api { status, .. } => Some(*status),
-                    _ => None,
-                };
-                let message = match status {
-                    Some(404) => "Widget not found or this server does not support Widgets.".into(),
-                    Some(401 | 403) => "You do not have permission for this widget action.".into(),
-                    _ => user_facing_error(&err),
-                };
-                super::WidgetError { status, message }
-            });
-            emit(BackendEvent::Widget { ticket, result });
-        }
+        // Only ConnectionScope::run_widget has the generation required to dispatch this.
+        BackendCommand::Widget { ticket, .. } => emit(BackendEvent::Widget {
+            ticket,
+            result: Err("Reconnect to use Widgets.".into()),
+        }),
         // ── lane: transcript.live ─────────────────────────────────────────
         //    transcript.live: add new items at the end of this lane.
         // ── end of transcript.live lane header ──

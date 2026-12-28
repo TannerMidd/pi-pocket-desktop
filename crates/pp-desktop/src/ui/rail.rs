@@ -88,7 +88,7 @@ fn render_badge_pill(count: usize, fg: Color, bg: Color, t: &PocketTokens) -> El
 
 struct NavItemSpec<'a> {
     key: String,
-    label: &'static str,
+    label: &'a str,
     icon: &'static Icon,
     active: bool,
     badge: Option<(usize, Color, Color)>,
@@ -433,7 +433,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         .items_center()
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
     let pins: Vec<&String> = s.rail_pins.iter().filter(|id| rail_pin_available(s, id)).collect();
-    let has_pins = !pins.is_empty();
+    let has_pins = !pins.is_empty() || !s.rail_widgets().is_empty();
     for id in pins {
         let (label, icon, tooltip) = match id.as_str() {
             "core:running" => ("Running", &icons::PULSE, "Running now"),
@@ -476,6 +476,22 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 "core:widgets" => st.run_named_action("widgets"),
                 _ => {}
             },
+        ));
+    }
+
+    for widget in s.rail_widgets() {
+        let id = widget.id.clone();
+        pins_col = pins_col.child(render_nav_item(
+            NavItemSpec {
+                key: format!("rail-widget-{id}"),
+                label: &widget.name,
+                icon: &icons::STAR,
+                active: s.panes.list.iter().any(|pane| pane.id == id),
+                badge: None,
+                tooltip: format!("Open widget: {}", widget.name),
+                t: &t,
+            },
+            move |st| st.open_widget(id.clone(), None),
         ));
     }
 

@@ -1,4 +1,4 @@
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::sheets_settings::widgets::{compact_btn, sheet_button};
 use pp_protocol::types::ClientEntry;
 use pp_state::RoomState;
 use rune::{El, col, row, text};
@@ -26,10 +26,16 @@ pub(super) fn widget_button(
     let id = id.to_owned();
     let suffix = version.map(|v| format!(" · v{v}")).unwrap_or_default();
     let label = format!("Open widget · {name}{suffix}");
-    sheet_button(
+    let run_id = id.clone();
+    let run_label = if crate::webview::AVAILABLE { "Run" } else { "Run in browser" };
+    let run = compact_btn(format!("{key}-run"), run_label, k, t, move |st| {
+        st.run_chat_widget(&run_id, version);
+    }).label(format!("{run_label} · {name}{suffix}"));
+    let details = sheet_button(
         row()
             .key(key)
-            .w_full()
+            .min_w(0.)
+            .grow(1.)
             .min_h(38.)
             .items_center()
             .gap(8.)
@@ -51,7 +57,8 @@ pub(super) fn widget_button(
         false,
         k,
         move |st| st.open_widget(id.clone(), version),
-    )
+    );
+    row().w_full().items_center().gap(8.).child(details).child(run)
 }
 
 #[allow(clippy::too_many_arguments)]

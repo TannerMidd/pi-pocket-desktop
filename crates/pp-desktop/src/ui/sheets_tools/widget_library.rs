@@ -5,7 +5,7 @@ use rune_kit::{Kit, TextArea, TextInput};
 use super::widgets::modal_header;
 use crate::app_state::{
     DesktopState,
-    widgets::{Page, share_url, widgets_run_from},
+    widgets::{Expiry, Page, share_url, signed_widget_url, widgets_run_from},
 };
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -85,7 +85,18 @@ fn editor(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 .build(k)
                 .key("widget-title")
         }))
-        .child(note("HTML · up to 2 MiB. Do not include secrets.", k, t))
+        .child(actions()
+            .child(note("HTML · up to 2 MiB. Do not include secrets.", k, t))
+            .children((create && w.html.text.is_empty()).then(|| {
+                compact_btn("widget-counter", "Try a counter", k, t, |st| {
+                    if st.widgets.page == Page::Create && st.widgets.html.text.is_empty() {
+                        if st.widgets.title.text.is_empty() {
+                            st.widgets.title.replace_text("Shared counter");
+                        }
+                        st.widgets.html.replace_text(include_str!("widget_library/counter.html"));
+                    }
+                })
+            })))
         .child(
             TextArea::new(&w.html)
                 .label("HTML")
@@ -160,7 +171,7 @@ fn library(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         );
     let q = w.query.text.trim().to_lowercase();
     let mut count = 0;
-    for item in &w.items {
+    for (item, favorite) in s.widget_index.ranked(&w.items, |it| &it.id) {
         if ![
             &item.name,
             &item.owner_name,
@@ -181,11 +192,12 @@ fn library(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
             item.effective_role.as_deref().unwrap_or("viewer"),
             item.newest_version
         );
-        body = body.child(
-            sheet_button(
+        let open = sheet_button(
                 row()
                     .key(format!("widget-row-{id}"))
-                    .w_full()
+                    .min_w(0.)
+                    .grow(1.)
+                    .shrink()
                     .gap(12.)
                     .items_center()
                     .padding(14.)
@@ -213,8 +225,26 @@ fn library(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
                 k,
                 move |st| st.open_widget(id.clone(), None),
             )
-            .description(summary),
+            .description(summary);
+        let id = item.id.clone();
+        let name = item.name.clone();
+        let label = if favorite { format!("Remove {name} from favorites") } else { format!("Favorite {name}") };
+        let star = sheet_button(
+            row()
+                .key(format!("widget-favorite-{id}"))
+                .size(36., 36.)
+                .center()
+                .radius(t.r_control)
+                .fill(if favorite { t.brand_soft } else { t.card })
+                .hover_fill(k.c.hover)
+                .help(label.clone())
+                .child(icons::svg(&icons::STAR, 18., if favorite { t.brand } else { t.muted }).a11y_hidden()),
+            label,
+            false,
+            k,
+            move |st| st.toggle_widget_favorite(&id, &name),
         );
+        body = body.child(row().w_full().gap(8.).items_center().child(open).child(star));
     }
     if count == 0 && w.error.is_none() && s.widgets_online() {
         body = body.child(note(
@@ -352,6 +382,24 @@ fn detail(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
             st.run_widget(&id);
         }));
     }
+    if crate::webview::AVAILABLE && widgets_run_from(&s.app.server_url) {
+        let id = id.clone();
+        tools = tools.child(compact_btn("widget-browser", "Run in browser", k, t, move |st| {
+            st.run_widget_in_browser(&id);
+        }));
+    }
+    let label = if s.widget_index.favorite(&id) { "Remove favorite" } else { "Favorite" };
+    let favorite_id = id.clone();
+    let name = item.name.clone();
+    tools = tools.child(compact_btn("widget-favorite", label, k, t, move |st| {
+        st.toggle_widget_favorite(&favorite_id, &name);
+    }));
+    if let Some(url) = signed_widget_url(&s.app.server_url, &id, w.pinned) {
+        tools = tools.child(action_tx("widget-copy-signed", "Copy signed-in link", k, t, move |st, tx| {
+            tx.copy(url.clone());
+            st.app.push_notice("info", "Link copied. Only people with access can open it.");
+        }));
+    }
     tools = tools.child(compact_btn("widget-history", "Versions", k, t, |st| {
         st.widget_page(Page::History)
     }));
@@ -388,9 +436,9 @@ fn detail(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     }
     body = body.child(tools).child(note(
         if crate::webview::AVAILABLE {
-            "A widget runs in the app and cannot read your sign-in. It can connect to HTTPS sites."
+            "A widget cannot read your sign-in. Ordinary pages can contact HTTPS sites. Pages that ask for live data need a compatible server and your permission."
         } else {
-            "This system has no web view for widgets yet, so they run in the browser. They can connect to HTTPS sites."
+            "Widgets run in your browser. Ordinary pages can contact HTTPS sites. Live data needs a compatible server and your permission."
         },
         k,
         t,
@@ -477,6 +525,11 @@ fn sharing(
             st.widgets.scope_session = session;
         }));
     }
+    if s.app.sessions.iter().any(|item| !item.is_archived()) {
+        visibility = visibility.child(compact_btn("widget-scope-pick", "Choose session…", k, t, |st| {
+            st.widgets.choosing_scope = !st.widgets.choosing_scope;
+        }));
+    }
     let permissions = "Viewers can read HTML and change shared state. Private keeps individual grants and public links.";
     let mut body = col()
         .w_full()
@@ -489,8 +542,30 @@ fn sharing(
                 .build(k)
                 .key("widget-rename"),
         )
+        .child(
+            TextInput::new(&w.description)
+                .label("Widget description")
+                .placeholder("Description")
+                .width(None)
+                .on_edit(|st: &mut DesktopState| &mut st.widgets.description)
+                .build(k)
+                .key("widget-description"),
+        )
         .child(note(permissions, k, t))
         .child(visibility);
+    if w.choosing_scope {
+        let mut list = col().w_full().gap(4.).max_h(150.).scroll(ScrollSpec::default());
+        for session in s.app.sessions.iter().filter(|item| !item.is_archived()) {
+            let target = session.id;
+            let label = format!("{} (#{target})", session.display_title());
+            list = list.child(compact_btn(format!("widget-scope-{target}"), &label, k, t, move |st| {
+                st.widgets.scope = "session".into();
+                st.widgets.scope_session = Some(target);
+                st.widgets.choosing_scope = false;
+            }));
+        }
+        body = body.child(list);
+    }
     if let Some(session) = w.scope_session {
         body =
             body.child(note(&format!("Session #{session}"), k, t).key("widget-scope-session-id"));
@@ -516,14 +591,19 @@ fn sharing(
     } else {
         body = body.child(actions().child(primary_btn(
             "widget-apply",
-            "Save name & visibility",
+            "Save settings",
             k,
             t,
             move |st| {
                 let w = &st.widgets;
+                if w.description.text.encode_utf16().count() > 500 {
+                    st.widgets.error = Some("Enter a description of at most 500 characters.".into());
+                    return;
+                }
                 st.request_widget(Request::Update {
                     id: id.clone(),
                     name: w.title.text.trim().into(),
+                    description: w.description.text.clone(),
                     scope: w.scope.clone(),
                     session: w.scope_session,
                     revision,
@@ -532,22 +612,35 @@ fn sharing(
         )));
     }
     let id = item.id.clone();
+    let mut versions = actions();
+    for (follow, label) in [(false, format!("Only v{version}")), (true, "Follow latest, including future scripts".into())] {
+        let label = if follow == w.follow_latest { format!("✓ {label}") } else { label };
+        versions = versions.child(compact_btn(format!("widget-public-follow-{follow}"), &label, k, t, move |st| {
+            st.widgets.follow_latest = follow;
+        }));
+    }
+    let mut expiry = actions();
+    for (value, label) in [(Expiry::Day, "1 day"), (Expiry::Week, "7 days"), (Expiry::Month, "30 days"), (Expiry::Never, "Until revoked")] {
+        let label = if value == w.expiry { format!("✓ {label}") } else { label.into() };
+        expiry = expiry.child(compact_btn(format!("widget-expiry-{value:?}"), &label, k, t, move |st| st.widgets.expiry = value));
+    }
+    let pin = (!w.follow_latest).then_some(version);
+    let hours = w.expiry.hours();
     body = body
         .child(note(
-            "Public links show only the HTML. Anyone with a link can open it without signing in.",
+            "Anyone with a public link can see and run the HTML without signing in. No widget bridge, shared state, messages or live data.",
             k,
             t,
         ))
+        .child(versions)
+        .child(expiry)
         .child(actions().child(secondary_btn(
             "widget-link",
-            &format!("Create public link · v{version} · 24 h"),
+            "Create public link",
             k,
             t,
             move |st| {
-                st.request_widget(Request::Share {
-                    id: id.clone(),
-                    version,
-                })
+                st.request_widget(Request::Share { id: id.clone(), version: pin, hours })
             },
         )));
     let utc = TzData::from_fixed_offset(0);

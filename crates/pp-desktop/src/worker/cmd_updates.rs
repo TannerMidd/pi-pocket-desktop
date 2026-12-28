@@ -744,7 +744,8 @@ mod tests {
         let tested = format!("pi-pocket@>={tested} <0.38.0");
 
         for (installed, config, expected) in [
-            ("0.37.0-beta.99", "{}", Some("pi-pocket@>=0.37.0-beta.99 <0.38.0")),
+            ("0.37.0-beta.99", "{}", Some(tested.as_str())),
+            ("0.37.99", "{}", Some("pi-pocket@>=0.37.99 <0.38.0")),
             ("0.36.7", r#"{"cleanSlate":true}"#, Some(tested.as_str())),
             ("0.36.7", "{", Some(tested.as_str())),
             ("0.38.0", "{}", None),

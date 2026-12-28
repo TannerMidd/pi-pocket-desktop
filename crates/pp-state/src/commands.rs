@@ -309,6 +309,7 @@ pub enum LauncherItemKind {
     Action(&'static str),
     NewSessionInFolder(String),
     Session(ConversationId),
+    Widget(String),
     Theme(usize),
     DynamicPalette(String),
     Look(ThemeLook),
@@ -1493,6 +1494,15 @@ fn score_themes(state: &AppState, query: &str, scoped: bool, items: &mut Vec<(i3
 /// - `#` searches visual looks & color palettes
 /// - No prefix performs a unified fuzzy search across actions, sessions, looks, and palettes.
 pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
+    query_launcher_with_widgets(state, query, std::iter::empty())
+}
+
+/// Widgets participate in unified search only. A favorite also appears in the empty overview.
+pub fn query_launcher_with_widgets<'a>(
+    state: &AppState,
+    query: &str,
+    widgets: impl Iterator<Item = (&'a crate::WidgetShortcut, bool)>,
+) -> Vec<LauncherItem> {
     let trimmed = query.trim();
 
     if let Some(rest) = trimmed.strip_prefix('>') {
@@ -1553,6 +1563,21 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
         return items.into_iter().map(|(_, item)| item).collect();
     }
 
+    let needle = trimmed.to_lowercase();
+    let widget_matches = widgets.filter_map(|(widget, favorite)| {
+        if trimmed.is_empty() && !favorite {
+            return None;
+        }
+        let score = fuzzy_score(&widget.name.to_lowercase(), &needle)? + if favorite { 2 } else { 0 };
+        Some((score, LauncherItem {
+            kind: LauncherItemKind::Widget(widget.id.clone()),
+            id: format!("widget:{}", widget.id),
+            title: widget.name.clone(),
+            subtitle: "Widget".into(),
+            badge: if favorite { "Favorite".into() } else { String::new() },
+        }))
+    });
+
     // Empty query: curated quick-access overview (top sessions, key actions, look toggles)
     if trimmed.is_empty() {
         let mut out = Vec::new();
@@ -1561,6 +1586,7 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
                 out.push(item);
             }
         }
+        out.extend(widget_matches.map(|(_, item)| item));
         for entry in launcher_action_entries(state).into_iter().take(10) {
             out.push(entry.item);
         }
@@ -1599,6 +1625,7 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
         }
     }
 
+    scored.extend(widget_matches);
     score_themes(state, trimmed, false, &mut scored);
 
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));

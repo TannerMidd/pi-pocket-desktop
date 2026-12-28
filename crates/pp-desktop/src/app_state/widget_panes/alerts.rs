@@ -22,7 +22,7 @@ pub(super) fn read_alert(text: Option<&str>) -> Option<String> {
 impl Pane {
     /// Something in it waits for the person.
     pub(crate) fn wants(&self) -> bool {
-        self.needs || self.rang
+        self.needs || self.rang || self.subscription.as_ref().is_some_and(|s| s.asking)
     }
 }
 

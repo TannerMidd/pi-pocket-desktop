@@ -49,6 +49,7 @@ mod tests;
 mod viewer;
 pub(crate) mod widget_panes;
 pub(crate) mod widgets;
+mod widget_index;
 mod workspaces;
 
 /// An unsaved shared-notes edit and the notes revision it started from (`web/notes-drafts.js`).
@@ -580,7 +581,9 @@ pub struct DesktopState {
 
     // Native Design Studio state (`InspectorTab::Design`)
     pub design: Box<DesignStudioState>,
+    pub(crate) widget_scope: Option<std::sync::Arc<crate::worker::WidgetScope>>,
     pub(crate) widgets: Box<widgets::WidgetLibrary>,
+    pub(crate) widget_index: Box<widget_index::WidgetIndex>,
     /// The widgets that run in the app. A session change does not touch them.
     pub(crate) panes: Box<widget_panes::Panes>,
 
@@ -1114,6 +1117,8 @@ impl DesktopState {
             surface_confirm: None,
             design: Box::default(),
             widgets: Box::default(),
+            widget_scope: None,
+            widget_index: Box::default(),
             panes: Box::default(),
             sidebar_pane: PaneState::new(312.0).range(220.0, 480.0),
             inspector_pane: PaneState::new(460.0).range(280.0, 960.0),
@@ -2073,7 +2078,8 @@ impl DesktopState {
             BackendEvent::Server(ServerEvent::Connected { url }) => {
                 pp_state::starts_other_server(&self.app, url)
             }
-            BackendEvent::Server(ServerEvent::Hello(hello)) => {
+            BackendEvent::Server(ServerEvent::Hello(hello))
+            | BackendEvent::SessionHello { hello, .. } => {
                 pp_state::is_other_person(&self.app, &hello.user.id)
             }
             _ => false,
@@ -2094,7 +2100,9 @@ impl DesktopState {
         }
         self.stash_kept_scope();
         pp_state::reset_server_scope(&mut self.app);
+        self.widget_scope = None;
         *self.widgets = Default::default();
+        *self.widget_index = Default::default();
         self.close_all_panes();
         // The sheet closes below, with every overlay of the old server.
         self.workspace_draft = None;

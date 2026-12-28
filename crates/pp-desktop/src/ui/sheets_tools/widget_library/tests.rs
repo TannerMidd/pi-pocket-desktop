@@ -37,9 +37,7 @@ impl Native {
         st.app.user.role = "owner".into();
         st.app.user.id = "u1".into();
         st.app.server_url = "https://pocket.example".into();
-        st.app.connection = ConnectionStatus::Connected {
-            url: st.app.server_url.clone(),
-        };
+        st.confirm_widget_connection("first");
         let rt = Runtime::new(st, crate::ui::render_root, (900., 700.), Env::new(true, 1.));
         Self {
             rt,
@@ -77,7 +75,7 @@ impl Native {
     }
     fn take(&mut self) -> (uuid::Uuid, Request) {
         while let Ok(cmd) = self.commands.try_recv() {
-            if let BackendCommand::Widget { ticket, request } = cmd {
+            if let BackendCommand::Widget { ticket, request, .. } = cmd {
                 return (ticket, *request);
             }
         }
@@ -185,7 +183,10 @@ fn widget_share_access_labels_expiry_and_https_only_actions() {
             .unwrap();
         assert_eq!(e.accessible_name.as_deref(), Some(expected), "{key}");
     }
-    n.rt.update(|s, _| s.app.server_url = "http://pocket.example".into());
+    n.rt.update(|s, _| {
+        s.app.server_url = "http://pocket.example".into();
+        s.confirm_widget_connection("second");
+    });
     n.settle();
     assert!(!n.has("widget-copy-link-0") && n.has("widget-revoke-0"));
     n.click("widget-back");
@@ -196,6 +197,24 @@ fn widget_share_access_labels_expiry_and_https_only_actions() {
     }));
     // Only the browser needs HTTPS for a widget.
     assert!(n.has("widget-history") && n.has("widget-run") == crate::webview::AVAILABLE);
+}
+
+#[test]
+fn widget_share_defaults_to_one_day_and_opt_in_can_follow_future_versions() {
+    let mut n = sharing_widget();
+    n.click("widget-link");
+    assert!(matches!(
+        n.reply(Ok(Reply::AccessUpdated)),
+        Request::Share { version: Some(2), hours: Some(24), .. }
+    ));
+    n.reply(Ok(access(5)));
+    for (name, hours) in [("Week", Some(168)), ("Month", Some(720)), ("Never", None)] {
+        n.click(&format!("widget-expiry-{name}"));
+        assert_eq!(n.rt.state.widgets.expiry.hours(), hours);
+    }
+    n.click("widget-public-follow-true");
+    n.click("widget-link");
+    assert!(matches!(n.take().1, Request::Share { version: None, hours: None, .. }));
 }
 
 #[test]
@@ -499,18 +518,26 @@ fn widget_create_send_and_retry_in_native_runtime() {
     n.rt.paste("Checklist");
     n.settle();
     assert_eq!(n.rt.state.widgets.title.text, "Checklist");
-    n.rt.key(KeyEvent {
-        key: Key::Tab,
-        mods: Mods::NONE,
-    });
-    n.settle();
+    let tab = |n: &mut Native| {
+        n.rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        n.settle();
+    };
+    tab(&mut n);
+    assert_eq!(n.rt.presented_focus_key(), Some("widget-counter"));
+    tab(&mut n);
+    assert!(n.rt.state.widgets.html.focused);
     n.rt.paste("<b>Hi</b>");
     n.settle();
     assert_eq!(n.rt.state.widgets.html.text, "<b>Hi</b>");
+    assert!(!n.has("widget-counter"));
     n.click("widget-save");
-    assert!(
-        matches!(n.reply(Ok(Reply::Saved(ID.into()))),Request::Create{name,..} if name=="Checklist")
-    );
+    assert!(matches!(
+        n.reply(Ok(Reply::Saved(ID.into()))),
+        Request::Create { name, html } if name == "Checklist" && html == "<b>Hi</b>"
+    ));
     n.opened(2, true);
     n.click("widget-send");
     n.rt.paste("{\"count\":7}");
@@ -594,4 +621,14 @@ fn widget_transcript_send_and_tool_action_reopen_when_folded() {
     n.click("modal-close-All Widgets");
     n.click(sent);
     n.opened(2, false);
+    n.click("modal-close-All Widgets");
+    n.click(&format!("{tool}-run"));
+    assert_ne!(n.rt.state.app.active_modal, Some(ActiveModal::Widgets));
+    if crate::webview::AVAILABLE {
+        assert!(matches!(n.take().1, Request::Frame { version: Some(1), id } if id == ID));
+    } else {
+        assert!(std::iter::from_fn(|| n.commands.try_recv().ok()).any(|command| {
+            matches!(command, BackendCommand::OpenInWebApp { target, .. } if target.starts_with("/?widget=thg_1&version=1"))
+        }));
+    }
 }

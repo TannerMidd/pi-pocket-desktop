@@ -806,11 +806,12 @@ mod tests {
         let spec = |floor: &str| server_update_spec([floor.parse().unwrap()]);
         let tested = format!("pi-pocket@>={TESTED_SERVER_VERSION} <0.38.0");
         assert_eq!(server_update_spec([]), Some(tested.clone()));
-        assert_eq!(spec("0.36.1"), Some(tested), "never below the tested version");
+        assert_eq!(spec("0.36.1"), Some(tested.clone()), "never below the tested version");
+        assert_eq!(spec("0.37.0-beta.99"), Some(tested));
         assert_eq!(
-            spec("0.37.0-beta.99").as_deref(),
-            Some("pi-pocket@>=0.37.0-beta.99 <0.38.0"),
-            "a beta never goes back to the stable release before it"
+            spec("0.37.99").as_deref(),
+            Some("pi-pocket@>=0.37.99 <0.38.0"),
+            "never downgrade a newer patch release"
         );
         assert_eq!(spec("0.38.0"), None);
         for version in ["0.36.1", "0.36.7", "0.36.99", "0.37.0-beta.2", "0.37.0", "0.37.4"] {

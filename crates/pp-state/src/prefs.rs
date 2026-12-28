@@ -251,6 +251,42 @@ pub struct KeptAttachment {
     pub size: u64,
 }
 
+/// A rail shortcut needs only a name and an ID, never widget source or state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct WidgetShortcut {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WidgetBookmarks {
+    /// Oldest first, as in the web app's rail.
+    pub favorites: Vec<WidgetShortcut>,
+    /// Most recently opened first.
+    pub recent: Vec<String>,
+}
+
+impl WidgetBookmarks {
+    pub fn is_empty(&self) -> bool {
+        self.favorites.is_empty() && self.recent.is_empty()
+    }
+
+    pub fn trim(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.favorites.retain(|item| {
+            crate::is_widget_id(&item.id)
+                && !item.name.trim().is_empty()
+                && item.name.encode_utf16().count() <= 80
+                && seen.insert(item.id.clone())
+        });
+        self.favorites.truncate(500);
+        seen.clear();
+        self.recent.retain(|id| crate::is_widget_id(id) && seen.insert(id.clone()));
+        self.recent.truncate(50);
+    }
+}
+
 /// What one person keeps on one server (web `person-storage.js`): keyed by the server origin and
 /// the person id, never by a token (X-142, X-154, X-82, X-62, X-93).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -296,6 +332,12 @@ pub struct ScopedPrefs {
     /// The workspace that the sidebar shows (web `workspace`); none for all sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::kept_widgets::readable",
+        skip_serializing_if = "WidgetBookmarks::is_empty"
+    )]
+    pub widget_bookmarks: WidgetBookmarks,
     /// The widgets that are open, and where.
     #[serde(
         default,
@@ -343,6 +385,7 @@ impl ScopedPrefs {
             && self.closed_groups.is_empty()
             && self.workspace.is_none()
             && self.setup_step.is_none()
+            && self.widget_bookmarks.is_empty()
             && self.widgets.is_empty()
     }
 
@@ -366,6 +409,7 @@ impl ScopedPrefs {
         keep_last(&mut self.viewed_diff_keys, MAX_SCOPED_VIEWED);
         dedup_pinned_in_order(&mut self.pinned_sessions);
         trim_closed_groups(&mut self.closed_groups);
+        self.widget_bookmarks.trim();
         self.widgets.trim();
         self.attachments.retain(|_, list| {
             list.retain(|a| !a.path.is_empty());

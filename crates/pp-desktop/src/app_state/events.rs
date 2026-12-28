@@ -70,7 +70,22 @@ impl DesktopState {
                 self.bump_file_viewer_ui();
             }
             BackendEvent::Server(ServerEvent::ExtensionsChanged) => self.load_features(),
-            BackendEvent::Server(sev) => {
+            BackendEvent::Server(ServerEvent::Widget(event)) => self.widget_event(event),
+            ev @ (BackendEvent::Server(_) | BackendEvent::SessionHello { .. }) => {
+                let sev = match ev {
+                    BackendEvent::SessionHello { hello, scope } => {
+                        // The previous account has already been forgotten. Install the grant
+                        // before restore_kept_scope requests the first widget frames.
+                        if self.widget_scope.as_ref().is_some_and(|old| !std::sync::Arc::ptr_eq(old, &scope)) {
+                            self.disconnect_widgets();
+                            self.widget_stream_changed();
+                        }
+                        self.widget_scope = Some(scope);
+                        ServerEvent::Hello(hello)
+                    }
+                    BackendEvent::Server(sev) => sev,
+                    _ => unreachable!(),
+                };
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
                 let is_list = matches!(sev, ServerEvent::Sessions(_));
                 let connection_ended = matches!(
@@ -201,6 +216,10 @@ impl DesktopState {
                     || (is_hello && self.app.connection_id != prev_connection_id)
                 {
                     self.drop_setup_requests();
+                    self.widget_stream_changed();
+                }
+                if connection_ended {
+                    self.disconnect_widgets();
                 }
                 if check_codex_access {
                     self.recheck_codex_usage(
@@ -2091,6 +2110,9 @@ impl DesktopState {
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
             BackendEvent::ConnectionStarted { url, token } => {
+                self.widget_scope = None;
+                self.disconnect_widgets();
+                self.widget_stream_changed();
                 self.on_connection_started(url, token.0);
             }
             BackendEvent::ConnectProbeFailed { url, reason } => {

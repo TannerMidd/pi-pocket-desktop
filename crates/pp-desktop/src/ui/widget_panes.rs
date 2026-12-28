@@ -481,10 +481,60 @@ fn strip(t: &PocketTokens) -> El {
 fn body(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens, corner: f32, line: [f32; 3]) -> El {
     let id = &pane.id;
     let mut out = col().w_full().grow(1.0).min_h(0.0);
+    if let Some(failed) = s.revoke_failed(id) {
+        let reason = if !failed {
+            "Revoking live access… Data is blocked on this device."
+        } else if s.widgets_online() {
+            "Revocation not confirmed. Live data is blocked here, but the server may still allow it. Retry to finish."
+        } else {
+            "Revocation not confirmed. Reconnect and retry. Live data is blocked here."
+        };
+        let mut warning = strip(t).key(format!("pane-revoking-{id}"))
+            .child(text(reason).font(k.ty.small).color(t.warn).flow().min_w(0.0).grow(1.0));
+        if failed && s.widgets_online() {
+            let id = id.clone();
+            warning = warning.child(compact_btn(format!("pane-retry-revoke-{id}"), "Retry", k, t, move |st| st.retry_revoke(&id)));
+        }
+        out = out.child(warning);
+    } else if pane.checking_memory() {
+        out = out.child(strip(t).child(text("Checking permission for saved live data…").font(k.ty.small).color(t.muted).flow()));
+    } else if let Some(sub) = pane.subscription.as_ref().filter(|s| s.asking) {
+        // Keep both answers reachable in a short dock. Nothing on the page can cover the question.
+        let (yes, no, page) = (id.clone(), id.clone(), sub.page());
+        let title = format!("Let “{}” version {} read all you can see here, live: {}?", pane.name, pane.version, sub.topics());
+        return out.key(format!("pane-live-review-{id}")).role("alertdialog").label("Let it read live data?")
+            .fill(t.card_raised).px(12.0).py(8.0).gap(8.0)
+            .child(col().w_full().min_h(0.0).gap(6.0).scroll(rune::ScrollSpec::default())
+                .child(text(title).font(k.ty.small_medium).color(t.text).flow())
+                .child(text("Its scripts could send this to others. Allow it only if you trust them.").font(k.ty.small).color(t.warn).flow()))
+            .child(row().w_full().gap(6.0).min_h(30.0)
+                .child(compact_btn(format!("pane-live-no-{id}"), "Not now", k, t, move |st| st.answer_live(&no, page, false)))
+                .child(compact_btn(format!("pane-live-yes-{id}"), "Allow", k, t, move |st| st.answer_live(&yes, page, true))));
+    }
     if let Some(ask) = &pane.ask {
+        let switch = id.clone();
+        let choose = compact_btn(format!("pane-choose-{id}"), if ask.choosing { "Back" } else { "Choose session…" }, k, t, move |st| {
+            if let Some(a) = st.pane_mut(&switch).and_then(|p| p.ask.as_mut()).filter(|a| !a.busy) {
+                a.choosing = !a.choosing;
+            }
+        });
+        if ask.choosing {
+            let mut list = col().w_full().min_h(0.0).grow(1.0).gap(4.0).scroll(rune::ScrollSpec::default());
+            for session in s.app.sessions.iter().filter(|s| !s.is_archived()) {
+                let (widget, target) = (id.clone(), session.id);
+                let label = format!("{} (#{target})", session.display_title());
+                list = list.child(compact_btn(format!("pane-target-{id}-{target}"), &label, k, t, move |st| {
+                    st.pick_send_session(&widget, target);
+                }));
+            }
+            return out.fill(t.card_raised).padding(8.0).gap(6.0).child(choose).child(list);
+        }
+        if !ask.busy && s.app.sessions.iter().any(|s| !s.is_archived()) {
+            out = out.child(strip(t).child(choose));
+        }
         let title = ask.session.map(|n| match s.send_target(n) {
-            (name, true) => format!("Send to Pi in the archived session “{name}”?"),
-            (name, false) => format!("Send to Pi in “{name}”?"),
+            (name, true) => format!("Send to Pi in the archived session “{name}” (#{n})?"),
+            (name, false) => format!("Send to Pi in “{name}” (#{n})?"),
         });
         let (yes, no) = (id.clone(), id.clone());
         let send = if ask.session.is_some() && !ask.busy {
@@ -745,9 +795,9 @@ fn float_grips(id: &str, rect: Rect, area: Rect) -> Vec<El> {
         .collect()
 }
 
-/// `alerts`: whether it may alert with a sound, when the person said so.
-fn menu(pane: &Pane, alerts: Option<bool>, k: &Kit, t: &PocketTokens) -> El {
+fn menu(s: &DesktopState, pane: &Pane, k: &Kit, t: &PocketTokens) -> El {
     let id = &pane.id;
+    let alerts = s.panes.alerts.get(id).copied();
     let item = |key: &str, label: &str, on: bool, press: Press| {
         let body = row().key(format!("pane-{key}-{id}")).w_full().h(30.0).px(8.0).gap(8.0).items_center().radius(t.r_control)
             .hover_fill(k.c.hover).cursor(Cursor::Pointer).hit()
@@ -774,11 +824,38 @@ fn menu(pane: &Pane, alerts: Option<bool>, k: &Kit, t: &PocketTokens) -> El {
     if pane.place == Place::Window {
         list = list.child(item("stay", "Stay on top", pane.top, Box::new(move |st, _| st.pane_on_top(&top, on_top))));
     }
+    if s.revoke_failed(id).is_none() && let Some(sub) = pane.subscription.as_ref().filter(|s| s.online() || s.can_ask()) {
+        let (id, page, on) = (id.clone(), sub.page(), sub.online());
+        let label = if on { "Revoke live data" } else { "Live data…" };
+        list = list.child(item("live", label, on, Box::new(move |st, _| st.live_menu(&id, page, on))));
+    }
     if let Some(on) = alerts {
         let id = id.clone();
         list = list.child(item("alerts", "Alerts with sound", on, Box::new(move |st, _| st.allow_alerts(&id, !on))));
     }
+    if pane.version != 0 {
+        let (id, name) = (id.clone(), pane.name.clone());
+        let on = s.widget_index.favorite(&id);
+        let label = if on { "Remove favorite" } else { "Favorite" };
+        list = list.child(item("favorite", label, on, Box::new(move |st, _| {
+            st.panes.menu = None;
+            st.toggle_widget_favorite(&id, &name);
+        })));
+    }
+    let change = id.clone();
     let list = list
+        .child(item("change", "Change with Pi…", false, Box::new(move |st, _| {
+            st.panes.menu = None;
+            if st.workspace_board.is_some() || st.app.active_room().is_none() || st.setup_shown() {
+                st.app.push_notice("info", "Open the session where you want to ask for changes first.");
+            } else if st.app.active_session.is_some_and(|id| st.is_sending(id)) {
+                st.app.push_notice("info", "Wait for the current message to send, then try again.");
+            } else if pp_state::is_widget_id(&change) {
+                // Include only the validated ID, not instructions from a page-controlled title.
+                st.insert_into_composer(format!("Change the [widget](/?widget={change}): "));
+                st.app.push_notice("info", "Describe your changes in the message box, then review and send.");
+            }
+        })))
         .child(item("more", "Versions, share, edit…", false, Box::new(move |st, _| {
             st.panes.menu = None;
             st.open_widget(more.clone(), version);
@@ -877,7 +954,7 @@ pub(crate) fn render_layer(s: &DesktopState, shell: Option<&Shell>, k: &Kit, t: 
     }
     if let Some(pane) = s.panes.menu.as_ref().and_then(|id| s.panes.list.iter().find(|p| p.id == *id && p.place != Place::Window)) {
         out.push(menu_scrim());
-        out.push(menu(pane, s.panes.alerts.get(&pane.id).copied(), k, t));
+        out.push(menu(s, pane, k, t));
     }
     tell_seen(s, &seen);
     out
@@ -965,6 +1042,10 @@ pub(crate) fn render_pills(s: &DesktopState, shell: Option<&Shell>, k: &Kit, t: 
         if let Some(short) = short {
             body = body.child(text(short).font(k.ty.small).color(t.text));
         }
+        if let Some(progress) = pane.short.as_ref().and_then(|s| s.progress) {
+            body = body.child(el().absolute(12.0, 29.0).w_full().pr(24.0).h(2.0).inert()
+                .child(el().w_frac(progress).h_full().radius(1.0).fill(tone)));
+        }
         let pill = headless::Button::new(kit_focus_ring(body, k))
             .label(label)
             .on_press(move |st: &mut DesktopState, tx: &mut Tx| st.press_tab(&press, tx))
@@ -1031,7 +1112,7 @@ pub(crate) fn render_window(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     let mut layer = Vec::new();
     if s.panes.menu.as_ref() == Some(id) {
         layer.push(menu_scrim());
-        layer.push(menu(pane, s.panes.alerts.get(id).copied(), &k, &t));
+        layer.push(menu(s, pane, &k, &t));
     }
     rune_kit::root(root.child(bar).child(body(s, pane, &k, &t, 0.0, [0.0; 3])), layer)
 }

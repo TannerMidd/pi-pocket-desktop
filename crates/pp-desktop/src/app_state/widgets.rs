@@ -17,6 +17,26 @@ pub(crate) enum Page {
     Delete,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Expiry {
+    #[default]
+    Day,
+    Week,
+    Month,
+    Never,
+}
+
+impl Expiry {
+    pub(crate) fn hours(self) -> Option<u16> {
+        match self {
+            Self::Day => Some(24),
+            Self::Week => Some(168),
+            Self::Month => Some(720),
+            Self::Never => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct WidgetLibrary {
     pub page: Page,
@@ -26,6 +46,10 @@ pub(crate) struct WidgetLibrary {
     pub pinned: Option<u64>,
     pub version: u64,
     pub title: TextEdit,
+    pub description: TextEdit,
+    pub follow_latest: bool,
+    pub expiry: Expiry,
+    pub choosing_scope: bool,
     pub html: TextEdit,
     pub state: Option<State>,
     pub people: Vec<Person>,
@@ -52,6 +76,7 @@ impl WidgetLibrary {
             && self.detail.as_ref().is_some_and(|d| {
                 self.share_revision != Some(d.thing.revision)
                     || self.title.text != d.thing.name
+                    || self.description.text != d.thing.description.as_deref().unwrap_or_default()
                     || self.scope != d.thing.scope
                     || self.scope_session != d.thing.conversation_id
             })
@@ -65,6 +90,8 @@ impl WidgetLibrary {
     fn load_share_settings(&mut self) {
         if let Some(d) = &self.detail {
             self.title = TextEdit::new(&d.thing.name);
+            self.description = TextEdit::new(d.thing.description.as_deref().unwrap_or_default());
+            self.choosing_scope = false;
             self.scope = d.thing.scope.clone();
             self.scope_session = d.thing.conversation_id;
             self.share_revision = Some(d.thing.revision);
@@ -77,6 +104,54 @@ impl DesktopState {
         self.app.connection.is_connected()
             && !self.app.demo_mode
             && self.cmd_tx.as_ref().is_some_and(|tx| !tx.is_closed())
+            && self.widget_scope.as_ref().is_some_and(|scope| {
+                !scope.person.is_empty()
+                    && !scope.connection.is_empty()
+                    && scope.person == self.app.user.id
+                    && Some(&scope.connection) == self.app.connection_id.as_ref()
+                    && scope.server == pp_state::normalize_server_url(&self.app.server_url)
+            })
+    }
+
+    /// Panes can still post bridge messages between Connected and Hello. Fail by
+    /// ticket locally, rather than queuing them for whichever account signs in.
+    pub(super) fn send_widget_command(&mut self, ticket: Uuid, request: Request) {
+        if self.widgets_online() && let Some(scope) = self.widget_scope.clone() {
+            self.send_command(BackendCommand::Widget {
+                scope,
+                ticket,
+                request: Box::new(request),
+            });
+        } else {
+            self.widget_result(ticket, Err("Reconnect to use Widgets.".into()));
+        }
+    }
+
+    /// A reconnect can complete within one frame, without an offline tick.
+    pub(super) fn disconnect_widgets(&mut self) -> bool {
+        self.widget_index.disconnect();
+        let w = &mut self.widgets;
+        w.poll = None;
+        w.people.clear();
+        w.reconnect = true;
+        if w.pending.take().is_some() {
+            w.error = Some("Connection lost. Check saved changes before retrying.".into());
+            return true;
+        }
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirm_widget_connection(&mut self, connection: &str) {
+        self.app.connection = pp_state::ConnectionStatus::Connected {
+            url: self.app.server_url.clone(),
+        };
+        self.app.connection_id = Some(connection.into());
+        self.widget_scope = Some(std::sync::Arc::new(crate::worker::WidgetScope {
+            server: pp_state::normalize_server_url(&self.app.server_url),
+            person: self.app.user.id.clone(),
+            connection: connection.into(),
+        }));
     }
 
     pub(crate) fn open_widgets(&mut self) {
@@ -87,7 +162,7 @@ impl DesktopState {
             ..Default::default()
         };
         self.app.active_modal = Some(ActiveModal::Widgets);
-        self.request_widget(Request::List);
+        self.widgets.pending = self.load_widget_index(true);
     }
 
     pub(crate) fn open_widget(&mut self, id: String, version: Option<u64>) {
@@ -113,9 +188,24 @@ impl DesktopState {
         self.run_widget_in_browser(id);
     }
 
-    fn run_widget_in_browser(&mut self, id: &str) {
+    pub(crate) fn run_widget_in_browser(&mut self, id: &str) {
+        self.note_widget_open(id);
         let path = widget_path(id, self.widgets.pinned, self.app.active_session);
         crate::ext_ui::open_web_path(self, path);
+    }
+
+    /// Only an explicit Run click can start a page from the transcript.
+    pub(crate) fn run_chat_widget(&mut self, id: &str, version: Option<u64>) {
+        if !self.widgets_online() || !pp_state::is_widget_id(id) {
+            self.app.push_notice("error", "Reconnect to run this widget.");
+        } else if crate::webview::AVAILABLE {
+            self.open_pane(id.into(), version);
+        } else if widgets_run_from(&self.app.server_url) {
+            self.note_widget_open(id);
+            crate::ext_ui::open_web_path(self, widget_path(id, version, self.app.active_session));
+        } else {
+            self.app.push_notice("error", "Use HTTPS or a server on this computer to run a widget in the browser.");
+        }
     }
 
     pub(crate) fn request_widget(&mut self, request: Request) {
@@ -134,10 +224,7 @@ impl DesktopState {
             w.pending = Some(ticket);
             w.error = None;
         }
-        self.send_command(BackendCommand::Widget {
-            ticket,
-            request: Box::new(request),
-        });
+        self.send_widget_command(ticket, request);
     }
 
     pub(crate) fn widget_page(&mut self, page: Page) {
@@ -234,6 +321,7 @@ impl DesktopState {
         let Some(result) = self.pane_result(ticket, result) else {
             return;
         };
+        self.widget_index_result(ticket, result.as_deref().ok());
         if self.app.active_modal != Some(ActiveModal::Widgets) {
             return;
         }
@@ -279,6 +367,7 @@ impl DesktopState {
                 w.detail = Some(detail);
                 w.version = version;
                 w.html = TextEdit::new(html);
+                self.note_widget_open(&id);
                 self.request_widget(Request::Poll { id });
             }
             Reply::Poll {
@@ -303,14 +392,20 @@ impl DesktopState {
                 let keep_edits = w.has_share_edits();
                 w.grants = grants;
                 w.shares = shares;
+                let thing = detail.thing.clone();
                 w.detail = Some(detail);
                 w.access_ready = true;
                 if !keep_edits {
                     w.load_share_settings();
                 }
+                self.update_widget_shortcut(&thing);
             }
-            Reply::Saved(id) => self.open_widget(id, None),
+            Reply::Saved(id) => {
+                self.widget_index.disconnect();
+                self.open_widget(id, None);
+            }
             Reply::SettingsUpdated => {
+                self.widget_index.disconnect();
                 w.share_revision = None;
                 self.widget_page(Page::Share);
             }
@@ -319,15 +414,23 @@ impl DesktopState {
                 self.app.active_modal = None;
                 self.app.push_notice("info", "Widget sent to this session.");
             }
-            Reply::Deleted => self.open_widgets(),
+            Reply::Deleted => {
+                if let Some(d) = w.detail.take() {
+                    self.forget_widget_shortcut(&d.thing.id);
+                }
+                self.open_widgets();
+            }
             // Only a running widget asks for these.
-            Reply::Frame { .. } | Reply::Watch { .. } | Reply::Changed(_) => {}
+            Reply::Frame { .. } | Reply::Watch { .. } | Reply::Changed(_) | Reply::Acknowledged => {}
         }
     }
 
     pub(crate) fn tick_widgets(&mut self, now: f64, tx: &mut Tx) -> bool {
         const WAKE: WakeKey = WakeKey::new(0x5749_4447_4554);
         tx.cancel_wake(WAKE);
+        if !self.widgets_online() {
+            self.widget_index.disconnect();
+        }
         if self.app.active_modal != Some(ActiveModal::Widgets) {
             if self.widgets.active {
                 *self.widgets = WidgetLibrary::default();
@@ -335,15 +438,7 @@ impl DesktopState {
             return false;
         }
         if !self.widgets_online() {
-            let w = &mut self.widgets;
-            w.poll = None;
-            w.people.clear();
-            w.reconnect = true;
-            if w.pending.take().is_some() {
-                w.error = Some("Connection lost. Check saved changes before retrying.".into());
-                return true;
-            }
-            return false;
+            return self.disconnect_widgets();
         }
         if std::mem::take(&mut self.widgets.reconnect) {
             // Never replay a mutation. Retain unsent drafts for explicit review.
@@ -378,6 +473,11 @@ fn widget_origin(server: &str) -> Option<url::Url> {
     url.set_query(None);
     url.set_fragment(None);
     Some(url)
+}
+
+pub(crate) fn signed_widget_url(server: &str, id: &str, version: Option<u64>) -> Option<String> {
+    let origin = widget_origin(server)?;
+    Some(origin.join(&widget_path(id, version, None)).ok()?.into())
 }
 
 pub(crate) fn share_url(server: &str, token: &str) -> Option<String> {

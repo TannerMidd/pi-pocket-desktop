@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for the report. Pi Pocket Desktop is an alpha, so details about your system help a lot.
+        Thank you for the report. Pi Pocket Desktop is in beta, so details about your system help a lot.
         For a security problem, do not use this form: see [SECURITY.md](https://github.com/TannerMidd/pi-pocket-desktop/blob/main/SECURITY.md).
   - type: input
     id: os
@@ -18,7 +18,7 @@ body:
     id: app-version
     attributes:
       label: Pi Pocket Desktop version or commit
-      placeholder: "v0.1.0-alpha.1, or a commit id for a source build"
+      placeholder: "v0.1.0-beta.1, or a commit id for a source build"
     validations:
       required: true
   - type: input
@@ -26,7 +26,7 @@ body:
     attributes:
       label: Pi Pocket server version
       description: The bundled server, or the version of the server you connect to.
-      placeholder: "0.36.1"
+      placeholder: "0.37.3"
   - type: input
     id: system
     attributes:

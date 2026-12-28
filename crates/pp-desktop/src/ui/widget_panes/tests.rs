@@ -202,6 +202,42 @@ fn a_float_changes_its_size_at_each_edge_and_a_dock_at_its_own() {
 }
 
 #[test]
+fn widget_menu_adds_and_removes_the_saved_widget() {
+    let mut app = App::new((1400.0, 940.0), false);
+    app.open("thg_a", Place::Float);
+    app.0.update(|st, _| {
+        let pane = st.pane_mut("thg_a").unwrap();
+        pane.name = "Timer".into();
+        pane.version = 1;
+    });
+    for on in [true, false] {
+        app.0.click("pane-menu-thg_a");
+        app.settle();
+        app.0.click("pane-favorite-thg_a");
+        app.settle();
+        assert_eq!(app.0.state.widget_index.favorite("thg_a"), on);
+        if on {
+            assert_eq!(app.0.state.widget_index.bookmarks.favorites[0].name, "Timer");
+        }
+    }
+}
+
+#[test]
+fn widget_change_with_pi_adds_a_reviewable_draft_without_the_pages_title() {
+    let mut app = App::new((1400.0, 940.0), false);
+    app.open("thg_a", Place::Float);
+    app.0.update(|st, _| {
+        st.pane_mut("thg_a").unwrap().name = "untrusted".into();
+        st.composer_edit.replace_text("My draft");
+    });
+    app.0.click("pane-menu-thg_a");
+    app.settle();
+    app.0.click("pane-change-thg_a");
+    app.settle();
+    assert_eq!(app.0.state.composer_edit.text, "My draft\n\nChange the [widget](/?widget=thg_a): ");
+}
+
+#[test]
 fn keys_open_the_menu_fold_and_move() {
     let mut app = App::new((1700.0, 1000.0), true);
     app.open("a", Place::Float);

@@ -1,7 +1,7 @@
 //! Opt-in, Linux: PPD_WIDGET_CHECKOUT must point at a matching Pi Pocket source checkout.
 use super::*;
 use crate::worker::{LaunchConfig, spawn_backend_worker};
-use pp_protocol::{PocketClient, ProtocolError, ServerEvent};
+use pp_protocol::{PocketClient, ProtocolError};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -59,7 +59,6 @@ struct Worker(std::sync::mpsc::Receiver<BackendEvent>);
 
 impl Worker {
     async fn connect(n: &mut Native, client: &PocketClient) -> Self {
-        let user = client.me().await.unwrap().user;
         let (events, rx) = std::sync::mpsc::channel();
         let (tx, commands) = mpsc::unbounded_channel();
         let app = rune::App::new(rune::AppSpec::without_init(
@@ -83,10 +82,14 @@ impl Worker {
             commands,
         );
         let worker = Self(rx);
-        worker.next(|ev| matches!(ev, BackendEvent::Server(ServerEvent::Connected { .. })));
+        let BackendEvent::SessionHello { hello, scope } =
+            worker.next(|ev| matches!(ev, BackendEvent::SessionHello { .. }))
+        else { unreachable!() };
         n.rt.update(|s, _| {
             s.cmd_tx = Some(tx);
-            s.app.user = user;
+            s.app.user = hello.user;
+            s.app.connection_id = Some(hello.connection);
+            s.widget_scope = Some(scope);
             s.app.server_url = client.base_url().into();
             s.app.connection = ConnectionStatus::Connected {
                 url: s.app.server_url.clone(),

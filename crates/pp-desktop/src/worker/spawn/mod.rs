@@ -15,6 +15,7 @@ mod order;
 mod quit;
 pub(crate) mod saved;
 mod start_guard;
+mod widgets;
 
 pub use config::LaunchConfig;
 pub(crate) use config::launch_data_dir;
@@ -661,7 +662,7 @@ pub(crate) fn spawn_backend_worker_with_store(
             // User commands of one conversation run in order (TR-06).
             let mut ordered = order::OrderedQueues::default();
             // Events of a connection that is no longer the current one are dropped (ST-14, TR-12).
-            let mut scope = ConnectionScope::new(emit.clone(), server_app_owned.clone());
+            let mut scope = ConnectionScope::new(emit.clone(), server_app_owned.clone(), sse_link.clone());
             // A Connect while a connection works asks the new address first (SF-01).
             let mut attempts = ConnectAttempts::default();
             let (probe_tx, mut probe_rx) = tokio_mpsc::unbounded_channel::<ProbeOutcome>();
@@ -1383,6 +1384,7 @@ pub(crate) fn spawn_backend_worker_with_store(
                                     if keep {
                                         current_access_mode = previous_mode;
                                     } else {
+                                        scope.end_widgets();
                                         stop_browser_frames(&mut browser_frames_task);
                                         stop_agy_polling(&mut agy_poll_task);
                                         abort_dictation(&mut dictation_task);
@@ -1447,6 +1449,7 @@ pub(crate) fn spawn_backend_worker_with_store(
                                     if keep {
                                         current_access_mode = previous_mode;
                                     } else {
+                                        scope.end_widgets();
                                         stop_browser_frames(&mut browser_frames_task);
                                         stop_agy_polling(&mut agy_poll_task);
                                         abort_dictation(&mut dictation_task);
@@ -1686,7 +1689,11 @@ pub(crate) fn spawn_backend_worker_with_store(
                                     &shared_connection_id,
                                 );
                             }
+                            BackendCommand::Widget { scope: grant, ticket, request } => {
+                                scope.run_widget(&mut ordered, active_client.clone(), grant, ticket, request);
+                            }
                             BackendCommand::SignOut => {
+                                scope.end_widgets();
                                 saved_store.clear();
                                 saved_connection = None;
                                 emit(BackendEvent::SavedServerChanged { url: None });
@@ -1701,11 +1708,6 @@ pub(crate) fn spawn_backend_worker_with_store(
                                         (scope.emit)(event);
                                     } else if let Some(event) = super::cmd_sessions::offline(&other) {
                                         (scope.emit)(event);
-                                    } else if let BackendCommand::Widget { ticket, .. } = &other {
-                                        (scope.emit)(BackendEvent::Widget {
-                                            ticket: *ticket,
-                                            result: Err("Reconnect to use Widgets.".into()),
-                                        });
                                     } else if let BackendCommand::App(AppAction::LoadChanges(id)) = &other {
                                         (scope.emit)(BackendEvent::ChangesLoadFailed {
                                             conv_id: *id,
@@ -1818,7 +1820,7 @@ fn note_person(emit_srv: EmitServer, last_person: Arc<Mutex<Option<String>>>) ->
 /// [`ConnectionScope::begin`] returns, no event of an older connection can reach the window: a
 /// slow answer of the server that the person left is dropped.
 pub(super) struct ConnectionScope {
-    current: Arc<Mutex<u64>>,
+    current: Arc<Mutex<widgets::ActiveConnection>>,
     base: Emit,
     app_owned: Arc<AtomicBool>,
     /// The address of the current connection.
@@ -1830,8 +1832,8 @@ pub(super) struct ConnectionScope {
 }
 
 impl ConnectionScope {
-    pub(super) fn new(base: Emit, app_owned: Arc<AtomicBool>) -> Self {
-        let current = Arc::new(Mutex::new(0));
+    pub(super) fn new(base: Emit, app_owned: Arc<AtomicBool>, link: pp_protocol::sse::SseLink) -> Self {
+        let current = Arc::new(Mutex::new(widgets::ActiveConnection::new(link)));
         let (emit, emit_server) = Self::emits(&current, 0, None, &base, &app_owned);
         Self {
             current,
@@ -1848,8 +1850,9 @@ impl ConnectionScope {
     pub(super) fn begin(&mut self, url: &str) -> bool {
         let number = {
             let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-            *current += 1;
-            *current
+            current.end();
+            current.number += 1;
+            current.number
         };
         let origin = super::server_origin_of(url);
         (self.emit, self.emit_server) =
@@ -1862,7 +1865,7 @@ impl ConnectionScope {
     }
 
     fn emits(
-        current: &Arc<Mutex<u64>>,
+        current: &Arc<Mutex<widgets::ActiveConnection>>,
         number: u64,
         origin: Option<String>,
         base: &Emit,
@@ -1872,8 +1875,8 @@ impl ConnectionScope {
             let current = current.clone();
             let base = base.clone();
             Arc::new(move |ev: BackendEvent| {
-                let current = current.lock().unwrap_or_else(|e| e.into_inner());
-                if *current == number {
+                let mut current = current.lock().unwrap_or_else(|e| e.into_inner());
+                if current.number == number && let Some(ev) = current.observe(ev) {
                     base(ev);
                 }
             })
@@ -2327,7 +2330,7 @@ mod connfix4_tests {
             let seen = seen.clone();
             Arc::new(move |ev| seen.lock().unwrap().push(ev))
         };
-        let mut scope = ConnectionScope::new(base, Arc::new(AtomicBool::new(false)));
+        let mut scope = ConnectionScope::new(base, Arc::new(AtomicBool::new(false)), Default::default());
 
         // Before `begin`, there is no server origin: notice stays untagged.
         (scope.emit_server)(ServerEvent::Notice(NoticeEvent {

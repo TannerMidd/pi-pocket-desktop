@@ -1,4 +1,6 @@
-use pp_state::{AppAction, LauncherItem, LauncherItemKind, query_launcher};
+use pp_state::{AppAction, LauncherItem, LauncherItemKind, query_launcher_with_widgets};
+#[cfg(test)]
+use pp_state::query_launcher;
 use rune::{
     AutoComplete, Color, Cursor, El, Key, KeyEvent, Orientation, ScrollSpec, TextStyle, Tx,
     col, el, row, text,
@@ -99,7 +101,7 @@ fn launcher_action_supported(s: &DesktopState, id: &str) -> bool {
 }
 
 pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<LauncherItem> {
-    let mut base = query_launcher(&s.app, query);
+    let mut base = query_launcher_with_widgets(&s.app, query, s.widget_shortcuts());
     base.retain(|it| match it.kind {
         LauncherItemKind::Action(id) => launcher_action_supported(s, id),
         _ => true,
@@ -109,7 +111,9 @@ pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<Lau
         if subagents_open && matches!(it.kind, LauncherItemKind::Action("subagents-board")) {
             it.title = "Close the subagents board".to_string();
         }
-        it.title = localize_shortcut(&it.title);
+        if !matches!(it.kind, LauncherItemKind::Widget(_)) {
+            it.title = localize_shortcut(&it.title);
+        }
         it.badge = localize_shortcut(&it.badge);
     }
     let trimmed = query.trim();
@@ -189,6 +193,10 @@ pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<Lau
 /// by value from the single visible vector, never re-queried by base index.
 fn execute_launcher_entry(st: &mut DesktopState, item: &LauncherItem, tx: &mut Tx) {
     match &item.kind {
+        LauncherItemKind::Widget(id) => {
+            st.close_launcher(false);
+            st.open_widget(id.clone(), None);
+        }
         LauncherItemKind::Session(id) => {
             let id = *id;
             st.close_launcher(false);
@@ -251,7 +259,7 @@ fn is_session_scoped_action_id(id: &str) -> bool {
 /// Curated group order for the unordered empty `All` overview only. Typed, unified, and
 /// scoped queries keep the `query_launcher_augmented` ranking instead.
 const EMPTY_ALL_OVERVIEW_ORDER: &[&str] =
-    &["THIS SESSION", "SESSIONS", "WORKSPACE", "LOOKS", "PALETTES"];
+    &["THIS SESSION", "SESSIONS", "WIDGETS", "WORKSPACE", "LOOKS", "PALETTES"];
 
 fn launcher_group_label(scope: LauncherScope, item: &LauncherItem) -> &'static str {
     if scope == LauncherScope::Actions {
@@ -262,6 +270,7 @@ fn launcher_group_label(scope: LauncherScope, item: &LauncherItem) -> &'static s
     }
     match &item.kind {
         LauncherItemKind::Session(_) => "SESSIONS",
+        LauncherItemKind::Widget(_) => "WIDGETS",
         LauncherItemKind::Look(_) | LauncherItemKind::ServerLook(_) => "LOOKS",
         LauncherItemKind::Theme(_) | LauncherItemKind::DynamicPalette(_) => "PALETTES",
         LauncherItemKind::NewSessionInFolder(_) => "WORKSPACE",
@@ -792,6 +801,14 @@ fn render_launcher_row(
                 .center()
                 .child(icons::svg(&icons::CHAT, 15.0, color).a11y_hidden())
         }
+        LauncherItemKind::Widget(id) => row()
+            .size(18.0, 18.0)
+            .center()
+            .child(if s.widget_index.favorite(id) {
+                icons::svg(&icons::STAR, 15.0, t.brand)
+            } else {
+                icons::svg(&icons::WIDGET, 15.0, t.muted)
+            }),
         LauncherItemKind::NewSessionInFolder(_) => row()
             .size(18.0, 18.0)
             .center()
@@ -3017,12 +3034,9 @@ mod redesign_tests {
         st.apply_scene("chat");
         st.app.demo_mode = false;
         st.app.server_url = "http://127.0.0.1:4242".into();
-        st.app.connection_id = Some("conn-redesign".into());
-        st.app.connection = pp_state::ConnectionStatus::Connected {
-            url: st.app.server_url.clone(),
-        };
         st.app.user.id = "u-owner".into();
         st.app.user.role = "owner".into();
+        st.confirm_widget_connection("conn-redesign");
         st.app.server_meta.home = Some("/home/user".into());
         st.app.server_meta.supervised = true;
         st.app.server_meta.pip = true;
@@ -3137,6 +3151,18 @@ mod redesign_tests {
             out.push(cmd);
         }
         out
+    }
+
+    // Opening can fetch the widget index unless it is fresh or already in flight.
+    // Check that traffic separately so hover and preview must still send nothing.
+    fn check_launcher_open_commands(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) {
+        let cmds = drain(rx);
+        assert!(
+            cmds.is_empty()
+                || matches!(cmds.as_slice(), [BackendCommand::Widget { request, .. }]
+                    if matches!(**request, pp_protocol::client::widgets::Request::List)),
+            "unexpected launcher open commands: {cmds:?}"
+        );
     }
 
     fn switch_actions(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<AppAction> {
@@ -3312,6 +3338,7 @@ mod redesign_tests {
     fn hover_selects_visible_item_without_dispatch_and_enter_executes_it() {
         let (mut st, mut rx) = launcher_state();
         st.open_launcher(">new session");
+        check_launcher_open_commands(&mut rx);
         let items = launcher_visible_items(&st);
         let target_idx = items
             .iter()
@@ -3609,6 +3636,7 @@ mod redesign_tests {
         let original = st.theme_id.clone();
         for id in ["desktop", "fjord", "fjord@dark", "fjord@light"] {
             st.open_launcher(&format!("#{id}"));
+            check_launcher_open_commands(&mut rx);
             let items = launcher_visible_items(&st);
             st.app.launcher_selected = items
                 .iter()
@@ -3619,8 +3647,8 @@ mod redesign_tests {
             st.close_launcher(false);
             assert_eq!(st.app.preview_palette_id, None);
             assert_eq!(st.theme_id, original);
+            assert!(drain(&mut rx).is_empty());
         }
-        assert!(drain(&mut rx).is_empty());
         st.open_launcher("#Glacier");
         let items = launcher_visible_items(&st);
         let look = items
@@ -3656,6 +3684,7 @@ mod redesign_tests {
     fn themes_scope_previews_palettes_by_hover_and_arrows_clears_on_cancel_and_commits_once() {
         let (mut st, mut rx) = launcher_state();
         st.open_launcher("#");
+        check_launcher_open_commands(&mut rx);
         let mut rt = run_rt(st, (1280.0, 800.0));
         let mut clock = 1.0;
         let palette_items: Vec<(usize, &'static str)> = launcher_visible_items(&rt.state)

@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use pp_protocol::types::{ChangesResponse, ClientEntry, ConversationId, ServerEvent};
 use pp_state::{
-    AppAction, AppState, RoomState, SendMode, filter_slash_commands,
+    AppAction, AppState, RoomState, SendMode, WidgetShortcut, filter_slash_commands,
 };
 use rune::{
     Align, Color, Cursor, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, row, text,
@@ -262,7 +262,7 @@ pub(crate) fn handle_files_event(s: &mut DesktopState, snapshot: FilesEventSnaps
 }
 
 fn maybe_refresh_files_for_mention(s: &mut DesktopState) {
-    if s.cmd_tx.is_none() || s.app.demo_mode {
+    if s.cmd_tx.is_none() || s.app.demo_mode || s.composer_edit.text.trim_start().starts_with('!') {
         return;
     }
     let Some(conv_id) = s.app.active_session else {
@@ -281,6 +281,7 @@ fn maybe_refresh_files_for_mention(s: &mut DesktopState) {
         return;
     }
     s.autocomplete_files.last_mention_key = Some(mention_key);
+    s.load_widget_index(false);
 
     let Some(room) = s.app.rooms.get(&conv_id) else {
         return;
@@ -311,10 +312,16 @@ fn maybe_refresh_files_for_mention(s: &mut DesktopState) {
 #[derive(Clone)]
 pub(super) enum AutocompleteKind {
     Slash(Vec<SlashCandidate>),
-    File {
+    Mention {
         token_range: Range<usize>,
-        files: Vec<String>,
+        items: Vec<Mention>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Mention {
+    File(String),
+    Widget(WidgetShortcut),
 }
 
 #[derive(Clone)]
@@ -343,11 +350,7 @@ pub(super) fn resolve_autocomplete_for_state(
     s: &DesktopState,
     room: &RoomState,
 ) -> Option<AutocompleteKind> {
-    let mut ac = resolve_autocomplete(
-        &s.composer_edit,
-        room,
-        &s.app,
-    )?;
+    let mut ac = resolve_autocomplete(s, room)?;
     if let AutocompleteKind::Slash(ref mut items) = ac {
         let owner = crate::ui::overlays::is_owner(s);
         let cleanup_available = owner
@@ -370,7 +373,7 @@ pub(super) fn resolve_autocomplete_for_state(
     }
     match &ac {
         AutocompleteKind::Slash(_) if s.autocomplete_hide_slash => None,
-        AutocompleteKind::File { token_range, .. }
+        AutocompleteKind::Mention { token_range, .. }
             if s.autocomplete_hidden_mention == Some(token_range.start) =>
         {
             None
@@ -383,14 +386,14 @@ impl AutocompleteKind {
     fn len(&self) -> usize {
         match self {
             Self::Slash(items) => items.len(),
-            Self::File { files, .. } => files.len(),
+            Self::Mention { items, .. } => items.len(),
         }
     }
 
     pub(super) fn dismiss(&self, s: &mut DesktopState) {
         match self {
             Self::Slash(_) => s.autocomplete_hide_slash = true,
-            Self::File { token_range, .. } => {
+            Self::Mention { token_range, .. } => {
                 s.autocomplete_hidden_mention = Some(token_range.start);
             }
         }
@@ -400,7 +403,7 @@ impl AutocompleteKind {
     pub(super) fn scroll_key(&self) -> &'static str {
         match self {
             Self::Slash(_) => "ac-slash-scroll",
-            Self::File { .. } => "ac-file-scroll",
+            Self::Mention { .. } => "ac-file-scroll",
         }
     }
 
@@ -408,16 +411,14 @@ impl AutocompleteKind {
         let active = index.min(self.len() - 1);
         match self {
             Self::Slash(items) => format!("ac-slash-{}", items[active].name),
-            Self::File { .. } => format!("ac-file-{active}"),
+            Self::Mention { .. } => format!("ac-file-{active}"),
         }
     }
 }
 
-pub(super) fn resolve_autocomplete(
-    edit: &TextEdit,
-    room: &RoomState,
-    app: &AppState,
-) -> Option<AutocompleteKind> {
+fn resolve_autocomplete(s: &DesktopState, room: &RoomState) -> Option<AutocompleteKind> {
+    let app = &s.app;
+    let edit = &s.composer_edit;
     let text = edit.text.as_str();
     if text.is_empty() {
         return None;
@@ -522,13 +523,21 @@ pub(super) fn resolve_autocomplete(
         return None;
     }
 
-    // `@file` mention at the caret (anywhere in composer text)
+    // Web composer.js: up to 3 word-prefix matches before files. Bare @ stays about files.
     if let Some((token_range, query)) = find_at_token_at_caret(edit) {
-        let files = match_room_files(&room.files, query, 24);
-        if files.is_empty() {
+        let mut items = Vec::new();
+        if !query.is_empty() {
+            let needle = format!(" {}", query.to_lowercase());
+            items.extend(s.widget_shortcuts()
+                .filter(|(it, _)| format!(" {}", it.name.to_lowercase()).contains(&needle))
+                .take(3)
+                .map(|(it, _)| Mention::Widget(it.clone())));
+        }
+        items.extend(match_room_files(&room.files, query, 24).into_iter().map(Mention::File));
+        if items.is_empty() {
             return None;
         }
-        return Some(AutocompleteKind::File { token_range, files });
+        return Some(AutocompleteKind::Mention { token_range, items });
     }
 
     None
@@ -737,13 +746,23 @@ fn format_mention_label(path: &str) -> String {
     }
 }
 
-fn apply_file_candidate(s: &mut DesktopState, token_range: Range<usize>, path: &str) {
+fn apply_mention(s: &mut DesktopState, token_range: Range<usize>, item: &Mention) {
     let end = clamp_char_boundary(&s.composer_edit.text, token_range.end);
     let start = clamp_char_boundary(&s.composer_edit.text, token_range.start).min(end);
     let next_ch = s.composer_edit.text[end..].chars().next();
-    let label = format_mention_label(path);
-    s.composer_edit
-        .replace_with_pill(start..end, format!("file:{path}"), &label);
+    match item {
+        Mention::File(path) => {
+            let label = format_mention_label(path);
+            s.composer_edit.replace_with_pill(start..end, format!("file:{path}"), &label);
+        }
+        Mention::Widget(widget) => {
+            // Insert a plain Markdown link. The name must not break out of its
+            // label or trigger Send @files along.
+            let name = widget.name.replace(['[', ']', '\\', '\r', '\n'], "").replace('@', "&#64;");
+            s.composer_edit.set_selection(start, end);
+            s.composer_edit.insert(&format!("[{name}](/?widget={})", widget.id));
+        }
+    }
     match next_ch {
         Some(' ') => {
             let after_pill = s.composer_edit.focus;
@@ -807,8 +826,8 @@ pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent, t
         Key::Tab | Key::Enter => {
             match ac {
                 AutocompleteKind::Slash(items) => apply_slash_candidate(s, &items[current]),
-                AutocompleteKind::File { token_range, files } => {
-                    apply_file_candidate(s, token_range, &files[current]);
+                AutocompleteKind::Mention { token_range, items } => {
+                    apply_mention(s, token_range, &items[current]);
                 }
             }
             true
@@ -893,21 +912,32 @@ pub(super) fn render_autocomplete_popup(
             }
             ("Slash commands", rows)
         }
-        AutocompleteKind::File { token_range, files } => {
-            let active = s.autocomplete_idx.min(files.len().saturating_sub(1));
+        AutocompleteKind::Mention { token_range, items } => {
+            let active = s.autocomplete_idx.min(items.len().saturating_sub(1));
+            let label = if matches!(items.first(), Some(Mention::Widget(_))) {
+                "Mention widget or workspace file"
+            } else {
+                "Attach workspace file"
+            };
             let mut rows = col()
                 .key("ac-file-rows")
                 .role("listbox")
-                .label("Attach workspace file")
+                .label(label)
                 .w_full()
                 .gap(2.0);
-            for (idx, path) in files.into_iter().enumerate() {
+            for (idx, item) in items.into_iter().enumerate() {
                 let selected = idx == active;
-                let path_clone = path.clone();
                 let range_clone = token_range.clone();
-                let (dir_part, file_name) = match path.rsplit_once('/') {
-                    Some((d, f)) => (Some(d.to_string()), f.to_string()),
-                    None => (None, path.clone()),
+                let ink = if selected { t.brand } else { t.link };
+                let (dir_part, file_name, icon) = match &item {
+                    Mention::File(path) => {
+                        let (dir, name) = path.rsplit_once('/').map_or((None, path.as_str()), |(d, f)| (Some(d.to_owned()), f));
+                        (dir, name.to_owned(), text("@").font(k.ty.small_medium.mono()).color(ink))
+                    }
+                    Mention::Widget(widget) => (
+                        Some("widget".to_owned()), widget.name.clone(),
+                        crate::ui::icons::svg(&crate::ui::icons::WIDGET, 14., ink).a11y_hidden(),
+                    ),
                 };
 
                 let mut row_el = row()
@@ -926,13 +956,9 @@ pub(super) fn render_autocomplete_popup(
                     .hit()
                     .preserve_focus_on_press(true)
                     .on_press(move |s: &mut DesktopState| {
-                        apply_file_candidate(s, range_clone.clone(), &path_clone);
+                        apply_mention(s, range_clone.clone(), &item);
                     })
-                    .child(
-                        text("@")
-                            .font(k.ty.small_medium.mono())
-                            .color(if selected { t.brand } else { t.link }),
-                    )
+                    .child(icon)
                     .child(
                         text(file_name)
                             .font(k.ty.ui_medium.mono())
@@ -952,7 +978,7 @@ pub(super) fn render_autocomplete_popup(
 
                 rows = rows.child(row_el);
             }
-            ("Attach workspace file", rows)
+            (label, rows)
         }
     };
 
@@ -1576,9 +1602,9 @@ mod tests {
         st.composer_edit.set_caret(11);
         let room = st.app.rooms.get(&conv_id).expect("room");
         match super::resolve_autocomplete_for_state(&st, room) {
-            Some(super::AutocompleteKind::File { token_range, files }) => {
+            Some(super::AutocompleteKind::Mention { token_range, items }) => {
                 assert_eq!(token_range, 5..11);
-                assert_eq!(files, vec!["src/fresh.rs".to_string()]);
+                assert_eq!(items, vec![super::Mention::File("src/fresh.rs".into())]);
             }
             _ => panic!("P-137: refreshed file list must immediately feed `@` suggestions"),
         }
