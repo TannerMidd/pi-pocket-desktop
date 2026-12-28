@@ -367,7 +367,7 @@ impl MdCtx {
     /// Whether a click on `target` does something here.
     fn handles(&self, target: &LinkTarget) -> bool {
         match target {
-            LinkTarget::Web(_) | LinkTarget::RefusedUserInfo(_) => true,
+            LinkTarget::Web(_) | LinkTarget::RefusedUserInfo(_) | LinkTarget::Widget { .. } => true,
             LinkTarget::File { .. } => self.on_open_file.is_some(),
             LinkTarget::Session(_) => self.on_open_session.is_some(),
             LinkTarget::Entry(_) => self.on_jump_entry.is_some(),
@@ -388,6 +388,8 @@ pub enum LinkTarget {
     File { path: String, line: Option<u32> },
     /// A session, by its id (`/s/<id>`).
     Session(String),
+    /// A saved widget on this server. A link opens details, never a running script.
+    Widget { id: String, version: Option<u64>, session: Option<u64> },
     /// An entry of this transcript (`e#N`, `#pocket-entry-N`).
     Entry(u64),
     /// Nothing the app opens: the link draws as text.
@@ -417,6 +419,11 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> LinkTarget {
     {
         return LinkTarget::Entry(id);
     }
+    if let Some(query) = url.strip_prefix("/?").or_else(|| url.strip_prefix('?'))
+        && let Some(widget) = widget_target(query)
+    {
+        return widget;
+    }
     // Split in two: the contract test reads a whole `/s/…` literal as a server API call.
     if let Some(rest) = url.strip_prefix('/').and_then(|p| p.strip_prefix("s/")) {
         let id = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -442,6 +449,27 @@ fn web_link_target(url: &str) -> LinkTarget {
         }
         crate::links::MarkdownWebUrl::Refused => LinkTarget::None,
     }
+}
+
+fn widget_target(query: &str) -> Option<LinkTarget> {
+    let (mut id, mut version, mut session) = (None, None, None);
+    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match name.as_ref() {
+            "widget" if id.is_none() && pp_state::is_widget_id(&value) => id = Some(value.into_owned()),
+            "version" if version.is_none() => version = Some(entry_id(&value)?),
+            "session" if session.is_none() => session = Some(entry_id(&value)?),
+            _ => return None,
+        }
+    }
+    Some(LinkTarget::Widget { id: id?, version, session })
+}
+
+fn same_server_widget(server: &str, link: &str) -> Option<LinkTarget> {
+    let url = crate::links::safe_web_url(link)?;
+    if url.path() != "/" || url.fragment().is_some() || url.origin() != crate::links::safe_web_url(server)?.origin() {
+        return None;
+    }
+    widget_target(url.query()?)
 }
 
 fn entry_id(s: &str) -> Option<u64> {
@@ -1606,7 +1634,25 @@ fn column_width(key: &str) -> Option<f32> {
 
 /// Opens what a pressed link names.
 fn open_link(ctx: &MdCtx, st: &mut DesktopState, url: &str, tx: &mut Tx) {
-    match resolve_link(url, ctx.base.as_deref()) {
+    let target = match resolve_link(url, ctx.base.as_deref()) {
+        LinkTarget::Web(url) => same_server_widget(&st.app.server_url, &url).unwrap_or(LinkTarget::Web(url)),
+        target => target,
+    };
+    match target {
+        LinkTarget::Widget { id, version, session } => {
+            if !st.widgets_online() {
+                st.app.push_notice("error", "Reconnect to open this widget.");
+                return;
+            }
+            if let Some(session) = session {
+                if st.app.session_by_id(session).is_none() {
+                    st.app.push_notice("error", format!("Session {session} is not on this server."));
+                    return;
+                }
+                st.select_session(session);
+            }
+            st.open_widget(id, version);
+        }
         LinkTarget::Web(url) => {
             if let Err(err) = tx.open_url(&url) {
                 st.app
@@ -1652,6 +1698,7 @@ fn link_help(url: &str) -> Option<String> {
         } => Some(format!("Open {path} at line {line}")),
         LinkTarget::File { path, line: None } => Some(format!("Open {path}")),
         LinkTarget::Session(id) => Some(format!("Open session {id}")),
+        LinkTarget::Widget { id, .. } => Some(format!("Open widget {id}")),
         LinkTarget::Entry(id) => Some(format!("Go to e#{id}")),
         LinkTarget::None => None,
     }
@@ -1728,6 +1775,21 @@ mod tests {
 
     fn calls() -> Vec<String> {
         CALLS.with(|c| c.borrow().clone())
+    }
+
+    #[test]
+    fn widget_links_stay_on_the_same_server_and_keep_the_version() {
+        let server = "https://pocket.example";
+        let target = LinkTarget::Widget { id: "thg_1".into(), version: Some(2), session: Some(3) };
+        let path = "/?widget=thg_1&session=3&version=2";
+        assert_eq!(resolve_link(path, None), target);
+        assert_eq!(same_server_widget(server, &format!("{server}{path}")), Some(target));
+        for other in ["http://pocket.example", "https://pocket.example:8443", "https://other.test", "https://x@pocket.example"] {
+            assert_eq!(same_server_widget(server, &format!("{other}{path}")), None);
+        }
+        for query in ["widget=x&version=0", "widget=x&widget=y", "widget=..%2f", "widget=x&token=x"] {
+            assert_eq!(widget_target(query), None);
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! starts 1 time. A move to another place moves the live page. The places survive a quit (`kept`), and above 10
 //! pages the hidden ones sleep (`rest`).
 
-use super::{BackendCommand, DesktopState};
+use super::DesktopState;
 use crate::webview::{Event, Page, WebView};
 use crate::worker::WidgetError;
 use pp_protocol::client::widgets::{Reply, Request, State};
@@ -16,10 +16,12 @@ use std::rc::Rc;
 use uuid::Uuid;
 
 pub(crate) mod alerts;
+mod feed;
 mod kept;
 pub(crate) mod places;
 pub(crate) mod quit;
 mod rest;
+mod revocation;
 pub(crate) use rest::Loss;
 #[cfg(test)]
 mod tests;
@@ -77,6 +79,7 @@ pub(crate) struct Short {
     pub text: String,
     /// `ok`, `warn` or `accent`.
     pub tone: Option<&'static str>,
+    pub progress: Option<f32>,
     /// A time in milliseconds. The app counts down itself.
     pub until: Option<f64>,
     /// What the app says at that time.
@@ -96,7 +99,8 @@ fn read_short(value: &Value, now: f64) -> Option<Short> {
     let tone = value["tone"].as_str();
     let tone = ["ok", "warn", "accent"].into_iter().find(|t| Some(*t) == tone);
     let alert = until.and(alerts::read_alert(value["alert"].as_str()));
-    Some(Short { text, tone, until, alert, rings: until.is_some_and(|at| at - now < alerts::LONGEST_MS) })
+    let progress = value["progress"].as_f64().map(|n| n.clamp(0.0, 1.0) as f32);
+    Some(Short { text, tone, progress, until, alert, rings: until.is_some_and(|at| at - now < alerts::LONGEST_MS) })
 }
 
 fn one_line(text: &str) -> String {
@@ -138,8 +142,9 @@ pub(crate) struct Held {
 pub(crate) struct Ask {
     pub reply_to: String,
     pub json: String,
-    /// The session on the screen when the widget asked, or the first one after that. Then it does not change.
+    /// Defaults to the first visible session and changes only on explicit selection.
     pub session: Option<u64>,
+    pub choosing: bool,
     pub key: Uuid,
     pub busy: bool,
 }
@@ -179,10 +184,10 @@ pub(crate) struct Pane {
     rang_at: f64,
     /// It wants to alert the person, who did not say yet if it may.
     pub asks_alert: bool,
-    /// The device memory: it lives as long as the widget is open.
-    kept: Value,
-    /// Counts the changes of the device memory.
-    kept_at: u64,
+    /// Only the signed frame response sets this. The page cannot opt itself into live access.
+    live_hash: Option<String>,
+    pub subscription: Option<feed::Subscription>,
+    activity: feed::Activity,
     /// Its page is closed because too many run.
     pub asleep: bool,
     /// When the person last had it in view.
@@ -243,6 +248,8 @@ enum Call {
     /// With the key of the change: the page that made it can be gone.
     Change(Uuid),
     Send,
+    Permission(u64),
+    Publish,
 }
 
 /// What a widget offers when the person opens it again.
@@ -270,6 +277,9 @@ pub(crate) struct Panes {
     /// Whether a widget may make a sound: only what the person answered.
     pub alerts: BTreeMap<String, bool>,
     pub saved: kept::Saved,
+    memory: kept::Memory,
+    feed: feed::Feed,
+    revocations: revocation::Revocations,
     /// The main window closed, so each own window closes with it. That is not the person's wish for the widget.
     pub app_closes: bool,
     /// The texts of widgets that the person closed. In memory only.
@@ -301,8 +311,9 @@ impl Pane {
             rang: false,
             rang_at: 0.0,
             asks_alert: false,
-            kept: Value::Null,
-            kept_at: 0,
+            live_hash: None,
+            subscription: None,
+            activity: feed::Activity::default(),
             asleep: false,
             last_seen: now,
             stay_until: 0.0,
@@ -371,10 +382,19 @@ impl Pane {
         self.attached = false;
         self.page = None;
         self.live = false;
+        self.subscription = None;
+        self.activity = feed::Activity::default();
+        if self.live_hash.take().is_some() {
+            self.carry = None;
+            self.drafts = Value::Null;
+            self.notice = None;
+            self.title = None;
+            self.short = None;
+        }
         self.leaving = None;
         self.arrive_at = None;
         // A page that is gone can say nothing more.
-        self.inbox.borrow_mut().clear();
+        self.inbox = Rc::default();
         self.shown = None;
         self.queue.clear();
         self.ask = None;
@@ -438,6 +458,7 @@ impl DesktopState {
     /// Opens a widget at the right. An open one comes to the front, with the version that the person chose now.
     pub(crate) fn open_pane(&mut self, id: String, version: Option<u64>) {
         if self.pane_mut(&id).is_some() {
+            self.note_widget_open(&id);
             self.show_pane(&id);
             self.choose_version(&id, version);
             return;
@@ -446,6 +467,7 @@ impl DesktopState {
             self.app.push_notice("error", "Close a widget first: 32 widgets are open.");
             return;
         }
+        self.note_widget_open(&id);
         let mut pane = Pane::new(id.clone(), version, self.now_secs);
         if let Some(at) = self.panes.closed.iter().position(|c| c.id == id) {
             let closed = self.panes.closed.swap_remove(at);
@@ -499,9 +521,16 @@ impl DesktopState {
     }
 
     fn pane_call(&mut self, id: &str, call: Call, request: Request) {
+        if matches!(call, Call::Frame) {
+            // A delayed frame must never reclassify a different page as live or change its version.
+            self.panes.calls.retain(|_, (other, what)| other != id || !matches!(what, Call::Frame | Call::Watch | Call::Send));
+            if let Some(pane) = self.pane_mut(id) {
+                pane.watching = false;
+            }
+        }
         let ticket = Uuid::new_v4();
         self.panes.calls.insert(ticket, (id.to_owned(), call));
-        self.send_command(BackendCommand::Widget { ticket, request: Box::new(request) });
+        self.send_widget_command(ticket, request);
     }
 
     /// The person asked for a new start. The texts that nothing saved go along.
@@ -560,7 +589,9 @@ impl DesktopState {
         }
         self.stay_open();
         let quit_answer = std::mem::take(&mut self.panes.quit_answer);
-        *self.panes = Panes { waker, quit_answer, ..Default::default() };
+        let mut revocations = std::mem::take(&mut self.panes.revocations);
+        revocations.interrupted();
+        *self.panes = Panes { waker, quit_answer, revocations, ..Default::default() };
     }
 
     /// Moves the live page. It does not load again.
@@ -716,12 +747,26 @@ impl DesktopState {
         }
     }
 
+    pub(crate) fn pick_send_session(&mut self, id: &str, target: u64) {
+        if !self.app.session_by_id(target).is_some_and(|s| !s.is_archived()) {
+            return;
+        }
+        if let Some(ask) = self.pane_mut(id).and_then(|p| p.ask.as_mut()).filter(|a| !a.busy && a.choosing) {
+            if ask.session != Some(target) {
+                ask.session = Some(target);
+                ask.key = Uuid::new_v4();
+            }
+            ask.choosing = false;
+        }
+    }
+
     pub(crate) fn answer_ask(&mut self, id: &str, yes: bool) {
         let request = {
             let Some(pane) = self.pane_mut(id) else { return };
             let version = pane.version;
             let Some(ask) = pane.ask.as_mut().filter(|a| !a.busy) else { return };
             match (yes, ask.session) {
+                (true, _) if ask.choosing => return,
                 (true, Some(session)) => {
                     ask.busy = true;
                     Request::Send {
@@ -754,27 +799,57 @@ impl DesktopState {
         }
     }
 
+    fn lost_pane(&mut self, id: &str) {
+        self.close_pane(id);
+        self.panes.closed.retain(|c| c.id != id);
+        self.app.push_notice("error", "The widget closed: it was deleted, or you have no access now.");
+    }
+
     /// Takes the answers that belong to a pane. Gives the others back.
     pub(super) fn pane_result(
         &mut self,
         ticket: Uuid,
         result: Result<Box<Reply>, WidgetError>,
     ) -> Option<Result<Box<Reply>, WidgetError>> {
+        if self.panes.revocations.contains(ticket) {
+            self.revoke_result(ticket, result);
+            return None;
+        }
+        if self.panes.feed.ticket == Some(ticket) {
+            self.follow_result(result);
+            return None;
+        }
         let Some((id, call)) = self.panes.calls.remove(&ticket) else { return Some(result) };
+        match call {
+            Call::Permission(page) => {
+                self.permission_result(&id, page, result);
+                return None;
+            }
+            Call::Publish => return None,
+            _ => {}
+        }
         let gone = matches!(&result, Err(e) if matches!(e.status, Some(401 | 403 | 404)));
         if gone && !matches!(call, Call::Send) {
-            self.close_pane(&id);
-            // The person has no right to it now, so its text goes too.
-            self.panes.closed.retain(|c| c.id != id);
-            self.app.push_notice("error", "The widget closed: it was deleted, or you have no access now.");
+            self.lost_pane(&id);
             return None;
         }
         let now = self.now_secs;
-        let pane = self.pane_mut(&id)?;
+        let me = self.app.user.id.clone();
+        let blocked = self.revoke_failed(&id).is_some();
+        let panes = &mut *self.panes;
+        let pane = panes.list.iter_mut().find(|p| p.id == id)?;
         match (call, result.map(|r| *r)) {
-            (_, Ok(Reply::Frame { detail, version, path, html, csp, state })) => {
+            (Call::Frame, Ok(Reply::Frame { detail, version, path, html, csp, state, live })) => {
                 pane.name = detail.thing.name;
                 pane.version = version;
+                pane.live_hash = live.map(|hash| format!("{version}:{hash}"));
+                if let Some(hash) = &pane.live_hash {
+                    if !blocked && !panes.feed.unsupported {
+                        pane.check_memory(panes.memory.live_topics(&id, hash));
+                    }
+                    pane.carry = None;
+                    pane.drafts = Value::Null;
+                }
                 pane.offer = false;
                 if pane.state.as_ref().is_none_or(|old| old.revision <= state.revision) {
                     pane.state = Some(state);
@@ -786,9 +861,8 @@ impl DesktopState {
                 pane.watching = false;
                 pane.due = now + 2.0;
                 pane.name = detail.thing.name;
-                if people != pane.people {
-                    pane.people = people;
-                    pane.say(json!({"kind": "presence", "people": pane.people}));
+                if !pane.activity.ready {
+                    pane.people(&people, &me);
                 }
                 if pane.state.as_ref().is_none_or(|old| old.revision <= state.revision) {
                     pane.state = Some(state);
@@ -814,11 +888,13 @@ impl DesktopState {
                     pane.shown = Some(state.revision);
                     pane.say(json!({"kind": "state", "requestId": done.id, "revision": state.revision, "value": state.value}));
                     pane.say(json!({"kind": "changed", "id": done.id, "ok": true, "revision": state.revision}));
-                    pane.state = Some(state);
+                    if pane.state.as_ref().is_none_or(|old| old.revision <= state.revision) {
+                        pane.state = Some(state);
+                    }
                 }
                 self.send_next_change(&id);
             }
-            (_, Ok(_)) => {
+            (Call::Send, Ok(Reply::Sent)) => {
                 if let Some(ask) = pane.ask.take() {
                     pane.say(json!({"kind": "sent", "id": ask.reply_to, "ok": true}));
                 }
@@ -850,6 +926,7 @@ impl DesktopState {
                 pane.due = now + 5.0;
             }
             (Call::Frame, Err(error)) => pane.notice = Some(error.message),
+            _ => {},
         }
         None
     }
@@ -870,8 +947,7 @@ impl DesktopState {
         self.pane_call(id, call, request);
     }
 
-    /// Where a widget's message can go: only to a session that the person sees. A board, the home screen, and the
-    /// setup have none.
+    /// Default send destination. A board, the home screen and setup have none.
     fn session_on_screen(&self) -> Option<u64> {
         if self.workspace_board.is_some() || self.setup_shown() {
             return None;
@@ -909,9 +985,27 @@ impl DesktopState {
         }
         let session = self.session_on_screen();
         let (now, secs) = (now_ms(), self.now_secs);
+        let offline = !self.widgets_online() || self.app.connection_id.is_none();
+        let unsupported = self.panes.feed.unsupported;
+        let blocked = self.revoke_failed(id).is_some();
         let Some(pane) = self.pane_mut(id) else { return };
         let reply_to = message["id"].as_str().filter(|v| !v.is_empty() && v.len() <= 200).map(str::to_owned);
         match (message["kind"].as_str(), reply_to) {
+            (Some("live"), _) => {
+                pane.ask_live(&message["topics"], offline, unsupported);
+                if blocked {
+                    pane.block_live();
+                }
+            }
+            (Some("change"), Some(to)) if pane.live_hash.is_some() => {
+                pane.say(json!({"kind":"changed", "id":to, "ok":false, "error":"A widget that asks for live data shares nothing."}));
+            }
+            (Some("drafts" | "presence-set"), _) if pane.live_hash.is_some() => {}
+            (Some("presence-set"), _) => {
+                if let Some(value) = message["json"].as_str().filter(|s| s.encode_utf16().count() <= 4096).and_then(|s| serde_json::from_str(s).ok()) {
+                    pane.set_presence(value);
+                }
+            }
             (Some("change"), Some(to)) => {
                 pane.heard_more(secs);
                 let at = pane.shown.unwrap_or(0) + pane.queue.len() as u64;
@@ -927,13 +1021,13 @@ impl DesktopState {
             }
             (Some("send"), Some(to)) => {
                 pane.heard_more(secs);
-                let json = message["json"].as_str().filter(|v| v.len() <= 65_536 && serde_json::from_str::<Value>(v).is_ok());
+                let json = message["json"].as_str().filter(|v| v.encode_utf16().count() <= 65_536 && serde_json::from_str::<Value>(v).is_ok());
                 let refused = match json {
                     None => "Invalid widget JSON.",
                     Some(_) if pane.seen.get().is_none() => "Open the widget first: only a widget in view can ask.",
                     Some(_) if pane.ask.is_some() => "Another message is awaiting review.",
                     Some(json) => {
-                        pane.ask = Some(Ask { reply_to: to, json: json.to_owned(), session, key: Uuid::new_v4(), busy: false });
+                        pane.ask = Some(Ask { reply_to: to, json: json.to_owned(), session, choosing: false, key: Uuid::new_v4(), busy: false });
                         return;
                     }
                 };
@@ -959,9 +1053,14 @@ impl DesktopState {
             }
             (Some("drawn"), _) => pane.arrive(),
             (Some("memory"), _) => {
-                if let Some(kept) = message["json"].as_str().filter(|v| v.len() <= 65_536).and_then(|v| serde_json::from_str(v).ok()) {
-                    pane.kept = kept;
-                    pane.kept_at += 1;
+                if let Some(kept) = message["json"].as_str().filter(|v| v.encode_utf16().count() <= 65_536).and_then(|v| serde_json::from_str(v).ok()) {
+                    if let Some(hash) = pane.live_hash.clone() {
+                        if !blocked && let Some(topics) = pane.memory_topics().map(<[String]>::to_vec) {
+                            self.panes.memory.set_live(id, &hash, &topics, kept);
+                        }
+                    } else {
+                        self.panes.memory.set(id, None, kept);
+                    }
                 }
             }
             // The page did not use the key: it is for the app. A page without the keyboard cannot move the focus.
@@ -970,11 +1069,7 @@ impl DesktopState {
             (Some("key"), _) => {
                 self.next_pane(tx);
             }
-            (Some("error"), _) => {
-                if let Some(text) = message["text"].as_str() {
-                    tracing::info!("widget error: {}", text.chars().take(200).collect::<String>());
-                }
-            }
+            (Some("error"), _) => pane.page_error(&message, secs),
             _ => {}
         }
     }
@@ -985,7 +1080,8 @@ impl DesktopState {
         let again = self.follow_places(now);
         self.tell_quit_answer(tx);
         if self.panes.list.is_empty() {
-            if let Some(at) = again {
+            let retry = self.follow_widgets(now);
+            if let Some(at) = again.into_iter().chain(retry).reduce(f64::min) {
                 tx.wake_at_key(WAKE, at);
             }
             return false;
@@ -998,6 +1094,7 @@ impl DesktopState {
         let clock = now_ms();
         let mut changed = self.aim_messages();
         let mut next = again.map_or(now + 2.0, |at| at.min(now + 2.0));
+        let mut publish = Vec::new();
         let (rested, at) = self.rest_panes(now);
         changed |= rested;
         next = at.map_or(next, |at| next.min(at));
@@ -1011,12 +1108,19 @@ impl DesktopState {
                 pane.window = Some(tx.open_shared_window(window_spec(pane, &Self::screens()).open_inactive()));
             }
             let in_view = pane.seen.get().is_some();
-            if let Some(mut page) = pane.page.clone().filter(|_| pane.web.is_none()) {
+            if let Some(mut page) = pane.page.as_ref().filter(|_| pane.web.is_none() && !pane.checking_memory()).cloned() {
                 // A folded widget starts with no slot. One in view waits for the first drawing.
                 if pane.slot.in_window() || !in_view {
                     let inbox = pane.inbox.clone();
                     inbox.borrow_mut().clear();
-                    page.start = json!({"channel": CHANNEL, "theme": look, "kept": pane.kept}).to_string();
+                    let kept = pane.take_memory(&self.panes.memory);
+                    let mut start = json!({"channel": CHANNEL, "theme": look, "kept": kept, "view": {
+                        "place": pane.seen.get().unwrap_or(pane.place).key(), "visible": in_view, "width": 340, "height": 390
+                    }});
+                    if pane.live_hash.is_some() {
+                        start["live"] = json!(true);
+                    }
+                    page.start = start.to_string();
                     page.ground = look["vars"]["bg"].as_str().unwrap_or_default().to_owned();
                     pane.kit = page.html.contains("id=\"pocket-kit\"");
                     pane.web = WebView::new(page, move |event| {
@@ -1074,7 +1178,7 @@ impl DesktopState {
             let due = online && !pane.watching && pane.web.is_some() && now >= pane.due;
             if due {
                 pane.watching = true;
-            } else if pane.web.is_some() && !pane.watching {
+            } else if online && pane.web.is_some() && !pane.watching {
                 next = next.min(pane.due);
             }
             if let Some(short) = rings {
@@ -1089,6 +1193,17 @@ impl DesktopState {
                 changed = true;
                 self.pane_event(&id, event, tx);
             }
+            if online && let Some(pane) = self.pane_mut(&id) {
+                pane.publish(now, &mut next, &mut publish);
+            }
+        }
+        for request in publish {
+            if let Request::Presence { id, .. } | Request::Errors { id, .. } = &request {
+                self.pane_call(&id.clone(), Call::Publish, request);
+            }
+        }
+        if let Some(at) = self.follow_widgets(now) {
+            next = next.min(at);
         }
         if self.panes.list.iter().any(|p| p.leaving.is_some()) {
             next = next.min(now + 0.1);
@@ -1104,7 +1219,7 @@ impl DesktopState {
                 let Some(pane) = self.pane_mut(id) else { return };
                 let ready: Value = serde_json::from_str(&data).unwrap_or_default();
                 let ticket = pane.page.as_ref().and_then(|p| p.path.split_once("?t=")).map(|(_, t)| t.to_owned());
-                if pane.live || ready["ticket"].as_str() != ticket.as_deref() || ready["thing"] != *id {
+                if pane.live || ticket.is_none() || ready["ticket"].as_str() != ticket.as_deref() || ready["thing"] != *id || ready["version"] != pane.version {
                     return;
                 }
                 pane.live = true;
@@ -1116,8 +1231,13 @@ impl DesktopState {
                 }
                 pane.show_state();
                 pane.say(json!({"kind": "presence", "people": pane.people}));
+                self.fresh_page(id);
             }
-            Event::Message(text) => self.pane_message(id, &text, tx),
+            Event::Message(text) => {
+                if self.pane_mut(id).is_some_and(|p| p.live) {
+                    self.pane_message(id, &text, tx);
+                }
+            }
             Event::Link(url) => {
                 if let Some(pane) = self.pane_mut(id) {
                     pane.link = crate::links::safe_web_url(&url).map(|u| u.to_string());

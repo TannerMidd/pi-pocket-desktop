@@ -145,6 +145,7 @@ impl Pane {
     /// A change on its way, or a question to the person: the page must stay for the answer.
     fn busy(&self) -> bool {
         !self.queue.is_empty() || self.ask.is_some() || self.link.is_some()
+            || self.subscription.as_ref().is_some_and(|s| s.asking || s.busy)
     }
 
     /// Nothing in the page needs it: no input that is not saved, no save, no question, and no sound in the last minute.
@@ -197,7 +198,7 @@ impl Pane {
 
     /// The app cannot keep a text, or cannot know whether it is saved.
     pub(super) fn loses_text(&self) -> bool {
-        self.long.is_some() || self.may_lose()
+        self.long.is_some() || self.may_lose() || self.live_hash.is_some() && self.typed
     }
 
     /// The person typed, and the page cannot say whether the text is saved.
@@ -367,7 +368,7 @@ impl DesktopState {
                 pane.leaving = None;
                 pane.offer = true;
             }
-            Why::Reload if !last && (left.lost || pane.long.is_some()) => {
+            Why::Reload if !last && (left.lost || pane.loses_text()) => {
                 pane.leaving = None;
                 pane.asks_loss = Some(Loss::Load);
             }

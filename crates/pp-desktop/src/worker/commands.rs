@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use pp_protocol::types::{
     AutoCleanupPreview, AutoCleanupStatus, CustomProviderInput, ExtensionsResponse, ListedModel,
@@ -319,6 +320,7 @@ pub enum BackendCommand {
         dest_dir: Option<PathBuf>,
     },
     Widget {
+        scope: Arc<WidgetScope>,
         ticket: uuid::Uuid,
         request: Box<pp_protocol::client::widgets::Request>,
     },
@@ -1371,6 +1373,15 @@ impl BackendCommand {
     }
 }
 
+/// Issued only with a worker Hello. The Arc identity is the generation: even a
+/// reconnect with identical server, account and connection strings gets a new one.
+#[derive(Debug)]
+pub struct WidgetScope {
+    pub server: String,
+    pub person: String,
+    pub connection: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct WidgetError {
     pub status: Option<u16>,
@@ -1393,6 +1404,11 @@ impl From<&str> for WidgetError {
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
     Server(ServerEvent),
+    /// Deliver the identity and its widget grant atomically, before restoring panes.
+    SessionHello {
+        hello: Box<pp_protocol::types::HelloPayload>,
+        scope: Arc<WidgetScope>,
+    },
 
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────

@@ -1,8 +1,36 @@
 //! Saved Widget Things. HTML is source text, never a native executable preview.
 use super::{Method, PocketClient, ProtocolError, RequestLimit, percent_encode_segment, read_json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
+
+/// Delivered on the person's existing event stream, not a connection per page.
+#[derive(Clone, Deserialize)]
+pub struct WidgetEvent {
+    pub thing: String,
+    pub event: String,
+    pub data: Value,
+}
+
+impl fmt::Debug for WidgetEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Widget event")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LiveWish {
+    pub version: u64,
+    pub topics: Vec<String>,
+    pub page: u64,
+}
+
+/// The signed frame response identifies a live page, not its HTML or its messages.
+/// Refuse a live ticket unless the page has the server's no-network policy.
+fn live_policy(hash: &str, csp: &str) -> bool {
+    const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-modals; frame-ancestors 'self'";
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && csp == POLICY
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +127,7 @@ pub enum Request {
     Update {
         id: String,
         name: String,
+        description: String,
         scope: String,
         session: Option<u64>,
         revision: u64,
@@ -110,7 +139,8 @@ pub enum Request {
     },
     Share {
         id: String,
-        version: u64,
+        version: Option<u64>,
+        hours: Option<u16>,
     },
     Revoke {
         id: String,
@@ -135,6 +165,31 @@ pub enum Request {
     Watch {
         id: String,
     },
+    /// All open pages on this connection. A new sequence replaces the whole list.
+    Follow {
+        connection: String,
+        seq: u64,
+        ids: Vec<String>,
+        fresh: Vec<String>,
+        live: BTreeMap<String, LiveWish>,
+    },
+    AllowLive {
+        id: String,
+        version: u64,
+        topics: Vec<String>,
+    },
+    RevokeLive {
+        id: String,
+    },
+    Presence {
+        id: String,
+        value: Value,
+    },
+    Errors {
+        id: String,
+        version: u64,
+        errors: Vec<Value>,
+    },
     /// A state change that the running page asked for.
     Change {
         id: String,
@@ -154,6 +209,7 @@ impl Request {
                 | Self::Poll { .. }
                 | Self::Frame { .. }
                 | Self::Watch { .. }
+                | Self::Follow { .. }
         )
     }
 }
@@ -189,6 +245,7 @@ pub enum Reply {
         html: String,
         /// The server's content policy for the page. The page does not run without it.
         csp: String,
+        live: Option<String>,
         state: State,
     },
     Watch {
@@ -197,6 +254,7 @@ pub enum Reply {
         people: Value,
     },
     Changed(State),
+    Acknowledged,
 }
 
 // Do not print source, state, sends or share tokens in worker diagnostics.
@@ -361,11 +419,12 @@ impl PocketClient {
             Request::Update {
                 id,
                 name,
+                description,
                 scope,
                 session,
                 revision,
             } => {
-                let mut body = json!({"name":name,"scope":scope,"expectedRevision":revision});
+                let mut body = json!({"name":name,"description":description,"scope":scope,"expectedRevision":revision});
                 if scope == "session" {
                     body["conversationId"] = json!(session);
                 }
@@ -389,11 +448,15 @@ impl PocketClient {
                     .await?;
                 Reply::AccessUpdated
             }
-            Request::Share { id, version } => {
+            Request::Share { id, version, hours } => {
+                let mut body = json!({"hours":hours});
+                if let Some(version) = version {
+                    body["version"] = json!(version);
+                }
                 let _: Value = self
                     .post_json(
                         &format!("/api/things/{}/shares", percent_encode_segment(&id)),
-                        &json!({"version":version,"hours":24}),
+                        &body,
                     )
                     .await?;
                 Reply::AccessUpdated
@@ -423,32 +486,54 @@ impl PocketClient {
                 #[derive(Deserialize)]
                 struct Signed {
                     url: String,
+                    live: Option<String>,
                 }
                 let detail = self.get_widget_detail(&id).await?;
                 let version = version.unwrap_or(detail.thing.newest_version);
                 let at = percent_encode_segment(&id);
                 let state: State = self.get_json(&format!("/api/things/{at}/state")).await?;
                 let signed: Signed = self
-                    .post_json(&format!("/api/things/{at}/frame"), &json!({"version": version}))
+                    .post_json(
+                        &format!("/api/things/{at}/frame"),
+                        &json!({"version": version}),
+                    )
                     .await?;
                 // Only this widget's page on this server, never a different address.
                 let (path, ticket) = signed.url.split_once("?t=").ok_or_else(mismatch)?;
                 let plain = !ticket.is_empty()
-                    && ticket.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+                    && ticket
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
                 if path != format!("/widget/frame/{at}/{version}") || !plain {
                     return Err(mismatch());
                 }
                 let url = self.build_url(path, &[("t", ticket)])?;
                 let resp = self
-                    .send_limited_request(Method::GET, url, false, false, None, RequestLimit::Normal)
+                    .send_limited_request(
+                        Method::GET,
+                        url,
+                        false,
+                        false,
+                        None,
+                        RequestLimit::Normal,
+                    )
                     .await?;
                 let csp = resp
                     .headers()
                     .get("content-security-policy")
                     .and_then(|v| v.to_str().ok())
-                    .filter(|csp| csp.contains("sandbox allow-scripts") && !csp.contains("allow-same-origin"))
+                    .filter(|csp| {
+                        csp.contains("sandbox allow-scripts") && !csp.contains("allow-same-origin")
+                    })
                     .ok_or_else(mismatch)?
                     .to_owned();
+                if signed
+                    .live
+                    .as_ref()
+                    .is_some_and(|hash| !live_policy(hash, &csp))
+                {
+                    return Err(mismatch());
+                }
                 let html = super::read_body_capped(resp, super::MAX_JSON_BODY_BYTES).await?;
                 Reply::Frame {
                     detail,
@@ -456,6 +541,7 @@ impl PocketClient {
                     path: format!("{path}?t={ticket}"),
                     html: String::from_utf8(html).map_err(|_| mismatch())?,
                     csp,
+                    live: signed.live,
                     state,
                 }
             }
@@ -471,6 +557,60 @@ impl PocketClient {
                     state,
                     people: presence["people"].clone(),
                 }
+            }
+            Request::Follow {
+                connection,
+                seq,
+                ids,
+                fresh,
+                live,
+            } => {
+                let _: Value = self.post_json(
+                    "/api/widgets/open",
+                    &json!({"connection": connection, "seq": seq, "ids": ids, "fresh": fresh, "live": live}),
+                ).await?;
+                Reply::Acknowledged
+            }
+            Request::AllowLive {
+                id,
+                version,
+                topics,
+            } => {
+                let _: Value = self
+                    .put_json(
+                        &format!("/api/things/{}/live", percent_encode_segment(&id)),
+                        &json!({"version": version, "topics": topics}),
+                    )
+                    .await?;
+                Reply::Acknowledged
+            }
+            Request::RevokeLive { id } => {
+                let _: Value = self
+                    .delete_json(&format!("/api/things/{}/live", percent_encode_segment(&id)))
+                    .await?;
+                Reply::Acknowledged
+            }
+            Request::Presence { id, value } => {
+                let _: Value = self
+                    .post_json(
+                        &format!("/api/things/{}/presence", percent_encode_segment(&id)),
+                        &json!({"value": value}),
+                    )
+                    .await?;
+                Reply::Acknowledged
+            }
+            Request::Errors {
+                id,
+                version,
+                errors,
+            } => {
+                let _: Value = self
+                    .post_json(
+                        &format!("/api/things/{}/errors", percent_encode_segment(&id)),
+                        &json!({"version": version, "errors": errors}),
+                    )
+                    .await?;
+                Reply::Acknowledged
             }
             Request::Change {
                 id,
@@ -498,6 +638,87 @@ impl PocketClient {
 mod tests {
     use super::*;
     use crate::client::test_support::{mock, mock_with};
+
+    #[tokio::test]
+    async fn subscriptions_and_live_grants_use_the_widget_routes() {
+        let id = "thg_a".to_owned();
+        let topics = vec!["agents".to_owned(), "usage".to_owned(), "events".to_owned()];
+        let wish = LiveWish {
+            page: 93,
+            version: 7,
+            topics: topics.clone(),
+        };
+        for (request, method, route, body) in [
+            (
+                Request::Follow {
+                    connection: "tab".into(),
+                    seq: 12,
+                    ids: vec![id.clone()],
+                    fresh: vec![id.clone()],
+                    live: BTreeMap::from([(id.clone(), wish)]),
+                },
+                "POST",
+                "/api/widgets/open",
+                Some(
+                    json!({"connection":"tab","seq":12,"ids":[id],"fresh":[id],"live":{"thg_a":{"page":93,"version":7,"topics":topics}}}),
+                ),
+            ),
+            (
+                Request::AllowLive {
+                    id: id.clone(),
+                    version: 7,
+                    topics: topics.clone(),
+                },
+                "PUT",
+                "/api/things/thg_a/live",
+                Some(json!({"version":7,"topics":topics})),
+            ),
+            (
+                Request::RevokeLive { id: id.clone() },
+                "DELETE",
+                "/api/things/thg_a/live",
+                None,
+            ),
+            (
+                Request::Presence {
+                    id: id.clone(),
+                    value: json!({"cursor":1}),
+                },
+                "POST",
+                "/api/things/thg_a/presence",
+                Some(json!({"value":{"cursor":1}})),
+            ),
+            (
+                Request::Errors {
+                    id,
+                    version: 7,
+                    errors: vec![json!({"kind":"console","text":"example"})],
+                },
+                "POST",
+                "/api/things/thg_a/errors",
+                Some(json!({"version":7,"errors":[{"kind":"console","text":"example"}]})),
+            ),
+        ] {
+            let (client, capture) = mock("{}").await;
+            assert!(matches!(
+                client.widget(request).await.unwrap(),
+                Reply::Acknowledged
+            ));
+            capture.await.unwrap().assert_call(method, route, body);
+        }
+    }
+
+    #[test]
+    fn widget_events_do_not_log_data_and_a_network_policy_is_not_live() {
+        let data = json!({"thing":"thg_a","event":"live","data":{"page":93,"status":"online","set":{"agents":[{"title":"private"}]}}});
+        let event = crate::sse::parse_sse_event("widget", &data.to_string()).unwrap();
+        assert!(!format!("{event:?}").contains("private"));
+        assert!(matches!(event, crate::ServerEvent::Widget(e) if e.data == data["data"]));
+        assert!(!live_policy(
+            &"a".repeat(64),
+            "sandbox allow-scripts; connect-src https:"
+        ));
+    }
 
     #[tokio::test]
     async fn widget_routes_and_sensitive_payloads() {
@@ -551,13 +772,23 @@ mod tests {
             .widget(Request::Update {
                 id: id.clone(),
                 name: "Playlist".into(),
+                description: "Jazz".into(),
                 scope: "session".into(),
                 session: Some(7),
                 revision: 11,
             })
             .await
             .unwrap();
-        capture.await.unwrap().assert_call("PATCH","/api/things/thg_1",Some(json!({"name":"Playlist","scope":"session","conversationId":7,"expectedRevision":11})));
+        capture.await.unwrap().assert_call("PATCH","/api/things/thg_1",Some(json!({"name":"Playlist","description":"Jazz","scope":"session","conversationId":7,"expectedRevision":11})));
+
+        for (version, hours, body) in [
+            (Some(3), Some(24), json!({"version":3,"hours":24})),
+            (None, None, json!({"hours":null})),
+        ] {
+            let (client, capture) = mock("{}").await;
+            client.widget(Request::Share { id: id.clone(), version, hours }).await.unwrap();
+            capture.await.unwrap().assert_call("POST", "/api/things/thg_1/shares", Some(body));
+        }
 
         let (client, capture) = mock("{}").await;
         client

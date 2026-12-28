@@ -1512,6 +1512,7 @@ async fn t18_st14_late_answers_of_the_old_server_are_dropped() {
     let mut scope = super::spawn::ConnectionScope::new(
         base,
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Default::default(),
     );
     let mut queues = super::spawn::OrderedQueues::default();
 
@@ -5331,7 +5332,7 @@ async fn t38_x64_fork_does_not_bump_switch_seq() {
     };
 
     wait_event(
-        |ev| matches!(ev, BackendEvent::Server(ServerEvent::Hello(_))),
+        |ev| matches!(ev, BackendEvent::SessionHello { .. }),
         "Hello",
     );
 

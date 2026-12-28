@@ -6,7 +6,7 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
 [![MIT license](https://img.shields.io/badge/license-MIT-7ca3d2)](LICENSE)
 
 > [!WARNING]
-> Alpha: expect defects. Linux x86_64 is tested live. One person ran the Windows build (`v0.1.0-alpha.2`): it installed, drew its window, connected to a remote server, and streamed. No person has run the macOS build.
+> **First beta.** Expect defects. Back up `~/.pi-pocket` before you start. Read the [upgrade warnings](.github/release-notes/v0.1.0-beta.1.md) about automatic cleanup of finished workers’ folders.
 
 <p align="center">
   <img src="docs/images/hero.png" alt="Pi Pocket Desktop: the lead session 'Checkout release' with 3 linked sessions at work under it in the Priority sidebar, its plan in the transcript, and the team bar showing '3 working' above the message box." width="100%">
@@ -88,7 +88,7 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Current pre-release: [v0.1.0-alpha.15](https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.1.0-alpha.15).
+Current pre-release: [v0.1.0-beta.1](https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.1.0-beta.1).
 
 Linux x86_64 is tested live. An isolated test showed an in-app update from the published `v0.1.0-alpha.2` AppImage to `v0.1.0-alpha.3` on Linux. One person ran `v0.1.0-alpha.2` on a Windows 10 work PC: it installed, drew its window, connected to a remote server, and streamed. The macOS and Windows builds pass their tests on CI. Not tested: the Windows taskbar icon (alpha.3 adds one), the macOS `.dmg`, updates on Windows and macOS, Smart App Control, real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 

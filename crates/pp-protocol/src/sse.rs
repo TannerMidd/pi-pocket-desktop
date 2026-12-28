@@ -484,6 +484,7 @@ pub fn parse_sse_event(event_name: &str, data: &str) -> Option<ServerEvent> {
         }
         "auth" => parse_json::<AuthEventPayload>(event_name, data).map(ServerEvent::AuthEvent),
         "ext" => parse_json::<ExtSseEvent>(event_name, data).map(ServerEvent::ExtEvent),
+        "widget" => parse_json(event_name, data).map(ServerEvent::Widget),
         "memory" => Some(ServerEvent::MemoryChanged),
         "pip" => parse_json::<Option<PipStatus>>(event_name, data).map(ServerEvent::PipUpdated),
         "pipview" => parse_json::<ViewPayload>(event_name, data)

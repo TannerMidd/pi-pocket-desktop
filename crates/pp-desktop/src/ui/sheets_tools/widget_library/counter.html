@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="pocket-kit" content="1">
+<main class="center">
+  <pi-number class="big" aria-live="polite">0</pi-number>
+  <button class="primary" data-icon="plus" disabled>Add one</button>
+  <small role="status" class="err" hidden></small>
+</main>
+<script>
+const total = document.querySelector('pi-number');
+const add = document.querySelector('button');
+const message = document.querySelector('small');
+pi.state.watch(({ count = 0 }, { pending }) => {
+  total.value = count;
+  pi.short(String(count));
+  add.disabled = pending > 0;
+});
+add.onclick = async () => {
+  message.hidden = true;
+  try {
+    await pi.state.change(draft => { draft.count = (draft.count ?? 0) + 1; });
+  } catch (error) {
+    message.textContent = error.message;
+    message.hidden = false;
+  }
+};
+</script>
+</html>

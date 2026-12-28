@@ -180,6 +180,8 @@ impl DesktopState {
                 self.pending_attachments.show(self.app.active_session);
             }
             kept_look = kept.look;
+            self.widget_index.bookmarks = kept.widget_bookmarks;
+            self.widget_index.bookmarks.trim();
             self.restore_widgets(kept.widgets);
             self.setup.step = kept.setup_step;
             self.app.show_workspace(kept.workspace);
@@ -239,6 +241,7 @@ impl DesktopState {
             return;
         };
         let kept = self.live_scope_prefs(&live);
+        *self.widget_index = Default::default();
         self.app.viewed_diffs.clear();
         self.app.viewed_diff_keys.clear();
         self.app.stale_viewed_diffs.clear();
@@ -294,6 +297,7 @@ impl DesktopState {
             setup_step: self.kept_setup_step(),
             workspace: self.app.workspace.clone(),
             widgets: self.kept_widgets(),
+            widget_bookmarks: self.widget_index.bookmarks.clone(),
             ..ScopedPrefs::default()
         }
     }

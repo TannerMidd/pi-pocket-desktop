@@ -1,6 +1,9 @@
 //! The rules of running widgets. No test here makes a web view or a window.
 
+mod feed;
+
 use super::*;
+use crate::worker::BackendCommand;
 use pp_protocol::client::widgets::Detail;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -9,7 +12,7 @@ type Commands = UnboundedReceiver<BackendCommand>;
 fn requests(rx: &mut Commands) -> Vec<(Uuid, Request)> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|cmd| match cmd {
-            BackendCommand::Widget { ticket, request } => Some((ticket, *request)),
+            BackendCommand::Widget { ticket, request, .. } => Some((ticket, *request)),
             _ => None,
         })
         .collect()
@@ -35,6 +38,9 @@ fn see(st: &mut DesktopState, id: u64) {
 fn running() -> (DesktopState, Commands) {
     let (tx, mut rx) = unbounded_channel();
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.user.id = "alice".into();
+    st.app.server_url = "http://localhost".into();
+    st.confirm_widget_connection("first");
     see(&mut st, 7);
     st.open_pane("thg_a".into(), None);
     let ticket = requests(&mut rx)[0].0;
@@ -46,6 +52,7 @@ fn running() -> (DesktopState, Commands) {
             path: ["", "widget", "frame", "thg_a", "1?t=one"].join("/"),
             html: String::new(),
             csp: String::new(),
+            live: None,
             state: State { revision: 4, value: json!({}) },
         })),
     );
@@ -178,6 +185,27 @@ fn sends(rx: &mut Commands) -> Vec<u64> {
 }
 
 #[test]
+fn selecting_a_session_only_changes_the_review_and_requires_another_click_to_send() {
+    let (mut st, mut rx) = running();
+    st.app.sessions = serde_json::from_value(json!([
+        {"id": 10, "title": "Plans"}, {"id": 11, "archived": true}
+    ])).unwrap();
+    say(&mut st, json!({"channel": CHANNEL, "kind": "send", "id": "a", "json": "1"}));
+    let ask = st.panes.list[0].ask.as_mut().unwrap();
+    let key = ask.key;
+    ask.choosing = true;
+    st.answer_ask("thg_a", true);
+    st.pick_send_session("thg_a", 11);
+    st.pick_send_session("thg_a", 42);
+    assert_eq!(st.panes.list[0].ask.as_ref().unwrap().session, Some(7));
+    st.pick_send_session("thg_a", 10);
+    assert_ne!(st.panes.list[0].ask.as_ref().unwrap().key, key);
+    assert!(sends(&mut rx).is_empty());
+    st.answer_ask("thg_a", true);
+    assert_eq!(sends(&mut rx), [10]);
+}
+
+#[test]
 fn the_question_names_the_session_as_the_list_does() {
     let (mut st, _rx) = running();
     st.app.sessions.clear();
@@ -219,6 +247,7 @@ fn signed_in(kept: &[pp_state::ScopedPrefs]) -> (DesktopState, Commands) {
     st.load_kept_prefs(&pp_state::LocalPrefs { scopes: kept.to_vec(), ..Default::default() });
     st.app.server_url = "http://127.0.0.1:4000".into();
     st.app.user.id = "person".into();
+    st.confirm_widget_connection("first");
     st.restore_kept_scope();
     (st, rx)
 }
@@ -268,7 +297,7 @@ fn each_widget_comes_back_in_its_place_after_a_quit() {
     assert_eq!(pane(&st, "f").float, Some(at));
     let own = pane(&st, "w");
     assert_eq!((own.window_size, own.window_at, own.top, own.back), ((512.0, 300.0), Some((-900.0, 60.0)), false, Place::Bottom));
-    assert_eq!((&pane(&st, "s").kept, st.panes.alerts.get("f")), (&json!({"bpm": 92}), Some(&true)));
+    assert_eq!((&st.panes.memory.get("s", None), st.panes.alerts.get("f")), (&json!({"bpm": 92}), Some(&true)));
     assert_eq!(requests(&mut rx).iter().filter(|(_, r)| matches!(r, Request::Frame { .. })).count(), 7);
 }
 
@@ -345,7 +374,7 @@ fn give_page(st: &mut DesktopState, rx: &mut Commands, revision: u64, value: Val
         let Request::Frame { id, .. } = request else { continue };
         let path = ["", "widget", "frame", &id, "1?t=one"].join("/");
         let state = State { revision, value: value.clone() };
-        st.pane_result(ticket, Ok(Box::new(Reply::Frame { detail: Box::new(detail()), version: 1, path, html: String::new(), csp: String::new(), state })));
+        st.pane_result(ticket, Ok(Box::new(Reply::Frame { detail: Box::new(detail()), version: 1, path, html: String::new(), csp: String::new(), live: None, state })));
         st.pane_event(&id, Event::Ready(json!({"ticket": "one", "thing": id, "version": 1}).to_string()), &mut Tx::default());
     }
 }

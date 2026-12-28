@@ -351,6 +351,8 @@ pub enum ServerEvent {
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
     ExtEvent(ExtSseEvent),
+    /// For the open widget only. Do not put its data in the session model or logs.
+    Widget(crate::client::widgets::WidgetEvent),
     /// This window changed the extensions: their list is to be read again.
     ExtensionsChanged,
     ExtensionSettingsLoaded { slug: String, schema: ExtensionSettingsSchema },

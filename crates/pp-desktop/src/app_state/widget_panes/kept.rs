@@ -7,11 +7,47 @@ use super::rest::AWAKE;
 use super::{Call, Pane, Place};
 use crate::app_state::DesktopState;
 use pp_protocol::client::widgets::Request;
-use pp_state::{KeptDock, KeptFloat, KeptWidget, KeptWidgets, KeptWindow, MAX_KEPT_WIDGETS, is_widget_id};
+use pp_state::{KeptDock, KeptFloat, KeptWidget, KeptWidgets, KeptWindow, MAX_KEPT_WIDGETS, WidgetMemory, is_widget_id};
+use serde_json::Value;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// A move of the mouse is many changes: the app saves when it was quiet for this time.
 const QUIET: f64 = 1.0;
+
+/// Count writes so each frame can check for changes without hashing all the JSON.
+#[derive(Debug, Default)]
+pub(crate) struct Memory {
+    entries: WidgetMemory,
+    revision: u64,
+}
+
+impl Memory {
+    pub(super) fn get(&self, id: &str, live_hash: Option<&str>) -> Value {
+        self.entries.get(id, live_hash)
+    }
+
+    pub(super) fn live_topics(&self, id: &str, hash: &str) -> Option<&[String]> {
+        self.entries.live_topics(id, hash)
+    }
+
+    pub(super) fn set_live(&mut self, id: &str, hash: &str, topics: &[String], value: Value) {
+        if self.entries.set_live(id, hash, topics, value) {
+            self.revision += 1;
+        }
+    }
+
+    pub(super) fn clear_live(&mut self, id: &str) {
+        if self.entries.clear_live(id) {
+            self.revision += 1;
+        }
+    }
+
+    pub(super) fn set(&mut self, id: &str, live_hash: Option<&str>, value: Value) {
+        if self.entries.set(id, live_hash, value) {
+            self.revision += 1;
+        }
+    }
+}
 
 /// When the places changed, and which ones are saved.
 #[derive(Debug, Default)]
@@ -73,7 +109,7 @@ impl DesktopState {
                 folded: p.over.unwrap_or(p.folded),
                 float: p.float.map(kept_float),
                 window: Some(KeptWindow { at: p.window_at, w: p.window_size.0, h: p.window_size.1, top: p.top }),
-                memory: (!p.kept.is_null()).then(|| p.kept.to_string()),
+                memory: None,
             })
             .collect();
         let docks = DOCKS
@@ -83,13 +119,21 @@ impl DesktopState {
             .filter(|((_, size), active)| size.is_some() || active.is_some())
             .map(|((dock, size), active)| (dock.key().to_owned(), KeptDock { size, active: active.clone() }))
             .collect();
-        KeptWidgets { widgets, docks, alerts: self.panes.alerts.clone() }
+        let revoking = self.panes.revocations.ids(&self.current_person_scope());
+        KeptWidgets { widgets, docks, alerts: self.panes.alerts.clone(), memory: self.panes.memory.entries.clone(), revoking }
     }
 
     /// After a sign-in: each widget goes back to its place. Those in view start their pages, and the others too
     /// while there is room for them.
-    pub(crate) fn restore_widgets(&mut self, kept: KeptWidgets) {
+    pub(crate) fn restore_widgets(&mut self, mut kept: KeptWidgets) {
+        kept.migrate_memory();
+        self.panes.memory = Memory { entries: kept.memory, revision: 0 };
         self.panes.alerts = kept.alerts;
+        let scope = self.current_person_scope();
+        for id in kept.revoking {
+            self.panes.memory.clear_live(&id);
+            self.panes.revocations.restore(&scope, id);
+        }
         for (name, dock) in kept.docks {
             if let Some(at) = Place::from_key(&name).and_then(dock_index) {
                 if let Some(size) = self.panes.sizes.get_mut(at) {
@@ -119,7 +163,6 @@ impl DesktopState {
                 pane.window_at = window.at;
                 pane.top = window.top;
             }
-            pane.kept = old.memory.and_then(|m| serde_json::from_str(&m).ok()).unwrap_or_default();
             self.panes.list.push(pane);
         }
         let shows = |st: &Self, p: &Pane| match p.place {
@@ -147,18 +190,21 @@ impl DesktopState {
     /// Sign-out: nothing of the widgets stays on this computer.
     pub(crate) fn forget_widgets(&mut self) {
         self.close_all_panes();
+        *self.widget_index = Default::default();
         self.panes.alerts.clear();
     }
 
     /// A number for all that the settings keep of the widgets.
     fn places_mark(&self) -> u64 {
-        // With no widget, the app has nothing to save and no reason to wake.
-        if self.panes.list.is_empty() && self.panes.sizes == super::Sizes::default() && self.panes.alerts.is_empty() {
+        if self.panes.list.is_empty() && self.panes.sizes == super::Sizes::default()
+            && self.panes.alerts.is_empty() && self.panes.memory.entries.is_empty()
+        {
             return 0;
         }
         let mut h = DefaultHasher::new();
+        self.panes.memory.revision.hash(&mut h);
         for p in &self.panes.list {
-            (&p.id, p.pinned, &p.name, p.place.key(), p.back.key(), p.over.unwrap_or(p.folded), p.top, p.kept_at).hash(&mut h);
+            (&p.id, p.pinned, &p.name, p.place.key(), p.back.key(), p.over.unwrap_or(p.folded), p.top).hash(&mut h);
             p.float.map(|f| (f.from_right, f.from_bottom, [f.dx, f.dy, f.w, f.h].map(f32::to_bits))).hash(&mut h);
             (p.window_size.0.to_bits(), p.window_size.1.to_bits()).hash(&mut h);
             p.window_at.map(|(x, y)| (x.to_bits(), y.to_bits())).hash(&mut h);

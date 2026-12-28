@@ -1,6 +1,6 @@
 # Contributing
 
-Pi Pocket Desktop is an alpha maintained by one person.
+Pi Pocket Desktop is in beta. One person maintains it.
 
 - Issues: bug reports, crashes, and gaps compared with the Pi Pocket web app. Use the bug report form.
 - Pull requests: a small fix can go straight to a pull request. For a larger change or a new feature, open an issue first.
